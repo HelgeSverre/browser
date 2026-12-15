@@ -73,9 +73,6 @@ struct Resources: Sendable {
             else { throw URLError(.noPermissionsToReadFile) }
             return Response(data: try Data(contentsOf: file), url: file, status: 200, mimeType: nil)
         }
-        guard !url.isFileURL, base.scheme != "https" || url.scheme == "https" else {
-            throw URLError(.unsupportedURL)
-        }
         return try await session.fetch(url, topLevel: base, requestPolicy: policy)
     }
 

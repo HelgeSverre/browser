@@ -40,7 +40,7 @@ public enum BrowserSessionError: Error, Sendable, Equatable {
     case unsupportedScheme(String?)
     case nonHTTPResponse(URL?)
     case tooManyRedirects
-    case insecureRedirect
+    case mixedContent
     case policyRejected
     case responseTooLarge
 }
@@ -97,18 +97,26 @@ public actor BrowserSession {
     ///
     /// An absent `topLevel` represents a top-level navigation. A supplied
     /// top-level URL describes a subresource's site for cookies and prevents
-    /// an HTTPS document from following an insecure redirect.
+    /// an HTTPS document from loading an HTTP subresource at any hop.
     public func fetch(
         _ url: URL, topLevel: URL? = nil, requestPolicy: ResourceRequestPolicy? = nil
     ) async throws -> Response {
-        guard url.isHTTP else { throw BrowserSessionError.unsupportedScheme(url.scheme) }
+        let site = schemefulSite(topLevel ?? url)
+        let requiresHTTPS = topLevel?.scheme?.lowercased() == "https"
         var current = url
-        let cookieContext = CookieContext(
-            site: topLevel ?? url,
-            isTopLevelNavigation: topLevel == nil)
+        var cookieContext = CookieContext.sameSite
         var redirects = 0
         while true {
             try Task.checkCancellation()
+            guard current.isHTTP else { throw BrowserSessionError.unsupportedScheme(current.scheme) }
+            guard !requiresHTTPS || current.scheme?.lowercased() == "https" else {
+                throw BrowserSessionError.mixedContent
+            }
+            // Once a hop crosses sites, returning to the original site cannot
+            // restore stricter cookies for the remainder of this chain.
+            if cookieContext == .sameSite, site == nil || schemefulSite(current) != site {
+                cookieContext = topLevel == nil ? .crossSiteNavigation : .crossSiteSubresource
+            }
             guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
             var request = URLRequest(url: current)
             request.httpShouldHandleCookies = false
@@ -138,18 +146,13 @@ public actor BrowserSession {
             }
             var fields = responseHeaders(http)
             let cookies = fields.removeValue(forKey: "set-cookie") ?? []
-            cookieStore.receive(cookies, for: current)
+            cookieStore.receive(cookies, for: current, context: cookieContext)
             guard let redirected = redirectURL(from: http, relativeTo: current) else {
                 return Response(
                     data: data, url: current, status: http.statusCode, mimeType: http.mimeType, headers: fields)
             }
             redirects += 1
             guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
-            guard redirected.isHTTP else { throw BrowserSessionError.unsupportedScheme(redirected.scheme) }
-            guard topLevel?.scheme?.lowercased() != "https" || redirected.scheme?.lowercased() == "https"
-            else {
-                throw BrowserSessionError.insecureRedirect
-            }
             current = redirected
         }
     }
@@ -195,12 +198,21 @@ extension URL {
     fileprivate var isHTTP: Bool { ["http", "https"].contains(scheme?.lowercased() ?? "") }
 }
 
-private enum CookieSource { case network, script }
+private enum CookieSource { case network(CookieContext), script }
 private enum SameSite: Sendable, Equatable { case strict, lax, none }
 
-private struct CookieContext: Sendable {
-    let site: URL
-    let isTopLevelNavigation: Bool
+private enum CookieContext {
+    case sameSite
+    case crossSiteNavigation
+    case crossSiteSubresource
+
+    func allows(_ attribute: SameSite) -> Bool {
+        switch attribute {
+        case .none: true
+        case .strict: self == .sameSite
+        case .lax: self != .crossSiteSubresource
+        }
+    }
 }
 
 private struct Cookie: Sendable {
@@ -234,9 +246,9 @@ private struct CookieStore: Sendable {
     private var entries: [Cookie] = []
     private var nextCreationOrder: UInt64 = 0
 
-    mutating func receive(_ fields: [String], for url: URL) {
+    mutating func receive(_ fields: [String], for url: URL, context: CookieContext) {
         for field in fields {
-            for cookie in splitCombinedSetCookie(field) { set(cookie, for: url, from: .network) }
+            for cookie in splitCombinedSetCookie(field) { set(cookie, for: url, from: .network(context)) }
         }
     }
 
@@ -268,11 +280,19 @@ private struct CookieStore: Sendable {
         let path = parsed.path.flatMap { $0.hasPrefix("/") ? $0 : nil } ?? defaultPath(for: url)
         guard !parsed.secure || url.scheme?.lowercased() == "https" else { return }
         guard parsed.sameSite != .none || parsed.secure else { return }
-        guard source != .script || !parsed.httpOnly else { return }
+        let existing = entries.firstIndex { $0.name == parsed.name && $0.domain == domain && $0.path == path }
+        switch source {
+        case .script:
+            guard !parsed.httpOnly else { return }
+            if let existing, entries[existing].httpOnly { return }
+        case .network(.crossSiteSubresource):
+            guard parsed.sameSite == .none else { return }
+        case .network:
+            break
+        }
         let expiry =
             parsed.maxAge.map { $0 <= 0 ? Date.distantPast : Date.now.addingTimeInterval(TimeInterval($0)) }
             ?? parsed.expires
-        let existing = entries.firstIndex { $0.name == parsed.name && $0.domain == domain && $0.path == path }
         if expiry.map({ $0 <= .now }) == true {
             if let existing { entries.remove(at: existing) }
             return
@@ -295,7 +315,7 @@ private struct CookieStore: Sendable {
 
     mutating func requestHeader(for url: URL, context: CookieContext) -> String? {
         removeExpired()
-        let applicable = entries.filter { $0.matches(url) && sameSiteAllows($0, url, context) }.sorted {
+        let applicable = entries.filter { $0.matches(url) && context.allows($0.sameSite) }.sorted {
             $0.path.count == $1.path.count
                 ? $0.creationOrder < $1.creationOrder : $0.path.count > $1.path.count
         }
@@ -388,15 +408,6 @@ private func defaultPath(for url: URL) -> String {
     guard path.hasPrefix("/"), path.count > 1, let slash = path.lastIndex(of: "/"), slash != path.startIndex
     else { return "/" }
     return String(path[..<slash])
-}
-
-private func sameSiteAllows(_ cookie: Cookie, _ url: URL, _ context: CookieContext) -> Bool {
-    let sameSite = schemefulSite(url) == schemefulSite(context.site)
-    switch cookie.sameSite {
-    case .none: return true
-    case .strict: return sameSite
-    case .lax: return sameSite || context.isTopLevelNavigation
-    }
 }
 
 private func schemefulSite(_ url: URL) -> String? {

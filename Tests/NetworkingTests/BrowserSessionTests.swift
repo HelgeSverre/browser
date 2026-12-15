@@ -64,6 +64,10 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(result.status, 200)
         XCTAssertEqual(result.url.path, "/finish")
         XCTAssertEqual(String(decoding: result.data, as: UTF8.self), "redirect=yes")
+        await session.setDocumentCookie("redirect=no; Path=/", for: result.url)
+        await session.setDocumentCookie("redirect=; Path=/; Max-Age=0", for: result.url)
+        let repeated = try await session.fetch(result.url)
+        XCTAssertEqual(String(decoding: repeated.data, as: UTF8.self), "redirect=yes")
         let documentVisible = await session.documentCookie(for: result.url)
         XCTAssertEqual(documentVisible, "")
     }
@@ -78,6 +82,8 @@ final class BrowserSessionTests: XCTestCase {
                     [
                         "Set-Cookie": "strict=1; Path=/; SameSite=Strict, lax=1; Path=/; SameSite=Lax"
                     ])
+            case ("destination.example.test", "/via"):
+                return response(url, 302, ["Location": "https://origin.unrelated.test/start"])
             case ("origin.unrelated.test", "/start"):
                 return response(url, 302, ["Location": "https://destination.example.test/finished"])
             default:
@@ -87,10 +93,11 @@ final class BrowserSessionTests: XCTestCase {
 
         let session = BrowserSession(configuration: configuration())
         _ = try await session.fetch(URL(string: "https://destination.example.test/set")!)
-        let result = try await session.fetch(URL(string: "https://origin.unrelated.test/start#section")!)
-
-        XCTAssertEqual(result.url.absoluteString, "https://destination.example.test/finished#section")
-        XCTAssertEqual(String(decoding: result.data, as: UTF8.self), "lax=1")
+        for start in ["origin.unrelated.test/start", "destination.example.test/via"] {
+            let result = try await session.fetch(URL(string: "https://\(start)#section")!)
+            XCTAssertEqual(result.url.absoluteString, "https://destination.example.test/finished#section")
+            XCTAssertEqual(String(decoding: result.data, as: UTF8.self), "lax=1")
+        }
     }
 
     func testRedirectFragmentOverridesTheRequestedFragment() async throws {
@@ -107,20 +114,26 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(result.url.absoluteString, "https://navigation.example.test/finished#replacement")
     }
 
-    func testSecureSubresourcesRejectAnInsecureRedirect() async throws {
+    func testSecureDocumentRejectsInsecureSubresourcesAtEveryHop() async throws {
+        let insecure = URL(string: "http://assets.example.test/plain.css")!
+        let secure = URL(string: "https://assets.example.test/secure.css")!
+        let document = URL(string: "https://document.example.test/page")!
         StubURLProtocol.handler = { request in
-            response(request.url!, 302, ["Location": "http://assets.example.test/plain.css"])
+            request.url == secure
+                ? response(secure, 302, ["Location": insecure.absoluteString])
+                : response(insecure, 200, [:])
         }
         let session = BrowserSession(configuration: configuration())
-
-        do {
-            _ = try await session.fetch(
-                URL(string: "https://assets.example.test/secure.css")!,
-                topLevel: URL(string: "https://document.example.test/page")!)
-            XCTFail("expected insecureRedirect")
-        } catch let error as BrowserSessionError {
-            XCTAssertEqual(error, .insecureRedirect)
+        for url in [insecure, secure] {
+            do {
+                _ = try await session.fetch(url, topLevel: document)
+                XCTFail("Loaded insecure subresource")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, .mixedContent)
+            }
         }
+        let navigation = try await session.fetch(insecure)
+        XCTAssertEqual(navigation.status, 200)
     }
 
     func testRequestPolicyBlocksTheRedirectTargetAndResponseExposesHeaders() async throws {
@@ -162,32 +175,34 @@ final class BrowserSessionTests: XCTestCase {
         }
     }
 
-    func testSameSiteBlocksCrossSiteLaxAndStrictCookies() async throws {
+    func testSubresourcesApplySameSiteToSendingAndStoringCookies() async throws {
+        let origin = URL(string: "https://www.example.test/")!
+        let remote = URL(string: "https://unrelated.test/")!
+        let seed = URL(string: "https://site.example.test/set")!
+        let check = URL(string: "https://site.example.test/check")!
         StubURLProtocol.handler = { request in
             let url = request.url!
-            if url.path == "/set" {
-                return response(
-                    url, 200,
-                    [
-                        "Set-Cookie":
-                            "lax=1; Path=/, strict=1; Path=/; SameSite=Strict, none=1; Path=/; SameSite=None; Secure"
-                    ])
+            if url == seed {
+                let cookies = "lax=1; Path=/, strict=1; Path=/; SameSite=Strict, none=1; Path=/; SameSite=None; Secure"
+                return response(url, 200, ["Set-Cookie": cookies])
             }
+            if url == remote { return response(url, 302, ["Location": check.absoluteString]) }
             return response(url, 200, [:], Data((request.value(forHTTPHeaderField: "Cookie") ?? "").utf8))
         }
+
         let session = BrowserSession(configuration: configuration())
-        let url = URL(string: "https://site.example.test/set")!
-        _ = try await session.fetch(url)
+        _ = try await session.fetch(seed, topLevel: remote)
+        let stored = try await session.fetch(check)
+        XCTAssertEqual(String(decoding: stored.data, as: UTF8.self), "none=1")
 
-        let sameSite = try await session.fetch(
-            URL(string: "https://site.example.test/check")!,
-            topLevel: URL(string: "https://www.example.test/")!)
+        let firstParty = BrowserSession(configuration: configuration())
+        _ = try await firstParty.fetch(seed)
+        let sameSite = try await firstParty.fetch(check, topLevel: origin)
         XCTAssertEqual(String(decoding: sameSite.data, as: UTF8.self), "lax=1; strict=1; none=1")
-
-        let crossSite = try await session.fetch(
-            URL(string: "https://site.example.test/check")!, topLevel: URL(string: "https://unrelated.test/")!
-        )
-        XCTAssertEqual(String(decoding: crossSite.data, as: UTF8.self), "none=1")
+        for (url, document) in [(check, remote), (remote, origin)] {
+            let crossSite = try await firstParty.fetch(url, topLevel: document)
+            XCTAssertEqual(String(decoding: crossSite.data, as: UTF8.self), "none=1")
+        }
     }
 
     func testPublicSuffixPreventsCookiesCrossingHostedSites() async throws {
