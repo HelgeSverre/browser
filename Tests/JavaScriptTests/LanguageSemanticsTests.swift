@@ -274,6 +274,48 @@ struct LanguageSemanticsTests {
         }
     }
 
+    @Test("class fields, private names and static blocks")
+    func classElements() throws {
+        #expect(
+            try value(
+                """
+                var order = [];
+                class Counter {
+                  #count = (order.push('field'), 1);
+                  step = 2;
+                  static #made = 0;
+                  static label;
+                  static { order.push('static'); Counter.label = 'c'; }
+                  constructor() { order.push('constructor'); Counter.#made++; }
+                  #bump() { return this.#count += this.step; }
+                  get #twice() { return this.#count * 2; }
+                  next() { return [this.#bump(), this.#twice].join(':'); }
+                  static made() { return Counter.#made; }
+                  static owns(value) { return #count in value; }
+                }
+                class Child extends Counter { extra = this.step + 1; }
+                var c = new Child();
+                [c.next(), Counter.made(), Counter.owns(c), Counter.owns({}), Counter.label, c.extra,
+                 Object.keys(c).join(), order.join()].join('|')
+                """) == "3:6|1|true|false|c|3|step,extra|static,field,constructor")
+        #expect(
+            try value(
+                "class A { #x = 1; static read(o) { return o.#x; } } try { A.read({}); } catch (e) { e.name; }"
+            ) == "TypeError")
+        #expect(
+            try value(
+                "class A { #m() {} static write(o) { o.#m = 1; } } try { A.write(new A()); } catch (e) { e.name; }"
+            ) == "TypeError")
+        #expect(try value("#!ignored first line\n1 + 1") == "2")
+        for source in [
+            "class A { m() { return this.#missing; } }", "class A { #x; #x; }",
+            "class A { #x; m() { delete this.#x; } }", "class A { x = arguments; }",
+            "class A { static { return; } }", "class A { constructor; }", "var o = {}; o.#x;",
+        ] {
+            #expect(throws: JSError.self) { try JSContext().evaluate(source) }
+        }
+    }
+
     @Test("tagged templates, Reflect and JSON")
     func templatesReflectAndJSON() throws {
         #expect(

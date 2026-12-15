@@ -27,6 +27,8 @@ struct JSToken {
         case string(String)
         case template(String)
         case punctuator(String)
+        /// `#name`, without the `#`.
+        case privateName(String)
     }
 
     var kind: Kind
@@ -68,6 +70,10 @@ final class JSLexer {
 
     func lex() throws -> [JSToken] {
         var result: [JSToken] = []
+        if matches("#!") {
+            // A hashbang comment is only recognised at the start of the source.
+            while index < scalars.count, !JSLexer.isLineTerminator(scalars[index]) { index += 1 }
+        }
         while true {
             try skipTrivia()
             var token = try nextToken(previous: result.last?.kind)
@@ -167,7 +173,16 @@ final class JSLexer {
         if scalar == "/", !matches("/="), JSLexer.regularExpressionMayFollow(previous) {
             throw JSSyntaxFailure.unsupported("a regular expression literal")
         }
-        if scalar == "#" { throw JSSyntaxFailure.unsupported("a private name or hashbang") }
+        if scalar == "#" {
+            index += 1
+            guard index < scalars.count, scalars[index] == "\\" || JSLexer.isIdentifierStart(scalars[index])
+            else { throw JSSyntaxFailure("unexpected character '#' at source offset \(index - 1)") }
+            let name = try readIdentifier()
+            switch name.kind {
+            case .identifier(let text), .keyword(let text): return JSToken(kind: .privateName(text))
+            default: throw JSSyntaxFailure("invalid private name")
+            }
+        }
         for candidate in JSLexer.punctuators where matches(candidate) {
             if candidate.count == 2, candidate[0] == "?", candidate[1] == ".",
                 peek(2).map(JSLexer.isDecimalDigit) == true
