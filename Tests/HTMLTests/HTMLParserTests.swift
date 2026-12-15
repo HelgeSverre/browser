@@ -1,0 +1,112 @@
+import DOM
+import HTML
+import Testing
+
+@Suite("HTML parsing")
+struct HTMLParserTests {
+    @Test("builds the document, head, body and lowercased attributes")
+    func buildsDocumentStructure() {
+        let document = HTMLParser.parse("<!doctype html><HTML lang=EN><head><title>A &amp; B</title></head><body><main ID=app>Hello <strong>world</strong></main></body></HTML>")
+
+        #expect(document.tag == "#document")
+        #expect(document.children.count == 1)
+        let html = try! #require(document.children.first)
+        #expect(html.tag == "html")
+        #expect(html["LANG"] == "EN")
+        #expect(html.children.map(\.tag) == ["head", "body"])
+        #expect(html.children[0].textContent == "A & B")
+        #expect(html.children[1].children[0].tag == "main")
+        #expect(html.children[1].children[0]["id"] == "app")
+        #expect(html.children[1].textContent == "Hello world")
+    }
+
+    @Test("decodes named and numeric character references")
+    func decodesCharacterReferences() {
+        let document = HTMLParser.parse("<p title='&quot; &copy; &#x1F642;'>A&nbsp;B &#169; &#x1f642; &NotEqualTilde;</p>")
+        let paragraph = try! #require(document.descendants.first(where: { $0.tag == "p" }))
+
+        #expect(paragraph["title"] == "\" © 🙂")
+        #expect(paragraph.textContent == "A B © 🙂 ≂̸")
+    }
+
+    @Test("preserves script data and decodes RCDATA")
+    func handlesRawTextAndRCDATA() {
+        let document = HTMLParser.parse("<title>a &amp; b</title><script>const x = '&amp;';</script><textarea>&lt;ok&gt;</textarea>")
+
+        let title = try! #require(document.descendants.first(where: { $0.tag == "title" }))
+        let script = try! #require(document.descendants.first(where: { $0.tag == "script" }))
+        let textarea = try! #require(document.descendants.first(where: { $0.tag == "textarea" }))
+        #expect(title.textContent == "a & b")
+        #expect(script.textContent == "const x = '&amp;';")
+        #expect(textarea.textContent == "<ok>")
+    }
+
+    @Test("repairs common omitted closing tags and preserves void elements")
+    func repairsCommonMarkup() {
+        let document = HTMLParser.parse("<ul><li>one<li>two</ul><p>alpha<p>beta<img src=a>tail")
+        let listItems = document.descendants.filter { $0.tag == "li" }
+        let paragraphs = document.descendants.filter { $0.tag == "p" }
+        let image = try! #require(document.descendants.first(where: { $0.tag == "img" }))
+
+        #expect(listItems.map(\.textContent) == ["one", "two"])
+        #expect(paragraphs.map(\.textContent) == ["alpha", "betatail"])
+        #expect(image.children.isEmpty)
+        #expect(image.parent?.tag == "p")
+    }
+
+    @Test("retains comments but excludes them from ancestor text content")
+    func excludesCommentsFromAncestorText() {
+        let document = HTMLParser.parse("<div>before<!-- hidden -->after</div>")
+        let division = try! #require(document.descendants.first(where: { $0.tag == "div" }))
+        let comment = try! #require(division.children.first(where: { $0.tag == "#comment" }))
+
+        #expect(comment.data == " hidden ")
+        #expect(comment.textContent == " hidden ")
+        #expect(division.textContent == "beforeafter")
+    }
+
+    @Test("node ownership, text replacement and cycle prevention remain finite")
+    func managesNodeOwnership() {
+        let parent = Node(tag: "div")
+        let child = Node(tag: "span")
+        let otherParent = Node(tag: "section")
+        parent.append(child)
+        otherParent.append(child)
+        child.append(otherParent)
+
+        #expect(parent.children.isEmpty)
+        #expect(otherParent.children.count == 1)
+        #expect(otherParent.children.first === child)
+        #expect(child.children.isEmpty)
+        otherParent.textContent = "replaced"
+        #expect(otherParent.textContent == "replaced")
+        #expect(otherParent.children.first?.parent === otherParent)
+    }
+
+    @Test("caps pathological nesting while retaining a finite tree")
+    func capsPathologicalNesting() {
+        let source = String(repeating: "<div>", count: 3_000) + String(repeating: "</div>", count: 3_000)
+        let document = HTMLParser.parse(source)
+        var greatestDepth = 0
+        var pending: [(Node, Int)] = [(document, 1)]
+
+        while let (node, depth) = pending.popLast() {
+            greatestDepth = max(greatestDepth, depth)
+            pending.append(contentsOf: node.children.map { ($0, depth + 1) })
+        }
+
+        #expect(greatestDepth <= 128)
+        #expect(document.descendants.count == 3_002)
+    }
+}
+
+@Test func nestedTableScope() throws {
+    let doc = HTMLParser.parse("<table><tr><td><table><tr><td>x</td></tr></table></td><td>y</td></tr></table>")
+    let tables = doc.descendants.filter { $0.tag == "table" }
+    #expect(tables.count == 2)
+    let inner = try #require(tables.last)
+    #expect(inner.parent?.tag == "td")
+    #expect(inner.parent?.parent?.children.count == 2)
+    #expect(inner.parent?.parent?.parent?.tag == "tbody")
+    #expect(tables.first?.textContent == "xy")
+}

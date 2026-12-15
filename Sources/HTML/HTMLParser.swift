@@ -1,0 +1,451 @@
+import DOM
+
+/// A streaming-friendly HTML tokenizer and tree builder for document parsing.
+///
+/// This implementation keeps the lexical state and DOM mutation policy in one
+/// small module for the first milestone. Its public output is a DOM document,
+/// while the token model stays private so it can be expanded without exposing
+/// parser internals to layout or JavaScript.
+public enum HTMLParser {
+    public static func parse(_ source: String) -> Node {
+        var tokenizer = Tokenizer(source)
+        return Builder(tokens: tokenizer.tokens()).build()
+    }
+}
+
+private enum Token {
+    case startTag(name: String, attributes: [String: String], selfClosing: Bool)
+    case endTag(name: String)
+    case text(String)
+    case comment(String)
+}
+
+private struct Tokenizer {
+    private let input: [Character]
+    private var position = 0
+    private var rawTextTag: String?
+
+    init(_ source: String) {
+        input = Array(source)
+    }
+
+    mutating func tokens() -> [Token] {
+        var result: [Token] = []
+        while position < input.count {
+            if let rawTextTag {
+                consumeRawText(for: rawTextTag, into: &result)
+                continue
+            }
+
+            if hasPrefix("<!--") {
+                position += 4
+                let comment = consume(upTo: "-->")
+                if hasPrefix("-->") { position += 3 }
+                result.append(.comment(comment))
+            } else if hasPrefixCaseInsensitive("<!doctype") {
+                _ = consume(upTo: ">")
+                if position < input.count { position += 1 }
+            } else if hasPrefix("<?") || hasPrefix("<!") {
+                _ = consume(upTo: ">")
+                if position < input.count { position += 1 }
+            } else if hasPrefix("</") {
+                consumeEndTag(into: &result)
+            } else if input[position] == "<", position + 1 < input.count, isTagStart(input[position + 1]) {
+                consumeStartTag(into: &result)
+            } else {
+                let text = consumeText()
+                if !text.isEmpty { result.append(.text(decodeCharacterReferences(in: text))) }
+            }
+        }
+        return result
+    }
+
+    private mutating func consumeRawText(for tag: String, into tokens: inout [Token]) {
+        if tag == "plaintext" {
+            let value = String(input[position...])
+            position = input.count
+            if !value.isEmpty { tokens.append(.text(value)) }
+            rawTextTag = nil
+            return
+        }
+
+        let closingPrefix = "</" + tag
+        var end = position
+        while end < input.count, !hasPrefixCaseInsensitive(closingPrefix, at: end) {
+            end += 1
+        }
+        let value = String(input[position..<end])
+        if !value.isEmpty {
+            // RCDATA decodes references. RAWTEXT and script data preserve them.
+            tokens.append(.text(tag == "title" || tag == "textarea" ? decodeCharacterReferences(in: value) : value))
+        }
+        position = end
+        rawTextTag = nil
+    }
+
+    private mutating func consumeEndTag(into tokens: inout [Token]) {
+        position += 2
+        skipWhitespace()
+        let name = consumeName().lowercased()
+        _ = consume(upTo: ">")
+        if position < input.count { position += 1 }
+        if !name.isEmpty { tokens.append(.endTag(name: name)) }
+    }
+
+    private mutating func consumeStartTag(into tokens: inout [Token]) {
+        position += 1
+        let name = consumeName().lowercased()
+        var attributes: [String: String] = [:]
+        var selfClosing = false
+
+        while position < input.count {
+            skipWhitespace()
+            guard position < input.count else { break }
+            if input[position] == ">" {
+                position += 1
+                break
+            }
+            if input[position] == "/" {
+                position += 1
+                skipWhitespace()
+                if position < input.count, input[position] == ">" {
+                    selfClosing = true
+                    position += 1
+                    break
+                }
+            }
+
+            let attributeName = consumeAttributeName().lowercased()
+            guard !attributeName.isEmpty else {
+                position += 1
+                continue
+            }
+            skipWhitespace()
+            var value = ""
+            if position < input.count, input[position] == "=" {
+                position += 1
+                skipWhitespace()
+                value = decodeCharacterReferences(in: consumeAttributeValue(), inAttribute: true)
+            }
+            // First attribute wins, as required for duplicate HTML attributes.
+            if attributes[attributeName] == nil { attributes[attributeName] = value }
+        }
+
+        guard !name.isEmpty else { return }
+        tokens.append(.startTag(name: name, attributes: attributes, selfClosing: selfClosing))
+        if !selfClosing, ["script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext", "title", "textarea"].contains(name) {
+            rawTextTag = name
+        }
+    }
+
+    private mutating func consumeText() -> String {
+        let start = position
+        while position < input.count, input[position] != "<" { position += 1 }
+        return String(input[start..<position])
+    }
+
+    private mutating func consume(upTo terminator: String) -> String {
+        let start = position
+        while position < input.count, !hasPrefix(terminator) { position += 1 }
+        return String(input[start..<position])
+    }
+
+    private mutating func consumeName() -> String {
+        let start = position
+        while position < input.count, isNameCharacter(input[position]) { position += 1 }
+        return String(input[start..<position])
+    }
+
+    private mutating func consumeAttributeName() -> String {
+        let start = position
+        while position < input.count {
+            let character = input[position]
+            if character.isWhitespace || character == "=" || character == "/" || character == ">" { break }
+            position += 1
+        }
+        return String(input[start..<position])
+    }
+
+    private mutating func consumeAttributeValue() -> String {
+        guard position < input.count else { return "" }
+        if input[position] == "\"" || input[position] == "'" {
+            let quote = input[position]
+            position += 1
+            let start = position
+            while position < input.count, input[position] != quote { position += 1 }
+            let value = String(input[start..<position])
+            if position < input.count { position += 1 }
+            return value
+        }
+        let start = position
+        while position < input.count, !input[position].isWhitespace, input[position] != ">" { position += 1 }
+        return String(input[start..<position])
+    }
+
+    private mutating func skipWhitespace() {
+        while position < input.count, input[position].isWhitespace { position += 1 }
+    }
+
+    private func hasPrefix(_ prefix: String, at offset: Int? = nil) -> Bool {
+        let start = offset ?? position
+        let characters = Array(prefix)
+        guard start + characters.count <= input.count else { return false }
+        return input[start..<(start + characters.count)].elementsEqual(characters)
+    }
+
+    private func hasPrefixCaseInsensitive(_ prefix: String, at offset: Int? = nil) -> Bool {
+        let start = offset ?? position
+        let characters = Array(prefix)
+        guard start + characters.count <= input.count else { return false }
+        for index in characters.indices where input[start + index].lowercased() != characters[index].lowercased() {
+            return false
+        }
+        return true
+    }
+
+    private func isTagStart(_ character: Character) -> Bool {
+        character.isASCII && character.isLetter
+    }
+
+    private func isNameCharacter(_ character: Character) -> Bool {
+        character.isASCII && (character.isLetter || character.isNumber || character == "-" || character == ":")
+    }
+
+    private func decodeCharacterReferences(in value: String, inAttribute: Bool = false) -> String {
+        let characters = Array(value)
+        var result = ""
+        var index = 0
+        while index < characters.count {
+            guard characters[index] == "&" else {
+                result.append(characters[index])
+                index += 1
+                continue
+            }
+            let start = index + 1
+            if start < characters.count, characters[start] == "#" {
+                let decoded = decodeNumericReference(characters, start: start)
+                if let decoded {
+                    result.append(decoded.value)
+                    index = decoded.nextIndex
+                    continue
+                }
+            }
+            var end = start
+            while end < characters.count, characters[end].isASCII, (characters[end].isLetter || characters[end].isNumber) { end += 1 }
+            if end > start {
+                var matched: (String, Int)?
+                // The complete name, including a semicolon when present, wins.
+                for candidateEnd in stride(from: min(end + (end < characters.count && characters[end] == ";" ? 1 : 0), characters.count), through: start + 1, by: -1) {
+                    let name = String(characters[start..<candidateEnd])
+                    if let replacement = NamedEntities.values[name] {
+                        matched = (replacement, candidateEnd)
+                        break
+                    }
+                }
+                if let matched {
+                    let hasSemicolon = matched.1 > start && characters[matched.1 - 1] == ";"
+                    let nextIsAmbiguous = matched.1 < characters.count &&
+                        (characters[matched.1].isASCII && (characters[matched.1].isLetter || characters[matched.1].isNumber || characters[matched.1] == "="))
+                    if hasSemicolon || !inAttribute || !nextIsAmbiguous {
+                        result += matched.0
+                        index = matched.1
+                        continue
+                    }
+                }
+            }
+            result.append("&")
+            index += 1
+        }
+        return result
+    }
+
+    private func decodeNumericReference(_ characters: [Character], start: Int) -> (value: String, nextIndex: Int)? {
+        var index = start + 1
+        var radix = 10
+        if index < characters.count, characters[index] == "x" || characters[index] == "X" {
+            radix = 16
+            index += 1
+        }
+        let digitsStart = index
+        while index < characters.count, characters[index].wholeNumberValue != nil || (radix == 16 && characters[index].isASCII && characters[index].isHexDigit) {
+            index += 1
+        }
+        guard index > digitsStart, let scalarValue = UInt32(String(characters[digitsStart..<index]), radix: radix) else { return nil }
+        if index < characters.count, characters[index] == ";" { index += 1 }
+        let normalized: UInt32
+        switch scalarValue {
+        case 0, 0xD800...0xDFFF, 0x110000...UInt32.max: normalized = 0xFFFD
+        default: normalized = scalarValue
+        }
+        guard let scalar = UnicodeScalar(normalized) else { return ("�", index) }
+        return (String(Character(scalar)), index)
+    }
+}
+
+private final class Builder {
+    /// A hostile document should not make parser state unbounded. Nodes beyond
+    /// this nesting depth remain siblings of the deepest accepted element.
+    private static let maximumTreeDepth = 128
+    private let tokens: [Token]
+    private let document = Node(tag: "#document")
+    private var stack: [Node]
+    private var html: Node?
+    private var head: Node?
+    private var body: Node?
+    private let voidElements: Set<String> = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
+    private let headElements: Set<String> = ["base", "basefont", "bgsound", "link", "meta", "noframes", "script", "style", "template", "title"]
+    private let blockElements: Set<String> = ["address", "article", "aside", "blockquote", "div", "dl", "fieldset", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul"]
+
+    init(tokens: [Token]) {
+        self.tokens = tokens
+        stack = [document]
+    }
+
+    func build() -> Node {
+        for token in tokens {
+            switch token {
+            case let .startTag(name, attributes, selfClosing): start(name, attributes, selfClosing)
+            case let .endTag(name): end(name)
+            case let .text(value): text(value)
+            case let .comment(value): current.append(Node(tag: "#comment", data: value))
+            }
+        }
+        ensureBody()
+        return document
+    }
+
+    private var current: Node { stack.last ?? document }
+
+    private func start(_ name: String, _ attributes: [String: String], _ selfClosing: Bool) {
+        if name == "html" {
+            if let html {
+                for (key, value) in attributes where html.attributes[key] == nil { html.attributes[key] = value }
+            } else {
+                let node = Node(tag: name, attributes: attributes)
+                document.append(node)
+                html = node
+                stack = [document, node]
+            }
+            return
+        }
+        if name == "head" {
+            let parent = ensureHTML()
+            if let head {
+                if !stack.contains(where: { $0 === head }) { stack.append(head) }
+            } else {
+                let node = Node(tag: name, attributes: attributes)
+                parent.append(node)
+                head = node
+                stack.append(node)
+            }
+            return
+        }
+        if name == "body" {
+            closeThrough("head")
+            let parent = ensureHTML()
+            if let body {
+                if !stack.contains(where: { $0 === body }) { stack.append(body) }
+            } else {
+                let node = Node(tag: name, attributes: attributes)
+                parent.append(node)
+                body = node
+                stack.append(node)
+            }
+            return
+        }
+        if headElements.contains(name), body == nil {
+            ensureHead().append(Node(tag: name, attributes: attributes))
+            let node = ensureHead().children.last!
+            if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
+                stack = [document, ensureHTML(), ensureHead(), node]
+            }
+            return
+        }
+        ensureBody()
+        closeForStartTag(name)
+        if name == "tr", current.tag == "table" {
+            let section = Node(tag: "tbody")
+            current.append(section)
+            stack.append(section)
+        }
+        let node = Node(tag: name, attributes: attributes)
+        let parent = stack.count < Self.maximumTreeDepth ? current : stack[Self.maximumTreeDepth - 2]
+        parent.append(node)
+        if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
+    }
+
+    private func end(_ name: String) {
+        closeThrough(name)
+    }
+
+    private func text(_ value: String) {
+        guard !value.isEmpty else { return }
+        if current === document { ensureBody() }
+        if let prior = current.children.last, prior.tag == "#text" {
+            prior.data += value
+        } else {
+            current.append(Node(tag: "#text", data: value))
+        }
+    }
+
+    private func closeForStartTag(_ name: String) {
+        if blockElements.contains(name) { closeInScope(["p"], before: ["table", "td", "th", "button"]) }
+        if name == "li" { closeInScope(["li"], before: ["ul", "ol", "table"]) }
+        if name == "dt" || name == "dd" { closeInScope(["dt", "dd"], before: ["dl"]) }
+        if ["tbody", "thead", "tfoot"].contains(name) {
+            closeInScope(["thead", "tbody", "tfoot"], before: ["table"])
+        }
+        if name == "tr" { closeInScope(["tr"], before: ["table"]) }
+        if name == "td" || name == "th" {
+            closeInScope(["td", "th"], before: ["tr", "table"])
+        }
+        if name == "option" { closeThrough("option") }
+    }
+
+    private func closeInScope(_ tags: Set<String>, before boundaries: Set<String>) {
+        for index in stack.indices.reversed() {
+            let name = stack[index].tag
+            if boundaries.contains(name) { return }
+            if tags.contains(name) {
+                stack.removeSubrange(index...)
+                return
+            }
+        }
+    }
+
+    private func closeThrough(_ tag: String) {
+        guard let index = stack.lastIndex(where: { $0.tag == tag }) else { return }
+        stack.removeSubrange(index..<stack.count)
+        if stack.isEmpty { stack = [document] }
+    }
+
+    @discardableResult
+    private func ensureHTML() -> Node {
+        if let html { return html }
+        let node = Node(tag: "html")
+        document.append(node)
+        html = node
+        stack = [document, node]
+        return node
+    }
+
+    @discardableResult
+    private func ensureHead() -> Node {
+        if let head { return head }
+        let node = Node(tag: "head")
+        ensureHTML().append(node)
+        head = node
+        return node
+    }
+
+    @discardableResult
+    private func ensureBody() -> Node {
+        if let body { return body }
+        closeThrough("head")
+        let node = Node(tag: "body")
+        ensureHTML().append(node)
+        body = node
+        stack = [document, ensureHTML(), node]
+        return node
+    }
+}

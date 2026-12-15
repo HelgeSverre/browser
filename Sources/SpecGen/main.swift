@@ -1,0 +1,524 @@
+import Foundation
+
+@main
+enum SpecGen {
+    static func main() {
+        do {
+            let options = try Options(arguments: Array(CommandLine.arguments.dropFirst()))
+            let repositoryRoot = try Repository.root(startingAt: options.repositoryRoot)
+            let generator = try Generator(repositoryRoot: repositoryRoot)
+            try generator.verifyInputs()
+
+            let outputs = try generator.render()
+            if options.checkOnly {
+                try generator.verifyGeneratedOutputs(outputs)
+            } else {
+                try generator.write(outputs)
+            }
+        } catch {
+            FileHandle.standardError.write(Data("SpecGen error: \(error.localizedDescription)\n".utf8))
+            Foundation.exit(1)
+        }
+    }
+}
+
+private struct Options {
+    let checkOnly: Bool
+    let repositoryRoot: URL
+
+    init(arguments: [String]) throws {
+        var checkOnly = false
+        var repositoryRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        var index = 0
+
+        while index < arguments.count {
+            switch arguments[index] {
+            case "--check":
+                checkOnly = true
+            case "--repository-root":
+                index += 1
+                guard index < arguments.count else {
+                    throw SpecGenError.invalidArguments("--repository-root requires a path")
+                }
+                repositoryRoot = URL(fileURLWithPath: arguments[index])
+            case "--help", "-h":
+                print("Usage: SpecGen [--check] [--repository-root <path>]")
+                Foundation.exit(0)
+            default:
+                throw SpecGenError.invalidArguments("unknown argument \(arguments[index])")
+            }
+            index += 1
+        }
+
+        self.checkOnly = checkOnly
+        self.repositoryRoot = repositoryRoot
+    }
+}
+
+private enum Repository {
+    static func root(startingAt url: URL) throws -> URL {
+        let fileManager = FileManager.default
+        var candidate = url.standardizedFileURL
+
+        while true {
+            if fileManager.fileExists(atPath: candidate.appending(path: "Package.swift").path) {
+                return candidate
+            }
+            let parent = candidate.deletingLastPathComponent()
+            guard parent != candidate else {
+                throw SpecGenError.repositoryRootNotFound(url.path)
+            }
+            candidate = parent
+        }
+    }
+}
+
+private struct Generator {
+    private let repositoryRoot: URL
+
+    private static let expectedChecksums = [
+        "agent/specs/html/entities.json": "d741d877ac77c4194c4ad526b5b4a19aef8dfe411ab840a466891cdbb9f362e6",
+        "agent/specs/webref/css.json": "4d384be936c37bc8e6cfa5f64f56ca2bf6069eae3c20d559ec91103a31eac859",
+        "agent/specs/webref/dom.idl": "9301a216367ddeb88d8503886a1ab9d6082128c1b24b2f0056bdb7ecc4d15ac2",
+        "agent/specs/webref/html.idl": "5c2402ba567043cf86a239166491f8451e9c4a0b33415b022ec4dec1f2271e3d",
+        "agent/specs/webref/html-elements.json": "56030c8bb725c6009e17ca85ef729aa4cecb9f51926a9ef870f36c5ecb37dfd0",
+    ]
+
+    init(repositoryRoot: URL) throws {
+        self.repositoryRoot = repositoryRoot
+    }
+
+    func verifyInputs() throws {
+        for path in Self.expectedChecksums.keys.sorted() {
+            let input = repositoryRoot.appending(path: path)
+            let actual = try SHA256.hexDigest(of: Data(contentsOf: input))
+            guard actual == Self.expectedChecksums[path] else {
+                throw SpecGenError.inputChecksumMismatch(path: path, expected: Self.expectedChecksums[path]!, actual: actual)
+            }
+        }
+    }
+
+    func render() throws -> [String: Data] {
+        let entities = try decodeEntities(at: "agent/specs/html/entities.json")
+        let properties = try decodeCSSProperties(at: "agent/specs/webref/css.json")
+        let tags = try decodeHTMLTags(at: "agent/specs/webref/html-elements.json")
+        let interfaces = try decodeInterfaces(at: ["agent/specs/webref/dom.idl", "agent/specs/webref/html.idl"])
+
+        return [
+            "Sources/HTML/NamedEntities.swift": try renderNamedEntities(entities).utf8Data(),
+            "Sources/CSS/CSSProperty.swift": try renderCSSProperties(properties).utf8Data(),
+            "Sources/DOM/HTMLTag.swift": try renderHTMLTags(tags, interfaces: interfaces).utf8Data(),
+            "Sources/DOM/WebInterface.swift": try renderInterfaces(interfaces).utf8Data(),
+        ]
+    }
+
+    func verifyGeneratedOutputs(_ outputs: [String: Data]) throws {
+        for path in outputs.keys.sorted() {
+            let actualURL = repositoryRoot.appending(path: path)
+            let expected = outputs[path]!
+            guard FileManager.default.fileExists(atPath: actualURL.path) else {
+                throw SpecGenError.generatedOutputMissing(path)
+            }
+            let actual = try Data(contentsOf: actualURL)
+            guard actual == expected else {
+                throw SpecGenError.generatedOutputOutOfDate(path)
+            }
+        }
+    }
+
+    func write(_ outputs: [String: Data]) throws {
+        for path in outputs.keys.sorted() {
+            let output = repositoryRoot.appending(path: path)
+            let content = outputs[path]!
+            if FileManager.default.fileExists(atPath: output.path), try Data(contentsOf: output) == content {
+                continue
+            }
+            try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: output, options: .atomic)
+        }
+    }
+
+    private func decodeEntities(at path: String) throws -> [String: String] {
+        struct Entity: Decodable {
+            let characters: String
+        }
+
+        let input = try Data(contentsOf: repositoryRoot.appending(path: path))
+        let decoded = try JSONDecoder().decode([String: Entity].self, from: input)
+        var entities: [String: String] = [:]
+        entities.reserveCapacity(decoded.count)
+
+        for (name, entity) in decoded {
+            guard name.first == "&" else {
+                throw SpecGenError.invalidEntityName(name)
+            }
+            let normalizedName = String(name.dropFirst())
+            guard entities[normalizedName] == nil else {
+                throw SpecGenError.duplicateEntityName(normalizedName)
+            }
+            entities[normalizedName] = entity.characters
+        }
+        return entities
+    }
+
+    private func decodeCSSProperties(at path: String) throws -> [String] {
+        struct CSSDefinitions: Decodable {
+            let properties: [CSSPropertyDefinition]
+        }
+        struct CSSPropertyDefinition: Decodable {
+            let name: String
+        }
+
+        let input = try Data(contentsOf: repositoryRoot.appending(path: path))
+        let names = try JSONDecoder().decode(CSSDefinitions.self, from: input).properties.map(\.name)
+        guard Set(names).count == names.count else {
+            throw SpecGenError.duplicateCSSPropertyName
+        }
+        return names.sorted()
+    }
+
+    private func decodeHTMLTags(at path: String) throws -> [HTMLTagDefinition] {
+        struct ElementDefinitions: Decodable {
+            let elements: [HTMLTagDefinition]
+        }
+
+        let input = try Data(contentsOf: repositoryRoot.appending(path: path))
+        let elements = try JSONDecoder().decode(ElementDefinitions.self, from: input).elements.sorted { $0.name < $1.name }
+        guard Set(elements.map(\.name)).count == elements.count else {
+            throw SpecGenError.duplicateHTMLTagName
+        }
+        return elements
+    }
+
+    private func decodeInterfaces(at paths: [String]) throws -> [WebInterfaceDefinition] {
+        let expression = try NSRegularExpression(
+            pattern: #"(?m)^\s*(partial\s+)?interface(?:\s+(mixin))?\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([A-Za-z_][A-Za-z0-9_]*))?\s*\{"#
+        )
+        var definitionsByName: [String: [WebInterfaceDefinition]] = [:]
+
+        for path in paths {
+            let source = try String(contentsOf: repositoryRoot.appending(path: path), encoding: .utf8)
+            let range = NSRange(source.startIndex..., in: source)
+            for match in expression.matches(in: source, range: range) {
+                let name = capture(match, in: source, at: 3)
+                let inherits = capture(match, in: source, at: 4)
+                let isPartial = !capture(match, in: source, at: 1).isEmpty
+                let isMixin = !capture(match, in: source, at: 2).isEmpty
+                definitionsByName[name, default: []].append(
+                    WebInterfaceDefinition(name: name, inherits: inherits.isEmpty ? nil : inherits, isMixin: isMixin, hasPartialDefinition: isPartial)
+                )
+            }
+        }
+
+        return try definitionsByName.keys.sorted().map { name in
+            guard let candidates = definitionsByName[name] else {
+                preconditionFailure("dictionary key disappeared")
+            }
+            let canonical = candidates.first(where: { !$0.hasPartialDefinition }) ?? candidates[0]
+            let inheritedNames = Set(candidates.compactMap(\.inherits))
+            guard inheritedNames.count <= 1 else {
+                throw SpecGenError.conflictingInheritance(name)
+            }
+            guard Set(candidates.map(\.isMixin)).count == 1 else {
+                throw SpecGenError.conflictingInterfaceKinds(name)
+            }
+            return WebInterfaceDefinition(
+                name: name,
+                inherits: inheritedNames.first ?? canonical.inherits,
+                isMixin: canonical.isMixin,
+                hasPartialDefinition: candidates.contains(where: \.hasPartialDefinition)
+            )
+        }
+    }
+
+    private func capture(_ match: NSTextCheckingResult, in source: String, at index: Int) -> String {
+        let range = match.range(at: index)
+        guard range.location != NSNotFound, let swiftRange = Range(range, in: source) else {
+            return ""
+        }
+        return String(source[swiftRange])
+    }
+
+    private func renderNamedEntities(_ entities: [String: String]) throws -> String {
+        let serialized = try JSONSerialization.data(withJSONObject: entities, options: [.sortedKeys, .withoutEscapingSlashes])
+        let source = String(decoding: serialized, as: UTF8.self)
+        let delimiter = rawStringDelimiter(for: source)
+        return """
+        // Generated by SpecGen from agent/specs/html/entities.json. Do not edit.
+        import Foundation
+
+        internal enum NamedEntities {
+            static let values: [String: String] = {
+                let source = \(delimiter)\"\(source)\"\(delimiter)
+                return try! JSONDecoder().decode([String: String].self, from: Data(source.utf8))
+            }()
+        }
+        """
+    }
+
+    private func renderCSSProperties(_ properties: [String]) throws -> String {
+        let cases = try enumCases(for: properties, prefix: "css")
+        let declarations = zip(properties, cases).map { property, caseName in
+            "    case \(caseName) = \"\(property)\""
+        }.joined(separator: "\n")
+
+        return """
+        // Generated by SpecGen from agent/specs/webref/css.json. Do not edit.
+
+        /// A canonical CSS property name from the pinned Webref snapshot.
+        public enum CSSProperty: String, CaseIterable, Sendable {
+        \(declarations)
+
+            public init?(cssName: String) {
+                self.init(rawValue: cssName)
+            }
+
+            public var cssName: String {
+                rawValue
+            }
+        }
+        """
+    }
+
+    private func renderHTMLTags(_ tags: [HTMLTagDefinition], interfaces: [WebInterfaceDefinition]) throws -> String {
+        let knownInterfaces = Set(interfaces.map(\.name))
+        for tag in tags where !knownInterfaces.contains(tag.interface) {
+            throw SpecGenError.unknownElementInterface(tag: tag.name, interface: tag.interface)
+        }
+
+        let cases = try enumCases(for: tags.map(\.name), prefix: "tag")
+        let declarations = zip(tags, cases).map { tag, caseName in
+            "    case \(caseName) = \"\(tag.name)\""
+        }.joined(separator: "\n")
+        let interfaceCases = zip(tags, cases).map { tag, caseName in
+            "        case .\(caseName): .\(enumCase(for: tag.interface, prefix: "web"))"
+        }.joined(separator: "\n")
+
+        return """
+        // Generated by SpecGen from agent/specs/webref/html-elements.json. Do not edit.
+
+        /// An HTML element name defined by the pinned HTML Standard extract.
+        public enum HTMLTag: String, CaseIterable, Sendable {
+        \(declarations)
+
+            /// The Web IDL interface associated with this element in Webref.
+            public var webInterface: WebInterface {
+                switch self {
+        \(interfaceCases)
+                }
+            }
+        }
+        """
+    }
+
+    private func renderInterfaces(_ interfaces: [WebInterfaceDefinition]) throws -> String {
+        let names = interfaces.map(\.name)
+        let cases = try enumCases(for: names, prefix: "web")
+        let declarations = zip(names, cases).map { name, caseName in
+            "    case \(caseName) = \"\(name)\""
+        }.joined(separator: "\n")
+        let metadata = zip(interfaces, cases).map { interface, caseName in
+            let inheritance = interface.inherits.map { "\"\($0)\"" } ?? "nil"
+            return "        case .\(caseName): WebInterfaceMetadata(inherits: \(inheritance), isMixin: \(interface.isMixin), hasPartialDefinition: \(interface.hasPartialDefinition))"
+        }.joined(separator: "\n")
+
+        return """
+        // Generated by SpecGen from agent/specs/webref/{dom,html}.idl. Do not edit.
+
+        /// Metadata retained from the pinned DOM and HTML Web IDL extracts.
+        public struct WebInterfaceMetadata: Hashable, Sendable {
+            /// The inherited interface name as written by Web IDL. It may be
+            /// declared by a specification outside this pinned inventory.
+            public let inherits: String?
+            public let isMixin: Bool
+            public let hasPartialDefinition: Bool
+
+            public init(inherits: String?, isMixin: Bool, hasPartialDefinition: Bool) {
+                self.inherits = inherits
+                self.isMixin = isMixin
+                self.hasPartialDefinition = hasPartialDefinition
+            }
+        }
+
+        /// A Web IDL interface or interface mixin declared by the pinned DOM and HTML extracts.
+        public enum WebInterface: String, CaseIterable, Sendable {
+        \(declarations)
+
+            public var metadata: WebInterfaceMetadata {
+                switch self {
+        \(metadata)
+                }
+            }
+        }
+        """
+    }
+
+    private func enumCases(for names: [String], prefix: String) throws -> [String] {
+        var used: Set<String> = []
+        return try names.map { name in
+            let caseName = enumCase(for: name, prefix: prefix)
+            guard used.insert(caseName).inserted else {
+                throw SpecGenError.enumCaseCollision(caseName)
+            }
+            return caseName
+        }
+    }
+
+    private func enumCase(for name: String, prefix: String) -> String {
+        let words = name.split { !$0.isASCII || !$0.isLetter && !$0.isNumber }
+        let identifier = words.map { word -> String in
+            let text = String(word)
+            return text.prefix(1).uppercased() + text.dropFirst()
+        }.joined()
+        return prefix + identifier
+    }
+
+    private func rawStringDelimiter(for source: String) -> String {
+        var hashes = "#"
+        while source.contains("\"\(hashes)") {
+            hashes.append("#")
+        }
+        return hashes
+    }
+}
+
+private struct HTMLTagDefinition: Decodable {
+    let name: String
+    let interface: String
+}
+
+private struct WebInterfaceDefinition {
+    let name: String
+    let inherits: String?
+    let isMixin: Bool
+    let hasPartialDefinition: Bool
+}
+
+private enum SpecGenError: LocalizedError {
+    case invalidArguments(String)
+    case repositoryRootNotFound(String)
+    case inputChecksumMismatch(path: String, expected: String, actual: String)
+    case generatedOutputMissing(String)
+    case generatedOutputOutOfDate(String)
+    case invalidEntityName(String)
+    case duplicateEntityName(String)
+    case duplicateCSSPropertyName
+    case duplicateHTMLTagName
+    case conflictingInheritance(String)
+    case conflictingInterfaceKinds(String)
+    case unknownElementInterface(tag: String, interface: String)
+    case enumCaseCollision(String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .invalidArguments(message): message
+        case let .repositoryRootNotFound(path): "could not locate Package.swift above \(path)"
+        case let .inputChecksumMismatch(path, expected, actual): "checksum mismatch for \(path). Expected \(expected), got \(actual)"
+        case let .generatedOutputMissing(path): "generated output is missing: \(path)"
+        case let .generatedOutputOutOfDate(path): "generated output is stale: \(path). Run swift run SpecGen"
+        case let .invalidEntityName(name): "entity key does not begin with &: \(name)"
+        case let .duplicateEntityName(name): "duplicate normalized entity name: \(name)"
+        case .duplicateCSSPropertyName: "Webref CSS properties contain a duplicate name"
+        case .duplicateHTMLTagName: "Webref HTML elements contain a duplicate name"
+        case let .conflictingInheritance(name): "Web IDL interface \(name) has conflicting inheritance"
+        case let .conflictingInterfaceKinds(name): "Web IDL interface \(name) is both an interface and a mixin"
+        case let .unknownElementInterface(tag, interface): "HTML tag \(tag) references unknown interface \(interface)"
+        case let .enumCaseCollision(name): "generated Swift enum case collision: \(name)"
+        }
+    }
+}
+
+private extension String {
+    func utf8Data() -> Data {
+        Data((self + "\n").utf8)
+    }
+}
+
+private enum SHA256 {
+    private static let initialState: [UInt32] = [
+        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+    ]
+
+    private static let constants: [UInt32] = [
+        0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
+        0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3, 0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
+        0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC, 0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
+        0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7, 0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
+        0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13, 0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
+        0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3, 0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
+        0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5, 0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
+        0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208, 0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2,
+    ]
+
+    static func hexDigest(of input: Data) throws -> String {
+        var bytes = Array(input)
+        let bitLength = UInt64(bytes.count).multipliedReportingOverflow(by: 8)
+        guard !bitLength.overflow else {
+            throw SpecGenError.invalidArguments("input is too large to hash")
+        }
+        bytes.append(0x80)
+        while bytes.count % 64 != 56 {
+            bytes.append(0)
+        }
+        bytes.append(contentsOf: withUnsafeBytes(of: bitLength.partialValue.bigEndian, Array.init))
+
+        var state = initialState
+        for offset in stride(from: 0, to: bytes.count, by: 64) {
+            var schedule = Array(repeating: UInt32.zero, count: 64)
+            for index in 0..<16 {
+                let start = offset + index * 4
+                schedule[index] = UInt32(bytes[start]) << 24 | UInt32(bytes[start + 1]) << 16 | UInt32(bytes[start + 2]) << 8 | UInt32(bytes[start + 3])
+            }
+            for index in 16..<64 {
+                let s0 = schedule[index - 15].rotatedRight(by: 7) ^ schedule[index - 15].rotatedRight(by: 18) ^ (schedule[index - 15] >> 3)
+                let s1 = schedule[index - 2].rotatedRight(by: 17) ^ schedule[index - 2].rotatedRight(by: 19) ^ (schedule[index - 2] >> 10)
+                schedule[index] = schedule[index - 16] &+ s0 &+ schedule[index - 7] &+ s1
+            }
+
+            var a = state[0]
+            var b = state[1]
+            var c = state[2]
+            var d = state[3]
+            var e = state[4]
+            var f = state[5]
+            var g = state[6]
+            var h = state[7]
+
+            for index in 0..<64 {
+                let sum1 = e.rotatedRight(by: 6) ^ e.rotatedRight(by: 11) ^ e.rotatedRight(by: 25)
+                let choose = (e & f) ^ (~e & g)
+                let temporary1 = h &+ sum1 &+ choose &+ constants[index] &+ schedule[index]
+                let sum0 = a.rotatedRight(by: 2) ^ a.rotatedRight(by: 13) ^ a.rotatedRight(by: 22)
+                let majority = (a & b) ^ (a & c) ^ (b & c)
+                let temporary2 = sum0 &+ majority
+
+                h = g
+                g = f
+                f = e
+                e = d &+ temporary1
+                d = c
+                c = b
+                b = a
+                a = temporary1 &+ temporary2
+            }
+
+            state[0] &+= a
+            state[1] &+= b
+            state[2] &+= c
+            state[3] &+= d
+            state[4] &+= e
+            state[5] &+= f
+            state[6] &+= g
+            state[7] &+= h
+        }
+
+        return state.map { String(format: "%08x", $0) }.joined()
+    }
+}
+
+private extension UInt32 {
+    func rotatedRight(by amount: UInt32) -> UInt32 {
+        (self >> amount) | (self << (32 - amount))
+    }
+}
