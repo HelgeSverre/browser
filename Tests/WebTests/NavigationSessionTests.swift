@@ -49,7 +49,7 @@ struct NavigationSessionTests {
         let page = try await Page.load(url, session: BrowserSession(configuration: configuration()))
         #expect(page.url == url)
         #expect(page.title == "Stayed")
-        #expect(page.diagnostics == ["Unsupported document navigation"])
+        #expect(page.diagnostics == [.navigationPolicyRejected])
     }
 
     @Test func redirectLoopsAreBounded() async throws {

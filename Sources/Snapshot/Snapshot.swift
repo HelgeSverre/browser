@@ -10,7 +10,8 @@ enum Snapshot {
     static func main() async {
         do { try await run() }
         catch {
-            FileHandle.standardError.write(Data("\(error)\n".utf8))
+            let message = CommandLine.arguments.contains("--diagnostics") ? "Snapshot failed\n" : "\(error)\n"
+            FileHandle.standardError.write(Data(message.utf8))
             exit(1)
         }
     }
@@ -19,15 +20,18 @@ enum Snapshot {
         let arguments = CommandLine.arguments
         guard arguments.count >= 5, let width = Int(arguments[3]), let height = Int(arguments[4]),
               (1...8192).contains(width),(1...8192).contains(height),width * height <= 16_777_216 else {
-            print("Snapshot <file-or-url> <output.png> <width> <height> [--metal] [--scripts] [--trace] [--compare reference.png diff.png]")
+            print("Snapshot <file-or-url> <output.png> <width> <height> [--metal] [--scripts] [--diagnostics] [--trace] [--compare reference.png diff.png]")
             exit(2)
         }
         let url = URL(string:arguments[1]).flatMap { $0.scheme == nil ? nil : $0 } ?? URL(fileURLWithPath:arguments[1])
         let page = try await Page.load(url,scripting:arguments.contains("--scripts"))
-        for message in page.diagnostics { print(message.prefix(250)) }
+        let diagnostics = arguments.contains("--diagnostics")
+        if diagnostics, let summary = page.diagnosticSummary { print(summary) }
         let result = page.layout(viewport:CGSize(width:width,height:height))
-        print("\(page.title) · \(result.frames.count) boxes · \(result.displayList.commands.count) commands · \(page.images.count) images · \(page.fonts.keys.sorted()) · height \(result.contentHeight)")
-        if arguments.contains("--trace") {
+        if !diagnostics {
+            print("\(page.title) · \(result.frames.count) boxes · \(result.displayList.commands.count) commands · \(page.images.count) images · \(page.fonts.keys.sorted()) · height \(result.contentHeight)")
+        }
+        if !diagnostics, arguments.contains("--trace") {
             for node in page.document.descendants where node.tag != "#text" {
                 if let frame = result.frames[ObjectIdentifier(node)] {
                     print(node.tag, node["class"] ?? "", frame)

@@ -161,13 +161,16 @@ final class Browser: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         address.stringValue = url.absoluteString
         loading = Task {
             do {
-                let (final, title) = try await viewport.content.navigate(to: url, reload: reload)
+                let page = try await viewport.content.navigate(to: url, reload: reload)
                 try Task.checkCancellation()
-                history.commit(final, replacing: entry)
+                history.commit(page.url, replacing: entry)
                 back.isEnabled = history.previous != nil
                 forward.isEnabled = history.next != nil
-                window.title = title
-                address.stringValue = final.absoluteString
+                window.title = page.title
+                address.stringValue = page.url.absoluteString
+                #if DEBUG
+                address.toolTip = page.diagnostics
+                #endif
                 viewport.startPage()
             } catch {
                 if !Task.isCancelled {

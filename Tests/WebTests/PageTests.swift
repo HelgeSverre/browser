@@ -47,10 +47,49 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func diagnosticsUseRedactedCategoriesAndAllowLaterScripts() async throws {
+        let page = Page(
+            html: """
+                <title>start</title>
+                <script type='module'>document.title='module'</script>
+                <script>let malformed = ;</script>
+                <script>missingCall()</script>
+                <script type=" TEXT/JAVASCRIPT ">document.title='finished'</script>
+                """, url: URL(string: "https://user:secret@example.org/path?token=value#private")!)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "finished")
+        #expect(page.diagnostics == [.unsupportedScript, .scriptSyntaxFailure, .scriptRuntimeFailure])
+        let summary = try #require(page.diagnosticSummary)
+        #expect(!summary.contains("secret"))
+        #expect(!summary.contains("token"))
+        #expect(!summary.contains("malformed"))
+    }
+
+    @Test func failedResourcesAreBoundedAndDoNotRevealTheirPaths() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let links = (0..<2).map { "<link rel='stylesheet' href='missing-\($0)?credential=private'>" }.joined()
+        let page = Page(html: links, url: directory.appending(path: "index.html"))
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics == [.resourceLoadFailure])
+        #expect(page.diagnosticSummary == PageDiagnostic.resourceLoadFailure.summary)
+    }
+
     @Test func disabledScripts() async throws {
         let page = Page(html: "<title>safe</title><script>document.title='changed'</script>", url: origin)
         try await page.prepare(session: BrowserSession(), scripting: false)
         #expect(page.title == "safe")
+    }
+
+    @Test func contentSecurityPolicyReportsOnePolicyDiagnostic() async throws {
+        let page = Page(
+            html: """
+                <meta http-equiv='content-security-policy' content="script-src 'none'">
+                <script>document.title = 'blocked'</script><script>document.title = 'also blocked'</script>
+                """, url: origin)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics == [.scriptPolicyRejected])
     }
 
     @Test(arguments: [true, false])
@@ -138,7 +177,7 @@ import Web
                 """, url: origin)
         try await page.prepare(session: BrowserSession())
         #expect(page.styles == "body{}\n")
-        #expect(page.diagnostics.count == 2)
+        #expect(page.diagnostics == [.resourceLoadFailure])
     }
 
     @Test func resourceBoundaries() async throws {
@@ -158,7 +197,7 @@ import Web
         try html.write(to: file, atomically: true, encoding: .utf8)
         let page = try await Page.load(file)
         #expect(page.styles == "body{color:blue}\n")
-        #expect(page.diagnostics.count == 3)
+        #expect(page.diagnostics == [.resourceLoadFailure])
     }
 
     @Test func linkHitTestingAfterScrolling() async throws {

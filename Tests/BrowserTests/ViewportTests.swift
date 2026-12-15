@@ -73,21 +73,21 @@ struct ViewportTests {
         <div></div><div id="second"></div>
         """.write(to: url, atomically: true, encoding: .utf8)
         let first = try await content.navigate(to: url)
-        #expect(first.1 == "Initial")
+        #expect(first.title == "Initial")
         try "<title>Reloaded</title>".write(to: url, atomically: true, encoding: .utf8)
         let fragment = try #require(URL(string: "#second", relativeTo: url)?.absoluteURL)
         let next = try await content.navigate(to: fragment)
-        #expect(next.0 == fragment)
-        #expect(next.1 == "Initial")
+        #expect(next.url == fragment)
+        #expect(next.title == "Initial")
         let request = FrameRequest(size: CGSize(width: 250, height: 100), scale: 1, scroll: 0)
         let frame = try await content.frame(for: request, target: nil)
         #expect(frame?.request.scroll == 180)
         let back = try await content.navigate(to: url)
-        #expect(back.1 == "Initial")
+        #expect(back.title == "Initial")
         let top = try await content.frame(for: request, target: nil)
         #expect(top?.request.scroll == 0)
         let reloaded = try await content.navigate(to: fragment, reload: true)
-        #expect(reloaded.1 == "Reloaded")
+        #expect(reloaded.title == "Reloaded")
     }
 
     @Test func liveResizeReflowsAndClampsScroll() async throws {

@@ -3,6 +3,7 @@ import Foundation
 import Graphics
 import HTML
 import ImageIO
+import JavaScript
 import Layout
 import Networking
 
@@ -12,12 +13,18 @@ public final class Page {
     public private(set) var url: URL
     private let scriptingEnabled: Bool
     private var navigation: DocumentLocation.Request?
-    public private(set) var diagnostics: [String] = []
+    public private(set) var diagnostics: [PageDiagnostic] = []
     public private(set) var styles = ""
     public private(set) var images: [String: CGImage] = [:]
     public private(set) var fonts: [String: [Data]] = [:]
     public var title: String {
         document.descendants.first { $0.tag == "title" }?.textContent ?? url.absoluteString
+    }
+
+    /// Fixed text suitable for a development window. It exposes categories only.
+    public var diagnosticSummary: String? {
+        guard !diagnostics.isEmpty else { return nil }
+        return diagnostics.map(\.summary).joined(separator: ", ")
     }
 
     public init(html: String, url: URL, scripting: Bool = true) {
@@ -101,15 +108,13 @@ public final class Page {
                 if let path = node["href"] { names.insert(path) }
             case "img":
                 if let path = node["src"] { names.insert(path) }
-            case "script" where scriptsAllowed && node["nomodule"] == nil:
+            case "script" where scriptsAllowed && node.scriptKind == .classic:
                 if let path = node["src"], resources.sameOrigin(path) { names.insert(path) }
             default: break
             }
         }
         let fetched = try await resources.fetch(names)
-        for path in names.sorted() where fetched[path] == nil {
-            diagnostics.append("Unavailable resource \(path.prefix(200))")
-        }
+        if names.contains(where: { fetched[$0] == nil }) { record(.resourceLoadFailure) }
         var faces: [(String, String)] = []
         let bridge = ScriptBridge(document: document, url: url)
         for node in elements {
@@ -137,20 +142,37 @@ public final class Page {
                 {
                     images[path] = image
                 }
-            case "script" where scriptsAllowed && node["nomodule"] == nil:
-                guard ["", "text/javascript", "application/javascript"].contains(node["type"] ?? "") else {
+            case "script":
+                guard let kind = node.scriptKind else { continue }
+                guard scriptsAllowed else {
+                    if scripting && scriptingEnabled { record(.scriptPolicyRejected) }
+                    continue
+                }
+                guard kind == .classic else {
+                    record(.unsupportedScript)
                     continue
                 }
                 var source = node.textContent
                 if let src = node["src"] {
-                    guard resources.sameOrigin(src), let response = fetched[src],
-                        resources.sameOrigin(response.url.absoluteString)
-                    else { continue }
+                    guard resources.sameOrigin(src) else {
+                        record(.scriptPolicyRejected)
+                        continue
+                    }
+                    guard let response = fetched[src] else { continue }
+                    guard resources.sameOrigin(response.url.absoluteString) else {
+                        record(.scriptPolicyRejected)
+                        continue
+                    }
                     source = String(decoding: response.data, as: UTF8.self)
                 }
                 bridge.cookies = await session.cookieView(for: url)
-                do { try bridge.evaluate(source) } catch {
-                    diagnostics.append("Script \(node["src"] ?? "inline"): \(error)")
+                do { try bridge.evaluate(source) } catch let error as JSError {
+                    switch error {
+                    case .syntax: record(.scriptSyntaxFailure)
+                    default: record(.scriptRuntimeFailure)
+                    }
+                } catch {
+                    record(.scriptRuntimeFailure)
                 }
                 for value in bridge.writes { await session.setDocumentCookie(value, for: url) }
                 bridge.writes.removeAll()
@@ -167,7 +189,7 @@ public final class Page {
             }
         }
         navigation = bridge.location.pending
-        if bridge.location.rejected { diagnostics.append("Unsupported document navigation") }
+        if bridge.location.rejected { record(.navigationPolicyRejected) }
         let files = try await resources.fetch(Set(faces.map(\.1)))
         for (name, path) in faces {
             if let file = files[path] { fonts[name, default: []].append(file.data) }
@@ -178,6 +200,11 @@ public final class Page {
         guard link["disabled"] == nil, let rel = link["rel"] else { return false }
         let tokens = rel.lowercased().split { " \t\n\r\u{c}".contains($0) }
         return tokens.contains("stylesheet") && !tokens.contains("alternate")
+    }
+
+    private func record(_ diagnostic: PageDiagnostic) {
+        // Retain the first occurrence of each category, in encounter order.
+        if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }
 
     private static func decode(_ data: Data) -> CGImage? {
@@ -207,6 +234,20 @@ public final class Page {
             result.append((String(name), url.absoluteString))
         }
         return result
+    }
+}
+
+private extension Node {
+    enum ScriptKind { case classic, module }
+
+    var scriptKind: ScriptKind? {
+        let type = self["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        switch type {
+        case "module": return .module
+        case "", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript":
+            return self["nomodule"] == nil ? .classic : nil
+        default: return nil
+        }
     }
 }
 

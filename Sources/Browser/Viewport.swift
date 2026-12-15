@@ -28,14 +28,16 @@ actor Content {
     private var activeURL: URL?
     private var renderer: MetalRenderer?
 
-    func navigate(to url: URL, reload: Bool = false) async throws -> (URL, String) {
+    func navigate(to url: URL, reload: Bool = false) async throws
+        -> (url: URL, title: String, diagnostics: String?)
+    {
         if !reload, let page, let activeURL,
             activeURL.fragment != nil || url.fragment != nil,
             activeURL.hasSameDocumentURL(as: url)
         {
             pendingFragment = url.fragment
             self.activeURL = url
-            return (url, page.title)
+            return (url, page.title, page.diagnosticSummary)
         }
         let loaded = try await Page.load(url, session: session)
         try Task.checkCancellation()
@@ -43,7 +45,7 @@ actor Content {
         layout = nil
         pendingFragment = loaded.url.fragment
         activeURL = loaded.url
-        return (loaded.url, loaded.title)
+        return (loaded.url, loaded.title, loaded.diagnosticSummary)
     }
 
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
