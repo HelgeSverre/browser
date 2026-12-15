@@ -34,7 +34,20 @@ public final class LayoutEngine {
         root = recascade ? engine.build(root.node) : engine.reflow(root)
         engine.layout(root, width: size.width, height: size.height)
     }
-    public func paint(scroll: Double) -> LayoutResult { engine.paint(root, scroll: scroll) }
+    public func paint(scroll: Double, scale: Double = 1) -> LayoutResult {
+        engine.paint(root, scroll: scroll, scale: scale)
+    }
+
+    public func scrollOffset(forFragment fragment: String) -> Double {
+        let raw = fragment.hasPrefix("#") ? String(fragment.dropFirst()) : fragment
+        let name = raw.removingPercentEncoding ?? raw
+        guard !name.isEmpty else { return 0 }
+        let elements = root.node.descendants
+        guard let target = elements.first(where: { $0["id"] == name })
+                ?? elements.first(where: { $0.tag == "a" && $0["name"] == name }),
+              let frame = paint(scroll: 0).frames[ObjectIdentifier(target)] else { return 0 }
+        return max(0, min(frame.minY, contentHeight - engine.viewport.height))
+    }
     public static func render(
         _ document: Node, css: String, viewport: CGSize,
         images: [String: CGImage] = [:], fonts: [String: [Data]] = [:],
@@ -63,6 +76,7 @@ final class Box {
     var spacing: Double
     var color: Color
     var image: CGImage?
+    var isReplaced: Bool { image != nil || node.tag == "svg" }
     var frame = CGRect.zero
     var margin = Edges(), padding = Edges(), border = Edges()
     var lines: [DrawCommand] = []
@@ -193,7 +207,7 @@ final class Engine {
             if let option = node.children.first(where: { $0["selected"] != nil }) ?? node.children.first {
                 box.children = [build(Node(tag:"#text", data:option.textContent), parent: box)]
             }
-        } else if box.display != "none" {
+        } else if box.display != "none", node.tag != "svg" {
             for child in node.children where !["#comment","head","meta","link","style","script","noscript","template","title","base"].contains(child.tag) && child["hidden"] == nil {
                 let item = build(child, parent: box)
                 if item.display != "none" { box.children.append(item) }
@@ -230,7 +244,9 @@ final class Engine {
             let longest = box.node.children.map { textWidth($0.textContent,box:box) }.max() ?? 0
             return min(width,ceil(longest) + 22)
         }
-        if let image = box.image {
+        if box.node.tag == "svg" {
+            preferred = SVGImage.intrinsicSize(box.node).width
+        } else if let image = box.image {
             preferred = Double(image.width)
         } else if box.display == "table" {
             preferred = tableWidth(box, width: avail)
@@ -265,7 +281,7 @@ final class Engine {
         let available = max(0,width - box.margin.horizontal)
         let preferred = box["width"] == "max-content" ? intrinsic(box,width:1_000_000) : nil
         var outer = forcedWidth ?? preferred ?? box.dimension("width",width) ?? (
-            box.display == "table" || box.display.hasPrefix("inline-") || box.node.tag == "img" ? intrinsic(box,width:available) : available)
+            box.display == "table" || box.display.hasPrefix("inline-") || box.isReplaced || box.node.tag == "img" ? intrinsic(box,width:available) : available)
         if forcedWidth == nil {
             outer = max(box.dimension("min-width",width) ?? 0, min(outer, box.dimension("max-width",width) ?? outer))
         }
@@ -277,6 +293,9 @@ final class Engine {
         var natural = 0.0
         if box.node.tag == "#text" {
             natural = inline([box], in: box, y: 0, width: w)
+        } else if box.node.tag == "svg" {
+            let intrinsic = SVGImage.intrinsicSize(box.node)
+            natural = w * intrinsic.height / intrinsic.width
         } else if let image = box.image {
             natural = w * Double(image.height) / Double(image.width)
         } else if box.display.contains("grid") {
@@ -286,7 +305,7 @@ final class Engine {
         } else if box.display == "table" {
             natural = table(box, width: w)
         } else {
-            natural = block(box, width: w, height: h)
+            natural = blockWithFloats(box, width: w, height: h)
         }
         var used = h ?? natural
         if forcedHeight == nil {
@@ -300,48 +319,24 @@ final class Engine {
         }
     }
 
-    func block(_ box: Box, width: Double, height: Double?) -> Double {
-        var y = 0.0
-        var run: [Box] = []
-        var previous = 0.0
-        func flush() {
-            if !run.isEmpty {
-                let line = inline(run, in: box, y: y + previous, width: width)
-                if line > 0 { y += previous + line; previous = 0 }
-                run.removeAll(keepingCapacity: true)
-            }
-        }
-        for child in box.children where !child.outOfFlow {
-            if child.display.hasPrefix("inline") || child.node.tag == "#text" { run.append(child); continue }
-            flush()
-            layout(child, width: width, height: height)
-            let m = child.margin
-            let free = max(0,width - child.frame.width - m.horizontal)
-            let offset = child["margin-left"] == "auto" ? free / (child["margin-right"] == "auto" ? 2 : 1) : 0
-            y += max(0, previous, m.top) + min(0, previous, m.top)
-            child.frame.origin = CGPoint(x: m.left + offset, y: y)
-            y += child.frame.height
-            previous = m.bottom
-        }
-        flush()
-        return y + previous
-    }
-
     func position(_ child: Box, in box: Box, size: CGSize) {
         let fixed = child["position"] == "fixed"
         let w = fixed ? viewport.width : size.width + box.padding.horizontal
         let h = fixed ? viewport.height : size.height + box.padding.vertical
+        prepare(child, width: w)
+        let margin = child.margin
         let left = child.value("left", w), right = child.value("right", w)
         let top = child.value("top", h), bottom = child.value("bottom", h)
         let width = child.dimension("width",w) ?? (left != nil && right != nil
-            ? w - (left ?? 0) - (right ?? 0) : intrinsic(child,width:w))
-        let height = top != nil && bottom != nil && child["height"].isEmpty ? h - (top ?? 0) - (bottom ?? 0) : nil
+            ? w - (left ?? 0) - (right ?? 0) - margin.horizontal : intrinsic(child,width:w))
+        let autoHeight = child["height"].isEmpty || child["height"] == "auto"
+        let height = top != nil && bottom != nil && autoHeight ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
         let constrained = max(child.dimension("min-width",w) ?? 0,min(width,child.dimension("max-width",w) ?? width))
         layout(child, width:w, height:h, forcedWidth: constrained, forcedHeight:height)
-        let fromRight: Double = right.map { w - $0 - child.frame.width } ?? 0
-        let fromBottom: Double = bottom.map { h - $0 - child.frame.height } ?? 0
-        let x: Double = (left ?? fromRight) - (fixed ? 0 : box.padding.left)
-        let y: Double = (top ?? fromBottom) - (fixed ? 0 : box.padding.top)
+        let fromRight: Double = right.map { w - $0 - Double(child.frame.width) - margin.right } ?? margin.left
+        let fromBottom: Double = bottom.map { h - $0 - Double(child.frame.height) - margin.bottom } ?? margin.top
+        let x = (left.map { $0 + margin.left } ?? fromRight) - (fixed ? 0 : box.padding.left)
+        let y = (top.map { $0 + margin.top } ?? fromBottom) - (fixed ? 0 : box.padding.top)
         child.frame.origin = CGPoint(x:x,y:y)
     }
 }

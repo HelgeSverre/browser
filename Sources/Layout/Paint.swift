@@ -4,24 +4,28 @@ import Foundation
 import Graphics
 
 extension Engine {
-    func paint(_ root: Box, scroll: Double) -> LayoutResult {
+    func paint(_ root: Box, scroll: Double, scale: Double) -> LayoutResult {
         let canvas = CGRect(origin: .zero, size: viewport)
         var result = LayoutResult(displayList: DisplayList(size: viewport), frames: [:],
                                   contentHeight: root.frame.height, links: [])
         var commands: [DrawCommand] = []
-        var fixed: [Box] = []
+        let html = root.children.first { $0.node.tag == "html" }
+        let canvasSource = html?.background == nil && (html?["background-image"] ?? "").isEmpty
+            ? html?.children.first { $0.node.tag == "body" } : html
         func visit(_ box: Box, at point: CGPoint) {
             let translate = box["translate"].replacingOccurrences(of:"%",with:"% ").split(separator:" ").map(String.init)
-            let dx = translate.first.flatMap { box.length($0,box.frame.width) } ?? 0
-            let dy = translate.dropFirst().first.flatMap { box.length($0,box.frame.height) } ?? 0
+            var dx = translate.first.flatMap { box.length($0,box.frame.width) } ?? 0
+            var dy = translate.dropFirst().first.flatMap { box.length($0,box.frame.height) } ?? 0
+            if box["position"] == "relative" {
+                let size = box.node.parent.flatMap { result.frames[ObjectIdentifier($0)]?.size } ?? viewport
+                dx += box.value("left",size.width) ?? -(box.value("right",size.width) ?? 0)
+                dy += box.value("top",size.height) ?? -(box.value("bottom",size.height) ?? 0)
+            }
             let rect = box.frame.offsetBy(dx: point.x + dx, dy: point.y + dy)
             result.frames[ObjectIdentifier(box.node)] = rect
             if box["visibility"] == "hidden" || Double(box["opacity"]) == 0 { return }
             let radius = min(min(rect.width,rect.height)/2,
                              box.value("border-radius", rect.width) ?? 0)
-            if box.node.tag == "body", let color = box.background {
-                commands.insert(.fill(canvas, color, radius:0), at:1)
-            }
             if let href = box.node["href"], box.node.tag == "a", !rect.isEmpty {
                 result.links.append((rect,href))
             }
@@ -34,8 +38,15 @@ extension Engine {
             for (fragment,href) in box.linkFragments {
                 result.links.append((fragment.offsetBy(dx:origin.x,dy:origin.y), href))
             }
-            let clip = ["hidden","clip","scroll","auto"].contains(box["overflow"]) || box.image != nil && radius > 0
+            let clip = ["hidden","clip","scroll","auto"].contains(box["overflow"]) || box.isReplaced && radius > 0
             if clip { commands.append(.clip(rect.snapped, radius:radius)) }
+            if box.node.tag == "svg", rect.intersects(canvas) {
+                let size = CGSize(width: ceil((rect.width - box.extras.width) * scale),
+                                  height: ceil((rect.height - box.extras.height) * scale))
+                if box.image.map({ CGSize(width: $0.width, height: $0.height) }) != size {
+                    box.image = SVGImage.rasterize(box.node, size: size, currentColor: box.color, sheet: sheet)
+                }
+            }
             if let image = box.image, rect.intersects(canvas) {
                 let size = CGSize(width:max(0,rect.width - box.extras.width),height:max(0,rect.height - box.extras.height))
                 let target = CGRect(origin:origin,size:size)
@@ -63,14 +74,15 @@ extension Engine {
             }
             let ordered = box.children.sorted { ($0.paintOrder) < ($1.paintOrder) }
             for item in ordered {
-                if item["position"] == "fixed" { fixed.append(item) }
-                else { visit(item, at:origin) }
+                visit(item, at: item["position"] == "fixed" ? .zero : origin)
             }
             if clip { commands.append(.restore) }
         }
         commands.append(.fill(canvas,Color(repeating:1),radius:0))
+        if let color = canvasSource?.background {
+            commands.append(.fill(canvas, color, radius: 0))
+        }
         visit(root, at: CGPoint(x:0, y: -scroll))
-        while !fixed.isEmpty { visit(fixed.removeFirst(), at:.zero) }
         result.displayList.commands = commands
         return result
     }
