@@ -112,4 +112,24 @@ struct JavaScriptTests {
     let deeplyNested = String(repeating: "(", count: 513) + "1" + String(repeating: ")", count: 513)
     #expect(throws: JSError.self) { try context.evaluate(deeplyNested) }
   }
+
+  @Test("hostile source is bounded before it can exhaust the process")
+  func hostileSourceLimits() throws {
+    let smallSourceBudget = JSContext(limits: .init(maximumSourceLength: 32))
+    #expect(throws: JSError.self) {
+      try smallSourceBudget.evaluate("'" + String(repeating: "x", count: 64) + "'")
+    }
+
+    let context = JSContext()
+    let deepChain = Array(repeating: "1", count: 256).joined(separator: "+")
+    #expect(throws: JSError.self) { try context.evaluate(deepChain) }
+    #expect(throws: JSError.self) { try context.evaluate("while (true) { }") }
+  }
+
+  @Test("Unicode escapes decode scalar and UTF-16 escape sequences")
+  func unicodeEscapes() throws {
+    let context = JSContext()
+    #expect(try context.evaluate("'\\u0041\\u{1F600}'").description == "A😀")
+    #expect(try context.evaluate("'\\x41'").description == "A")
+  }
 }

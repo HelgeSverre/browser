@@ -74,6 +74,14 @@ public final class JSObject: CustomStringConvertible {
     accessors[property] = JSAccessor(getter: getter, setter: setter)
   }
 
+  /// Defines a callable host function on this object.
+  public func defineHostFunction(
+    _ property: String,
+    body: @escaping ([JSValue]) throws -> JSValue
+  ) {
+    properties[property] = .object(JSObject(callable: .native(body)))
+  }
+
   public var description: String {
     if let elements {
       return "[" + elements.map(JSObject.safeElementDescription).joined(separator: ",") + "]"
@@ -211,13 +219,22 @@ public final class JSContext {
     global.define("undefined", value: .undefined)
     global.define("NaN", value: .number(.nan))
     global.define("Infinity", value: .number(.infinity))
+    let number = JSObject(
+      callable: .native { arguments in
+        guard let value = arguments.first else { return .number(0) }
+        return .number(JSConversions.number(value))
+      })
+    number["NaN"] = .number(.nan)
+    number["POSITIVE_INFINITY"] = .number(.infinity)
+    number["NEGATIVE_INFINITY"] = .number(-.infinity)
+    number["MAX_VALUE"] = .number(Double.greatestFiniteMagnitude)
+    number["MIN_VALUE"] = .number(Double.leastNonzeroMagnitude)
+    global.define("Number", value: .object(number))
     global.define(
-      "Number",
+      "Object",
       value: .object(
         JSObject(
-          callable: .native { arguments in
-            guard let value = arguments.first else { return .number(0) }
-            return .number(JSConversions.number(value))
+          callable: .native { _ in .object(JSObject())
           })))
     global.define(
       "String",
@@ -233,6 +250,13 @@ public final class JSContext {
         JSObject(
           callable: .native { arguments in
             .boolean(JSConversions.truthy(arguments.first ?? .undefined))
+          })))
+    global.define(
+      "isNaN",
+      value: .object(
+        JSObject(
+          callable: .native { arguments in
+            .boolean(JSConversions.number(arguments.first ?? .undefined).isNaN)
           })))
   }
 }
@@ -277,12 +301,14 @@ enum JSConversions {
 
   static func number(_ value: JSValue) -> Double {
     switch value {
-    case .undefined: .nan
-    case .null: 0
-    case .boolean(let value): value ? 1 : 0
-    case .number(let value): value
-    case .string(let value): Double(value.trimmingCharacters(in: .whitespacesAndNewlines)) ?? .nan
-    case .object: .nan
+    case .undefined: return .nan
+    case .null: return 0
+    case .boolean(let value): return value ? 1 : 0
+    case .number(let value): return value
+    case .string(let value):
+      let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? 0 : Double(trimmed) ?? .nan
+    case .object: return .nan
     }
   }
 

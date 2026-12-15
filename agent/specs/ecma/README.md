@@ -21,6 +21,10 @@ reference material and conformance fixtures, never a runtime dependency.
 The Test262 files retain their upstream BSD licence in `test262/LICENSE`.
 The TC39 specification uses the Ecma licence published with its source.
 
+`test262/selected/` is the first executable Test262 slice. Its own provenance,
+copyright, immutable revision, and per-file checksums are recorded in its
+[`README`](test262/selected/README.md).
+
 ## Update process
 
 1. Record the new immutable upstream Git commit.

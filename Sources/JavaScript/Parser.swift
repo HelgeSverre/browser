@@ -91,6 +91,30 @@ final class JSLexer {
         case "n": value.append("\n")
         case "r": value.append("\r")
         case "t": value.append("\t")
+        case "b": value.append("\u{08}")
+        case "f": value.append("\u{0C}")
+        case "v": value.append("\u{0B}")
+        case "0": value.append("\0")
+        // Swift represents CRLF as one extended grapheme cluster. JavaScript
+        // treats both code units as one LineTerminatorSequence here.
+        case "\n", "\r\n", "\u{2028}", "\u{2029}": break
+        case "\r":
+          if index < characters.count, characters[index] == "\n" { index += 1 }
+        case "x": value.append(try readEscapedScalar(digits: 2))
+        case "u":
+          if index < characters.count, characters[index] == "{" {
+            index += 1
+            let start = index
+            while index < characters.count, characters[index].isHexDigit { index += 1 }
+            guard start < index, index < characters.count, characters[index] == "}",
+              let scalar = UInt32(String(characters[start..<index]), radix: 16),
+              let unicode = UnicodeScalar(scalar)
+            else { throw JSError.syntax("invalid Unicode code point escape") }
+            index += 1
+            value.append(Character(String(unicode)))
+          } else {
+            value.append(try readEscapedScalar(digits: 4))
+          }
         case "\\", "\"", "'": value.append(escaped)
         default: value.append(escaped)
         }
@@ -101,6 +125,18 @@ final class JSLexer {
     guard index < characters.count else { throw JSError.syntax("unterminated string literal") }
     index += 1
     return .string(value)
+  }
+
+  private func readEscapedScalar(digits: Int) throws -> Character {
+    let start = index
+    let end = index + digits
+    guard end <= characters.count,
+      characters[start..<end].allSatisfy(\.isHexDigit),
+      let scalar = UInt32(String(characters[start..<end]), radix: 16),
+      let unicode = UnicodeScalar(scalar)
+    else { throw JSError.syntax("invalid Unicode escape") }
+    index = end
+    return Character(String(unicode))
   }
 
   private func readNumber() throws -> JSToken {
@@ -114,6 +150,8 @@ final class JSLexer {
       }
       return .number(Double(value))
     }
+    if matches("0b") || matches("0B") { return try readRadixNumber(radix: 2, prefixLength: 2) }
+    if matches("0o") || matches("0O") { return try readRadixNumber(radix: 8, prefixLength: 2) }
     while index < characters.count && characters[index].isNumber { index += 1 }
     if index < characters.count && characters[index] == "." {
       index += 1
@@ -132,6 +170,18 @@ final class JSLexer {
     return .number(value)
   }
 
+  private func readRadixNumber(radix: Int, prefixLength: Int) throws -> JSToken {
+    index += prefixLength
+    let start = index
+    while index < characters.count,
+      Int(String(characters[index]), radix: radix) != nil
+    { index += 1 }
+    guard start < index, let value = UInt64(String(characters[start..<index]), radix: radix) else {
+      throw JSError.syntax("invalid numeric literal")
+    }
+    return .number(Double(value))
+  }
+
   private func readIdentifier() -> JSToken {
     let start = index
     index += 1
@@ -142,7 +192,7 @@ final class JSLexer {
     let value = String(characters[start..<index])
     let keywords: Set<String> = [
       "var", "let", "const", "function", "return", "if", "else", "while", "for", "break",
-      "continue", "true", "false", "null", "undefined", "new",
+      "continue", "true", "false", "null", "undefined", "new", "throw", "typeof", "void",
     ]
     return keywords.contains(value) ? .keyword(value) : .identifier(value)
   }
@@ -183,6 +233,7 @@ indirect enum JSStatement {
   case `for`(JSStatement?, JSExpression?, JSExpression?, JSStatement)
   case `break`
   case `continue`
+  case `throw`(JSExpression)
   case empty
 }
 
@@ -307,14 +358,23 @@ final class JSParser {
       _ = consumePunctuation(";")
       return .continue
     }
+    if consumeKeyword("throw") {
+      let value = try expression()
+      _ = consumePunctuation(";")
+      return .throw(value)
+    }
     let value = try expression()
     _ = consumePunctuation(";")
     return .expression(value)
   }
 
   private func variableDeclaration(consumesSemicolon: Bool) throws -> JSStatement {
-    let name = try expectIdentifier()
-    let value = consumeOperator("=") ? try expression() : nil
+    var declarations: [JSStatement] = []
+    repeat {
+      let name = try expectIdentifier()
+      let value = consumeOperator("=") ? try expression() : nil
+      declarations.append(.variable(name, value))
+    } while consumePunctuation(",")
     if consumesSemicolon, !consumePunctuation(";") {
       // ECMAScript automatic semicolon insertion applies before the end of a
       // script or a closing block. The `for` initializer still requires its
@@ -323,7 +383,7 @@ final class JSParser {
         throw JSError.syntax("expected ';'")
       }
     }
-    return .variable(name, value)
+    return declarations.count == 1 ? declarations[0] : .block(declarations)
   }
 
   private func functionTail() throws -> ([String], JSStatement) {
@@ -373,6 +433,8 @@ final class JSParser {
     return value
   }
   private func unary() throws -> JSExpression {
+    if consumeKeyword("typeof") { return .unary("typeof", try unary()) }
+    if consumeKeyword("void") { return .unary("void", try unary()) }
     for op in ["!", "-", "+"] where consumeOperator(op) { return .unary(op, try unary()) }
     return try postfix()
   }
@@ -425,6 +487,9 @@ final class JSParser {
       advance()
       let (parameters, body) = try functionTail()
       return .function(parameters: parameters, body: body)
+    case .keyword("new"):
+      advance()
+      return try postfix()
     case .punctuation("("):
       advance()
       return try nested {

@@ -16,6 +16,7 @@ final class JSEvaluator {
     do { return try execute(statement, in: scope) } catch let signal as JSSignal {
       switch signal {
       case .returned(let value): return value
+      case .thrown(let value): throw JSError.host("uncaught JavaScript throw: \(value.description)")
       case .broken, .continued: throw JSError.syntax("loop control outside a loop")
       }
     }
@@ -61,7 +62,7 @@ final class JSEvaluator {
           switch signal {
           case .broken: return value
           case .continued: continue
-          case .returned: throw signal
+          case .returned, .thrown: throw signal
           }
         }
       }
@@ -74,7 +75,7 @@ final class JSEvaluator {
           switch signal {
           case .broken: return value
           case .continued: break
-          case .returned: throw signal
+          case .returned, .thrown: throw signal
           }
         }
         if let increment { _ = try evaluate(increment, in: scope) }
@@ -82,6 +83,7 @@ final class JSEvaluator {
       return value
     case .break: throw JSSignal.broken
     case .continue: throw JSSignal.continued
+    case .throw(let expression): throw JSSignal.thrown(try evaluate(expression, in: scope))
     }
   }
 
@@ -109,6 +111,8 @@ final class JSEvaluator {
       case "!": return .boolean(!JSConversions.truthy(value))
       case "-": return .number(-JSConversions.number(value))
       case "+": return .number(JSConversions.number(value))
+      case "void": return .undefined
+      case "typeof": return .string(typeName(of: value))
       default: throw JSError.syntax("unsupported unary operator '\(operation)'")
       }
     case .binary(let left, let operation, let right):
@@ -168,6 +172,17 @@ final class JSEvaluator {
     }
   }
 
+  private func typeName(of value: JSValue) -> String {
+    switch value {
+    case .undefined: "undefined"
+    case .null: "object"
+    case .boolean: "boolean"
+    case .number: "number"
+    case .string: "string"
+    case .object(let object): object.callable == nil ? "object" : "function"
+    }
+  }
+
   private func referenceValue(_ target: JSExpression, in scope: JSScope) throws -> JSValue {
     switch target {
     case .identifier(let name):
@@ -216,6 +231,7 @@ final class JSEvaluator {
       functionScope.define("arguments", value: .object(JSObject(elements: arguments)))
       do { return try execute(body, in: functionScope) } catch let signal as JSSignal {
         if case .returned(let result) = signal { return result }
+        if case .thrown = signal { throw signal }
         throw JSError.syntax("loop control escaped a function")
       }
     }
@@ -226,4 +242,5 @@ enum JSSignal: Error, @unchecked Sendable {
   case returned(JSValue)
   case broken
   case continued
+  case thrown(JSValue)
 }
