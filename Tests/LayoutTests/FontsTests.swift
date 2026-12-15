@@ -39,7 +39,7 @@ struct FontsTests {
     func selectsVariableWeight() throws {
         let url = URL(fileURLWithPath: "agent/fixtures/homepage/assets/terminal/fonts/ObelMono-VF.woff2")
         let data = try Data(contentsOf: url)
-        let book = FontBook(fonts: ["Obel Mono": [data]])
+        let book = FontBook(fonts: ["Variable Test Face": [data]])
 
         let expected = [
             (100.0, "ObelMono-Thin"),
@@ -51,7 +51,7 @@ struct FontsTests {
             (900.0, "ObelMono-Black"),
         ]
         for (weight, postScriptName) in expected {
-            let font = book.font(family: "Obel Mono", size: 19, weight: weight, italic: false)
+            let font = book.font(family: "Variable Test Face", size: 19, weight: weight, italic: false)
             #expect(CTFontGetSize(font) == 19)
             #expect(CTFontCopyPostScriptName(font) as String == postScriptName)
         }

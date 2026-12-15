@@ -39,7 +39,6 @@ extension Engine {
         }
         // A finite max track such as `minmax(15rem, 20rem)` grows through its
         // growth limit before free space is handed to flexible `fr` tracks.
-        // This is observable in the homepage release panel's liner column.
         gridMaximizeFinite(&columnSizes, tracks: columns, available: width, gap: columnGap)
         gridMaximizeFinite(&rowSizes, tracks: rows, available: height ?? 0, gap: rowGap)
         gridExpandFlexible(&columnSizes, tracks: columns, available: width, gap: columnGap)

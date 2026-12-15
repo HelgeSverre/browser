@@ -10,8 +10,8 @@ Use macOS 15 or later and Xcode. Swift 6.4.3 is the preferred toolchain. The pac
 
 | Command | Result |
 | --- | --- |
-| `just dev` | Build and launch Browser at helgesver.re |
-| `just dev https://crescat.io/` | Open a development instance at another URL |
+| `just dev` | Launch an empty window with the address field focused |
+| `just dev https://helgesver.re/` | Launch and navigate to the supplied URL |
 | `just test` | Run the local tests, optionally passing SwiftPM test arguments |
 | `just build` | Build `dist/Browser.app` |
 | `just install` or `just reinstall` | Build an optimized app and replace `~/Applications/Browser.app` |

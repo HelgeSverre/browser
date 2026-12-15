@@ -98,15 +98,23 @@ final class Browser: NSObject, NSApplicationDelegate {
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        address.stringValue =
-            CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("-") }) ?? "https://helgesver.re/"
-        go()
+        if let input = Self.initialAddress(in: CommandLine.arguments) {
+            address.stringValue = input
+            go()
+        } else {
+            focus()
+        }
+    }
+
+    nonisolated static func initialAddress(in arguments: [String]) -> String? {
+        arguments.dropFirst().first { !$0.isEmpty && !$0.hasPrefix("-") }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     @objc private func focus() { address.selectText(nil) }
     @objc private func go() {
         let input = address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
         guard let url = URL(string: input.contains("://") ? input : "https://" + input) else { return }
         navigate(url)
     }

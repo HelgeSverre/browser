@@ -168,13 +168,13 @@ struct StyleSheetTests {
     let stylesheet = StyleSheet(
       ".hero { padding:clamp(1rem,2vw,3rem)clamp(2rem,3vw,4rem); font:700 clamp(1rem,2vw,3rem)/.95 var(--display-font, sans-serif) }",
       viewportWidth: 900)
-    let style = stylesheet.style(for: node, inheriting: ["--display-font": "Obel Mono"])
+    let style = stylesheet.style(for: node, inheriting: ["--display-font": "Variable Test Face"])
     #expect(style["padding-top"] == "clamp(1rem,2vw,3rem)")
     #expect(style["padding-left"] == "clamp(2rem,3vw,4rem)")
     #expect(style["font-weight"] == "700")
     #expect(style["font-size"] == "clamp(1rem,2vw,3rem)")
     #expect(style["line-height"] == ".95")
-    #expect(style["font-family"] == "Obel Mono")
+    #expect(style["font-family"] == "Variable Test Face")
   }
 }
 
