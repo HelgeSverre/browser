@@ -34,9 +34,21 @@ extension Engine {
             }
             let radius = min(min(rect.width,rect.height)/2,
                              box.value("border-radius", rect.width) ?? 0)
-            if !rect.isEmpty && rect.insetBy(dx:-100,dy:-100).intersects(canvas) {
-                box.decorations(in: rect.snapped, radius: radius, commands: &commands)
-                paintBackground(box,rect:rect.snapped,radius:radius,commands:&commands)
+            if !rect.isEmpty {
+                let bounds = rect.snapped
+                let shadows = box.shadows(in: bounds, radius: radius)
+                for shadow in shadows where !shadow.inset {
+                    let margin = shadow.blur * 1.5
+                    if shadow.silhouette.insetBy(dx: -margin, dy: -margin).intersects(canvas) {
+                        commands.append(.shadow(shadow))
+                    }
+                }
+                if bounds.intersects(canvas) {
+                    if let color = box.background { commands.append(.fill(bounds, color, radius: radius)) }
+                    paintBackground(box, rect: bounds, radius: radius, commands: &commands)
+                    for shadow in shadows where shadow.inset { commands.append(.shadow(shadow)) }
+                    box.paintBorder(in: bounds, radius: radius, commands: &commands)
+                }
             }
             let origin = CGPoint(x: rect.minX + box.border.left + box.padding.left,
                                  y: rect.minY + box.border.top + box.padding.top)
@@ -103,18 +115,27 @@ private extension Box {
         parseColor(self["background-color"]) ?? parseColor(self["background"])
     }
 
-    func decorations(in rect: CGRect, radius: Double, commands: inout [DrawCommand]) {
-        for entry in splitTopLevel(self["box-shadow"], separator: ",").reversed() {
+    func shadows(in rect: CGRect, radius: Double) -> [BoxShadow] {
+        let value = self["box-shadow"]
+        guard !value.isEmpty, value != "none" else { return [] }
+        return splitTopLevel(value, separator: ",").reversed().compactMap { entry in
             let tokens = splitWhitespace(entry)
-            if tokens.contains("inset") { continue }
-            let sizes = tokens.compactMap { length($0,rect.width) }
-            guard sizes.count >= 2 else { continue }
-            let spread = sizes.count > 3 ? sizes[3] : 0
-            let color = tokens.compactMap(parseColor).first ?? self.color
-            commands.append(.shadow(rect.insetBy(dx:-spread,dy:-spread),color,radius:radius,
-                                    blur:sizes.count > 2 ? sizes[2] : 0,offset:CGSize(width:sizes[0],height:sizes[1])))
+            let inset = tokens.contains("inset")
+            let sizes = tokens.compactMap { length($0, rect.width) }
+            guard (2...4).contains(sizes.count), sizes.count == 2 || sizes[2] >= 0 else { return nil }
+            let ink = tokens.compactMap(parseColor).first ?? color
+            let box = inset ? CGRect(
+                x: rect.minX + border.left, y: rect.minY + border.top,
+                width: max(0, rect.width - border.horizontal), height: max(0, rect.height - border.vertical)
+            ) : rect
+            return BoxShadow(
+                box, color: ink, radius: inset ? radius - max(border.top, border.left) : radius,
+                blur: sizes.count > 2 ? sizes[2] : 0, offset: CGSize(width: sizes[0], height: sizes[1]),
+                spread: sizes.count > 3 ? sizes[3] : 0, inset: inset)
         }
-        if let background { commands.append(.fill(rect,background,radius:radius)) }
+    }
+
+    func paintBorder(in rect: CGRect, radius: Double, commands: inout [DrawCommand]) {
         guard border.horizontal + border.vertical > 0 else { return }
         func ink(_ edge: String) -> Color {
             parseColor(self["border-\(edge)-color"]) ?? parseColor(self["border-color"]) ?? color
@@ -144,7 +165,9 @@ extension DrawCommand {
         case let .fill(r,c,radius): return .fill(move(r),c,radius:radius)
         case let .stroke(r,c,w,radius): return .stroke(move(r),c,width:w,radius:radius)
         case let .clip(r,radius): return .clip(move(r),radius:radius)
-        case let .shadow(r,c,radius,b,s): return .shadow(move(r),c,radius:radius,blur:b,offset:s)
+        case .shadow(var shadow):
+            shadow.box = move(shadow.box)
+            return .shadow(shadow)
         case let .image(i,r): return .image(i,move(r))
         case let .tile(i,r,size): return .tile(i,move(r),size:size)
         case let .gradient(g,r): return .gradient(g,move(r))

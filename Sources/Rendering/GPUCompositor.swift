@@ -248,11 +248,12 @@ final class GPUCompositor {
         try encodeItem(
           text.bounds, color: SIMD4(1, 1, 1, 1), kind: .pixelAlignedTexture,
           texture: try makeTexture(from: text.raster), clips: clips, context: context)
-      case .shadow(let rect, let color, let radius, let blur, let offset):
-        let shadow = try rasterizeShadow(
-          rect, color: color, radius: radius, blur: blur, offset: offset, scale: scale)
+      case .shadow(let value):
+        let viewport = CGRect(x: 0, y: 0, width: width, height: height)
+        let clip = clips.reduce(viewport) { $0.intersection($1.bounds) }
+        guard let shadow = try ShadowRaster(value, scale: scale, clip: clip) else { continue }
         try encodeItem(
-          shadow.bounds, color: SIMD4(1, 1, 1, 1), kind: .pixelAlignedTexture,
+          shadow.bounds, color: SIMD4(1, 1, 1, 1), kind: .maskTexture,
           texture: try makeTexture(from: shadow.raster), clips: clips, context: context)
       }
     }
@@ -318,13 +319,6 @@ final class GPUCompositor {
   }
 }
 
-private func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {
-  CGRect(
-    x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale,
-    height: rect.height * scale
-  ).standardized
-}
-
 private func rasterizeText(
   _ string: String, font: CTFont, color: Color, origin: CGPoint, spacing: Double, scale: Double
 ) throws -> PositionedRaster {
@@ -347,18 +341,4 @@ private func rasterizeText(
     commands: [.text(string, font, color, origin: baseline, spacing: spacing)])
   let raster = try SoftwareRenderer.rasterize(list, scale: scale)
   return PositionedRaster(raster: raster, logicalOrigin: topLeft, scale: scale)
-}
-
-private func rasterizeShadow(
-  _ rect: CGRect, color: Color, radius: Double, blur: Double, offset: CGSize, scale: Double
-) throws -> PositionedRaster {
-  let extent = shadowExtent(blur: blur, offset: offset, minimum: CompositorConstants.textPaddingPixels / scale)
-  let bounds = rect.insetBy(dx: -extent, dy: -extent)
-  let local = rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
-  let raster = try SoftwareRenderer.rasterize(
-    DisplayList(
-      size: bounds.size,
-      commands: [.shadow(local, color, radius: radius, blur: blur, offset: offset)]), scale: scale
-  )
-  return PositionedRaster(raster: raster, logicalOrigin: bounds.origin, scale: scale)
 }

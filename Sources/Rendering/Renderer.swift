@@ -84,12 +84,9 @@ public enum SoftwareRenderer {
 
   private static func paint(_ commands: [DrawCommand], in context: CGContext, scale: Double) throws {
     let images = ImageResourceCache<CGImage>()
-    var savedClipCount = 0
+    var complexClips: [Bool] = []
     defer {
-      while savedClipCount > 0 {
-        context.restoreGState()
-        savedClipCount -= 1
-      }
+      for _ in complexClips { context.restoreGState() }
     }
 
     for command in commands {
@@ -113,26 +110,15 @@ public enum SoftwareRenderer {
         context.strokePath()
         context.restoreGState()
 
-      case .shadow(let rect, let color, let radius, let blur, let offset):
-        context.saveGState()
-        // Render only the shadow exterior. The opaque source is clipped away.
-        // Four blur radii contain the visible contribution without creating an
-        // unbounded clipping path for a small shadow.
-        let extent = shadowExtent(blur: blur, offset: offset, minimum: 1)
-        let exterior = rect.insetBy(dx: -extent, dy: -extent)
-        let mask = CGMutablePath()
-        mask.addRect(exterior)
-        mask.addPath(roundedPath(rect, radius: radius))
-        context.addPath(mask)
-        context.clip(using: .evenOdd)
-        // CSS uses y-down coordinates while Core Graphics shadows use y-up.
-        context.setShadow(
-          offset: CGSize(width: offset.width, height: -offset.height), blur: CGFloat(max(0, blur)),
-          color: cgColor(color))
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.addPath(roundedPath(rect, radius: radius))
-        context.fillPath()
-        context.restoreGState()
+      case .shadow(let shadow):
+        let clip = pixelRect(context.boundingBoxOfClipPath, scale: scale)
+        guard let tile = try ShadowRaster(shadow, scale: scale, clip: clip) else { continue }
+        if !complexClips.contains(true), tile.composite(into: context) { continue }
+        let rect = pixelRect(tile.bounds, scale: 1 / scale)
+        let image = try tile.raster.makeImage()
+        withFlippedRect(rect, in: context) {
+          context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+        }
 
       case .text(let string, let font, let color, let origin, let spacing):
         context.saveGState()
@@ -165,13 +151,11 @@ public enum SoftwareRenderer {
         context.saveGState()
         context.addPath(roundedPath(rect, radius: radius))
         context.clip()
-        savedClipCount += 1
+        let deviceRect = pixelRect(rect, scale: scale)
+        complexClips.append(radius > 0 || deviceRect.integral != deviceRect)
 
       case .restore:
-        if savedClipCount > 0 {
-          context.restoreGState()
-          savedClipCount -= 1
-        }
+        if complexClips.popLast() != nil { context.restoreGState() }
       }
     }
   }
@@ -207,9 +191,12 @@ public final class MetalRenderer {
     guard let commandQueue = device.makeCommandQueue() else {
       throw RenderingError.commandQueueCreationFailed
     }
+    let programmableBlending = device.supportsFamily(.apple2)
     let library: any MTLLibrary
     do {
-      library = try device.makeLibrary(source: Self.shaderSource, options: nil)
+      let options = MTLCompileOptions()
+      options.preprocessorMacros = ["PROGRAMMABLE_BLENDING": NSNumber(value: programmableBlending ? 1 : 0)]
+      library = try device.makeLibrary(source: Self.shaderSource, options: options)
     } catch {
       throw RenderingError.shaderCompilationFailed(error.localizedDescription)
     }
@@ -222,7 +209,7 @@ public final class MetalRenderer {
     descriptor.vertexFunction = vertex
     descriptor.fragmentFunction = fragment
     descriptor.colorAttachments[0].pixelFormat = format
-    descriptor.colorAttachments[0].isBlendingEnabled = true
+    descriptor.colorAttachments[0].isBlendingEnabled = !programmableBlending
     descriptor.colorAttachments[0].rgbBlendOperation = .add
     descriptor.colorAttachments[0].alphaBlendOperation = .add
     descriptor.colorAttachments[0].sourceRGBBlendFactor = .one
@@ -301,12 +288,8 @@ public final class MetalRenderer {
         return result;
     }
 
-    fragment float4 itemFragment(
-        VertexOutput input [[stage_in]],
-        constant DrawUniforms& uniforms [[buffer(0)]],
-        constant float4* stops [[buffer(1)]],
-        texture2d<float> source [[texture(0)]]
-    ) {
+    float4 itemColor(VertexOutput input, constant DrawUniforms& uniforms,
+                     constant float4* stops, texture2d<float> source) {
         constexpr int kindFill = \(RenderKind.fill.rawValue);
         constexpr int kindStroke = \(RenderKind.stroke.rawValue);
         constexpr int kindImageTexture = \(RenderKind.imageTexture.rawValue);
@@ -359,6 +342,28 @@ public final class MetalRenderer {
         float4 sampled = kind == kindImageTexture ? source.sample(linearSampler, input.local) : source.sample(nearestSampler, input.local);
         return sampled * coverage;
     }
+
+    fragment float4 itemFragment(
+        VertexOutput input [[stage_in]],
+      #if PROGRAMMABLE_BLENDING
+        float4 destination [[color(0)]],
+      #endif
+        constant DrawUniforms& uniforms [[buffer(0)]],
+        constant float4* stops [[buffer(1)]],
+        texture2d<float> source [[texture(0)]]
+    ) {
+        float4 src = itemColor(input, uniforms, stops, source);
+      #if PROGRAMMABLE_BLENDING
+        if (int(uniforms.style.z) == \(RenderKind.maskTexture.rawValue)) {
+            uint4 fg = uint4(round(src * 255.0));
+            uint4 bg = uint4(round(destination * 255.0));
+            return float4(fg + ((bg * (256u - fg.a)) >> 8u)) / 255.0;
+        }
+        return src + destination * (1.0 - src.a);
+      #else
+        return src;
+      #endif
+    }
     """
 }
 
@@ -369,7 +374,6 @@ public enum RenderLimits {
   static let bitsPerComponent = 8
   static let bitsPerPixel = 32
   static let metalRowAlignment = 256
-  static let shadowBlurExtentMultiplier = 4.0
   static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
   static let bitmapInfo = CGBitmapInfo(
     rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
@@ -383,6 +387,7 @@ enum RenderKind: Int32 {
   case pixelAlignedTexture = 3
   case gradient = 4
   case tile = 5
+  case maskTexture = 6
 }
 
 struct Raster {
@@ -394,7 +399,7 @@ struct Raster {
   }
 }
 
-private func roundedPath(_ rect: CGRect, radius: Double) -> CGPath {
+func roundedPath(_ rect: CGRect, radius: Double) -> CGPath {
   let normalized = rect.standardized
   let capped = max(0, min(CGFloat(radius), min(normalized.width, normalized.height) / 2))
   return CGPath(roundedRect: normalized, cornerWidth: capped, cornerHeight: capped, transform: nil)
@@ -405,12 +410,9 @@ func makeTextLine(_ string: String, font: CTFont, color: Color, spacing: Double)
   return CTLineCreateWithAttributedString(text)
 }
 
-func shadowExtent(blur: Double, offset: CGSize, minimum: Double) -> Double {
-  max(
-    minimum,
-    max(abs(offset.width), abs(offset.height))
-      + max(0, blur) * RenderLimits.shadowBlurExtentMultiplier
-  )
+func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {
+  CGRect(x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale)
+    .standardized
 }
 
 private func withFlippedRect(

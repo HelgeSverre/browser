@@ -169,22 +169,29 @@ final class RendererTests: XCTestCase {
     XCTAssertEqual(pixel(image, x: 4, y: 4), [0, 0, 0, 0])
   }
 
-  func testShadowOffsetUsesCSSDownwardYAxisInBothRenderers() throws {
-    try requireMetal()
+  func testShadowsRespectSpreadAndClipToTheOriginalBoxAtEachScale() throws {
+    let rect = CGRect(x: 10, y: 10, width: 8, height: 8)
     let list = DisplayList(
       size: CGSize(width: 32, height: 32),
       commands: [
-        .fill(CGRect(x: 0, y: 0, width: 32, height: 32), color(1, 1, 1), radius: 0),
-        .shadow(
-          CGRect(x: 10, y: 10, width: 8, height: 8), color(0, 0, 0, 0.8), radius: 0, blur: 1,
-          offset: CGSize(width: 0, height: 5)),
+        .fill(CGRect(x: 10, y: 21, width: 2, height: 1), color(64/255, 128/255, 192/255), radius: 0),
+        .shadow(BoxShadow(rect, color: color(0, 0, 0, 0.8), blur: 1, offset: CGSize(width: 0, height: 5))),
+        .shadow(BoxShadow(rect, color: color(1, 0, 0), spread: 2)),
+        .shadow(BoxShadow(rect, color: color(0, 1, 0), spread: 1, inset: true)),
       ])
-    let software = try SoftwareRenderer.render(list)
-    let metal = try MetalRenderer().render(list)
-
-    XCTAssertEqual(pixel(software, x: 14, y: 5), [255, 255, 255, 255])
-    XCTAssertLessThan(pixel(software, x: 14, y: 20)[0], 100)
-    XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+    for scale in [1, 2] {
+      let software = try SoftwareRenderer.render(list, scale: Double(scale))
+      XCTAssertEqual(pixel(software, x: 14 * scale, y: 7 * scale), [0, 0, 0, 0])
+      XCTAssertEqual(pixel(software, x: 14 * scale, y: 8 * scale), [255, 0, 0, 255])
+      XCTAssertEqual(pixel(software, x: 14 * scale, y: 10 * scale), [0, 255, 0, 255])
+      XCTAssertEqual(pixel(software, x: 14 * scale, y: 14 * scale), [0, 0, 0, 0])
+      XCTAssertGreaterThan(pixel(software, x: 14 * scale, y: 21 * scale)[3], 180)
+      XCTAssertEqual(pixel(software, x: 11 * scale, y: 21 * scale), [13, 26, 39, 255])
+      if MTLCreateSystemDefaultDevice()?.supportsFamily(.apple2) == true {
+        let metal = try MetalRenderer().render(list, scale: Double(scale))
+        XCTAssertTrue(rgbaBytes(metal) == rgbaBytes(software))
+      }
+    }
   }
 
   func testInvalidScaleIsRejected() {
