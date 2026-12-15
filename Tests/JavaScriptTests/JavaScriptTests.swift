@@ -179,4 +179,12 @@ struct JavaScriptTests {
         #expect(try context.evaluate("~0").description == "-1")
         #expect(try context.evaluate("let value = 8; value &= 3; value").description == "0")
     }
+
+    @Test("template interpolation honors configured maximumTokens")
+    func templateInterpolationHonorsMaximumTokens() throws {
+        let context = JSContext(limits: JSExecutionLimits(maximumTokens: 4))
+        #expect(throws: JSError.budgetExceeded("token count is larger than maximumTokens")) {
+            _ = try context.evaluate("`${1 + 2 + 3}`")
+        }
+    }
 }

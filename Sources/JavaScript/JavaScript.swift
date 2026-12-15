@@ -32,6 +32,10 @@ public enum JSValue: CustomStringConvertible {
         case .object(let object): return object.description
         }
     }
+
+    static func nativeFunction(_ body: @escaping ([JSValue]) throws -> JSValue) -> JSValue {
+        .object(JSObject(callable: .native(body)))
+    }
 }
 
 /// A JavaScript object shared by object and array values.
@@ -78,7 +82,7 @@ public final class JSObject: CustomStringConvertible {
         _ property: String,
         body: @escaping ([JSValue]) throws -> JSValue
     ) {
-        properties[property] = .object(JSObject(callable: .native(body)))
+        properties[property] = .nativeFunction(body)
     }
 
     public var description: String {
@@ -100,62 +104,50 @@ public final class JSObject: CustomStringConvertible {
     private func arrayBuiltin(_ key: String) -> JSValue? {
         switch key {
         case "push":
-            return .object(
-                JSObject(
-                    callable: .native { [self] arguments in
-                        guard var values = self.elements else { return .undefined }
-                        values.append(contentsOf: arguments)
-                        self.elements = values
-                        self.arrayLength = values.count
-                        return .number(Double(values.count))
-                    }))
+            return .nativeFunction { [self] arguments in
+                guard var values = self.elements else { return .undefined }
+                values.append(contentsOf: arguments)
+                self.elements = values
+                self.arrayLength = values.count
+                return .number(Double(values.count))
+            }
         case "pop":
-            return .object(
-                JSObject(
-                    callable: .native { [self] _ in
-                        guard var values = self.elements, !values.isEmpty else { return .undefined }
-                        let value = values.removeLast()
-                        self.elements = values
-                        self.arrayLength = values.count
-                        return value
-                    }))
+            return .nativeFunction { [self] _ in
+                guard var values = self.elements, !values.isEmpty else { return .undefined }
+                let value = values.removeLast()
+                self.elements = values
+                self.arrayLength = values.count
+                return value
+            }
         case "join":
-            return .object(
-                JSObject(
-                    callable: .native { [self] arguments in
-                        guard let values = self.elements else { return .undefined }
-                        let separator = arguments.first?.description ?? ","
-                        return .string(values.map(\.description).joined(separator: separator))
-                    }))
+            return .nativeFunction { [self] arguments in
+                guard let values = self.elements else { return .undefined }
+                let separator = arguments.first?.description ?? ","
+                return .string(values.map(\.description).joined(separator: separator))
+            }
         case "includes":
-            return .object(
-                JSObject(
-                    callable: .native { [self] arguments in
-                        guard let values = self.elements, let needle = arguments.first else {
-                            return .boolean(false)
-                        }
-                        return .boolean(values.contains { JSConversions.sameValueZero($0, needle) })
-                    }))
+            return .nativeFunction { [self] arguments in
+                guard let values = self.elements, let needle = arguments.first else {
+                    return .boolean(false)
+                }
+                return .boolean(values.contains { JSConversions.sameValueZero($0, needle) })
+            }
         case "indexOf":
-            return .object(
-                JSObject(
-                    callable: .native { [self] arguments in
-                        guard let values = self.elements, let needle = arguments.first else {
-                            return .number(-1)
-                        }
-                        return .number(
-                            Double(values.firstIndex { JSConversions.equal($0, needle, strict: true) } ?? -1))
-                    }))
+            return .nativeFunction { [self] arguments in
+                guard let values = self.elements, let needle = arguments.first else {
+                    return .number(-1)
+                }
+                return .number(
+                    Double(values.firstIndex { JSConversions.equal($0, needle, strict: true) } ?? -1))
+            }
         case "slice":
-            return .object(
-                JSObject(
-                    callable: .native { [self] arguments in
-                        guard let values = self.elements else { return .undefined }
-                        let start = JSArrayBuiltins.index(arguments.first, count: values.count, fallback: 0)
-                        let end = JSArrayBuiltins.index(
-                            arguments.dropFirst().first, count: values.count, fallback: values.count)
-                        return .object(JSObject(elements: Array(values[min(start, end)..<max(start, end)])))
-                    }))
+            return .nativeFunction { [self] arguments in
+                guard let values = self.elements else { return .undefined }
+                let start = JSArrayBuiltins.index(arguments.first, count: values.count, fallback: 0)
+                let end = JSArrayBuiltins.index(
+                    arguments.dropFirst().first, count: values.count, fallback: values.count)
+                return .object(JSObject(elements: Array(values[min(start, end)..<max(start, end)])))
+            }
         default: return nil
         }
     }
@@ -251,7 +243,7 @@ public final class JSContext {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
         let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex()
-        let program = try JSParser(tokens: tokens).parseProgram()
+        let program = try JSParser(tokens: tokens, maximumTokens: limits.maximumTokens).parseProgram()
         let evaluator = JSEvaluator(context: self, stepsRemaining: limits.maximumSteps)
         return try evaluator.evaluate(program, in: global)
     }
@@ -293,34 +285,23 @@ public final class JSContext {
         number["MAX_VALUE"] = .number(Double.greatestFiniteMagnitude)
         number["MIN_VALUE"] = .number(Double.leastNonzeroMagnitude)
         global.define("Number", value: .object(number))
-        global.define(
-            "Object",
-            value: .object(
-                JSObject(
-                    callable: .native { _ in .object(JSObject())
-                    })))
+        global.define("Object", value: .nativeFunction { _ in .object(JSObject()) })
         global.define(
             "String",
-            value: .object(
-                JSObject(
-                    callable: .native { arguments in
-                        guard let value = arguments.first else { return .string("") }
-                        return .string(value.description)
-                    })))
+            value: .nativeFunction { arguments in
+                guard let value = arguments.first else { return .string("") }
+                return .string(value.description)
+            })
         global.define(
             "Boolean",
-            value: .object(
-                JSObject(
-                    callable: .native { arguments in
-                        .boolean(JSConversions.truthy(arguments.first ?? .undefined))
-                    })))
+            value: .nativeFunction { arguments in
+                .boolean(JSConversions.truthy(arguments.first ?? .undefined))
+            })
         global.define(
             "isNaN",
-            value: .object(
-                JSObject(
-                    callable: .native { arguments in
-                        .boolean(JSConversions.number(arguments.first ?? .undefined).isNaN)
-                    })))
+            value: .nativeFunction { arguments in
+                .boolean(JSConversions.number(arguments.first ?? .undefined).isNaN)
+            })
     }
 }
 
@@ -386,13 +367,14 @@ enum JSConversions {
             default: return false
             }
         } else {
-            if case (.null, .undefined) = (left, right) { return true }
-            if case (.undefined, .null) = (left, right) { return true }
-            if case (.number, .string) = (left, right) { return number(left) == number(right) }
-            if case (.string, .number) = (left, right) { return number(left) == number(right) }
-            if case (.boolean, _) = (left, right) { return number(left) == number(right) }
-            if case (_, .boolean) = (left, right) { return number(left) == number(right) }
-            return equal(left, right, strict: true)
+            switch (left, right) {
+            case (.null, .undefined), (.undefined, .null):
+                return true
+            case (.number, .string), (.string, .number), (.boolean, _), (_, .boolean):
+                return number(left) == number(right)
+            default:
+                return equal(left, right, strict: true)
+            }
         }
     }
 
@@ -403,12 +385,15 @@ enum JSConversions {
         }
     }
 
+    private static let twoTo32 = 4_294_967_296.0
+    private static let twoTo31 = 2_147_483_648.0
+
     static func int32(_ value: JSValue) -> Int32 {
         let number = number(value)
         guard number.isFinite, number != 0 else { return 0 }
-        let modulo = number.rounded(.towardZero).truncatingRemainder(dividingBy: 4_294_967_296)
-        let unsigned = modulo < 0 ? modulo + 4_294_967_296 : modulo
-        return unsigned >= 2_147_483_648 ? Int32(unsigned - 4_294_967_296) : Int32(unsigned)
+        let modulo = number.rounded(.towardZero).truncatingRemainder(dividingBy: twoTo32)
+        let unsigned = modulo < 0 ? modulo + twoTo32 : modulo
+        return unsigned >= twoTo31 ? Int32(unsigned - twoTo32) : Int32(unsigned)
     }
 
     static func uint32(_ value: JSValue) -> UInt32 { UInt32(bitPattern: int32(value)) }
@@ -436,17 +421,18 @@ enum JSStringBuiltins {
             return .string(String(characters[index]))
         }
         switch key {
-        case "toLowerCase": return function { _ in .string(string.lowercased()) }
-        case "toUpperCase": return function { _ in .string(string.uppercased()) }
-        case "trim": return function { _ in .string(string.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        case "toLowerCase": return .nativeFunction { _ in .string(string.lowercased()) }
+        case "toUpperCase": return .nativeFunction { _ in .string(string.uppercased()) }
+        case "trim":
+            return .nativeFunction { _ in .string(string.trimmingCharacters(in: .whitespacesAndNewlines)) }
         case "includes":
-            return function { arguments in .boolean(string.contains(arguments.first?.description ?? "")) }
+            return .nativeFunction { arguments in .boolean(string.contains(arguments.first?.description ?? "")) }
         case "startsWith":
-            return function { arguments in .boolean(string.hasPrefix(arguments.first?.description ?? "")) }
+            return .nativeFunction { arguments in .boolean(string.hasPrefix(arguments.first?.description ?? "")) }
         case "endsWith":
-            return function { arguments in .boolean(string.hasSuffix(arguments.first?.description ?? "")) }
+            return .nativeFunction { arguments in .boolean(string.hasSuffix(arguments.first?.description ?? "")) }
         case "indexOf":
-            return function { arguments in
+            return .nativeFunction { arguments in
                 .number(
                     Double(
                         string.range(of: arguments.first?.description ?? "").map {
@@ -454,7 +440,7 @@ enum JSStringBuiltins {
                         } ?? -1))
             }
         case "split":
-            return function { arguments in
+            return .nativeFunction { arguments in
                 let separator = arguments.first?.description ?? ""
                 let values =
                     separator.isEmpty
@@ -463,7 +449,7 @@ enum JSStringBuiltins {
                 return .object(JSObject(elements: values))
             }
         case "replace":
-            return function { arguments in
+            return .nativeFunction { arguments in
                 guard let search = arguments.first?.description else { return .string(string) }
                 let replacement = arguments.dropFirst().first?.description ?? ""
                 return .string(
@@ -472,9 +458,5 @@ enum JSStringBuiltins {
             }
         default: return nil
         }
-    }
-
-    private static func function(_ body: @escaping ([JSValue]) throws -> JSValue) -> JSValue {
-        .object(JSObject(callable: .native(body)))
     }
 }

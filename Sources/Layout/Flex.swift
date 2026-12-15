@@ -14,10 +14,9 @@ extension Engine {
         let availableMain = max(0, isColumn ? (height ?? 0) : width)
         let availableCross = max(0, isColumn ? width : (height ?? 0))
         let definiteCross = isColumn ? true : height != nil
-        let gap = flexGap(box, mainIsVertical: isColumn, mainBasis: availableMain)
+        let gap = flexGap(box, vertical: isColumn, basis: availableMain)
 
         var items = box.flow
-            .filter { !$0.outOfFlow }
             .enumerated()
             .map { FlexItem(box: $0.element, sourceIndex: $0.offset) }
             .sorted {
@@ -58,20 +57,20 @@ extension Engine {
         let wrap = box["flex-wrap"].lowercased()
         let shouldWrap = wrap == "wrap" || wrap == "wrap-reverse"
         var lines = makeFlexLines(items, availableMain: availableMain, gap: gap, shouldWrap: shouldWrap)
-        let hasDefiniteMain = isColumn ? height != nil : true
         for lineIndex in lines.indices {
-            resolveFlexibleLengths(&lines[lineIndex], availableMain: availableMain, gap: gap, definite: hasDefiniteMain)
+            resolveFlexibleLengths(&lines[lineIndex], availableMain: availableMain, gap: gap)
             layoutFlexItems(&lines[lineIndex], isColumn: isColumn, containerWidth: width, containerHeight: height)
-            lines[lineIndex].cross = flexLineCrossSize(lines[lineIndex], isColumn: isColumn)
+            lines[lineIndex].cross = flexLineCrossSize(lines[lineIndex])
         }
 
-        let naturalCross = lines.reduce(0) { $0 + $1.cross } + Double(max(0, lines.count - 1)) * flexCrossGap(box, mainIsVertical: isColumn, crossBasis: availableCross)
+        let crossGap = flexGap(box, vertical: !isColumn, basis: availableCross)
+        let naturalCross = trackTotal(lines.map(\.cross), gap: crossGap)
         let usedCross = definiteCross ? availableCross : naturalCross
         distributeFlexLines(
             &lines,
             box: box,
             usedCross: usedCross,
-            gap: flexCrossGap(box, mainIsVertical: isColumn, crossBasis: availableCross),
+            gap: crossGap,
             reverse: wrap == "wrap-reverse"
         )
 
@@ -90,9 +89,35 @@ extension Engine {
 
         return isColumn ? max(0, height ?? totalFlexMain(lines, gap: gap)) : usedCross
     }
+    static func distributeContent(
+        _ rawAlignment: String,
+        free: Double,
+        count: Int,
+        baseGap: Double
+    ) -> (start: Double, gap: Double) {
+        let value = rawAlignment.isEmpty ? "start" : rawAlignment.lowercased()
+        switch value {
+        case "end", "flex-end", "right", "bottom":
+            return (free, baseGap)
+        case "center":
+            return (free / 2, baseGap)
+        case "space-between" where count > 1:
+            return (0, baseGap + free / Double(count - 1))
+        case "space-around" where count > 0:
+            let extra = free / Double(count)
+            return (extra / 2, baseGap + extra)
+        case "space-evenly" where count > 0:
+            let extra = free / Double(count + 1)
+            return (extra, baseGap + extra)
+        default:
+            return (0, baseGap)
+        }
+    }
 }
 
 private extension Engine {
+    static let flexViolationTolerance = 0.000_001
+
     struct FlexItem {
         let box: Box
         let sourceIndex: Int
@@ -114,6 +139,7 @@ private extension Engine {
         var crossEndAutoMargin = false
         var cross = 0.0
 
+        var outerBase: Double { base + mainStartMargin + mainEndMargin }
         var outerHypothetical: Double { hypothetical + mainStartMargin + mainEndMargin }
         var outerTarget: Double { target + mainStartMargin + mainEndMargin }
     }
@@ -122,6 +148,10 @@ private extension Engine {
         var items: [FlexItem]
         var cross = 0.0
         var crossStart = 0.0
+
+        func occupiedMain(gap: Double, using size: (FlexItem) -> Double = \.outerTarget) -> Double {
+            items.reduce(0) { $0 + size($1) } + Double(max(0, items.count - 1)) * gap
+        }
     }
 
     func normalizedFlexDirection(_ value: String) -> String {
@@ -136,27 +166,24 @@ private extension Engine {
         return Double(trimmed) ?? defaultValue
     }
 
-    func flexGap(_ box: Box, mainIsVertical: Bool, mainBasis: Double) -> Double {
-        let property = mainIsVertical ? "row-gap" : "column-gap"
-        return box.value(property, mainBasis) ?? box.value("gap", mainBasis) ?? 0
+    func flexGap(_ box: Box, vertical: Bool, basis: Double) -> Double {
+        let property = vertical ? "row-gap" : "column-gap"
+        return box.value(property, basis) ?? box.value("gap", basis) ?? 0
     }
 
-    func flexCrossGap(_ box: Box, mainIsVertical: Bool, crossBasis: Double) -> Double {
-        let property = mainIsVertical ? "column-gap" : "row-gap"
-        return box.value(property, crossBasis) ?? box.value("gap", crossBasis) ?? 0
+    func marginKey(isColumn: Bool, start: Bool) -> String {
+        if isColumn { return start ? "margin-top" : "margin-bottom" }
+        return start ? "margin-left" : "margin-right"
     }
 
     func flexMargin(_ box: Box, isColumn: Bool, start: Bool) -> Double {
-        let key: String
-        if isColumn { key = start ? "margin-top" : "margin-bottom" }
-        else { key = start ? "margin-left" : "margin-right" }
-        return box[key].lowercased() == "auto" ? 0 : (isColumn ? (start ? box.margin.top : box.margin.bottom) : (start ? box.margin.left : box.margin.right))
+        let key = marginKey(isColumn: isColumn, start: start)
+        guard box[key].lowercased() != "auto" else { return 0 }
+        return isColumn ? (start ? box.margin.top : box.margin.bottom) : (start ? box.margin.left : box.margin.right)
     }
 
     func flexAutoMargin(_ box: Box, isColumn: Bool, start: Bool) -> Bool {
-        let key: String
-        if isColumn { key = start ? "margin-top" : "margin-bottom" }
-        else { key = start ? "margin-left" : "margin-right" }
+        let key = marginKey(isColumn: isColumn, start: start)
         return box[key].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
     }
 
@@ -230,9 +257,9 @@ private extension Engine {
         return result
     }
 
-    func resolveFlexibleLengths(_ line: inout FlexLine, availableMain: Double, gap: Double, definite: Bool) {
+    func resolveFlexibleLengths(_ line: inout FlexLine, availableMain: Double, gap: Double) {
         guard !line.items.isEmpty else { return }
-        let initialOuter = line.items.reduce(0) { $0 + $1.base + $1.mainStartMargin + $1.mainEndMargin } + Double(line.items.count - 1) * gap
+        let initialOuter = line.occupiedMain(gap: gap, using: \.outerBase)
         let useGrow = initialOuter < availableMain
         for index in line.items.indices {
             line.items[index].target = line.items[index].base
@@ -240,7 +267,7 @@ private extension Engine {
         }
 
         while line.items.contains(where: { !$0.frozen }) {
-            let used = line.items.reduce(0) { $0 + $1.target + $1.mainStartMargin + $1.mainEndMargin } + Double(line.items.count - 1) * gap
+            let used = line.occupiedMain(gap: gap)
             let free = availableMain - used
             let unfrozen = line.items.indices.filter { !line.items[$0].frozen }
             guard !unfrozen.isEmpty else { break }
@@ -261,19 +288,19 @@ private extension Engine {
                 totalViolation += clamped - proposed
                 line.items[index].target = clamped
             }
-            if abs(totalViolation) < 0.000_001 {
+            if abs(totalViolation) < Self.flexViolationTolerance {
                 for index in unfrozen { line.items[index].frozen = true }
             } else if totalViolation > 0 {
                 // A positive violation means one or more items were clamped
                 // upward at their minimum.  Freeze exactly those items, then
                 // redistribute the remaining space among the rest.
-                for index in unfrozen where abs(line.items[index].target - line.items[index].minimum) < 0.000_001 {
+                for index in unfrozen where abs(line.items[index].target - line.items[index].minimum) < Self.flexViolationTolerance {
                     line.items[index].frozen = true
                 }
             } else {
                 // Likewise, a negative violation identifies max-constrained
                 // items.  Leaving them unfrozen would repeat this iteration.
-                for index in unfrozen where abs(line.items[index].target - line.items[index].maximum) < 0.000_001 {
+                for index in unfrozen where abs(line.items[index].target - line.items[index].maximum) < Self.flexViolationTolerance {
                     line.items[index].frozen = true
                 }
             }
@@ -281,7 +308,6 @@ private extension Engine {
         // A flex item cannot end up negative even when a malformed style input
         // gives a negative basis.
         for index in line.items.indices { line.items[index].target = max(0, line.items[index].target) }
-        _ = definite
     }
 
     func layoutFlexItems(_ line: inout FlexLine, isColumn: Bool, containerWidth: Double, containerHeight: Double?) {
@@ -297,7 +323,7 @@ private extension Engine {
         }
     }
 
-    func flexLineCrossSize(_ line: FlexLine, isColumn: Bool) -> Double {
+    func flexLineCrossSize(_ line: FlexLine) -> Double {
         line.items.reduce(0) { partial, item in
             max(partial, item.cross + item.crossStartMargin + item.crossEndMargin)
         }
@@ -313,37 +339,25 @@ private extension Engine {
             lines[0].crossStart = 0
             return
         }
-        let occupied = lines.reduce(0) { $0 + $1.cross } + Double(lines.count - 1) * gap
+        let occupied = trackTotal(lines.map(\.cross), gap: gap)
         let free = max(0, usedCross - occupied)
         // `normal` computes to stretch for a flex container. The cascade keeps
         // that initial value explicit, so recognize both spellings here.
         let rawAlignment = box["align-content"].lowercased()
         let alignment = rawAlignment.isEmpty || rawAlignment == "normal" ? "stretch" : rawAlignment
-        var start = 0.0
-        var distributedGap = gap
-        if lines.count > 1 {
-            switch alignment {
-            case "end", "flex-end": start = free
-            case "center": start = free / 2
-            case "space-between": distributedGap += free / Double(lines.count - 1)
-            case "space-around":
-                distributedGap += free / Double(lines.count)
-                start = distributedGap / 2
-            case "space-evenly":
-                distributedGap += free / Double(lines.count + 1)
-                start = distributedGap
-            case "stretch":
-                let extra = free / Double(lines.count)
-                for index in lines.indices { lines[index].cross += extra }
-            default: break
-            }
-        } else if alignment == "end" || alignment == "flex-end" { start = free }
-        else if alignment == "center" { start = free / 2 }
+        let distribution: (start: Double, gap: Double)
+        if alignment == "stretch" {
+            let extra = free / Double(lines.count)
+            for index in lines.indices { lines[index].cross += extra }
+            distribution = (0, gap)
+        } else {
+            distribution = Self.distributeContent(alignment, free: free, count: lines.count, baseGap: gap)
+        }
 
-        var cursor = start
+        var cursor = distribution.start
         for index in lines.indices {
             lines[index].crossStart = cursor
-            cursor += lines[index].cross + distributedGap
+            cursor += lines[index].cross + distribution.gap
         }
         if reverse {
             for index in lines.indices {
@@ -364,7 +378,7 @@ private extension Engine {
     ) {
         guard !line.items.isEmpty else { return }
         let autoMargins = line.items.reduce(0) { $0 + ($1.mainStartAutoMargin ? 1 : 0) + ($1.mainEndAutoMargin ? 1 : 0) }
-        let occupied = line.items.reduce(0) { $0 + $1.outerTarget } + Double(line.items.count - 1) * gap
+        let occupied = line.occupiedMain(gap: gap)
         let remaining = availableMain - occupied
         if autoMargins > 0, remaining > 0 {
             let share = remaining / Double(autoMargins)
@@ -373,9 +387,8 @@ private extension Engine {
                 if line.items[index].mainEndAutoMargin { line.items[index].mainEndMargin = share }
             }
         }
-        let recalculated = line.items.reduce(0) { $0 + $1.outerTarget } + Double(line.items.count - 1) * gap
-        let free = max(0, availableMain - recalculated)
-        let distribution = flexMainDistribution(box["justify-content"], free: free, count: line.items.count, baseGap: gap)
+        let free = max(0, availableMain - line.occupiedMain(gap: gap))
+        let distribution = Self.distributeContent(box["justify-content"], free: free, count: line.items.count, baseGap: gap)
         var cursor = distribution.start
         let sequence = reverse ? Array(line.items.indices.reversed()) : Array(line.items.indices)
         for index in sequence {
@@ -423,25 +436,7 @@ private extension Engine {
         }
     }
 
-    func flexMainDistribution(_ raw: String, free: Double, count: Int, baseGap: Double) -> (start: Double, gap: Double) {
-        let value = raw.isEmpty ? "start" : raw.lowercased()
-        switch value {
-        case "end", "flex-end": return (free, baseGap)
-        case "center": return (free / 2, baseGap)
-        case "space-between" where count > 1: return (0, baseGap + free / Double(count - 1))
-        case "space-around":
-            let extra = free / Double(count)
-            return (extra / 2, baseGap + extra)
-        case "space-evenly":
-            let extra = free / Double(count + 1)
-            return (extra, baseGap + extra)
-        default: return (0, baseGap)
-        }
-    }
-
     func totalFlexMain(_ lines: [FlexLine], gap: Double) -> Double {
-        lines.map { line in
-            line.items.reduce(0) { $0 + $1.outerTarget } + Double(max(0, line.items.count - 1)) * gap
-        }.max() ?? 0
+        lines.map { $0.occupiedMain(gap: gap) }.max() ?? 0
     }
 }

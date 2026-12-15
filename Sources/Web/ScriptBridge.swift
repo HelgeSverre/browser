@@ -26,13 +26,12 @@ final class ScriptBridge {
         if let body = document.descendants.first(where: { $0.tag == "body" }) {
             host["body"] = wrap(body)
         }
-        context.setHostFunction("getElementById") { [weak self] args in
+        host.defineHostFunction("getElementById") { [weak self] args in
             guard let id = args.first?.description,
                 let node = document.descendants.first(where: { $0["id"] == id })
             else { return .null }
             return self?.wrap(node) ?? .null
         }
-        host["getElementById"] = try? context.evaluate("getElementById")
     }
 
     func evaluate(_ source: String) throws { try context.evaluate(source) }

@@ -14,46 +14,34 @@ extension Engine {
 
         let spacing = tableSpacing(box, basis: width)
         let columns = tableColumns(for: grid, table: box, available: width, spacing: spacing.horizontal)
-        let gridWidth = columns.reduce(0, +) + max(0, Double(columns.count - 1)) * spacing.horizontal
+        let gridWidth = trackTotal(columns, gap: spacing.horizontal)
 
         var rowHeights = Array(repeating: 0.0, count: grid.rows.count)
         var measuredHeights: [ObjectIdentifier: Double] = [:]
         for slot in grid.slots {
-            let cellWidth = spanWidth(columns, start: slot.column, count: slot.columnSpan, spacing: spacing.horizontal)
+            let cellWidth = trackSpan(columns, range: slot.column..<(slot.column + slot.columnSpan), gap: spacing.horizontal)
             // A table grid owns the cell's used inline size. A presentational
             // width is an input to track sizing rather than a later override.
             layout(slot.cell, width: cellWidth, forcedWidth: cellWidth)
             let needed = Double(slot.cell.frame.height)
             measuredHeights[ObjectIdentifier(slot.cell)] = needed
             let end = min(rowHeights.count, slot.row + slot.rowSpan)
-            let current = rowHeights[slot.row..<end].reduce(0, +) + Double(max(0, end - slot.row - 1)) * spacing.vertical
+            let current = trackSpan(rowHeights, range: slot.row..<end, gap: spacing.vertical)
             if needed > current {
                 rowHeights[slot.row] += (needed - current) / Double(max(1, end - slot.row))
             }
         }
 
-        var rowOrigins: [Double] = []
-        var y = 0.0
-        for rowHeight in rowHeights {
-            rowOrigins.append(y)
-            y += rowHeight + spacing.vertical
-        }
-        if !rowHeights.isEmpty { y -= spacing.vertical }
-
-        var columnOrigins: [Double] = []
-        var x = 0.0
-        for column in columns {
-            columnOrigins.append(x)
-            x += column + spacing.horizontal
-        }
+        let (rowOrigins, totalHeight) = trackOrigins(rowHeights, gap: spacing.vertical)
+        let (columnOrigins, _) = trackOrigins(columns, gap: spacing.horizontal)
         for slot in grid.slots {
             let rowEnd = min(rowHeights.count, slot.row + slot.rowSpan)
-            let height = rowHeights[slot.row..<rowEnd].reduce(0, +) + Double(max(0, rowEnd - slot.row - 1)) * spacing.vertical
+            let height = trackSpan(rowHeights, range: slot.row..<rowEnd, gap: spacing.vertical)
             // Cell coordinates are in the row's content coordinate system.
             // The row itself carries the table-relative block coordinate.
             slot.cell.frame.origin = CGPoint(x: columnOrigins[slot.column], y: 0)
             slot.cell.frame.size = CGSize(
-                width: spanWidth(columns, start: slot.column, count: slot.columnSpan, spacing: spacing.horizontal),
+                width: trackSpan(columns, range: slot.column..<(slot.column + slot.columnSpan), gap: spacing.horizontal),
                 height: height
             )
             alignCellContents(slot.cell, measuredHeight: measuredHeights[ObjectIdentifier(slot.cell)] ?? height)
@@ -62,7 +50,7 @@ extension Engine {
             row.frame.origin = CGPoint(x: 0, y: rowOrigins[index])
             row.frame.size = CGSize(width: gridWidth, height: rowHeights[index])
         }
-        return y
+        return totalHeight
     }
 
     /// Preferred border-box width before the enclosing block constrains it.
@@ -71,7 +59,7 @@ extension Engine {
         guard !grid.rows.isEmpty else { return 0 }
         let spacing = tableSpacing(box, basis: width)
         let columns = tableColumns(for: grid, table: box, available: width, spacing: spacing.horizontal)
-        return columns.reduce(0, +) + max(0, Double(columns.count - 1)) * spacing.horizontal
+        return trackTotal(columns, gap: spacing.horizontal)
     }
 }
 
@@ -176,9 +164,11 @@ private struct TableGrid {
         return Double(cleaned.replacingOccurrences(of: "px", with: ""))
     }
 
+    private static let maximumCellSpan = 1_000
+
     private static func span(_ value: String?) -> Int {
         guard let value, let span = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)) else { return 1 }
-        return min(1_000, max(1, span))
+        return min(maximumCellSpan, max(1, span))
     }
 }
 
@@ -207,15 +197,16 @@ private extension Engine {
         // spuriously widen the table.  Keep fully declared tracks at their
         // requested width. Overflow is handled by the cell's normal layout.
         if let requested, grid.columnHints.allSatisfy({ $0 != nil }) {
-            let declared = columns.reduce(0, +) + Double(max(0, columns.count - 1)) * spacing
+            let declared = trackTotal(columns, gap: spacing)
             if declared >= requested { return columns }
         }
 
-        let fixed = table["table-layout"] == "fixed" && tableWidthHint(table, basis: available) != nil
+        let fixed = table["table-layout"] == "fixed" && requested != nil
         let candidates = fixed ? grid.slots.filter { $0.row == 0 } : grid.slots
         var percentageTargets = Array<Double?>(repeating: nil, count: columns.count)
         for slot in candidates {
-            if let percentage = cellPercentageWidth(slot.cell), let requested {
+            let widthHint = parseWidthHint(slot.cell, basis: available)
+            if case .percentage(let percentage) = widthHint, let requested {
                 let target = requested * percentage / 100 / Double(slot.columnSpan)
                 for index in slot.column..<min(columns.count, slot.column + slot.columnSpan) {
                     percentageTargets[index] = max(percentageTargets[index] ?? 0, target)
@@ -224,18 +215,24 @@ private extension Engine {
             // A percentage is a preferred share of available table space.
             // It cannot be measured as an unconstrained intrinsic width, or a
             // `width=100%` spacer recursively becomes the full table width.
-            let hint = cellWidthHint(slot.cell, basis: available)
-                ?? (cellPercentageWidth(slot.cell) == nil && !fixed ? intrinsic(slot.cell, width: available) : nil)
+            let hint: Double?
+            switch widthHint {
+            case .length(let length): hint = length
+            case .percentage: hint = nil
+            case nil: hint = fixed ? nil : intrinsic(slot.cell, width: available)
+            }
             guard let hint else { continue }
             grow(&columns, toFit: hint, at: slot.column, span: slot.columnSpan, spacing: spacing)
         }
         let spacingWidth = Double(max(0, columns.count - 1)) * spacing
         let budget = max(0, (requested ?? available) - spacingWidth)
-        let sum = columns.reduce(0,+)
+        let sum = columns.reduce(0, +)
         if sum > budget {
             var rigid = Set(columns.indices.filter { grid.columnHints[$0] != nil })
-            for slot in candidates where slot.columnSpan == 1 && cellWidthHint(slot.cell,basis:available) != nil {
-                rigid.insert(slot.column)
+            for slot in candidates where slot.columnSpan == 1 {
+                if case .length = parseWidthHint(slot.cell, basis: available) {
+                    rigid.insert(slot.column)
+                }
             }
             let fixedWidth = rigid.reduce(0.0) { $0 + columns[$1] }
             if fixedWidth < budget && sum > fixedWidth {
@@ -243,7 +240,7 @@ private extension Engine {
                 for index in columns.indices where !rigid.contains(index) { columns[index] *= ratio }
             }
         }
-        let natural = columns.reduce(0, +) + spacingWidth
+        let natural = trackTotal(columns, gap: spacing)
         let target: Double
         if let requested { target = max(requested, natural) }
         else { target = max(natural, fixed ? available : 0) }
@@ -266,28 +263,34 @@ private extension Engine {
         return columns
     }
 
-    func tableWidthHint(_ box: Box, basis: Double) -> Double? {
-        let css = box["width"]
-        if !css.isEmpty, let result = box.length(css, basis) { return result }
-        guard let legacy = box.node["width"] else { return nil }
-        if legacy.hasSuffix("%"), let percent = Double(legacy.dropLast()) { return basis * percent / 100 }
-        return Double(legacy.replacingOccurrences(of: "px", with: ""))
+    enum WidthHint {
+        case length(Double)
+        case percentage(Double)
     }
 
-    func cellWidthHint(_ box: Box, basis: Double) -> Double? {
+    func parseWidthHint(_ box: Box, basis: Double) -> WidthHint? {
         let css = box["width"].trimmingCharacters(in: .whitespacesAndNewlines)
-        if css.hasSuffix("%") { return nil }
-        if !css.isEmpty, let result = box.length(css, basis) { return result }
-        guard let legacy = box.node["width"]?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
-        if legacy.hasSuffix("%") { return nil }
-        return Double(legacy.replacingOccurrences(of: "px", with: ""))
+        if !css.isEmpty {
+            if css.hasSuffix("%"), let percentage = Double(css.dropLast()) {
+                return .percentage(max(0, percentage))
+            }
+            if let length = box.length(css, basis) { return .length(length) }
+        }
+        guard let legacy = box.node["width"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !legacy.isEmpty
+        else { return nil }
+        if legacy.hasSuffix("%"), let percentage = Double(legacy.dropLast()) {
+            return .percentage(max(0, percentage))
+        }
+        return Double(legacy.replacingOccurrences(of: "px", with: "")).map(WidthHint.length)
     }
 
-    func cellPercentageWidth(_ box: Box) -> Double? {
-        let source = box["width"].isEmpty ? box.node["width"] ?? "" : box["width"]
-        let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value.hasSuffix("%"), let percentage = Double(value.dropLast()) else { return nil }
-        return max(0, percentage)
+    func tableWidthHint(_ box: Box, basis: Double) -> Double? {
+        switch parseWidthHint(box, basis: basis) {
+        case .length(let length): return length
+        case .percentage(let percentage): return basis * percentage / 100
+        case nil: return nil
+        }
     }
 
     func alignCellContents(_ cell: Box, measuredHeight: Double) {
@@ -302,7 +305,7 @@ private extension Engine {
         }
         guard offset > 0 else { return }
         for child in cell.children { child.frame.origin.y += offset }
-        cell.lines = cell.lines.map { $0.translatedY(by: offset) }
+        cell.lines = cell.lines.map { $0.offset(CGPoint(x: 0, y: offset)) }
         cell.linkFragments = cell.linkFragments.map { ($0.0.offsetBy(dx: 0, dy: offset), $0.1) }
     }
 
@@ -311,21 +314,32 @@ private extension Engine {
 private func grow(_ columns: inout [Double], toFit width: Double, at start: Int, span: Int, spacing: Double) {
     guard start < columns.count else { return }
     let end = min(columns.count, start + span)
-    let used = columns[start..<end].reduce(0, +) + Double(max(0, end - start - 1)) * spacing
+    let used = trackSpan(columns, range: start..<end, gap: spacing)
     let shortage = max(0, width - used)
     guard shortage > 0 else { return }
     let share = shortage / Double(end - start)
     for index in start..<end { columns[index] += share }
 }
 
-private func spanWidth(_ columns: [Double], start: Int, count: Int, spacing: Double) -> Double {
-    let end = min(columns.count, start + count)
-    guard start < end else { return 0 }
-    return columns[start..<end].reduce(0, +) + Double(max(0, end - start - 1)) * spacing
+func trackTotal(_ sizes: [Double], gap: Double) -> Double {
+    sizes.reduce(0, +) + Double(max(0, sizes.count - 1)) * gap
 }
 
-private extension DrawCommand {
-    func translatedY(by offset: Double) -> DrawCommand {
-        self.offset(CGPoint(x: 0, y: offset))
+func trackSpan(_ sizes: [Double], range: Range<Int>, gap: Double) -> Double {
+    guard range.lowerBound < sizes.count else { return 0 }
+    let clamped = range.clamped(to: sizes.indices)
+    guard !clamped.isEmpty else { return 0 }
+    return sizes[clamped].reduce(0, +) + Double(max(0, range.count - 1)) * gap
+}
+
+func trackOrigins(_ sizes: [Double], gap: Double) -> (origins: [Double], total: Double) {
+    var origins: [Double] = []
+    origins.reserveCapacity(sizes.count)
+    var cursor = 0.0
+    for size in sizes {
+        origins.append(cursor)
+        cursor += size + gap
     }
+    let total = sizes.isEmpty ? 0 : cursor - gap
+    return (origins, total)
 }

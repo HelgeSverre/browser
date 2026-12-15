@@ -3,7 +3,7 @@ import CoreText
 import Foundation
 import Graphics
 import Metal
-import Rendering
+@testable import Rendering
 import XCTest
 
 final class RendererTests: XCTestCase {
@@ -199,6 +199,13 @@ final class RendererTests: XCTestCase {
       XCTAssertThrowsError(
         try MetalRenderer().render(DisplayList(size: CGSize(width: 20_000, height: 20_000))))
     }
+  }
+
+  func testAlignedReadbackByteCountDoesNotQuadruple() throws {
+    let bytesPerRow = alignedBytesPerRow(for: 100)
+    XCTAssertEqual(bytesPerRow, 512)
+    XCTAssertEqual(try checkedByteCount(bytesPerRow: bytesPerRow, height: 10), 5_120)
+    XCTAssertEqual(try checkedByteCount(width: 100, height: 10), 4_000)
   }
 
   private func requireMetal() throws {

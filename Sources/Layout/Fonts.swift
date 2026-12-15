@@ -10,6 +10,28 @@ import Foundation
 /// CSS's ordered family fallback: it tries every requested family before using a
 /// platform generic family.
 final class FontBook {
+    private static let cacheLimit = 512
+    private static let minimumPointSize = 0.1
+    private static let weightAxisTag: UInt32 = 0x7767_6874 // OpenType 'wght'
+    private static let italicMismatchPenalty: CGFloat = 100
+    private static let systemFamilies: Set<String> = [
+        "system-ui", "-apple-system", "blinkmacsystemfont", "ui-sans-serif",
+    ]
+    private static let genericFamilies: [String: String] = [
+        "serif": "Times",
+        "ui-serif": "Times",
+        "sans-serif": "Helvetica",
+        "monospace": "Menlo",
+        "ui-monospace": "Menlo",
+        "cursive": "Apple Chancery",
+        "fantasy": "Papyrus",
+        "emoji": "Apple Color Emoji",
+    ]
+    private static let weightStops: [(Double, CGFloat)] = [
+        (100, -0.6), (200, -0.4), (300, -0.23), (400, 0),
+        (500, 0.2), (600, 0.3), (700, 0.4), (800, 0.6), (900, 0.8),
+    ]
+
     private struct FontKey: Hashable {
         let family: String
         let size: Double
@@ -45,13 +67,13 @@ final class FontBook {
         let key = FontKey(family: family, size: size, weight: weight, italic: italic)
         if let font = resolved[key] { return font }
         let font = resolve(family: family, size: size, weight: weight, italic: italic)
-        if resolved.count >= 512 { resolved.removeAll(keepingCapacity: true) }
+        if resolved.count >= Self.cacheLimit { resolved.removeAll(keepingCapacity: true) }
         resolved[key] = font
         return font
     }
 
     private func resolve(family: String, size: Double, weight: Double, italic: Bool) -> CTFont {
-        let pointSize = CGFloat(max(0.1, size))
+        let pointSize = CGFloat(max(Self.minimumPointSize, size))
         let requestedFamilies = Self.cssFamilyList(family)
 
         for requested in requestedFamilies {
@@ -91,7 +113,7 @@ final class FontBook {
     }
 
     private func systemFont(named family: String, size: CGFloat, weight: Double, italic: Bool) -> CTFont? {
-        if ["system-ui", "-apple-system", "blinkmacsystemfont", "ui-sans-serif"].contains(family) {
+        if Self.systemFamilies.contains(family) {
             let font = NSFont.systemFont(ofSize: size, weight: Self.systemWeight(weight))
             if italic {
                 return NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) as CTFont
@@ -99,18 +121,7 @@ final class FontBook {
             return font as CTFont
         }
 
-        let generic: String?
-        switch family {
-        case "serif", "ui-serif": generic = "Times"
-        case "sans-serif", "ui-sans-serif": generic = "Helvetica"
-        case "monospace", "ui-monospace": generic = "Menlo"
-        case "cursive": generic = "Apple Chancery"
-        case "fantasy": generic = "Papyrus"
-        case "emoji": generic = "Apple Color Emoji"
-        default: generic = nil
-        }
-
-        let resolved = generic ?? family
+        let resolved = Self.genericFamilies[family] ?? family
         let candidate = descriptorFont(family: resolved, size: size, weight: weight, italic: italic)
         // CoreText creates LastResort for a missing family. It is never a valid
         // successful CSS family match, so allow subsequent fallbacks to run.
@@ -138,10 +149,7 @@ final class FontBook {
         // These values correspond to conventional CoreText static face traits.
         // Variable fonts skip this lossy conversion and receive their native
         // OpenType `wght` axis coordinate directly.
-        let stops: [(Double, CGFloat)] = [
-            (100, -0.6), (200, -0.4), (300, -0.23), (400, 0),
-            (500, 0.2), (600, 0.3), (700, 0.4), (800, 0.6), (900, 0.8),
-        ]
+        let stops = Self.weightStops
         let bounded = min(900, max(100, cssWeight))
         if let exact = stops.first(where: { $0.0 == bounded }) { return exact.1 }
         let upper = stops.first(where: { $0.0 > bounded }) ?? stops[stops.count - 1]
@@ -172,7 +180,7 @@ final class FontBook {
         let base = CTFontCreateWithFontDescriptor(descriptor, size, nil)
         guard let axes = CTFontCopyVariationAxes(base) as? [[CFString: Any]],
               let weightAxis = axes.first(where: {
-                  ($0[kCTFontVariationAxisIdentifierKey] as? NSNumber)?.uint32Value == 0x7767_6874
+                  ($0[kCTFontVariationAxisIdentifierKey] as? NSNumber)?.uint32Value == Self.weightAxisTag
               }),
               let identifier = weightAxis[kCTFontVariationAxisIdentifierKey] as? NSNumber,
               let minimum = weightAxis[kCTFontVariationAxisMinimumValueKey] as? NSNumber,
@@ -194,7 +202,7 @@ final class FontBook {
         let actualWeight = (traits?[kCTFontWeightTrait] as? NSNumber)?.doubleValue ?? 0
         let symbolic = (traits?[kCTFontSymbolicTrait] as? NSNumber)?.uint32Value ?? 0
         let isItalic = CTFontSymbolicTraits(rawValue: symbolic).contains(.traitItalic)
-        let stylePenalty: CGFloat = isItalic == italic ? 0 : 100
+        let stylePenalty: CGFloat = isItalic == italic ? 0 : Self.italicMismatchPenalty
         return stylePenalty + abs(CGFloat(actualWeight) - desiredWeight)
     }
 

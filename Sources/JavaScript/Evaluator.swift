@@ -1,6 +1,20 @@
 import Foundation
 
 final class JSEvaluator {
+    private static let maximumStatementDepth = 128
+    private static let maximumExpressionDepth = 32
+    private static let shiftCountMask: Int32 = 0x1F
+
+    private enum LoopIterationOutcome {
+        case completed(JSValue)
+        case continued
+        case broken
+    }
+
+    private enum ArrayHigherOrderMethod: String {
+        case map, filter, find, some, every, forEach
+    }
+
     private unowned let context: JSContext
     private var stepsRemaining: Int
     private var callDepth = 0
@@ -29,7 +43,9 @@ final class JSEvaluator {
 
     private func execute(_ statement: JSStatement, in scope: JSScope) throws -> JSValue {
         try step()
-        guard statementDepth < 128 else { throw JSError.range("statement nesting is too deep") }
+        guard statementDepth < Self.maximumStatementDepth else {
+            throw JSError.range("statement nesting is too deep")
+        }
         statementDepth += 1
         defer { statementDepth -= 1 }
         switch statement {
@@ -58,12 +74,10 @@ final class JSEvaluator {
         case .while(let condition, let body):
             var value: JSValue = .undefined
             while try JSConversions.truthy(evaluate(condition, in: scope)) {
-                do { value = try execute(body, in: scope) } catch let signal as JSSignal {
-                    switch signal {
-                    case .broken: return value
-                    case .continued: continue
-                    case .returned, .thrown: throw signal
-                    }
+                switch try executeLoopBody(body, in: scope) {
+                case .completed(let result): value = result
+                case .continued: continue
+                case .broken: return value
                 }
             }
             return value
@@ -71,12 +85,10 @@ final class JSEvaluator {
             if let initializer { _ = try execute(initializer, in: scope) }
             var value: JSValue = .undefined
             while try condition.map({ try JSConversions.truthy(evaluate($0, in: scope)) }) ?? true {
-                do { value = try execute(body, in: scope) } catch let signal as JSSignal {
-                    switch signal {
-                    case .broken: return value
-                    case .continued: break
-                    case .returned, .thrown: throw signal
-                    }
+                switch try executeLoopBody(body, in: scope) {
+                case .completed(let result): value = result
+                case .continued: break
+                case .broken: return value
                 }
                 if let increment { _ = try evaluate(increment, in: scope) }
             }
@@ -87,9 +99,23 @@ final class JSEvaluator {
         }
     }
 
+    private func executeLoopBody(_ body: JSStatement, in scope: JSScope) throws -> LoopIterationOutcome {
+        do {
+            return .completed(try execute(body, in: scope))
+        } catch let signal as JSSignal {
+            switch signal {
+            case .broken: return .broken
+            case .continued: return .continued
+            case .returned, .thrown: throw signal
+            }
+        }
+    }
+
     private func evaluate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
         try step()
-        guard expressionDepth < 32 else { throw JSError.range("expression nesting is too deep") }
+        guard expressionDepth < Self.maximumExpressionDepth else {
+            throw JSError.range("expression nesting is too deep")
+        }
         expressionDepth += 1
         defer { expressionDepth -= 1 }
         switch expression {
@@ -159,39 +185,50 @@ final class JSEvaluator {
             try assign(target, value: updated, in: scope)
             return prefix ? updated : existing
         case .member(let object, let key):
-            let objectValue = try evaluate(object, in: scope)
-            let property = propertyKey(try evaluate(key, in: scope))
-            switch objectValue {
-            case .object(let object): return object.get(property) ?? .undefined
-            case .string(let string): return JSStringBuiltins.get(property, on: string) ?? .undefined
-            default:
-                throw JSError.type("cannot read a property of \(objectValue.description)")
-            }
+            return try readProperty(of: object, key: key, optional: false, in: scope)
         case .optionalMember(let object, let key):
-            let objectValue = try evaluate(object, in: scope)
-            switch objectValue {
-            case .undefined, .null: return .undefined
-            case .object(let object):
-                return object.get(propertyKey(try evaluate(key, in: scope))) ?? .undefined
-            case .string(let string):
-                return JSStringBuiltins.get(propertyKey(try evaluate(key, in: scope)), on: string)
-                    ?? .undefined
-            default: throw JSError.type("cannot read a property of \(objectValue.description)")
-            }
+            return try readProperty(of: object, key: key, optional: true, in: scope)
         case .optionalCall(let callee, let arguments):
             let function = try evaluate(callee, in: scope)
             if case .undefined = function { return .undefined }
             if case .null = function { return .undefined }
-            let values = try arguments.map { try evaluate($0, in: scope) }
-            return try call(function, arguments: values)
+            return try evaluateAndCall(function, arguments: arguments, in: scope)
         case .call(let callee, let arguments):
             if let result = try evaluateArrayHigherOrderCall(callee, arguments: arguments, in: scope) {
                 return result
             }
             let function = try evaluate(callee, in: scope)
-            let values = try arguments.map { try evaluate($0, in: scope) }
-            return try call(function, arguments: values)
+            return try evaluateAndCall(function, arguments: arguments, in: scope)
         }
+    }
+
+    private func readProperty(
+        of object: JSExpression,
+        key: JSExpression,
+        optional: Bool,
+        in scope: JSScope
+    ) throws -> JSValue {
+        let objectValue = try evaluate(object, in: scope)
+        if optional {
+            if case .undefined = objectValue { return .undefined }
+            if case .null = objectValue { return .undefined }
+        }
+        let property = propertyKey(try evaluate(key, in: scope))
+        switch objectValue {
+        case .object(let object): return object.get(property) ?? .undefined
+        case .string(let string): return JSStringBuiltins.get(property, on: string) ?? .undefined
+        default:
+            throw JSError.type("cannot read a property of \(objectValue.description)")
+        }
+    }
+
+    private func evaluateAndCall(
+        _ function: JSValue,
+        arguments: [JSExpression],
+        in scope: JSScope
+    ) throws -> JSValue {
+        let values = try arguments.map { try evaluate($0, in: scope) }
+        return try call(function, arguments: values)
     }
 
     private func binary(_ left: JSValue, _ operation: String, _ right: JSValue) throws -> JSValue {
@@ -217,9 +254,12 @@ final class JSEvaluator {
         case "&": return .number(Double(JSConversions.int32(left) & JSConversions.int32(right)))
         case "|": return .number(Double(JSConversions.int32(left) | JSConversions.int32(right)))
         case "^": return .number(Double(JSConversions.int32(left) ^ JSConversions.int32(right)))
-        case "<<": return .number(Double(JSConversions.int32(left) << (JSConversions.int32(right) & 31)))
-        case ">>": return .number(Double(JSConversions.int32(left) >> (JSConversions.int32(right) & 31)))
-        case ">>>": return .number(Double(JSConversions.uint32(left) >> (JSConversions.int32(right) & 31)))
+        case "<<":
+            return .number(Double(JSConversions.int32(left) << (JSConversions.int32(right) & Self.shiftCountMask)))
+        case ">>":
+            return .number(Double(JSConversions.int32(left) >> (JSConversions.int32(right) & Self.shiftCountMask)))
+        case ">>>":
+            return .number(Double(JSConversions.uint32(left) >> (JSConversions.int32(right) & Self.shiftCountMask)))
         default: throw JSError.syntax("unsupported binary operator '\(operation)'")
         }
     }
@@ -230,8 +270,8 @@ final class JSEvaluator {
         in scope: JSScope
     ) throws -> JSValue? {
         guard case .member(let receiverExpression, let keyExpression) = callee,
-            case .literal(.string(let method)) = keyExpression,
-            ["map", "filter", "find", "some", "every", "forEach"].contains(method),
+            case .literal(.string(let methodName)) = keyExpression,
+            let method = ArrayHigherOrderMethod(rawValue: methodName),
             case .object(let receiver) = try evaluate(receiverExpression, in: scope),
             let elements = receiver.elements,
             let callbackExpression = arguments.first
@@ -241,22 +281,19 @@ final class JSEvaluator {
         for (index, value) in elements.enumerated() {
             let result = try call(callback, arguments: [value, .number(Double(index)), .object(receiver)])
             switch method {
-            case "map": output.append(result)
-            case "filter": if JSConversions.truthy(result) { output.append(value) }
-            case "find": if JSConversions.truthy(result) { return value }
-            case "some": if JSConversions.truthy(result) { return .boolean(true) }
-            case "every": if !JSConversions.truthy(result) { return .boolean(false) }
-            case "forEach": break
-            default: break
+            case .map: output.append(result)
+            case .filter: if JSConversions.truthy(result) { output.append(value) }
+            case .find: if JSConversions.truthy(result) { return value }
+            case .some: if JSConversions.truthy(result) { return .boolean(true) }
+            case .every: if !JSConversions.truthy(result) { return .boolean(false) }
+            case .forEach: break
             }
         }
         switch method {
-        case "map", "filter": return .object(JSObject(elements: output))
-        case "find": return .undefined
-        case "some": return .boolean(false)
-        case "every": return .boolean(true)
-        case "forEach": return .undefined
-        default: return nil
+        case .map, .filter: return .object(JSObject(elements: output))
+        case .find, .forEach: return .undefined
+        case .some: return .boolean(false)
+        case .every: return .boolean(true)
         }
     }
 

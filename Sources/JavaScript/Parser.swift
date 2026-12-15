@@ -12,6 +12,20 @@ enum JSToken: Equatable {
 }
 
 final class JSLexer {
+    private static let multiCharacterOperators = [
+        "===", "!==", ">>>", "<<", ">>", "=>", "??", "?.", "<=", ">=", "==", "!=", "&&", "||", "++", "--",
+        "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+    ]
+    private static let keywords: Set<String> = [
+        "var", "let", "const", "function", "return", "if", "else", "while", "for", "break",
+        "continue", "true", "false", "null", "undefined", "new", "throw", "typeof", "void",
+    ]
+    private static let hexEscapeDigits = 2
+    private static let unicodeEscapeDigits = 4
+    private static let surrogatePairSuffixLength = 6
+    private static let highSurrogateRange: ClosedRange<UInt16> = 0xD800...0xDBFF
+    private static let lowSurrogateRange: ClosedRange<UInt16> = 0xDC00...0xDFFF
+
     private let characters: [Character]
     private let maximumTokens: Int
     private var index = 0
@@ -63,11 +77,7 @@ final class JSLexer {
             return try readNumber()
         }
         if character == "_" || character == "$" || character.isLetter { return readIdentifier() }
-        for candidate in [
-            "===", "!==", ">>>", "<<", ">>", "=>", "??", "?.", "<=", ">=", "==", "!=", "&&", "||", "++", "--",
-            "+=", "-=", "*=",
-            "/=", "%=", "&=", "|=", "^=",
-        ] where matches(candidate) {
+        for candidate in Self.multiCharacterOperators where matches(candidate) {
             index += candidate.count
             return .operatorToken(candidate)
         }
@@ -89,40 +99,7 @@ final class JSLexer {
             let character = characters[index]
             index += 1
             if character == "\\" {
-                guard index < characters.count else { throw JSError.syntax("unterminated escape sequence") }
-                let escaped = characters[index]
-                index += 1
-                switch escaped {
-                case "n": value.append("\n")
-                case "r": value.append("\r")
-                case "t": value.append("\t")
-                case "b": value.append("\u{08}")
-                case "f": value.append("\u{0C}")
-                case "v": value.append("\u{0B}")
-                case "0": value.append("\0")
-                // Swift represents CRLF as one extended grapheme cluster. JavaScript
-                // treats both code units as one LineTerminatorSequence here.
-                case "\n", "\r\n", "\u{2028}", "\u{2029}": break
-                case "\r":
-                    if index < characters.count, characters[index] == "\n" { index += 1 }
-                case "x": value.append(try readEscapedScalar(digits: 2))
-                case "u":
-                    if index < characters.count, characters[index] == "{" {
-                        index += 1
-                        let start = index
-                        while index < characters.count, characters[index].isHexDigit { index += 1 }
-                        guard start < index, index < characters.count, characters[index] == "}",
-                            let scalar = UInt32(String(characters[start..<index]), radix: 16),
-                            let unicode = UnicodeScalar(scalar)
-                        else { throw JSError.syntax("invalid Unicode code point escape") }
-                        index += 1
-                        value.append(Character(String(unicode)))
-                    } else {
-                        value += try readUnicodeEscape()
-                    }
-                case "\\", "\"", "'": value.append(escaped)
-                default: value.append(escaped)
-                }
+                value += try readEscapeSequence(unterminatedMessage: "unterminated escape sequence")
             } else {
                 value.append(character)
             }
@@ -173,39 +150,49 @@ final class JSLexer {
                 value.append(character)
                 continue
             }
-            guard index < characters.count else { throw JSError.syntax("unterminated template escape") }
-            let escaped = characters[index]
-            index += 1
-            switch escaped {
-            case "n": value.append("\n")
-            case "r": value.append("\r")
-            case "t": value.append("\t")
-            case "b": value.append("\u{08}")
-            case "f": value.append("\u{0C}")
-            case "v": value.append("\u{0B}")
-            case "0": value.append("\0")
-            case "\n", "\r\n", "\u{2028}", "\u{2029}": break
-            case "\r":
-                if index < characters.count, characters[index] == "\n" { index += 1 }
-            case "x": value.append(try readEscapedScalar(digits: 2))
-            case "u":
-                if index < characters.count, characters[index] == "{" {
-                    index += 1
-                    let start = index
-                    while index < characters.count, characters[index].isHexDigit { index += 1 }
-                    guard start < index, index < characters.count, characters[index] == "}",
-                        let scalar = UInt32(String(characters[start..<index]), radix: 16),
-                        let unicode = UnicodeScalar(scalar)
-                    else { throw JSError.syntax("invalid Unicode code point escape") }
-                    index += 1
-                    value.append(Character(String(unicode)))
-                } else {
-                    value += try readUnicodeEscape()
-                }
-            default: value.append(escaped)
-            }
+            value += try readEscapeSequence(unterminatedMessage: "unterminated template escape")
         }
         return value
+    }
+
+    private func readEscapeSequence(unterminatedMessage: String) throws -> String {
+        guard index < characters.count else { throw JSError.syntax(unterminatedMessage) }
+        let escaped = characters[index]
+        index += 1
+        switch escaped {
+        case "n": return "\n"
+        case "r": return "\r"
+        case "t": return "\t"
+        case "b": return "\u{08}"
+        case "f": return "\u{0C}"
+        case "v": return "\u{0B}"
+        case "0": return "\0"
+        // Swift represents CRLF as one extended grapheme cluster. JavaScript
+        // treats both code units as one LineTerminatorSequence here.
+        case "\n", "\r\n", "\u{2028}", "\u{2029}": return ""
+        case "\r":
+            if index < characters.count, characters[index] == "\n" { index += 1 }
+            return ""
+        case "x": return String(try readEscapedScalar(digits: Self.hexEscapeDigits))
+        case "u":
+            if index < characters.count, characters[index] == "{" {
+                return try readBracedUnicodeEscape()
+            }
+            return try readUnicodeEscape()
+        default: return String(escaped)
+        }
+    }
+
+    private func readBracedUnicodeEscape() throws -> String {
+        index += 1
+        let start = index
+        while index < characters.count, characters[index].isHexDigit { index += 1 }
+        guard start < index, index < characters.count, characters[index] == "}",
+            let scalar = UInt32(String(characters[start..<index]), radix: 16),
+            let unicode = UnicodeScalar(scalar)
+        else { throw JSError.syntax("invalid Unicode code point escape") }
+        index += 1
+        return String(unicode)
     }
 
     private func readEscapedScalar(digits: Int) throws -> Character {
@@ -222,33 +209,27 @@ final class JSLexer {
 
     private func readUnicodeEscape() throws -> String {
         let start = index
-        let end = index + 4
+        let end = index + Self.unicodeEscapeDigits
         guard end <= characters.count,
             characters[start..<end].allSatisfy(\.isHexDigit),
             let first = UInt16(String(characters[start..<end]), radix: 16)
         else { throw JSError.syntax("invalid Unicode escape at source offset \(start)") }
         index = end
-        guard (0xD800...0xDBFF).contains(first),
-            index + 6 <= characters.count,
+        guard Self.highSurrogateRange.contains(first),
+            index + Self.surrogatePairSuffixLength <= characters.count,
             characters[index] == "\\", characters[index + 1] == "u",
-            let second = UInt16(String(characters[(index + 2)..<(index + 6)]), radix: 16),
-            (0xDC00...0xDFFF).contains(second)
+            let second = UInt16(
+                String(characters[(index + 2)..<(index + Self.surrogatePairSuffixLength)]),
+                radix: 16),
+            Self.lowSurrogateRange.contains(second)
         else { return String(decoding: [first], as: UTF16.self) }
-        index += 6
+        index += Self.surrogatePairSuffixLength
         return String(decoding: [first, second], as: UTF16.self)
     }
 
     private func readNumber() throws -> JSToken {
         let start = index
-        if matches("0x") || matches("0X") {
-            index += 2
-            let digits = index
-            while index < characters.count && characters[index].isHexDigit { index += 1 }
-            guard digits < index, let value = UInt64(String(characters[digits..<index]), radix: 16) else {
-                throw JSError.syntax("invalid hexadecimal number")
-            }
-            return .number(Double(value))
-        }
+        if matches("0x") || matches("0X") { return try readRadixNumber(radix: 16, prefixLength: 2) }
         if matches("0b") || matches("0B") { return try readRadixNumber(radix: 2, prefixLength: 2) }
         if matches("0o") || matches("0O") { return try readRadixNumber(radix: 8, prefixLength: 2) }
         while index < characters.count && characters[index].isNumber { index += 1 }
@@ -289,11 +270,7 @@ final class JSLexer {
                 || characters[index].isNumber)
         { index += 1 }
         let value = String(characters[start..<index])
-        let keywords: Set<String> = [
-            "var", "let", "const", "function", "return", "if", "else", "while", "for", "break",
-            "continue", "true", "false", "null", "undefined", "new", "throw", "typeof", "void",
-        ]
-        return keywords.contains(value) ? .keyword(value) : .identifier(value)
+        return Self.keywords.contains(value) ? .keyword(value) : .identifier(value)
     }
 
     private func peek() -> Character? {
@@ -342,7 +319,16 @@ indirect enum JSStatement {
 }
 
 final class JSParser {
+    private static let assignmentOperators = ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="]
+    private static let unaryOperators = ["!", "-", "+", "~"]
+    private static let equalityOperators = ["==", "!=", "===", "!=="]
+    private static let comparisonOperators = ["<", "<=", ">", ">="]
+    private static let shiftOperators = ["<<", ">>", ">>>"]
+    private static let termOperators = ["+", "-"]
+    private static let factorOperators = ["*", "/", "%"]
+
     private let tokens: [JSToken]
+    private let maximumTokens: Int
     private var index = 0
     private var nesting = 0
     // This recursive-descent bootstrap parser deliberately rejects deep nesting
@@ -350,7 +336,10 @@ final class JSParser {
     // Replace it with an explicit parser stack before increasing this limit.
     private let maximumNesting = 16
 
-    init(tokens: [JSToken]) { self.tokens = tokens }
+    init(tokens: [JSToken], maximumTokens: Int = JSExecutionLimits().maximumTokens) {
+        self.tokens = tokens
+        self.maximumTokens = maximumTokens
+    }
 
     func parseProgram() throws -> JSStatement {
         var statements: [JSStatement] = []
@@ -366,26 +355,32 @@ final class JSParser {
 
     private var current: JSToken { tokens[index] }
     private func advance() { if index < tokens.count - 1 { index += 1 } }
-    private func consumePunctuation(_ value: String) -> Bool {
-        if current == .punctuation(value) {
-            advance()
-            return true
-        }
-        return false
+    private func consume(_ token: JSToken) -> Bool {
+        guard current == token else { return false }
+        advance()
+        return true
     }
-    private func consumeOperator(_ value: String) -> Bool {
-        if current == .operatorToken(value) {
-            advance()
-            return true
-        }
-        return false
+    private func consumePunctuation(_ value: String) -> Bool { consume(.punctuation(value)) }
+    private func consumeOperator(_ value: String) -> Bool { consume(.operatorToken(value)) }
+    private func consumeKeyword(_ value: String) -> Bool { consume(.keyword(value)) }
+    private func consumeVariableKeyword() -> Bool {
+        consumeKeyword("var") || consumeKeyword("let") || consumeKeyword("const")
     }
-    private func consumeKeyword(_ value: String) -> Bool {
-        if current == .keyword(value) {
-            advance()
-            return true
+    private func parseDelimitedList<T>(closing: String, element: () throws -> T) throws -> [T] {
+        var items: [T] = []
+        if !consumePunctuation(closing) {
+            repeat { items.append(try element()) } while consumePunctuation(",")
+            try expectPunctuation(closing)
         }
-        return false
+        return items
+    }
+    private func parseBlockBody() throws -> [JSStatement] {
+        var statements: [JSStatement] = []
+        while !consumePunctuation("}") {
+            guard current != .eof else { throw JSError.syntax("expected '}'") }
+            statements.append(try statement())
+        }
+        return statements
     }
     private func expectPunctuation(_ value: String) throws {
         guard consumePunctuation(value) else { throw JSError.syntax("expected '\(value)'") }
@@ -405,16 +400,9 @@ final class JSParser {
     private func statement() throws -> JSStatement {
         if consumePunctuation(";") { return .empty }
         if consumePunctuation("{") {
-            return try nested {
-                var statements: [JSStatement] = []
-                while !consumePunctuation("}") {
-                    guard current != .eof else { throw JSError.syntax("expected '}'") }
-                    statements.append(try statement())
-                }
-                return .block(statements)
-            }
+            return try nested { .block(try parseBlockBody()) }
         }
-        if consumeKeyword("var") || consumeKeyword("let") || consumeKeyword("const") {
+        if consumeVariableKeyword() {
             return try variableDeclaration(consumesSemicolon: true)
         }
         if consumeKeyword("function") {
@@ -447,7 +435,7 @@ final class JSParser {
             let initializer: JSStatement?
             if consumePunctuation(";") {
                 initializer = nil
-            } else if consumeKeyword("var") || consumeKeyword("let") || consumeKeyword("const") {
+            } else if consumeVariableKeyword() {
                 initializer = try variableDeclaration(consumesSemicolon: true)
             } else {
                 let value = try expression()
@@ -499,18 +487,9 @@ final class JSParser {
     private func functionTail() throws -> ([String], JSStatement) {
         try nested {
             try expectPunctuation("(")
-            var parameters: [String] = []
-            if !consumePunctuation(")") {
-                repeat { parameters.append(try expectIdentifier()) } while consumePunctuation(",")
-                try expectPunctuation(")")
-            }
+            let parameters = try parseDelimitedList(closing: ")") { try expectIdentifier() }
             guard consumePunctuation("{") else { throw JSError.syntax("expected function body") }
-            var body: [JSStatement] = []
-            while !consumePunctuation("}") {
-                guard current != .eof else { throw JSError.syntax("expected '}'") }
-                body.append(try statement())
-            }
-            return (parameters, .block(body))
+            return (parameters, .block(try parseBlockBody()))
         }
     }
 
@@ -527,7 +506,7 @@ final class JSParser {
             return .function(parameters: parameters, body: body)
         }
         let left = try conditional()
-        for op in ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="] where consumeOperator(op) {
+        for op in Self.assignmentOperators where consumeOperator(op) {
             return .assignment(left, op, try assignment())
         }
         return left
@@ -546,14 +525,14 @@ final class JSParser {
     private func bitwiseXor() throws -> JSExpression { try leftAssociative(bitwiseAnd, ["^"]) }
     private func bitwiseAnd() throws -> JSExpression { try leftAssociative(equality, ["&"]) }
     private func equality() throws -> JSExpression {
-        try leftAssociative(comparison, ["==", "!=", "===", "!=="])
+        try leftAssociative(comparison, Self.equalityOperators)
     }
     private func comparison() throws -> JSExpression {
-        try leftAssociative(shift, ["<", "<=", ">", ">="])
+        try leftAssociative(shift, Self.comparisonOperators)
     }
-    private func shift() throws -> JSExpression { try leftAssociative(term, ["<<", ">>", ">>>"]) }
-    private func term() throws -> JSExpression { try leftAssociative(factor, ["+", "-"]) }
-    private func factor() throws -> JSExpression { try leftAssociative(unary, ["*", "/", "%"]) }
+    private func shift() throws -> JSExpression { try leftAssociative(term, Self.shiftOperators) }
+    private func term() throws -> JSExpression { try leftAssociative(factor, Self.termOperators) }
+    private func factor() throws -> JSExpression { try leftAssociative(unary, Self.factorOperators) }
     private func leftAssociative(_ next: () throws -> JSExpression, _ operators: [String]) throws
         -> JSExpression
     {
@@ -569,7 +548,7 @@ final class JSParser {
         if consumeOperator("--") { return .update(try unary(), delta: -1, prefix: true) }
         if consumeKeyword("typeof") { return .unary("typeof", try unary()) }
         if consumeKeyword("void") { return .unary("void", try unary()) }
-        for op in ["!", "-", "+", "~"] where consumeOperator(op) { return .unary(op, try unary()) }
+        for op in Self.unaryOperators where consumeOperator(op) { return .unary(op, try unary()) }
         return try postfix()
     }
     private func postfix() throws -> JSExpression {
@@ -579,11 +558,7 @@ final class JSParser {
                 value = .member(value, .literal(.string(try expectIdentifier())))
             } else if consumeOperator("?.") {
                 if consumePunctuation("(") {
-                    var arguments: [JSExpression] = []
-                    if !consumePunctuation(")") {
-                        repeat { arguments.append(try expression()) } while consumePunctuation(",")
-                        try expectPunctuation(")")
-                    }
+                    let arguments = try parseDelimitedList(closing: ")") { try expression() }
                     value = .optionalCall(value, arguments)
                 } else if consumePunctuation("[") {
                     let key = try expression()
@@ -597,11 +572,7 @@ final class JSParser {
                 try expectPunctuation("]")
                 value = .member(value, key)
             } else if consumePunctuation("(") {
-                var arguments: [JSExpression] = []
-                if !consumePunctuation(")") {
-                    repeat { arguments.append(try expression()) } while consumePunctuation(",")
-                    try expectPunctuation(")")
-                }
+                let arguments = try parseDelimitedList(closing: ")") { try expression() }
                 value = .call(value, arguments)
             } else if consumeOperator("++") {
                 value = .update(value, delta: 1, prefix: false)
@@ -657,31 +628,20 @@ final class JSParser {
             }
         case .punctuation("["):
             advance()
-            return try nested {
-                var values: [JSExpression] = []
-                if !consumePunctuation("]") {
-                    repeat { values.append(try expression()) } while consumePunctuation(",")
-                    try expectPunctuation("]")
-                }
-                return .array(values)
-            }
+            return try nested { .array(try parseDelimitedList(closing: "]") { try expression() }) }
         case .punctuation("{"):
             advance()
             return try nested {
-                var properties: [(String, JSExpression)] = []
-                if !consumePunctuation("}") {
-                    repeat {
-                        let name: String
-                        switch current {
-                        case .identifier(let value), .string(let value):
-                            name = value
-                            advance()
-                        default: throw JSError.syntax("expected object key")
-                        }
-                        try expectPunctuation(":")
-                        properties.append((name, try expression()))
-                    } while consumePunctuation(",")
-                    try expectPunctuation("}")
+                let properties = try parseDelimitedList(closing: "}") {
+                    let name: String
+                    switch current {
+                    case .identifier(let value), .string(let value):
+                        name = value
+                        advance()
+                    default: throw JSError.syntax("expected object key")
+                    }
+                    try expectPunctuation(":")
+                    return (name, try expression())
                 }
                 return .object(properties)
             }
@@ -732,7 +692,7 @@ final class JSParser {
                 continue
             }
             strings.append(
-                try JSLexer(source: String(characters[segmentStart..<cursor]), maximumTokens: 10_000)
+                try JSLexer(source: String(characters[segmentStart..<cursor]), maximumTokens: maximumTokens)
                     .lexTemplateSegment())
             cursor += 2
             let expressionStart = cursor
@@ -744,13 +704,13 @@ final class JSParser {
             }
             guard depth == 0 else { throw JSError.syntax("unterminated template interpolation") }
             let source = String(characters[expressionStart..<(cursor - 1)])
+            let subTokens = try JSLexer(source: source, maximumTokens: maximumTokens).lex()
             expressions.append(
-                try JSParser(tokens: JSLexer(source: source, maximumTokens: 10_000).lex())
-                    .parseExpressionOnly())
+                try JSParser(tokens: subTokens, maximumTokens: maximumTokens).parseExpressionOnly())
             segmentStart = cursor
         }
         strings.append(
-            try JSLexer(source: String(characters[segmentStart...]), maximumTokens: 10_000)
+            try JSLexer(source: String(characters[segmentStart...]), maximumTokens: maximumTokens)
                 .lexTemplateSegment())
         return .template(strings, expressions)
     }

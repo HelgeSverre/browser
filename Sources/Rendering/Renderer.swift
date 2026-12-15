@@ -52,19 +52,9 @@ public enum SoftwareRenderer {
   }
 
   static func rasterize(_ list: DisplayList, scale: Double) throws -> Raster {
-    guard scale.isFinite, scale > 0 else {
-      throw RenderingError.invalidScale(scale)
-    }
-    guard list.size.width.isFinite, list.size.height.isFinite,
-      list.size.width >= 0, list.size.height >= 0
-    else {
-      throw RenderingError.invalidCanvasSize(list.size)
-    }
-
     let (width, height) = try rasterDimensions(size: list.size, scale: scale)
     let byteCount = try checkedByteCount(width: width, height: height)
     var pixels = [UInt8](repeating: 0, count: byteCount)
-    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
     try pixels.withUnsafeMutableBytes { bytes in
       guard
@@ -72,11 +62,10 @@ public enum SoftwareRenderer {
           data: bytes.baseAddress,
           width: width,
           height: height,
-          bitsPerComponent: 8,
-          bytesPerRow: width * 4,
-          space: colorSpace,
-          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            | CGBitmapInfo.byteOrder32Big.rawValue
+          bitsPerComponent: RenderLimits.bitsPerComponent,
+          bytesPerRow: width * RenderLimits.bytesPerPixel,
+          space: RenderLimits.colorSpace,
+          bitmapInfo: RenderLimits.bitmapInfo.rawValue
         )
       else {
         throw RenderingError.bitmapContextCreationFailed
@@ -91,26 +80,8 @@ public enum SoftwareRenderer {
     }
 
     let data = Data(pixels)
-    guard let provider = CGDataProvider(data: data as CFData),
-      let image = CGImage(
-        width: width,
-        height: height,
-        bitsPerComponent: 8,
-        bitsPerPixel: 32,
-        bytesPerRow: width * 4,
-        space: colorSpace,
-        bitmapInfo: CGBitmapInfo(
-          rawValue:
-            CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
-        provider: provider,
-        decode: nil,
-        shouldInterpolate: true,
-        intent: .defaultIntent
-      )
-    else {
-      throw RenderingError.imageCreationFailed
-    }
-    return Raster(width: width, height: height, pixels: data, image: image)
+    let cgImage = try image(width: width, height: height, pixels: data)
+    return Raster(width: width, height: height, pixels: data, image: cgImage)
   }
 
   private static func paint(_ commands: [DrawCommand], in context: CGContext) throws {
@@ -148,13 +119,8 @@ public enum SoftwareRenderer {
         // Render only the shadow exterior. The opaque source is clipped away.
         // Four blur radii contain the visible contribution without creating an
         // unbounded clipping path for a small shadow.
-        let extent = max(1, max(abs(offset.width), abs(offset.height)) + max(0, blur) * 4)
-        let exterior = CGRect(
-          x: rect.minX - extent,
-          y: rect.minY - extent,
-          width: rect.width + extent * 2,
-          height: rect.height + extent * 2
-        )
+        let extent = shadowExtent(blur: blur, offset: offset, minimum: 1)
+        let exterior = rect.insetBy(dx: -extent, dy: -extent)
         let mask = CGMutablePath()
         mask.addRect(exterior)
         mask.addPath(roundedPath(rect, radius: radius))
@@ -171,13 +137,7 @@ public enum SoftwareRenderer {
 
       case .text(let string, let font, let color, let origin, let spacing):
         context.saveGState()
-        let attributes: [NSAttributedString.Key: Any] = [
-          kCTFontAttributeName as NSAttributedString.Key: font,
-          kCTForegroundColorAttributeName as NSAttributedString.Key: cgColor(color),
-          kCTKernAttributeName as NSAttributedString.Key: CGFloat(spacing),
-        ]
-        let attributed = NSAttributedString(string: string, attributes: attributes)
-        let line = CTLineCreateWithAttributedString(attributed)
+        let line = makeTextLine(string, font: font, color: color, spacing: spacing)
         // Core Text glyph outlines are y-up. The browser canvas is y-down.
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
         context.textPosition = origin
@@ -185,25 +145,20 @@ public enum SoftwareRenderer {
         context.restoreGState()
 
       case .tile(let image, let rect, let size):
-        context.saveGState()
-        context.clip(to: rect)
-        context.interpolationQuality = .none
-        context.translateBy(x: rect.minX, y: rect.maxY)
-        context.scaleBy(x: 1, y: -1)
-        context.draw(image, in: CGRect(origin: .zero, size: size), byTiling: true)
-        context.restoreGState()
+        withFlippedRect(rect, clip: rect, in: context) {
+          context.interpolationQuality = .none
+          context.draw(image, in: CGRect(origin: .zero, size: size), byTiling: true)
+        }
 
       case .gradient(let gradient, let rect):
         try paintGradient(gradient, rect: rect, in: context)
 
       case .image(let image, let rect):
-        context.saveGState()
-        context.interpolationQuality = .high
         // CGImage coordinates are y-up. Isolate their transform from browser coordinates.
-        context.translateBy(x: rect.minX, y: rect.minY + rect.height)
-        context.scaleBy(x: 1, y: -1)
-        context.draw(image, in: CGRect(origin: .zero, size: rect.size))
-        context.restoreGState()
+        withFlippedRect(rect, in: context) {
+          context.interpolationQuality = .high
+          context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+        }
 
       case .clip(let rect, let radius):
         context.saveGState()
@@ -351,13 +306,20 @@ public final class MetalRenderer {
         constant float4* stops [[buffer(1)]],
         texture2d<float> source [[texture(0)]]
     ) {
+        constexpr int kindFill = \(RenderKind.fill.rawValue);
+        constexpr int kindStroke = \(RenderKind.stroke.rawValue);
+        constexpr int kindImageTexture = \(RenderKind.imageTexture.rawValue);
+        constexpr int kindGradient = \(RenderKind.gradient.rawValue);
+        constexpr int kindTile = \(RenderKind.tile.rawValue);
+
         float coverage = clipCoverage(input.position.xy, uniforms);
         if (coverage <= 0.0) discard_fragment();
-        if (uniforms.style.z == 0.0) {
+        int kind = int(uniforms.style.z);
+        if (kind == kindFill) {
             coverage *= roundedCoverage(input.position.xy, uniforms.rect, uniforms.style.x);
             return float4(uniforms.color.rgb * uniforms.color.a, uniforms.color.a) * coverage;
         }
-        if (uniforms.style.z == 1.0) {
+        if (kind == kindStroke) {
             float outer = roundedCoverage(input.position.xy, uniforms.rect, uniforms.style.x);
             float4 inner = uniforms.rect + float4(uniforms.style.y, uniforms.style.y, -2.0 * uniforms.style.y, -2.0 * uniforms.style.y);
             float innerRadius = max(0.0, uniforms.style.x - uniforms.style.y);
@@ -366,7 +328,7 @@ public final class MetalRenderer {
         }
         constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
         constexpr sampler nearestSampler(coord::normalized, address::clamp_to_edge, filter::nearest);
-        if (uniforms.style.z == 4.0) {
+        if (kind == kindGradient) {
             int count = int(uniforms.style.x);
             float2 local = input.position.xy - uniforms.rect.xy - uniforms.color.xy;
             float2 axis = uniforms.color.zw;
@@ -389,14 +351,37 @@ public final class MetalRenderer {
             }
             return color * coverage;
         }
-        if (uniforms.style.z == 5.0) {
+        if (kind == kindTile) {
             float2 uv = fract((input.position.xy - uniforms.rect.xy) / uniforms.style.xy);
             return source.sample(nearestSampler, uv) * coverage;
         }
-        float4 sampled = uniforms.style.z == 2.0 ? source.sample(linearSampler, input.local) : source.sample(nearestSampler, input.local);
+        float4 sampled = kind == kindImageTexture ? source.sample(linearSampler, input.local) : source.sample(nearestSampler, input.local);
         return sampled * coverage;
     }
     """
+}
+
+public enum RenderLimits {
+  public static let maximumDimension = 16_384.0
+  public static let maximumPixels = 67_108_864
+  static let bytesPerPixel = 4
+  static let bitsPerComponent = 8
+  static let bitsPerPixel = 32
+  static let metalRowAlignment = 256
+  static let shadowBlurExtentMultiplier = 4.0
+  static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+  static let bitmapInfo = CGBitmapInfo(
+    rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+  )
+}
+
+enum RenderKind: Int32 {
+  case fill = 0
+  case stroke = 1
+  case imageTexture = 2
+  case pixelAlignedTexture = 3
+  case gradient = 4
+  case tile = 5
 }
 
 struct Raster {
@@ -412,6 +397,34 @@ private func roundedPath(_ rect: CGRect, radius: Double) -> CGPath {
   return CGPath(roundedRect: normalized, cornerWidth: capped, cornerHeight: capped, transform: nil)
 }
 
+func makeTextLine(_ string: String, font: CTFont, color: Color, spacing: Double) -> CTLine {
+  let attributes: [NSAttributedString.Key: Any] = [
+    kCTFontAttributeName as NSAttributedString.Key: font,
+    kCTForegroundColorAttributeName as NSAttributedString.Key: cgColor(color),
+    kCTKernAttributeName as NSAttributedString.Key: CGFloat(spacing),
+  ]
+  return CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attributes))
+}
+
+func shadowExtent(blur: Double, offset: CGSize, minimum: Double) -> Double {
+  max(
+    minimum,
+    max(abs(offset.width), abs(offset.height))
+      + max(0, blur) * RenderLimits.shadowBlurExtentMultiplier
+  )
+}
+
+private func withFlippedRect(
+  _ rect: CGRect, clip: CGRect? = nil, in context: CGContext, _ body: () -> Void
+) {
+  context.saveGState()
+  if let clip { context.clip(to: clip) }
+  context.translateBy(x: rect.minX, y: rect.maxY)
+  context.scaleBy(x: 1, y: -1)
+  body()
+  context.restoreGState()
+}
+
 func cgColor(_ color: Color) -> CGColor {
   CGColor(
     srgbRed: CGFloat(color.x.clamped(to: 0...1)),
@@ -421,38 +434,50 @@ func cgColor(_ color: Color) -> CGColor {
   )
 }
 
-func checkedByteCount(width: Int, height: Int) throws -> Int {
-  let (area, overflowArea) = width.multipliedReportingOverflow(by: height)
-  let (byteCount, overflowBytes) = area.multipliedReportingOverflow(by: 4)
-  guard !overflowArea, !overflowBytes else {
-    throw RenderingError.invalidCanvasSize(CGSize(width: width, height: height))
+func checkedByteCount(bytesPerRow: Int, height: Int) throws -> Int {
+  let (byteCount, overflow) = bytesPerRow.multipliedReportingOverflow(by: height)
+  guard !overflow else {
+    throw RenderingError.invalidCanvasSize(CGSize(width: bytesPerRow, height: height))
   }
   return byteCount
 }
 
+func checkedByteCount(width: Int, height: Int) throws -> Int {
+  let (bytesPerRow, overflowRow) = width.multipliedReportingOverflow(by: RenderLimits.bytesPerPixel)
+  guard !overflowRow else {
+    throw RenderingError.invalidCanvasSize(CGSize(width: width, height: height))
+  }
+  return try checkedByteCount(bytesPerRow: bytesPerRow, height: height)
+}
+
 /// Keeps public rendering APIs from allocating unbounded CPU bitmaps or GPU readback buffers.
 func rasterDimensions(size: CGSize, scale: Double) throws -> (width: Int, height: Int) {
+  guard scale.isFinite, scale > 0 else {
+    throw RenderingError.invalidScale(scale)
+  }
+  guard size.width.isFinite, size.height.isFinite, size.width >= 0, size.height >= 0 else {
+    throw RenderingError.invalidCanvasSize(size)
+  }
   let scaledWidth = size.width * scale
   let scaledHeight = size.height * scale
-  let maximumDimension = 16_384.0
-  let maximumPixels = 67_108_864
   guard scaledWidth.isFinite, scaledHeight.isFinite, scaledWidth > 0, scaledHeight > 0,
-    scaledWidth <= maximumDimension, scaledHeight <= maximumDimension
+    scaledWidth <= RenderLimits.maximumDimension, scaledHeight <= RenderLimits.maximumDimension
   else {
     throw RenderingError.invalidCanvasSize(size)
   }
   let width = Int(scaledWidth.rounded(.up))
   let height = Int(scaledHeight.rounded(.up))
   let (area, overflow) = width.multipliedReportingOverflow(by: height)
-  guard !overflow, area <= maximumPixels else {
+  guard !overflow, area <= RenderLimits.maximumPixels else {
     throw RenderingError.invalidCanvasSize(size)
   }
   return (width, height)
 }
 
 func alignedBytesPerRow(for width: Int) -> Int {
-  let raw = width * 4
-  return (raw + 255) & ~255
+  let raw = width * RenderLimits.bytesPerPixel
+  let alignment = RenderLimits.metalRowAlignment
+  return (raw + alignment - 1) & ~(alignment - 1)
 }
 
 func image(width: Int, height: Int, pixels: Data) throws -> CGImage {
@@ -460,13 +485,11 @@ func image(width: Int, height: Int, pixels: Data) throws -> CGImage {
     let result = CGImage(
       width: width,
       height: height,
-      bitsPerComponent: 8,
-      bitsPerPixel: 32,
-      bytesPerRow: width * 4,
-      space: CGColorSpace(name: CGColorSpace.sRGB)!,
-      bitmapInfo: CGBitmapInfo(
-        rawValue:
-          CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+      bitsPerComponent: RenderLimits.bitsPerComponent,
+      bitsPerPixel: RenderLimits.bitsPerPixel,
+      bytesPerRow: width * RenderLimits.bytesPerPixel,
+      space: RenderLimits.colorSpace,
+      bitmapInfo: RenderLimits.bitmapInfo,
       provider: provider,
       decode: nil,
       shouldInterpolate: true,
@@ -519,10 +542,7 @@ private func paintGradient(_ gradient: Gradient, rect: CGRect, in context: CGCon
         }
     }
     let bitmap = try image(width: w, height: h, pixels: pixels.withUnsafeBytes { Data($0) })
-    context.saveGState()
-    context.clip(to: rect)
-    context.translateBy(x: area.minX, y: area.maxY)
-    context.scaleBy(x: 1, y: -1)
-    context.draw(bitmap, in: CGRect(origin: .zero, size: area.size))
-    context.restoreGState()
+    withFlippedRect(area, clip: rect, in: context) {
+        context.draw(bitmap, in: CGRect(origin: .zero, size: area.size))
+    }
 }
