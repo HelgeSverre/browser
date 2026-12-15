@@ -91,6 +91,17 @@ final class Box {
     var margin = Edges(), padding = Edges(), border = Edges()
     var lines: [DrawCommand] = []
     var interactionFragments: [(CGRect, Node)] = []
+    /// Offset from the top border edge to the first in-flow text baseline.
+    var firstBaseline: Double? {
+        let top = border.top + padding.top
+        for command in lines {
+            if case let .text(_, _, _, point, _) = command { return top + point.y }
+        }
+        for child in children where !child.outOfFlow {
+            if let baseline = child.firstBaseline { return top + child.frame.minY + baseline }
+        }
+        return nil
+    }
     var emptyMargins = AdjoiningMargins()
     var viewport: CGSize
     var hasViewportTypography = false

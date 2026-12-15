@@ -17,34 +17,38 @@ extension Engine {
         let gridWidth = trackTotal(columns, gap: spacing.horizontal)
 
         var rowHeights = Array(repeating: 0.0, count: grid.rows.count)
-        var measuredHeights: [ObjectIdentifier: Double] = [:]
-        for slot in grid.slots {
+        var rowBaselines = rowHeights
+        var descents = rowHeights
+        var cellBaselines = [Double?](repeating: nil, count: grid.slots.count)
+        for (index, slot) in grid.slots.enumerated() {
             let cellWidth = trackSpan(columns, range: slot.column..<(slot.column + slot.columnSpan), gap: spacing.horizontal)
-            // A table grid owns the cell's used inline size. A presentational
-            // width is an input to track sizing rather than a later override.
             layout(slot.cell, width: cellWidth, forcedWidth: cellWidth)
-            let needed = Double(slot.cell.frame.height)
-            measuredHeights[ObjectIdentifier(slot.cell)] = needed
-            let end = min(rowHeights.count, slot.row + slot.rowSpan)
-            let current = trackSpan(rowHeights, range: slot.row..<end, gap: spacing.vertical)
-            if needed > current {
-                rowHeights[slot.row] += (needed - current) / Double(max(1, end - slot.row))
+            let height = slot.cell.frame.height
+            guard slot.rowSpan == 1 else { continue }
+            let row = slot.row
+            rowHeights[row] = max(rowHeights[row], height)
+            if tableVerticalAlignment(of: slot.cell) == "baseline", let baseline = slot.cell.firstBaseline {
+                cellBaselines[index] = baseline
+                rowBaselines[row] = max(rowBaselines[row], baseline)
+                descents[row] = max(descents[row], height - baseline)
+                rowHeights[row] = max(rowHeights[row], rowBaselines[row] + descents[row])
             }
         }
 
-        let (rowOrigins, totalHeight) = trackOrigins(rowHeights, gap: spacing.vertical)
+        // Resolve spans after single-row cells establish each row's minimum.
+        for slot in grid.slots where slot.rowSpan > 1 {
+            grow(&rowHeights, toFit: slot.cell.frame.height, at: slot.row, span: slot.rowSpan, spacing: spacing.vertical)
+        }
         let (columnOrigins, _) = trackOrigins(columns, gap: spacing.horizontal)
-        for slot in grid.slots {
+        let (rowOrigins, totalHeight) = trackOrigins(rowHeights, gap: spacing.vertical)
+        for (index, slot) in grid.slots.enumerated() {
             let rowEnd = min(rowHeights.count, slot.row + slot.rowSpan)
             let height = trackSpan(rowHeights, range: slot.row..<rowEnd, gap: spacing.vertical)
-            // Cell coordinates are in the row's content coordinate system.
-            // The row itself carries the table-relative block coordinate.
+            let measuredHeight = slot.cell.frame.height
             slot.cell.frame.origin = CGPoint(x: columnOrigins[slot.column], y: 0)
-            slot.cell.frame.size = CGSize(
-                width: trackSpan(columns, range: slot.column..<(slot.column + slot.columnSpan), gap: spacing.horizontal),
-                height: height
-            )
-            alignCellContents(slot.cell, measuredHeight: measuredHeights[ObjectIdentifier(slot.cell)] ?? height)
+            slot.cell.frame.size.height = height
+            let offset = cellBaselines[index].map { rowBaselines[slot.row] - $0 }
+            alignCellContents(slot.cell, measuredHeight: measuredHeight, baselineOffset: offset)
         }
         for (index, row) in grid.rows.enumerated() {
             row.frame.origin = CGPoint(x: 0, y: rowOrigins[index])
@@ -257,8 +261,13 @@ private extension Engine {
         if extra > 0 {
             let recipients = columns.indices.filter { grid.columnHints[$0] == nil && percentageTargets[$0] == nil }
             let indices = recipients.isEmpty ? Array(columns.indices) : recipients
-            let share = extra / Double(indices.count)
-            for index in indices { columns[index] += share }
+            let weight = indices.reduce(0.0) { $0 + columns[$1] }
+            if weight > 0 {
+                for index in indices { columns[index] += extra * columns[index] / weight }
+            } else {
+                let share = extra / Double(indices.count)
+                for index in indices { columns[index] += share }
+            }
         }
         return columns
     }
@@ -293,12 +302,17 @@ private extension Engine {
         }
     }
 
-    func alignCellContents(_ cell: Box, measuredHeight: Double) {
-        let alignment = (cell["vertical-align"].isEmpty ? cell.node["valign"] ?? "" : cell["vertical-align"])
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    func tableVerticalAlignment(of cell: Box) -> String {
+        let value = cell["vertical-align"].isEmpty ? cell.node["valign"] ?? "baseline" : cell["vertical-align"]
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    func alignCellContents(_ cell: Box, measuredHeight: Double, baselineOffset: Double?) {
+        let alignment = tableVerticalAlignment(of: cell)
         let free = max(0, Double(cell.frame.height) - measuredHeight)
         let offset: Double
         switch alignment {
+        case "baseline": offset = baselineOffset ?? 0
         case "middle", "center": offset = free / 2
         case "bottom": offset = free
         default: return
@@ -311,14 +325,14 @@ private extension Engine {
 
 }
 
-private func grow(_ columns: inout [Double], toFit width: Double, at start: Int, span: Int, spacing: Double) {
-    guard start < columns.count else { return }
-    let end = min(columns.count, start + span)
-    let used = trackSpan(columns, range: start..<end, gap: spacing)
+private func grow(_ tracks: inout [Double], toFit width: Double, at start: Int, span: Int, spacing: Double) {
+    guard start < tracks.count else { return }
+    let end = min(tracks.count, start + span)
+    let used = trackSpan(tracks, range: start..<end, gap: spacing)
     let shortage = max(0, width - used)
     guard shortage > 0 else { return }
     let share = shortage / Double(end - start)
-    for index in start..<end { columns[index] += share }
+    for index in start..<end { tracks[index] += share }
 }
 
 func trackTotal(_ sizes: [Double], gap: Double) -> Double {

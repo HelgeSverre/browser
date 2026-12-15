@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import CSS
 import DOM
 import Foundation
@@ -35,7 +36,7 @@ struct TableTests {
     func formsCellGrid() {
         let table = Node(tag: "table", attributes: ["width": "300"])
         let first = Node(tag: "tr")
-        let spanRows = Node(tag: "td", attributes: ["rowspan": "2"])
+        let spanRows = Node(tag: "td", attributes: ["rowspan": "2", "style": "height:80px"])
         spanRows.append(Node(tag: "#text", data: "a"))
         let spanColumns = Node(tag: "td", attributes: ["colspan": "2"])
         spanColumns.append(Node(tag: "#text", data: "wide"))
@@ -53,7 +54,7 @@ struct TableTests {
         let secondCells = tableBox.children[1].children
         #expect(firstCells[1].frame.width > firstCells[0].frame.width)
         #expect(secondCells[0].frame.minX == firstCells[0].frame.maxX)
-        #expect(firstCells[0].frame.height >= firstCells[1].frame.height)
+        #expect(firstCells[0].frame.height >= 80)
         #expect(tableBox.children[1].frame.minY > tableBox.children[0].frame.minY)
     }
 
@@ -133,6 +134,28 @@ struct TableTests {
         #expect(bottomTextY > middleTextY)
     }
 
+    @Test("Table rows align text baselines and preserve padding above and below them", arguments: [240.0, 480.0])
+    func alignsCellBaselines(width: Double) {
+        let table = Node(tag: "table", attributes: ["width": "\(width)"])
+        let row = Node(tag: "tr")
+        let large = Node(tag: "td", attributes: ["style": "font-size:32px; padding-top:24px"])
+        let small = Node(tag: "td", attributes: ["style": "font-size:12px; padding-bottom:80px"])
+        large.append(Node(tag: "#text", data: "Large"))
+        small.append(Node(tag: "#text", data: "small"))
+        row.append(large)
+        row.append(small)
+        table.append(row)
+
+        let engine = makeEngine()
+        let box = engine.build(table)
+        _ = engine.table(box, width: width)
+        let cells = box.children[0].children
+        let baseline = contentBaseline(in: cells[1])
+        #expect(abs(contentBaseline(in: cells[0]) - baseline) < 0.001)
+        #expect(Double(cells[1].frame.height) - baseline >= cells[1].padding.bottom + CTFontGetDescent(cells[1].font).rounded())
+        #expect(cells[0].frame.width > cells[1].frame.width * 2)
+    }
+
     private func makeEngine() -> Engine {
         Engine(viewport: CGSize(width: 400, height: 300), sheet: StyleSheet("", viewportWidth: 400), images: [:], fonts: FontBook(fonts: [:]))
     }
@@ -144,5 +167,8 @@ struct TableTests {
             if case let .text(_, _, _, origin, _) = command { return origin.y }
         }
         return 0
+    }
+    private func contentBaseline(in box: Box) -> Double {
+        textOrigin(in: box) + box.border.top + box.padding.top
     }
 }
