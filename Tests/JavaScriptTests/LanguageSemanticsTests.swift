@@ -1,0 +1,183 @@
+import Testing
+
+@testable import JavaScript
+
+@Suite("ECMAScript language semantics")
+struct LanguageSemanticsTests {
+    private func value(_ source: String) throws -> String {
+        try JSContext().evaluate(source).description
+    }
+
+    @Test("constructors, prototypes, this and instanceof")
+    func objectModel() throws {
+        #expect(
+            try value(
+                """
+                function Point(x) { this.x = x; }
+                Point.prototype.double = function () { return this.x * 2; };
+                var point = new Point(21);
+                [point.double(), point instanceof Point, point.constructor === Point,
+                 Object.getPrototypeOf(point) === Point.prototype].join()
+                """) == "42,true,true,true")
+        #expect(
+            try value("var o = { get a() { return 7; }, set a(v) { this.b = v; } }; o.a = 3; o.a + o.b")
+                == "10")
+        #expect(
+            try value("Object.prototype.toString.call([]) + Object.prototype.toString.call(null)")
+                == "[object Array][object Null]")
+    }
+
+    @Test("try, catch and finally observe thrown values and engine errors")
+    func exceptions() throws {
+        #expect(
+            try value("var log = ''; try { throw 1; } catch (e) { log += e; } finally { log += 'f'; } log")
+                == "1f")
+        #expect(
+            try value("try { missing; } catch (e) { e instanceof ReferenceError && e.name; }")
+                == "ReferenceError")
+        #expect(try value("try { null.x; } catch (e) { e.constructor === TypeError; }") == "true")
+        #expect(try value("function f() { try { return 1; } finally { return 2; } } f()") == "2")
+        #expect(throws: JSError.type("boom")) { try JSContext().evaluate("throw new TypeError('boom')") }
+        #expect(throws: JSError.host("uncaught JavaScript throw: 5")) { try JSContext().evaluate("throw 5") }
+    }
+
+    @Test("strict mode changes assignment, this and early errors")
+    func strictMode() throws {
+        #expect(try value("undeclared = 1; undeclared") == "1")
+        #expect(throws: JSError.self) { try JSContext().evaluate("'use strict'; undeclared = 1;") }
+        #expect(try value("function f() { return this === undefined; } f()") == "false")
+        #expect(try value("function f() { 'use strict'; return this === undefined; } f()") == "true")
+        #expect(try value("010") == "8")
+        for source in [
+            "'use strict'; 010", "'use strict'; with ({}) {}", "'use strict'; var eval;",
+            "'use strict'; delete x;", "function f(a, a) { 'use strict'; }", "'use strict'; var public;",
+        ] {
+            #expect(throws: JSError.self, "\(source)") { try JSContext().evaluate(source) }
+        }
+        #expect(try value("var frozen = Object.freeze({ a: 1 }); frozen.a = 2; frozen.a") == "1")
+        #expect(throws: JSError.self) {
+            try JSContext().evaluate("'use strict'; var frozen = Object.freeze({ a: 1 }); frozen.a = 2;")
+        }
+    }
+
+    @Test("hoisting, block scope and the temporal dead zone")
+    func declarations() throws {
+        #expect(
+            try value("var seen = typeof later + typeof hoisted; var later = 1; function hoisted() {} seen")
+                == "undefinedfunction")
+        #expect(try value("let a = 1; { let a = 2; } a") == "1")
+        #expect(throws: JSError.self) { try JSContext().evaluate("{ early; let early = 1; }") }
+        #expect(throws: JSError.self) { try JSContext().evaluate("const fixed = 1; fixed = 2;") }
+        #expect(throws: JSError.self) { try JSContext().evaluate("let twice; let twice;") }
+        #expect(
+            try value(
+                "var fs = []; for (let i = 0; i < 3; i++) fs.push(function () { return i; }); fs[0]() + fs[2]()"
+            )
+                == "2")
+    }
+
+    @Test("switch, labels, do-while, for-in, with and the comma operator")
+    func statements() throws {
+        #expect(
+            try value(
+                "var r = ''; switch (2) { case 1: r += 'a'; case 2: r += 'b'; case 3: r += 'c'; break; default: r += 'd'; } r"
+            )
+                == "bc")
+        #expect(
+            try value(
+                "var n = 0; outer: for (var i = 0; i < 3; i++) { for (var j = 0; j < 3; j++) { if (j === 1) continue outer; n++; } } n"
+            )
+                == "3")
+        #expect(try value("var i = 0; do { i++; } while (i < 5); i") == "5")
+        #expect(
+            try value("var keys = []; for (var k in { b: 1, a: 2, 1: 3 }) keys.push(k); keys.join()")
+                == "1,b,a")
+        #expect(try value("var o = { x: 4 }; with (o) { x = 5; } o.x") == "5")
+        #expect(try value("(1, 2, 3)") == "3")
+        #expect(throws: JSError.self) { try JSContext().evaluate("break;") }
+        #expect(throws: JSError.self) { try JSContext().evaluate("var a = 1 var b = 2") }
+        #expect(try value("var a = 1\nvar b = 2\na + b") == "3")
+    }
+
+    @Test("conversions follow ToPrimitive, ToNumber and Number::toString")
+    func conversions() throws {
+        #expect(try value("({ valueOf: function () { return 2; } }) * 3") == "6")
+        #expect(try value("[1, [2, 3]] + ''") == "1,2,3")
+        #expect(try value("'b' > 'a'") == "true")
+        #expect(
+            try value("[0.1 + 0.2, 1e21, 1e-7, 123456789012345680000, -0, 0.000001].join(' ')")
+                == "0.30000000000000004 1e+21 1e-7 123456789012345680000 0 0.000001")
+        #expect(
+            try value("[+'0x10', +' 12 ', +'1e3', +'', +'1_0', +'Infinity'].join()")
+                == "16,12,1000,0,NaN,Infinity")
+        #expect(
+            try value("(255).toString(16) + (0.5).toString(2) + parseInt('ff', 16) + parseFloat('3.5px')")
+                == "ff0.12553.5")
+        #expect(try value("null == undefined && null !== undefined && NaN !== NaN && '1' == 1") == "true")
+    }
+
+    @Test("eval and the Function constructor")
+    func dynamicCode() throws {
+        #expect(try value("var x = 1; function f() { var x = 2; return eval('x'); } f()") == "2")
+        #expect(try value("var x = 1; function f() { var x = 2; return (0, eval)('x'); } f()") == "1")
+        #expect(try value("new Function('a', 'b', 'return a + b')(2, 3)") == "5")
+        #expect(try value("try { eval('var = 1'); } catch (e) { e instanceof SyntaxError; }") == "true")
+    }
+
+    @Test("property attributes and integrity levels")
+    func attributes() throws {
+        #expect(
+            try value(
+                "var o = {}; Object.defineProperty(o, 'a', { value: 1 }); o.a = 2; delete o.a; o.a + Object.keys(o).length"
+            )
+                == "1")
+        #expect(throws: JSError.self) {
+            try JSContext().evaluate(
+                "var o = {}; Object.defineProperty(o, 'a', { value: 1 }); Object.defineProperty(o, 'a', { value: 2 });"
+            )
+        }
+        #expect(
+            try value("var a = [1, 2, 3]; a.length = 1; a[3] = 9; a.length + ':' + a.join()") == "4:1,,,9")
+        #expect(
+            try value(
+                "var d = Object.getOwnPropertyDescriptor([], 'length'); [d.writable, d.enumerable, d.configurable].join()"
+            )
+                == "true,false,false")
+    }
+
+    @Test("native recursion, string growth and call depth stay bounded")
+    func limits() throws {
+        #expect(throws: JSError.self) {
+            try JSContext().evaluate("var a = []; for (var i = 0; i < 100; i++) a = [a]; a.join()")
+        }
+        #expect(throws: JSError.self) {
+            try JSContext().evaluate("var s = 'xxxxxxxxxxxxxxxx'; while (true) s += s;")
+        }
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try JSContext().evaluate("try { while (true) {} } catch (e) {} finally { 1; }")
+        }
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try JSContext().evaluate("new Array(4294967295).join()")
+        }
+        #expect(
+            try value(
+                "function f(n) { return n ? f(n - 1) : 0; } try { f(1000); } catch (e) { e instanceof RangeError; }"
+            )
+                == "true")
+    }
+
+    @Test("host objects take part in prototype lookups")
+    func hostObjects() throws {
+        let context = JSContext()
+        let host = JSObject()
+        host["answer"] = .number(42)
+        host.defineHostFunction("twice") { arguments in .number((Double(arguments[0].description) ?? 0) * 2) }
+        context.setGlobal("host", value: .object(host))
+        #expect(
+            try context.evaluate("host.hasOwnProperty('answer') && typeof host.twice === 'function'")
+                .description == "true")
+        #expect(try context.evaluate("host.twice.call(null, host.answer)").description == "84")
+        #expect(try context.evaluate("host.added = [1, 2]; host.added").description == "[1,2]")
+        #expect(host["added"] != nil)
+    }
+}

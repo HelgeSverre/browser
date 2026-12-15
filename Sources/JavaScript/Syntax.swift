@@ -1,0 +1,133 @@
+enum JSVariableKind {
+    case `var`
+    case `let`
+    case const
+}
+
+struct JSLexicalName {
+    let name: String
+    let isConstant: Bool
+}
+
+/// The declarations a scope instantiates before its statements run.
+struct JSDeclarations {
+    var lexicals: [JSLexicalName] = []
+    var functions: [JSFunctionNode] = []
+
+    var isEmpty: Bool { lexicals.isEmpty && functions.isEmpty }
+}
+
+final class JSFunctionNode {
+    var name: String?
+    /// A name taken from the binding or property that an anonymous function is assigned to.
+    var inferredName: String?
+    var parameters: [String] = []
+    var body: [JSStatement] = []
+    var strict = false
+    var isArrow = false
+    /// A named function expression binds its own name in a scope around its closure.
+    var bindsOwnName = false
+    /// Methods and accessors cannot be constructed and own no `prototype` property.
+    var isMethod = false
+    /// The body, or an arrow function inside it, refers to `arguments` or calls `eval`.
+    var usesArguments = false
+    /// Annex B.3.3: a sloppy block-level declaration that also assigns the `var` of its function.
+    var hoistsToVarScope = false
+    var varNames: [String] = []
+    var declarations = JSDeclarations()
+}
+
+final class JSProgramNode {
+    var body: [JSStatement] = []
+    var strict = false
+    var varNames: [String] = []
+    var declarations = JSDeclarations()
+}
+
+final class JSBlockNode {
+    var statements: [JSStatement]
+    var declarations: JSDeclarations
+
+    init(statements: [JSStatement], declarations: JSDeclarations = JSDeclarations()) {
+        self.statements = statements
+        self.declarations = declarations
+    }
+}
+
+struct JSPropertyNode {
+    enum Key {
+        case fixed(String)
+        case computed(JSExpression)
+    }
+
+    enum Kind {
+        case value
+        case getter
+        case setter
+        case prototype
+    }
+
+    let key: Key
+    let kind: Kind
+    let value: JSExpression
+}
+
+struct JSSwitchCase {
+    /// `nil` marks the `default` clause.
+    let test: JSExpression?
+    let body: [JSStatement]
+}
+
+struct JSVariableDeclarator {
+    let name: String
+    let initializer: JSExpression?
+}
+
+indirect enum JSExpression {
+    case literal(JSValue)
+    case identifier(String)
+    case this
+    /// `nil` elements are holes.
+    case array([JSExpression?])
+    case object([JSPropertyNode])
+    case template([String], [JSExpression])
+    case conditional(JSExpression, JSExpression, JSExpression)
+    case function(JSFunctionNode)
+    case unary(String, JSExpression)
+    case binary(JSExpression, String, JSExpression)
+    case sequence([JSExpression])
+    case assignment(JSExpression, String, JSExpression)
+    case member(JSExpression, JSExpression)
+    case call(JSExpression, [JSExpression])
+    case new(JSExpression, [JSExpression])
+    case optionalMember(JSExpression, JSExpression)
+    case optionalCall(JSExpression, [JSExpression])
+    /// The extent of an optional chain. A short-circuit inside it produces `undefined` here.
+    case optionalChain(JSExpression)
+    case update(JSExpression, delta: Double, prefix: Bool)
+}
+
+indirect enum JSStatement {
+    case expression(JSExpression)
+    case block(JSBlockNode)
+    case variable(JSVariableKind, [JSVariableDeclarator])
+    /// Function declarations are instantiated when their scope is entered.
+    case function(JSFunctionNode)
+    case `return`(JSExpression?)
+    case `if`(JSExpression, JSStatement, JSStatement?)
+    case `while`(JSExpression, JSStatement)
+    case doWhile(JSStatement, JSExpression)
+    case `for`(
+        initializer: JSStatement?, test: JSExpression?, update: JSExpression?, body: JSStatement,
+        perIteration: [JSLexicalName])
+    case forIn(kind: JSVariableKind?, target: JSExpression, object: JSExpression, body: JSStatement)
+    case `break`(String?)
+    case `continue`(String?)
+    case `throw`(JSExpression)
+    case `try`(JSBlockNode, parameter: String?, handler: JSBlockNode?, finalizer: JSBlockNode?)
+    case `switch`(JSExpression, [JSSwitchCase], JSDeclarations)
+    case labeled(String, JSStatement)
+    case with(JSExpression, JSStatement)
+    case debugger
+    case empty
+}
