@@ -1,0 +1,21 @@
+# Browser contributor instructions
+
+## Required for every agent
+
+Keep the [Browser project board](https://github.com/users/HelgeSverre/projects/3) current throughout your work, including delegated tasks. Use the GitHub CLI in [HelgeSverre/browser](https://github.com/HelgeSverre/browser).
+
+1. Before editing, find or create an issue with an acceptance check, area label and milestone. Add it to the project. Check the Agent field and existing branches before claiming it. Avoid duplicate work.
+2. Set the issue to **In progress** and fill in **Agent** with a short role or branch name. Agree on file ownership with the integrator. Give independent work a separate issue or sub-issue.
+3. Update the issue when scope changes or a blocker appears. Record what remains and link any dependency. Move work to **Ready** when it can be picked up and release your claim. Keep future work in **Backlog**.
+4. Before handing off, link the commit or PR and record the tests run, outcomes and remaining gaps. Move work awaiting integration to **In review**. Close the issue and verify **Done** only after its acceptance checks pass on the default branch. A partial implementation stays open.
+5. Verify the board after each transition. If GitHub access fails, tell the integrator which update is pending and include it in the handoff. The integrator must reconcile all delegated work and verify the board before finishing.
+
+See the [board commands](agent/board.md) and [engineering notes](agent/README.md) before starting.
+
+## Working agreements
+
+- Keep plans, research, standards snapshots, fixtures and decisions under `agent/`. Write transient output in `agent/output/`.
+- Preserve other contributors' edits. Coordinate shared files with the integrator, especially Package.swift and workflows.
+- Use idiomatic Swift 6 and system frameworks. Keep the JavaScript engine independent of HTML, layout and rendering. Embed no third-party browser engines. Never use reference screenshots, recorded geometry or site-specific rules to paint pages.
+- Add focused tests and run the affected suite. Verify generated files after input changes.
+- Keep the root justfile limited to the user's build, launch, test and installation commands. Do not add agent recipes.
