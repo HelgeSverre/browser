@@ -70,7 +70,8 @@ public struct StyleSheet: Sendable {
                 candidates[declaration.name, default: []].append(
                     Candidate(
                         value: declaration.value, important: declaration.important,
-                        layer: rule.layer, origin: rule.origin, specificity: specificity, order: sourceOrder
+                        layer: rule.layer, inline: false, origin: rule.origin, specificity: specificity,
+                        order: sourceOrder
                     ))
             }
         }
@@ -80,7 +81,8 @@ public struct StyleSheet: Sendable {
             candidates[declaration.name, default: []].append(
                 Candidate(
                     value: declaration.value, important: declaration.important,
-                    layer: Int.max, origin: .author, specificity: 1_000_000, order: sourceOrder
+                    layer: .unlayered, inline: true, origin: .author, specificity: 1_000_000,
+                    order: sourceOrder
                 ))
         }
         var result: [String: String] = [:]
@@ -162,10 +164,58 @@ private struct Declaration: Sendable {
     let value: String
     let important: Bool
 }
+/// In normal order the unlayered declarations in each scope follow its
+/// children. Reversing this comparison also reverses nested important layers.
+private struct Layer: Comparable, Sendable {
+    static let unlayered = Layer(path: [])
+    let path: [Int]
+
+    static func < (lhs: Layer, rhs: Layer) -> Bool {
+        for (left, right) in zip(lhs.path, rhs.path) where left != right {
+            return left < right
+        }
+        return lhs.path.count > rhs.path.count
+    }
+}
+
+private struct LayerRegistry {
+    private struct Name: Hashable {
+        let parent: Int?
+        let value: String
+    }
+
+    private var named: [Name: Int] = [:]
+    private var nextID = 0
+
+    mutating func resolve(_ name: String, in parent: Layer) -> Layer? {
+        var path = parent.path
+        if name.isEmpty {
+            path.append(nextID)
+            nextID += 1
+        } else {
+            let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count + path.count <= 64,
+                parts.allSatisfy({ !$0.isEmpty && !$0.contains(where: { $0.isWhitespace || $0 == "," }) })
+            else { return nil }
+            for part in parts {
+                let key = Name(parent: path.last, value: String(part))
+                if let id = named[key] {
+                    path.append(id)
+                } else {
+                    named[key] = nextID
+                    path.append(nextID)
+                    nextID += 1
+                }
+            }
+        }
+        return Layer(path: path)
+    }
+}
+
 private struct Rule: Sendable {
     let selectors: [Selector]
     let declarations: [Declaration]
-    let layer: Int
+    let layer: Layer
     let media: MediaQuery?
     let origin: Origin
     func mediaMatches(_ width: Double) -> Bool { media?.matches(width) ?? true }
@@ -173,7 +223,7 @@ private struct Rule: Sendable {
 private struct SelectorRule: Sendable {
     let selector: Selector
     let declarations: [Declaration]
-    let layer: Int
+    let layer: Layer
     let media: MediaQuery?
     let origin: Origin
     let sourceOrder: Int
@@ -184,7 +234,8 @@ private enum Origin: Int, Sendable { case userAgent, author }
 private struct Candidate {
     let value: String
     let important: Bool
-    let layer: Int
+    let layer: Layer
+    let inline: Bool
     let origin: Origin
     let specificity: Int
     let order: Int
@@ -194,6 +245,7 @@ private struct Candidate {
             return important
                 ? origin.rawValue > other.origin.rawValue : origin.rawValue < other.origin.rawValue
         }
+        if inline != other.inline { return !inline && other.inline }
         // Important declarations reverse layer precedence. Unlayered normal declarations come last.
         if layer != other.layer { return important ? layer > other.layer : layer < other.layer }
         if specificity != other.specificity { return specificity < other.specificity }
@@ -428,53 +480,56 @@ private struct CSSParser {
     }
 
     func parse(origin: Origin = .author) -> [Rule] {
-        parseRules(input, layer: Int.max, media: nil, layerNames: [:], origin: origin, depth: 0).rules
+        var layers = LayerRegistry()
+        return parseRules(input, layer: .unlayered, media: nil, layers: &layers, origin: origin, depth: 0)
     }
 
     private func parseRules(
-        _ source: String, layer: Int, media: MediaQuery?, layerNames: [String: Int], origin: Origin,
+        _ source: String, layer: Layer, media: MediaQuery?, layers: inout LayerRegistry, origin: Origin,
         depth: Int
-    ) -> (rules: [Rule], names: [String: Int]) {
-        guard depth < Self.maximumRuleNesting else { return ([], layerNames) }
+    ) -> [Rule] {
+        guard depth < Self.maximumRuleNesting else { return [] }
         var rules: [Rule] = []
-        var names = layerNames
-        let extractedLayers = extractLayerStatements(from: source, names: names)
-        let working = extractedLayers.source
-        names = extractedLayers.names
-        var index = working.startIndex
-        while let open = firstTopLevelIndex(of: "{", in: working, from: index) {
-            let prelude = working[index..<open].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let close = matchingBrace(in: working, from: open) else { break }
-            let body = String(working[working.index(after: open)..<close])
-            index = working.index(after: close)
-            if prelude.hasPrefix("@media") {
-                let query = MediaQuery(String(prelude.dropFirst(6)))
+        var index = source.startIndex
+        while let boundary = ruleBoundary(in: source, from: index) {
+            let prelude = source[index..<boundary].trimmingCharacters(in: .whitespacesAndNewlines)
+            index = source.index(after: boundary)
+            let keyword = prelude.prefix(6).lowercased()
+            let suffix = prelude.dropFirst(6)
+            let isLayer = keyword == "@layer" && (suffix.isEmpty || suffix.first?.isWhitespace == true)
+            if source[boundary] == ";" {
+                // Statements and blocks establish order at their first appearance.
+                if isLayer {
+                    for part in suffix.split(separator: ",") {
+                        let name = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !name.isEmpty { _ = layers.resolve(name, in: layer) }
+                    }
+                }
+                continue
+            }
+            guard let close = matchingBrace(in: source, from: boundary) else { break }
+            let body = String(source[index..<close])
+            index = source.index(after: close)
+            if keyword == "@media" {
+                let query = MediaQuery(String(suffix))
                 let combined = media.map { $0.combined(with: query) } ?? query
-                let nested = parseRules(
-                    body, layer: layer, media: combined, layerNames: names, origin: origin, depth: depth + 1)
-                rules += nested.rules
-                names = nested.names
-            } else if prelude.hasPrefix("@layer") {
-                let rawName = prelude.dropFirst(6).trimmingCharacters(in: .whitespacesAndNewlines)
-                let name = rawName.isEmpty ? "__anonymous_\(names.count)" : rawName
-                let number = names[name] ?? names.count
-                names[name] = number
-                let nested = parseRules(
-                    body, layer: number, media: media, layerNames: names, origin: origin, depth: depth + 1)
-                rules += nested.rules
-                names = nested.names
+                rules += parseRules(
+                    body, layer: layer, media: combined, layers: &layers, origin: origin, depth: depth + 1)
+            } else if isLayer {
+                let name = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let child = layers.resolve(name, in: layer) else { continue }
+                rules += parseRules(
+                    body, layer: child, media: media, layers: &layers, origin: origin, depth: depth + 1)
             } else if !prelude.hasPrefix("@") {
                 let declarations = Self.declarations(body)
-                let selectors = Selector.list(String(prelude))
+                let selectors = Selector.list(prelude)
                 if !selectors.isEmpty && !declarations.isEmpty {
-                    rules.append(
-                        Rule(
-                            selectors: selectors, declarations: declarations, layer: layer, media: media,
-                            origin: origin))
+                    rules.append(Rule(
+                        selectors: selectors, declarations: declarations, layer: layer, media: media, origin: origin))
                 }
             }
         }
-        return (rules, names)
+        return rules
     }
 
     static func declarations(_ text: String) -> [Declaration] {
@@ -961,9 +1016,7 @@ private func matching(
     return nil
 }
 
-private func firstTopLevelIndex(of target: Character, in source: String, from start: String.Index)
-    -> String.Index?
-{
+private func ruleBoundary(in source: String, from start: String.Index) -> String.Index? {
     var quote: Character?
     var escaped = false
     var parentheses = 0
@@ -984,7 +1037,7 @@ private func firstTopLevelIndex(of target: Character, in source: String, from st
             case "[": brackets += 1
             case "]": brackets = max(0, brackets - 1)
             default:
-                if character == target && parentheses == 0 && brackets == 0 { return index }
+                if (character == "{" || character == ";"), parentheses == 0, brackets == 0 { return index }
             }
         }
         index = source.index(after: index)
@@ -992,66 +1045,6 @@ private func firstTopLevelIndex(of target: Character, in source: String, from st
     return nil
 }
 
-private func extractLayerStatements(from source: String, names initialNames: [String: Int])
-    -> (source: String, names: [String: Int])
-{
-    var names = initialNames
-    var output = ""
-    var index = source.startIndex
-    var copiedThrough = source.startIndex
-    while index < source.endIndex {
-        guard source[index...].hasPrefix("@layer") else {
-            index = source.index(after: index)
-            continue
-        }
-        let afterKeyword = source.index(index, offsetBy: 6)
-        guard afterKeyword == source.endIndex || source[afterKeyword].isWhitespace else {
-            index = source.index(after: index)
-            continue
-        }
-        var cursor = afterKeyword
-        var quote: Character?
-        var escaped = false
-        var statementEnd: String.Index?
-        while cursor < source.endIndex {
-            let character = source[cursor]
-            if escaped {
-                escaped = false
-            } else if character == "\\" {
-                escaped = true
-            } else if character == "\"" || character == "'" {
-                quote = quote == character ? nil : (quote ?? character)
-            } else if quote == nil {
-                if character == "{" { break }
-                if character == ";" {
-                    statementEnd = cursor
-                    break
-                }
-            }
-            cursor = source.index(after: cursor)
-        }
-        guard let statementEnd else {
-            index = afterKeyword
-            continue
-        }
-        let nameRange = source[afterKeyword..<statementEnd]
-        let layerNames = nameRange.split(separator: ",").map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard !layerNames.isEmpty, layerNames.allSatisfy({ !$0.isEmpty }) else {
-            index = source.index(after: statementEnd)
-            continue
-        }
-        for name in layerNames where names[name] == nil {
-            names[name] = names.count
-        }
-        output += source[copiedThrough..<index]
-        copiedThrough = source.index(after: statementEnd)
-        index = copiedThrough
-    }
-    output += source[copiedThrough...]
-    return (output, names)
-}
 private func consumeMediaKeyword(_ keyword: String, from source: String) -> String? {
     guard source.hasPrefix(keyword) else { return nil }
     let index = source.index(source.startIndex, offsetBy: keyword.count)

@@ -81,8 +81,8 @@ struct StyleSheetTests {
     #expect(wide.style(for: node)["display"] == "grid")
   }
 
-  @Test("named layer precedence and shorthand expansion")
-  func layersAndShorthands() {
+  @Test("Unlayered declarations take precedence and expand box shorthands")
+  func unlayeredShorthands() {
     let node = Node(tag: "section", attributes: ["class": "card"])
     let stylesheet = StyleSheet(
       "@layer reset { .card { margin: 1px 2px; color: red } } .card { color: blue; padding: 3px 4px 5px; border: 1px solid black; gap: 6px 7px; inset-inline: 8px 9px }",
@@ -100,6 +100,28 @@ struct StyleSheetTests {
     #expect(style["column-gap"] == "7px")
     #expect(style["left"] == "8px")
     #expect(style["right"] == "9px")
+  }
+
+  @Test("Layer order follows first declaration and reverses for important declarations")
+  func layerOrder() {
+    let sheet = StyleSheet(
+      """
+      @layer base {
+        @layer first, second;
+        @layer second { p { color: navy !important; border-color: blue !important } }
+        @layer first { p { color: teal !important; border-color: red !important } }
+        p { color: gold !important; background: red }
+      }
+      @layer late, base;
+      @layer late { p { color: maroon !important; background: blue } }
+      p { color: black !important }
+      """, viewportWidth: 320)
+    let style = sheet.style(for: Node(tag: "p"))
+    #expect(style["color"] == "teal")
+    #expect(style["background-color"] == "blue")
+    #expect(style["border-top-color"] == "red")
+    let inline = Node(tag: "p", attributes: ["style": "color: purple !important"])
+    #expect(sheet.style(for: inline)["color"] == "purple")
   }
 
   @Test("descendant, child, attribute, ID, class and tag selectors")
