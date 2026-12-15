@@ -1,6 +1,6 @@
 # Browser
 
-A macOS browser written in Swift. It loads HTML over HTTP(S), constructs a DOM, evaluates a subset of JavaScript, cascades CSS, lays out boxes and paints them using Metal. The window has a location field, back, forward, reload and scrolling.
+A macOS browser written in Swift. It loads HTML over HTTP(S), constructs a DOM, evaluates a subset of JavaScript, cascades CSS, lays out boxes and paints them using Metal. The AppKit window supports tabs, navigation and scrolling.
 
 **Experimental. Use trusted test pages only.** The engine runs in-process. It lacks browser-grade isolation, complete origin and content security policies, and full web standards coverage. The first Chrome comparison still fails. No version has been released.
 
@@ -18,7 +18,9 @@ Use macOS 15 or later and Xcode. Swift 6.4.3 is the preferred toolchain. The pac
 | `just install` or `just reinstall` | Build an optimized app and replace `~/Applications/Browser.app` |
 | `just uninstall` | Remove only the installed app with bundle ID `no.helgesverre.browser` |
 
-Alternatively use `swift run Browser` and `swift test`. Press ⌘L to enter a URL and ⌘R to reload. Cookies and history last for the current session.
+Alternatively use `swift run Browser` and `swift test`. Press ⌘L to enter a URL and ⌘R to reload. Each tab keeps its own document, scroll position, address and history. Tabs share an in-memory cookie jar until you quit.
+
+Press ⌘T or click + to open a tab and ⌘W to close it. Control-Tab and Control-Shift-Tab cycle through tabs. ⌘1 through ⌘8 select by position and ⌘9 selects the last tab. Command-click or middle-click a link to open it in the background. Hold Shift as well to switch to it.
 
 Use Page Up, Page Down, Home, End, ↑, ↓, Space or Shift-Space to scroll. In the page, ⌘↑ and ⌘↓ jump to the ends and ⌘← and ⌘→ move through history. Tab and Shift-Tab move between the address field and page targets. Return follows a focused link. Form activation and DOM keyboard events are still in progress.
 

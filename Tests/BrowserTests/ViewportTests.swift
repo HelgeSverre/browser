@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Networking
 import Testing
 
 @testable import Browser
@@ -20,11 +21,14 @@ struct ViewportTests {
         defer { try? FileManager.default.removeItem(at: file) }
         try """
         <style>body{margin:0}div{height:190px}a{display:block;height:20px}</style>
-        <div></div><a href="/first">First</a><div></div><div></div><a href="/second">Second</a><div></div>
+        <div></div><a href="/first">First</a><div></div><div></div><a href="/second" target="_bLaNk">Second</a><div></div>
         """.write(to: file, atomically: true, encoding: .utf8)
         _ = try await viewport.content.navigate(to: file)
         var activated: [String] = []
-        viewport.onLink = { activated.append($0) }
+        viewport.onLink = { href, disposition in
+            #expect(disposition == .newTab)
+            activated.append(href)
+        }
         viewport.startPage()
         await viewport.drawing?.value
         try #require(window.makeFirstResponder(viewport))
@@ -62,6 +66,59 @@ struct ViewportTests {
         #expect(viewport.frameData?.request.scroll == 0)
         try #require(window.makeFirstResponder(nil))
         #expect(viewport.focusedTargetID == nil)
+    }
+
+    @Test func tabsShareCookiesButKeepTheirOwnNavigationAndScroll() async throws {
+        _ = NSApplication.shared
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TabPages.self]
+        let browser = Browser(session: BrowserSession(configuration: configuration))
+        defer { for tab in browser.tabs { tab.close() } }
+        let first = browser.openTab()
+        first.address.stringValue = "https://example.test/start"
+        first.go()
+        await first.loading?.value
+        await first.viewport.drawing?.value
+        let window = try #require(first.window)
+        let link = try #require(first.viewport.frameData?.links.first)
+        let position = first.viewport.convert(CGPoint(x: link.rect.midX, y: link.rect.midY), to: nil)
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: position, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        first.viewport.mouseDown(with: click)
+        let second = try #require(browser.tabs.first { $0 !== first })
+        let group = try #require(window.tabGroup)
+        #expect(group.selectedWindow === window)
+        second.address.stringValue = "editing while loading"
+        await second.loading?.value
+        #expect(second.address.stringValue == "editing while loading")
+        #expect(second.current?.path == "/next")
+        #expect(second.window?.title == "session=shared")
+        first.viewport.scroll(by: 125)
+        await first.viewport.drawing?.value
+        first.address.stringValue = "unfinished address"
+        let item = NSMenuItem()
+        item.tag = 9
+        first.selectTab(item)
+        #expect(group.selectedWindow === second.window)
+        second.previous()
+        await second.loading?.value
+        #expect(second.current?.path == "/next")
+        item.tag = 1
+        second.selectTab(item)
+        #expect(group.selectedWindow === window)
+        #expect(first.current?.path == "/start")
+        #expect(first.address.stringValue == "unfinished address")
+        #expect(first.viewport.frameData?.request.scroll == 125)
+        second.address.stringValue = "https://example.test/other"
+        second.go()
+        let pending = second.loading
+        second.close()
+        await pending?.value
+        #expect(second.current?.path == "/next")
+        #expect(browser.tabs == [first])
+        #expect(second.viewport.frameData == nil)
+        #expect(window.title == "First")
     }
 
     @Test func sameDocumentFragmentPreservesLoadedPageUntilReload() async throws {
@@ -158,4 +215,26 @@ struct ViewportTests {
         #expect(final.height < 640)
         #expect(final.links.first?.rect.minY == previous.rect.minY)
     }
+}
+
+private final class TabPages: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let client else { return }
+        let first = url.path == "/start"
+        let cookie = request.value(forHTTPHeaderField: "Cookie") ?? "missing"
+        let body = first
+            ? "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
+            : "<title>\(cookie)</title>"
+        var headers = ["Content-Type": "text/html"]
+        if first { headers["Set-Cookie"] = "session=shared; Path=/" }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!
+        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client.urlProtocol(self, didLoad: Data(body.utf8))
+        client.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

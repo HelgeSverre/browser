@@ -16,7 +16,7 @@ public struct LayoutResult {
     public var displayList: DisplayList
     public var frames: [ObjectIdentifier: CGRect]
     public var contentHeight: Double
-    public var links: [(rect: CGRect, href: String)]
+    public var links: [LinkRegion]
     public internal(set) var focusTargets: [FocusTarget] = []
 }
 

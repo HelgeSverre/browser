@@ -13,7 +13,7 @@ struct FrameRequest: Sendable, Equatable {
 
 struct Frame: Sendable {
     let image: CGImage?
-    let links: [(rect: CGRect, href: String)]
+    let links: [LinkRegion]
     let focusTargets: [FocusTarget]
     let height: Double
     let request: FrameRequest
@@ -27,12 +27,16 @@ enum NavigationAction: Sendable, Equatable {
 
 /// Keep the mutable DOM, layout tree and device queue off the window's event loop.
 actor Content {
-    private let session = BrowserSession()
+    private let session: BrowserSession
     private var page: Page?
     private var layout: LayoutEngine?
     private var pendingFragment: String?
     private var activeURL: URL?
     private var renderer: MetalRenderer?
+
+    init(session: BrowserSession = BrowserSession()) {
+        self.session = session
+    }
 
     func navigate(to url: URL, action: NavigationAction = .direct) async throws
         -> (url: URL, title: String, diagnostics: String?)
@@ -97,7 +101,7 @@ actor Content {
 final class Viewport: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
-    let content = Content()
+    let content: Content
     let surface = CALayer()
     private let focusOverlay = CAShapeLayer()
     private let gpu: CAMetalLayer? = {
@@ -111,7 +115,11 @@ final class Viewport: NSView {
         layer.contentsGravity = .topLeft
         return layer
     }()
-    var onLink: (String) -> Void = { _ in }
+    enum LinkDisposition {
+        case currentTab, newTab, backgroundTab
+    }
+
+    var onLink: (String, LinkDisposition) -> Void = { _, _ in }
     var onBack: () -> Void = {}
     var onForward: () -> Void = {}
     var onFocusExit: () -> Void = {}
@@ -124,7 +132,8 @@ final class Viewport: NSView {
     private(set) var focusedTargetID: ObjectIdentifier?
     private var hasPage = false
 
-    override init(frame: NSRect) {
+    init(frame: NSRect = .zero, session: BrowserSession = BrowserSession()) {
+        content = Content(session: session)
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
@@ -144,7 +153,8 @@ final class Viewport: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    func startPage() {
+    func stop() {
+        hasPage = false
         drawing?.cancel()
         drawing = nil
         active = nil
@@ -152,6 +162,10 @@ final class Viewport: NSView {
         scroll = 0
         clearFocus()
         frameData = nil
+    }
+
+    func startPage() {
+        stop()
         hasPage = true
         requestFrame()
     }
@@ -197,8 +211,27 @@ final class Viewport: NSView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         clearFocus()
+        followLink(at: event)
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2 else { super.otherMouseDown(with: event); return }
+        followLink(at: event)
+    }
+
+    private func followLink(at event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if let link = frameData?.links.last(where: { $0.rect.contains(point) }) { onLink(link.href) }
+        guard let link = frameData?.links.last(where: { $0.rect.contains(point) }) else { return }
+        let flags = event.modifierFlags
+        if flags.contains(.command) || event.buttonNumber == 2 {
+            onLink(link.href, flags.contains(.shift) ? .newTab : .backgroundTab)
+        } else {
+            followLink(link.href, target: link.target)
+        }
+    }
+
+    private func followLink(_ href: String, target: String?) {
+        onLink(href, target?.lowercased() == "_blank" ? .newTab : .currentTab)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -318,9 +351,10 @@ final class Viewport: NSView {
 
     private func activateFocus() {
         guard let id = focusedTargetID,
-            let href = frameData?.focusTargets.first(where: { $0.id == id })?.href
+            let target = frameData?.focusTargets.first(where: { $0.id == id }),
+            let href = target.href
         else { return }
-        onLink(href)
+        followLink(href, target: target.target)
     }
 
     private func updateFocusOverlay(in frame: Frame) {

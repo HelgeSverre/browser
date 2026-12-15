@@ -1,17 +1,26 @@
 import CoreGraphics
 import DOM
 
+/// A clickable fragment and its HTML browsing context target.
+public struct LinkRegion: Sendable, Equatable {
+    public let rect: CGRect
+    public let href: String
+    public let target: String?
+}
+
 /// One position in sequential keyboard navigation. Rectangles are expressed
 /// in viewport CSS pixels, including portions that are currently off screen.
 public struct FocusTarget: Sendable, Identifiable, Equatable {
     public let id: ObjectIdentifier
     public let href: String?
+    public let target: String?
     public let rects: [CGRect]
     public let tabIndex: Int?
 
-    public init(id: ObjectIdentifier, href: String?, rects: [CGRect], tabIndex: Int?) {
+    public init(id: ObjectIdentifier, href: String?, target: String? = nil, rects: [CGRect], tabIndex: Int?) {
         self.id = id
         self.href = href
+        self.target = target
         self.rects = rects
         self.tabIndex = tabIndex
     }
@@ -37,23 +46,24 @@ struct InteractionGeometry {
 
     func apply(to result: inout LayoutResult, candidates: [Node]) {
         guard !rendered.isEmpty else { return }
-        var links: [ObjectIdentifier: (String, [CGRect])] = [:]
+        var links: [ObjectIdentifier: [LinkRegion]] = [:]
         for node in candidates {
             let id = ObjectIdentifier(node)
             guard let frame = rendered[id], !node.excludedFromInteraction else { continue }
             let rects = frame.isEmpty ? fragments[id] ?? [] : [frame]
             guard !rects.isEmpty else { continue }
             let href = node.tag == "a" ? node["href"] : nil
-            if let href { links[id] = (href, rects) }
+            let target = href == nil ? nil : node["target"]
+            if let href {
+                links[id] = rects.map { LinkRegion(rect: $0, href: href, target: target) }
+            }
             let tabIndex = node.parsedTabIndex
             guard tabIndex.map({ $0 >= 0 }) ?? node.naturallyFocusable else { continue }
             result.focusTargets.append(
-                FocusTarget(id: id, href: href, rects: rects, tabIndex: tabIndex))
+                FocusTarget(id: id, href: href, target: target, rects: rects, tabIndex: tabIndex))
         }
         for id in paintOrder {
-            if let (href, rects) = links[id] {
-                for rect in rects { result.links.append((rect, href)) }
-            }
+            if let regions = links[id] { result.links.append(contentsOf: regions) }
         }
         // HTML §6.6.3. Positive tabindex groups come before ordinarily
         // focusable elements. Swift's stable sort preserves tree order in ties.
