@@ -52,14 +52,20 @@ struct StyleSheetTests {
     let child = Node(tag: "a", attributes: ["class": "link"])
     parent.append(child)
     let stylesheet = StyleSheet(
-      ".site { --accent: #248; color: var(--ink, #111) } .link { color: var(--accent); border-color: var(--missing, red) }",
+      """
+      .site { --Accent: rebeccapurple; --accent: #248; --inherited: var(--Accent); color: var(--ink, #111) }
+      .link { --Accent: green; color: var(--inherited); border-color: var(--accent); font-size: var(--missing) }
+      """,
       viewportWidth: 900)
-    let parentStyle = stylesheet.style(for: parent)
+    let parentStyle = stylesheet.style(for: parent, inheriting: ["font-size": "18px"])
     let childStyle = stylesheet.style(for: child, inheriting: parentStyle)
     #expect(parentStyle["color"] == "#111")
-    #expect(childStyle["color"] == "#248")
-    #expect(childStyle["border-top-color"] == "red")
+    #expect(parentStyle["--Accent"] == "rebeccapurple")
+    #expect(childStyle["color"] == "rebeccapurple")
+    #expect(childStyle["border-top-color"] == "#248")
     #expect(childStyle["--accent"] == "#248")
+    #expect(childStyle["--Accent"] == "green")
+    #expect(childStyle["font-size"] == "18px")
   }
 
   @Test("media rules select the configured viewport")
@@ -176,6 +182,27 @@ struct StyleSheetTests {
     #expect(style["line-height"] == ".95")
     #expect(style["font-family"] == "Variable Test Face")
   }
+  @Test("Only evaluated references participate in custom property cycles")
+  func variableCyclesTerminateAndUseFallback() {
+    let sheet = StyleSheet(
+      """
+      div {
+        --a: var(--b, navy); --b: var(--a, olive);
+        --ok: var(--a, teal); --safe: var(--ok, var(--safe));
+        --loop: var(--missing, var(--loop, green));
+        --empty: var(--missing,); --literal: "var(--literal)";
+        color: VAR(--loop, red); content: var(--literal);
+      }
+      """, viewportWidth: 400)
+    let style = sheet.style(for: Node(tag: "div"))
+    #expect(style["--a"] == nil)
+    #expect(style["--b"] == nil)
+    #expect(style["--safe"] == "teal")
+    #expect(style["--loop"] == nil)
+    #expect(style["--empty"] == "")
+    #expect(style["content"] == #""var(--literal)""#)
+    #expect(style["color"] == "red")
+  }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {
@@ -187,9 +214,4 @@ struct StyleSheetTests {
     let sheet = StyleSheet(".inner{padding:24px}.page :where(h2,p){padding:0}", viewportWidth:1280)
     #expect(sheet.style(for:body)["padding-top"] == "24px")
     #expect(sheet.style(for:title)["padding-top"] == "0")
-}
-
-@Test func variableCyclesTerminateAndUseFallback() {
-    let sheet = StyleSheet("div{--a:var(--b);--b:var(--a);color:var(--a, red)}",viewportWidth:1280)
-    #expect(sheet.style(for:Node(tag:"div"))["color"] == "red")
 }

@@ -84,6 +84,7 @@ public struct StyleSheet: Sendable {
                 ))
         }
         var result: [String: String] = [:]
+        var deferred: [String] = []
         for property in inheritedProperties {
             if let value = parent[property] { result[property] = value }
         }
@@ -93,7 +94,8 @@ public struct StyleSheet: Sendable {
         }
         for (name, choices) in candidates {
             guard let winner = choices.max(by: { $0.precedes($1) }) else { continue }
-            switch winner.value.lowercased() {
+            let keyword = winner.value.lowercased()
+            switch keyword {
             case "inherit":
                 if let inherited = parent[name] {
                     result[name] = inherited
@@ -110,9 +112,16 @@ public struct StyleSheet: Sendable {
                 }
             default:
                 result[name] = winner.value
+                if keyword.contains("var(") { deferred.append(name) }
             }
         }
-        return resolveVariables(in: result)
+        guard !deferred.isEmpty else { return result }
+        var resolver = CustomPropertyResolver(values: result)
+        for name in deferred {
+            let inherited = inheritedProperties.contains(name) ? parent[name] : nil
+            result[name] = resolver.resolve(name) ?? inherited
+        }
+        return result
     }
 
     private static func index(_ parsed: [Rule]) -> [String: [SelectorRule]] {
@@ -472,7 +481,8 @@ private struct CSSParser {
         var output: [Declaration] = []
         for item in splitTopLevel(text, separator: ";") {
             guard let colon = firstTopLevelColon(item) else { continue }
-            let name = item[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let rawName = item[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = rawName.hasPrefix("--") ? rawName : rawName.lowercased()
             var value = item[item.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
             guard isSupportedProperty(name), !value.isEmpty else { continue }
             guard let priority = extractImportant(from: value) else { continue }
@@ -798,47 +808,6 @@ private func image(in value: String) -> String? {
     return String(value[start.lowerBound...end])
 }
 
-private func resolveVariables(in values: [String: String]) -> [String: String] {
-    var result = values
-    var visiting: Set<String> = []
-    var resolved: Set<String> = []
-    func compute(_ key: String) -> String? {
-        if resolved.contains(key) { return result[key] }
-        guard let value = values[key], visiting.count < 32, visiting.insert(key).inserted else { return nil }
-        defer { visiting.remove(key) }
-        let replacement = resolveVariables(in: value) { name, fallback in
-            compute(name) ?? fallback
-        }
-        result[key] = replacement
-        resolved.insert(key)
-        return replacement
-    }
-    for (key, value) in values where value.contains("var(") {
-        _ = compute(key)
-    }
-    return result
-}
-
-private func resolveVariables(in value: String, lookup: (String, String?) -> String?) -> String? {
-    var result = value
-    var expansions = 0
-    while let range = result.range(of: "var(") {
-        expansions += 1
-        guard expansions <= 128 else { return nil }
-        guard let end = matchingParen(in: result, from: range.lowerBound) else { break }
-        let start = result.index(range.lowerBound, offsetBy: 4)
-        let arguments = splitTopLevel(String(result[start..<end]), separator: ",")
-        let name = arguments.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let fallback = arguments.dropFirst().joined(separator: ",").trimmingCharacters(
-            in: .whitespacesAndNewlines)
-        guard let replacement = lookup(name, fallback.isEmpty ? nil : fallback),
-            result.utf8.count + replacement.utf8.count <= 131_072
-        else { return nil }
-        result.replaceSubrange(range.lowerBound...end, with: replacement)
-    }
-    return result
-}
-
 func splitTopLevel(_ text: String, separator: Character) -> [String] {
     var result: [String] = []
     var token = ""
@@ -947,7 +916,7 @@ private func firstTopLevelColon(_ text: String) -> String.Index? {
 private func matchingBrace(in source: String, from open: String.Index) -> String.Index? {
     matching(in: source, from: open, open: "{", close: "}")
 }
-private func matchingParen(in source: String, from open: String.Index) -> String.Index? {
+func matchingParen(in source: String, from open: String.Index) -> String.Index? {
     matching(in: source, from: open, open: "(", close: ")")
 }
 private func matching(
