@@ -122,9 +122,9 @@ final class Browser: NSObject, NSApplicationDelegate {
     @objc private func next() {
         if index + 1 < history.count { navigate(history[index + 1], position: index + 1) }
     }
-    @objc private func reload() { if let current { navigate(current, position: index) } }
+    @objc private func reload() { if let current { navigate(current, position: index, reload: true) } }
 
-    private func navigate(_ url: URL, position: Int? = nil) {
+    private func navigate(_ url: URL, position: Int? = nil, reload: Bool = false) {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
             NSSound.beep()
             return
@@ -135,7 +135,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         address.stringValue = url.absoluteString
         loading = Task {
             do {
-                let (final, title) = try await viewport.content.navigate(to: url)
+                let (final, title) = try await viewport.content.navigate(to: url, reload: reload)
                 try Task.checkCancellation()
                 if let position {
                     index = position

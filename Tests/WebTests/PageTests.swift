@@ -96,6 +96,36 @@ import Web
         #expect(page.layout(viewport: CGSize(width: 320, height: 300)).frames[identifier]?.height ?? 0 < 42)
     }
 
+    @Test func embeddedStylesAndEncodedFragments() async throws {
+        let page = Page(
+            html: """
+                <link rel="stylesheet" href="data:text/css,body%7Bmargin%3A0%7D%20section%7Bheight%3A137px%7D">
+                <section></section><section id="letter é"></section><section></section>
+                """, url: URL(string: "https://example.org/start#letter%20%C3%A9")!)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        let target = try #require(page.document.descendants.first { $0["id"] != nil })
+        let id = ObjectIdentifier(target)
+        let viewport = CGSize(width: 380, height: 110)
+        #expect(page.layout(viewport: viewport).frames[id]?.minY == 0)
+        #expect(page.layout(viewport: viewport, scroll: 0).frames[id]?.minY == 137)
+        #expect(page.scrollOffset(forFragment: "missing", viewport: viewport) == 0)
+        #expect(page.scrollOffset(forFragment: "#letter%20%C3%A9", viewport: viewport) == 137)
+        #expect(page.scrollOffset(forFragment: "letter é", viewport: CGSize(width: 380, height: 400)) == 11)
+    }
+
+    @Test func embeddedStylesRejectUnknownTypesAndCorruptBase64() async throws {
+        let page = Page(
+            html: """
+                <link rel="stylesheet" href="data:application/json,h1%7Bcolor:red%7D">
+                <link rel="stylesheet" href="data:text/css;base64,!!!!">
+                <link rel="stylesheet" href="data:text/css;base64,Ym9keXt9">
+                """, url: origin)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.styles == "body{}\n")
+        #expect(page.diagnostics.count == 2)
+    }
+
     @Test func resourceBoundaries() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(

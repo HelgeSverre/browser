@@ -13,6 +13,7 @@ Use macOS 15 or later and Xcode. Swift 6.4.3 is the preferred toolchain. The pac
 | `just dev` | Launch an empty window with the address field focused |
 | `just dev https://helgesver.re/` | Launch and navigate to the supplied URL |
 | `just test` | Run the local tests, optionally passing SwiftPM test arguments |
+| `just acid` | Render Acid1 and Acid2 offline and open a side-by-side comparison in Preview |
 | `just build` | Build `dist/Browser.app` |
 | `just install` or `just reinstall` | Build an optimized app and replace `~/Applications/Browser.app` |
 | `just uninstall` | Remove only the installed app with bundle ID `no.helgesverre.browser` |
@@ -47,6 +48,8 @@ Follow the [project board](https://github.com/users/HelgeSverre/projects/3) and 
 [Interactive documents](https://github.com/HelgeSverre/browser/milestone/2) and [distribution](https://github.com/HelgeSverre/browser/milestone/3) track cross-cutting work. Bookmarks, extensions and sync are deferred.
 
 ## Verify
+
+The [Acid fixtures](agent/fixtures/acid) have two independent checks. The regular suite verifies the pinned files and guards against visual regressions. `BROWSER_STRICT_ACID=1 swift test --filter AcidTests` requires zero differing pixels for both pages. `just acid` writes the full-size renders, references, differences and a progress report to `agent/output/acid/`.
 
 Run `swift run SpecGen --check` to verify pinned inputs and generated Swift. Use `swift run SpecGen` to regenerate after an intentional standards refresh. Generated names are an inventory, not a conformance score.
 

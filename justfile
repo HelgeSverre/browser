@@ -6,26 +6,38 @@ default:
     @just --list --unsorted
 
 # Build the development app bundle.
+[group('build')]
 @build:
     swift build --product Browser
     swift Tools/Bundle.swift debug
 
 # Launch a development window, optionally with a URL.
+[group('run')]
 @dev *args: build
     open -n "$PWD/dist/Browser.app" --args "$@"
 
 # Run the test suite.
+[group('test')]
 @test *args:
     swift test "$@"
 
+# Compare Acid1 and Acid2 with their references in Preview.
+[group('test')]
+@acid:
+    BROWSER_WRITE_ACID=1 swift test --filter AcidTests
+    open -a Preview "$PWD/agent/output/acid/report.png"
+
 # Install an optimized build in ~/Applications.
+[group('install')]
 @install:
     swift build -c release --product Browser
     swift Tools/Bundle.swift release install
 
 # Rebuild and replace the installed app.
+[group('install')]
 reinstall: install
 
 # Remove the installed app.
+[group('install')]
 @uninstall:
     swift Tools/Bundle.swift uninstall

@@ -23,9 +23,18 @@ public final class Page {
         self.url = url
     }
 
-    public func layout(viewport: CGSize, scroll: Double = 0) -> LayoutResult {
-        LayoutEngine.render(
-            document, css: styles, viewport: viewport, images: images, fonts: fonts, scroll: scroll)
+    public func makeLayout(viewport: CGSize) -> LayoutEngine {
+        LayoutEngine(document, css: styles, viewport: viewport, images: images, fonts: fonts)
+    }
+
+    public func scrollOffset(forFragment fragment: String, viewport: CGSize) -> Double {
+        makeLayout(viewport: viewport).scrollOffset(forFragment: fragment)
+    }
+
+    public func layout(viewport: CGSize, scroll: Double? = nil) -> LayoutResult {
+        let layout = makeLayout(viewport: viewport)
+        let offset = scroll ?? url.fragment.map { layout.scrollOffset(forFragment: $0) } ?? 0
+        return layout.paint(scroll: offset)
     }
 
     public static func load(
@@ -77,7 +86,15 @@ public final class Page {
             var css: String?
             var base = url
             switch node.tag {
-            case "style": css = node.textContent
+            case "style":
+                let text = node.textContent.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.hasPrefix("<![CDATA["), text.hasSuffix("]]>"),
+                    elements.first(where: { $0.tag == "html" })?["xmlns"] == "http://www.w3.org/1999/xhtml"
+                {
+                    css = String(text.dropFirst(9).dropLast(3))
+                } else {
+                    css = node.textContent
+                }
             case "link" where Self.isStyleSheet(node):
                 if let path = node["href"], let response = fetched[path] {
                     css = String(decoding: response.data, as: UTF8.self)
@@ -195,11 +212,8 @@ private struct Resources: Sendable {
 
     func load(_ path: String) async throws -> Response {
         guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { throw URLError(.badURL) }
-        if path.hasPrefix("data:image/"), let comma = path.firstIndex(of: ","),
-            path[..<comma].hasSuffix(";base64"),
-            let data = Data(base64Encoded: String(path[path.index(after: comma)...]))
-        {
-            return Response(data: data, url: url, status: 200, mimeType: nil)
+        if url.scheme?.lowercased() == "data" {
+            return try dataResponse(url)
         }
         if base.isFileURL {
             let root = base.deletingLastPathComponent().resolvingSymlinksInPath()
@@ -213,5 +227,27 @@ private struct Resources: Sendable {
             throw URLError(.unsupportedURL)
         }
         return try await session.fetch(url, topLevel: base)
+    }
+
+    private func dataResponse(_ url: URL) throws -> Response {
+        let input = url.absoluteString.dropFirst(5).prefix { $0 != "#" }
+        guard let comma = input.firstIndex(of: ",") else { throw URLError(.badURL) }
+        let metadata = input[..<comma].lowercased().split(separator: ";")
+        guard let type = metadata.first, type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/") else {
+            throw URLError(.unsupportedURL)
+        }
+        let encoded = input[input.index(after: comma)...]
+        guard encoded.utf8.count <= 12_582_912 else { throw URLError(.dataLengthExceedsMaximum) }
+        let text = String(encoded).removingPercentEncoding ?? String(encoded)
+        let data: Data
+        if metadata.last == "base64" {
+            guard let decoded = Data(base64Encoded: text.filter { !$0.isWhitespace }) else {
+                throw URLError(.cannotDecodeContentData)
+            }
+            data = decoded
+        } else {
+            data = Data(text.utf8)
+        }
+        return Response(data: data, url: url, status: 200, mimeType: String(type))
     }
 }

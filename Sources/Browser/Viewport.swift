@@ -23,14 +23,29 @@ actor Content {
     private let session = BrowserSession()
     private var page: Page?
     private var layout: LayoutEngine?
+    private var pendingFragment: String?
+    private var activeURL: URL?
     private var renderer: MetalRenderer?
 
-    func navigate(to url: URL) async throws -> (URL, String) {
+    func navigate(to url: URL, reload: Bool = false) async throws -> (URL, String) {
+        if !reload, let page, let activeURL,
+            (activeURL.fragment != nil || url.fragment != nil),
+            activeURL.absoluteString.split(separator: "#", maxSplits: 1).first ==
+                url.absoluteString.split(separator: "#", maxSplits: 1).first {
+            pendingFragment = url.fragment
+            self.activeURL = url
+            return (url, page.title)
+        }
         let loaded = try await Page.load(url, session: session)
         try Task.checkCancellation()
         page = loaded
         layout = nil
-        return (loaded.url, loaded.title)
+        pendingFragment = loaded.url.fragment ?? url.fragment
+        var final = URLComponents(url: loaded.url, resolvingAgainstBaseURL: true)
+        if final?.fragment == nil, let fragment = url.fragment(percentEncoded: false) { final?.fragment = fragment }
+        let resolved = final?.url ?? loaded.url
+        activeURL = resolved
+        return (resolved, loaded.title)
     }
 
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
@@ -39,15 +54,15 @@ actor Content {
         if let layout {
             layout.resize(to: request.size)
         } else {
-            layout = LayoutEngine(
-                page.document, css: page.styles, viewport: request.size,
-                images: page.images, fonts: page.fonts)
+            layout = page.makeLayout(viewport: request.size)
         }
         guard let layout else { return nil }
         try Task.checkCancellation()
         let limit = max(0, layout.contentHeight - request.size.height)
-        let offset = min(limit, max(0, request.scroll))
-        let result = layout.paint(scroll: offset)
+        let desired = pendingFragment.map { layout.scrollOffset(forFragment: $0) } ?? request.scroll
+        let offset = min(limit, max(0, desired))
+        pendingFragment = nil
+        let result = layout.paint(scroll: offset, scale: request.scale)
         let image: CGImage?
         if let target {
             let gpu = try renderer ?? MetalRenderer(displaying: target)

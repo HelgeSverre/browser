@@ -10,7 +10,7 @@ public enum PixelDifferenceError: Error, Equatable, Sendable {
 
 /// A strict, per-channel RGBA comparison and a diagnostic image.
 ///
-/// Both inputs are rendered into an 8-bit, straight-alpha sRGB RGBA bitmap before
+/// Both inputs are rendered into an 8-bit, premultiplied sRGB RGBA bitmap before
 /// comparison. `count` is the number of pixels for which any of the four channels
 /// differs. There is deliberately no tolerance or colour-distance calculation.
 public struct PixelDifference: Sendable {

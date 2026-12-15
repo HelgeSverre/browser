@@ -34,5 +34,8 @@ let package = Package(
         .testTarget(name: "WebTests", dependencies: ["Web", "Graphics", "HTML", "DOM", "Networking"]),
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
         .testTarget(name: "BrowserTests", dependencies: ["Browser"]),
+        .testTarget(name: "AcidTests", dependencies: [
+            "Web", "DOM", "HTML", "CSS", "Graphics", "Layout", "Rendering", "PixelTest", "Networking",
+        ]),
     ]
 )

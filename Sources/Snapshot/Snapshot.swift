@@ -34,22 +34,15 @@ enum Snapshot {
             }
         }
         let image = try arguments.contains("--metal") ? MetalRenderer().render(result.displayList) : SoftwareRenderer.render(result.displayList)
-        try write(image,to:arguments[2])
+        try PNG.write(image,to:URL(fileURLWithPath:arguments[2]))
         if let index = arguments.firstIndex(of:"--compare") {
-            guard index + 2 < arguments.count,
-                  let source = CGImageSourceCreateWithURL(URL(fileURLWithPath:arguments[index+1]) as CFURL,nil),
-                  let reference = CGImageSourceCreateImageAtIndex(source,0,nil) else { throw CocoaError(.fileReadCorruptFile) }
+            guard index + 2 < arguments.count else { throw CocoaError(.fileReadInvalidFileName) }
+            let reference = try PNG.read(URL(fileURLWithPath:arguments[index+1]))
             let delta = try PixelDifference(reference,image)
-            try write(delta.image,to:arguments[index+2])
+            try PNG.write(delta.image,to:URL(fileURLWithPath:arguments[index+2]))
             print("\(delta.count) of \(width * height) pixels differ")
             if delta.count > 0 { exit(3) }
         }
     }
 
-    static func write(_ image:CGImage,to path:String) throws {
-        guard let target = CGImageDestinationCreateWithURL(URL(fileURLWithPath:path) as CFURL,"public.png" as CFString,1,nil)
-        else { throw CocoaError(.fileWriteUnknown) }
-        CGImageDestinationAddImage(target,image,nil)
-        guard CGImageDestinationFinalize(target) else { throw CocoaError(.fileWriteUnknown) }
-    }
 }
