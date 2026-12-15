@@ -7,7 +7,7 @@ public enum NodeNamespace: Sendable {
 
 /// A mutable node in an HTML document tree.
 ///
-/// Nodes deliberately carry only tree data. CSS, layout, paint and JavaScript
+/// Nodes carry tree data and event listeners. CSS, layout, paint and JavaScript
 /// state belong to their own layers and reference this model through stable DOM
 /// APIs as those layers are introduced.
 public final class Node {
@@ -16,6 +16,7 @@ public final class Node {
     public var attributes: [String: String]
     public var children: [Node]
     public weak var parent: Node?
+    var eventListeners: [String: [EventListener]] = [:]
 
     /// Character data for text and comment nodes.
     public var data: String
