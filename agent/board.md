@@ -31,6 +31,26 @@ agentField=PVTF_lAHOABCgdM4Bv79hzht6oUY
 statusField=PVTSSF_lAHOABCgdM4Bv79hzht6P6Y
 ```
 
+## Using fewer API calls
+
+For parallel work prefer the REST endpoint with `gh api`. It reads only the fields needed here and uses a separate limit from GraphQL. These IDs are specific to this board. Read once per transition and use the numeric item ID from the first column.
+
+```sh
+items=users/HelgeSverre/projectsV2/3/items
+fields=460996518,461021510
+gh api --paginate "$items?per_page=100&fields=$fields" \
+  --jq '.[] | [.id, .content.number, (.fields[] | select(.name=="Status") | .value.name.raw), ([(.fields[] | select(.name=="Agent") | .value.raw)] | first // ""), .content.title] | @tsv'
+```
+
+For example, after setting `item` to that numeric ID and `owner` to the agreed role, claim the issue and verify both fields.
+
+```sh
+gh api --method PATCH "$items/$item" --input - --silent <<JSON
+{"fields":[{"id":460996518,"value":"47fc9ee4"},{"id":461021510,"value":"$owner"}]}
+JSON
+gh api "$items/$item?fields=$fields" --jq '[.content.number, .fields]'
+```
+
 ## Update and verify
 
 Set a short role or branch name and an appropriate status. The example claims the Acid work. Substitute the real owner and status for your task. Read back the item after editing.
