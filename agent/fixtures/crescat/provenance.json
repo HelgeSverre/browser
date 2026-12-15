@@ -1,0 +1,562 @@
+{
+  "assets" : [
+    {
+      "bytes" : 2332,
+      "fixtureSHA256" : "bc77693d14e18cfac4402793bcead953fb414d56cded36ed8ff8a26dec10147e",
+      "license" : "SIL Open Font License 1.1 (OFL-1.1) — Inter font declarations self-hosted by Crescat AS",
+      "mimeType" : "text\/css",
+      "note" : "Rewrote remote font URLs to sibling relative paths.",
+      "path" : "assets\/storage\/fonts\/9df0d02878\/fonts.css",
+      "sourceSHA256" : "aad993d999c34d6e10087c6ea8e807a122b0e0cc61f6e3a8dadb83e1282d5333",
+      "sourceURL" : "https:\/\/crescat.io\/storage\/fonts\/9df0d02878\/fonts.css"
+    },
+    {
+      "bytes" : 18744,
+      "license" : "SIL Open Font License 1.1 (OFL-1.1) — Inter variable font subset",
+      "mimeType" : "font\/woff2",
+      "path" : "assets\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia0zl7w0q5n-wu.woff2",
+      "sha256" : "aebf2ab4a4ce6810d73c1ac7be7cafb4e5ec4cee2d6db5fb3e09691747ec4bd6",
+      "sourceURL" : "https:\/\/crescat.io\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia0zl7w0q5n-wu.woff2"
+    },
+    {
+      "bytes" : 19044,
+      "license" : "SIL Open Font License 1.1 (OFL-1.1) — Inter variable font subset",
+      "mimeType" : "font\/woff2",
+      "path" : "assets\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia1pl7w0q5n-wu.woff2",
+      "sha256" : "46dd4cdca58c26ae87cc6927657bf83b2e8abfc39ffd0ab176e301a8d28d22bf",
+      "sourceURL" : "https:\/\/crescat.io\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia1pl7w0q5n-wu.woff2"
+    },
+    {
+      "bytes" : 48432,
+      "license" : "SIL Open Font License 1.1 (OFL-1.1) — Inter variable font subset",
+      "mimeType" : "font\/woff2",
+      "path" : "assets\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia1zl7w0q5nw.woff2",
+      "sha256" : "c940764593d0fe5d596be327ca7558855e018039fb78509aa21921fd3644c3e4",
+      "sourceURL" : "https:\/\/crescat.io\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia1zl7w0q5nw.woff2"
+    },
+    {
+      "bytes" : 85272,
+      "license" : "SIL Open Font License 1.1 (OFL-1.1) — Inter variable font subset",
+      "mimeType" : "font\/woff2",
+      "path" : "assets\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia25l7w0q5n-wu.woff2",
+      "sha256" : "a28eb6d3ccb534ae0c94ca999371df024aab60b08c3c8a5720ee9e32fa0faaa2",
+      "sourceURL" : "https:\/\/crescat.io\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia25l7w0q5n-wu.woff2"
+    },
+    {
+      "bytes" : 25844,
+      "license" : "SIL Open Font License 1.1 (OFL-1.1) — Inter variable font subset",
+      "mimeType" : "font\/woff2",
+      "path" : "assets\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia2jl7w0q5n-wu.woff2",
+      "sha256" : "fccca918fea40089dacadc7045861314d1a6bc91f1f323cc1eeb22ebcdb321b5",
+      "sourceURL" : "https:\/\/crescat.io\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia2jl7w0q5n-wu.woff2"
+    },
+    {
+      "bytes" : 10280,
+      "license" : "SIL Open Font License 1.1 (OFL-1.1) — Inter variable font subset",
+      "mimeType" : "font\/woff2",
+      "path" : "assets\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia2pl7w0q5n-wu.woff2",
+      "sha256" : "8db00ff46c67b22cda8bed865acf7077651cac8d2841d5b40980556b48961931",
+      "sourceURL" : "https:\/\/crescat.io\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia2pl7w0q5n-wu.woff2"
+    },
+    {
+      "bytes" : 11272,
+      "license" : "SIL Open Font License 1.1 (OFL-1.1) — Inter variable font subset",
+      "mimeType" : "font\/woff2",
+      "path" : "assets\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia2zl7w0q5n-wu.woff2",
+      "sha256" : "a2e2c783ca6f9c20486e81e72a279203e86730bbf8f01ff6a5ee9dbd09e1c271",
+      "sourceURL" : "https:\/\/crescat.io\/storage\/fonts\/9df0d02878\/sinterv20ucc73fwrk3iltehus-nvmrmxcp50sjia2zl7w0q5n-wu.woff2"
+    },
+    {
+      "bytes" : 150504,
+      "license" : "Proprietary — Crescat AS (compiled Tailwind CSS \/ Livewire bundle; all rights reserved, pinned for local visual testing)",
+      "mimeType" : "text\/css",
+      "path" : "assets\/build\/assets\/app-C7AXnBQB.css",
+      "sha256" : "2ee1490e326fe07984ecd62ef2528a2f9c0a7a807d0f13ce3c54683801df0a3e",
+      "sourceURL" : "https:\/\/crescat.io\/build\/assets\/app-C7AXnBQB.css"
+    },
+    {
+      "bytes" : 5824,
+      "license" : "Proprietary — Crescat AS (compiled Tailwind CSS \/ Livewire bundle; all rights reserved, pinned for local visual testing)",
+      "mimeType" : "text\/css",
+      "path" : "assets\/build\/assets\/app-CMfZ-1HT.css",
+      "sha256" : "76f4b94422e17774ca7536b040d6e9f62ef0568aac19646d0c0ff6041f6ef705",
+      "sourceURL" : "https:\/\/crescat.io\/build\/assets\/app-CMfZ-1HT.css"
+    },
+    {
+      "bytes" : 1461890,
+      "license" : "Proprietary — Crescat AS (all rights reserved, pinned for local visual testing)",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/storage\/01KCVDG0H9C9YVMCC21A58XPCZ.webp",
+      "sha256" : "17546f52eeafee43fa1c204af6ccbc7bcab6ad047d6fd4e8fed98537f5fdd78f",
+      "sourceURL" : "https:\/\/crescat.io\/storage\/01KCVDG0H9C9YVMCC21A58XPCZ.webp"
+    },
+    {
+      "bytes" : 103665,
+      "license" : "Proprietary — Crescat AS (all rights reserved, pinned for local visual testing)",
+      "mimeType" : "image\/jpeg",
+      "path" : "assets\/storage\/posts\/65030b84-f6b4-4217-af87-72cbb161edb0.jpg",
+      "sha256" : "1989c12c014373dce6dc4dcde0e86d3a74ae46548ef1bddb8c7cede32e3c7eb0",
+      "sourceURL" : "https:\/\/crescat.io\/storage\/posts\/65030b84-f6b4-4217-af87-72cbb161edb0.jpg"
+    },
+    {
+      "bytes" : 148020,
+      "license" : "Proprietary — Crescat AS (all rights reserved, pinned for local visual testing)",
+      "mimeType" : "image\/jpeg",
+      "path" : "assets\/storage\/posts\/ea044b56-5d92-4363-8262-a9fced61219f.jpg",
+      "sha256" : "52a3ab22acdc578b373f43cba5aecdfbc8a0784e96e1b858392c6edfab21b8c6",
+      "sourceURL" : "https:\/\/crescat.io\/storage\/posts\/ea044b56-5d92-4363-8262-a9fced61219f.jpg"
+    },
+    {
+      "bytes" : 16496,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/EWC.webp",
+      "sha256" : "0dbcf39c3f4813571fa99209f646fc5bf1ddac9f53075225639b7da2b56b3e44",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/EWC.webp"
+    },
+    {
+      "bytes" : 12526,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/MVT.webp",
+      "sha256" : "557f45da5573749c4fef668c93fd92cd2a5a7afd572417974fcd355e596ad43f",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/MVT.webp"
+    },
+    {
+      "bytes" : 28454,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/Mejeriet.webp",
+      "sha256" : "a0be6b5c3c65e65c8d274f23a13da25f9c5ada110ade4b515707a66f67ec33be",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/Mejeriet.webp"
+    },
+    {
+      "bytes" : 1152,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/aif.webp",
+      "sha256" : "2d2413c548dc47924d4be404dbf89526eff6490e43ec037d9401600500d46b1c",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/aif.webp"
+    },
+    {
+      "bytes" : 2218,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/bergen-international-festival.webp",
+      "sha256" : "7440e50f11a661739be5f8ad37fbc70d599f47e8b92966ac01e714ce899cfbdd",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/bergen-international-festival.webp"
+    },
+    {
+      "bytes" : 5542,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/bergenfest.webp",
+      "sha256" : "92d411f639b0681ac45265d1eb52a60d3ea7aec9871c88f2d598258967f567b6",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/bergenfest.webp"
+    },
+    {
+      "bytes" : 3858,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/bergenlive.webp",
+      "sha256" : "60429e56f687038db5aa14a64f922a07e8a52756a95455afefd830c8ee4c205e",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/bergenlive.webp"
+    },
+    {
+      "bytes" : 5204,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/beyond-the-gates.webp",
+      "sha256" : "efc2bf7d46d3cec272e34d02f11690120ad1f9b9b0628a2bc7339f3821baec77",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/beyond-the-gates.webp"
+    },
+    {
+      "bytes" : 28298,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/beyond-the-music.webp",
+      "sha256" : "7998bd0812bdaac65d7b7fc65a18071e416468fc0b40b6b3605a27324ca3eef6",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/beyond-the-music.webp"
+    },
+    {
+      "bytes" : 5162,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/borealis.webp",
+      "sha256" : "6bcb7e60adace67fa8037fa201cf53515d9b809118c6f66bf44fee424fdb39af",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/borealis.webp"
+    },
+    {
+      "bytes" : 2264,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/feelings.webp",
+      "sha256" : "ff07e5affb3187dfd98f2b68b635e9d84acd60792a240029a5601db9f1aac521",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/feelings.webp"
+    },
+    {
+      "bytes" : 11306,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/field-day.webp",
+      "sha256" : "29998a8b00b6f37f8ad3382fe91b305e9ab0aefa0062d73b4eb0bff7046fee4c",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/field-day.webp"
+    },
+    {
+      "bytes" : 5756,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/fiskepiren.webp",
+      "sha256" : "8c61209aa0bc4c396240765b7417d1ef2cae39b164764c12beccd14f5ed2cce5",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/fiskepiren.webp"
+    },
+    {
+      "bytes" : 4188,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/greenbelt-festival.webp",
+      "sha256" : "23542cfb056be8c11470cf52a1041e9ca5089e58592e9343d27de63f33a1a212",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/greenbelt-festival.webp"
+    },
+    {
+      "bytes" : 22730,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/lazydays.webp",
+      "sha256" : "ef1be306625f00d5ac18e28bc595501a2cd83ce9ec19cc5e07c844fb654bd44e",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/lazydays.webp"
+    },
+    {
+      "bytes" : 3722,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/live-nation.webp",
+      "sha256" : "d6d9afe704a46f2179582867ee9c6a2d11d35499aef5503f5948d0a61c19f2ab",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/live-nation.webp"
+    },
+    {
+      "bytes" : 2218,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/loopfest.webp",
+      "sha256" : "ae07745b06f4f557814ec50da2bcd580f83ef3314c6a479984b1b79275afcdbc",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/loopfest.webp"
+    },
+    {
+      "bytes" : 5022,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/momentium.webp",
+      "sha256" : "f820ac99491e682c500d5301dc4dcdbdae1baca825e4e8dcbc75ef3cd72526ae",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/momentium.webp"
+    },
+    {
+      "bytes" : 2720,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/nasjonalbiblioteket.webp",
+      "sha256" : "213d28d55d17b4a79a6e7a6065450e07de11f6433ae8e011ca51361bd9fc3215",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/nasjonalbiblioteket.webp"
+    },
+    {
+      "bytes" : 17822,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/nka.webp",
+      "sha256" : "499ab63dba60c1ded358522b897524ae1b7d551e1ea5541839f8a3a799ca547e",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/nka.webp"
+    },
+    {
+      "bytes" : 2476,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/oslo-jazz.webp",
+      "sha256" : "903bd3937c31d9a6596b346fdafac02104407d22a44879e72d9213604a704454",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/oslo-jazz.webp"
+    },
+    {
+      "bytes" : 2862,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/oslo-pride.webp",
+      "sha256" : "490f0866f8b62e39749147bc15b6ca0041bc6f5a2dd1ace221fdad2c8a54141b",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/oslo-pride.webp"
+    },
+    {
+      "bytes" : 3902,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/parken.webp",
+      "sha256" : "2d9e11ce239b79d4fa8ab78a643d20d954d58c74fd848dceab308582f76a829b",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/parken.webp"
+    },
+    {
+      "bytes" : 5230,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/svommehallen-scene.webp",
+      "sha256" : "7e9ac29628c47e7e32aab7ad708d167158c48c78e284ef3f3c55e2bcfdb88d03",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/svommehallen-scene.webp"
+    },
+    {
+      "bytes" : 2464,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/terminalen.webp",
+      "sha256" : "defe18c2933784c1187131872125475c6f6475c3a890e6e0a94da406987253a8",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/terminalen.webp"
+    },
+    {
+      "bytes" : 3626,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/usf-kultur-scenehuset.webp",
+      "sha256" : "9a6d04da478b9f0e5a2da173906de4ac6e60e07b339b3008d2a16b334f69d49c",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/usf-kultur-scenehuset.webp"
+    },
+    {
+      "bytes" : 15162,
+      "license" : "Third-party customer trademark\/logo — respective rights holders, displayed on crescat.io",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/logos\/dark\/vaterland.webp",
+      "sha256" : "7fe46851421b485f693e11999007263512adb2b53449af2a4167584b4ebdbfff",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/logos\/dark\/vaterland.webp"
+    },
+    {
+      "bytes" : 38384,
+      "license" : "Proprietary — Crescat AS (all rights reserved, pinned for local visual testing)",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/products\/event.webp",
+      "sha256" : "b05d288d5a60eadac970ab0dffaeaf68aab44513f72986eb31e7683e93bb0946",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/products\/event.webp"
+    },
+    {
+      "bytes" : 57102,
+      "license" : "Proprietary — Crescat AS (all rights reserved, pinned for local visual testing)",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/products\/festival.webp",
+      "sha256" : "badd65469b7f774896e7cf1d84e8e3f13040e36284797d1c488fda3452970d40",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/products\/festival.webp"
+    },
+    {
+      "bytes" : 62354,
+      "license" : "Proprietary — Crescat AS (all rights reserved, pinned for local visual testing)",
+      "mimeType" : "image\/webp",
+      "path" : "assets\/assets\/products\/venue.webp",
+      "sha256" : "8821151949da5641107b26eb64dc9d347a65deed82b8c9bc9f8b72c711956fb3",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/products\/venue.webp"
+    },
+    {
+      "bytes" : 74202,
+      "license" : "Proprietary — Crescat AS (video poster frame; all rights reserved, pinned for local visual testing)",
+      "mimeType" : "image\/webp",
+      "note" : "Poster frame for https:\/\/crescat.io\/assets\/Crescat-x-USF-Verftet_16x9-HD.mp4",
+      "path" : "assets\/assets\/poster.webp",
+      "sha256" : "3025d83992af2085ed8a0c8ae086dce63d4526bd7af27a42385dd269ce52348e",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/poster.webp"
+    },
+    {
+      "bytes" : 230773,
+      "fixtureSHA256" : "db77a87f594b924286173dd3ea5fd511d1483e22f457f4d8a69b91b1bfb9171a",
+      "license" : "Proprietary — Crescat AS (first-frame poster extracted from hero-v3-min.mp4; all rights reserved, pinned for local visual testing)",
+      "mimeType" : "image\/png",
+      "note" : "Extracted at t=0s via macOS AVAssetImageGenerator because the hero <video> element has no poster attribute in SSR HTML.",
+      "path" : "assets\/assets\/hero-v3-min-poster.png",
+      "sourceSHA256" : "a194dc5c20f4f0a756f35bc7aaceb52279e216ad03a55e615ae6748cf6d76ee6",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/hero-v3-min.mp4"
+    }
+  ],
+  "collectedAt" : "2026-12-15T14:09:24Z",
+  "fixture" : "crescat.io homepage static SSR",
+  "fixtureDocument" : {
+    "bytes" : 272639,
+    "mimeType" : "text\/html",
+    "path" : "index.html",
+    "sha256" : "3f839bbbf03b8c28aeb87a096242bdf8c2e340b40889c397dfc090c2ac148a82"
+  },
+  "format" : 1,
+  "interactiveFeaturesDeferred" : [
+    "Desktop navigation mega-menus (Solutions, Features, Resources) controlled by Alpine.js x-data\/x-show with [x-cloak] hidden in static SSR.",
+    "Mobile navigation drawer toggle controlled by Alpine.js.",
+    "Dismissible announcement banner persisted via Alpine $persist.",
+    "Hero video play\/pause click toggle on mobile viewports (x-on:click=\"toggle\").",
+    "Interactive Storylane product demo iframe on desktop viewports.",
+    "Product tab switcher (Event \/ Festival \/ Venue) controlled by Alpine.js x-data=\"{ tab: 'Event' }\".",
+    "Customer testimonial \/ FAQ \/ disclosure toggles controlled by Alpine.js.",
+    "Cookie consent banner and HubSpot chat widget lazy initialization.",
+    "Livewire client hydration and server round-trips (\/livewire-89671733\/update).",
+    "Continuous CSS bounce animation on the hero Explore arrow (.animate-bounce), frozen under prefers-reduced-motion: reduce."
+  ],
+  "missingOrOmittedResources" : [
+    {
+      "kind" : "third-party stylesheet",
+      "reason" : "Returned HTTP 403 AccessDenied (Amazon S3 XML error) on live fetch on 2026-12-15; removed from offline index.html.",
+      "sourceURL" : "https:\/\/js.storylane.io\/css\/v2\/storylane.css"
+    },
+    {
+      "kind" : "third-party iframe embed",
+      "reason" : "External interactive Storylane demo; kept inert in index.html by removing src (preserved as data-inert-src) and blocking frames via CSP.",
+      "sourceURL" : "https:\/\/app.storylane.io\/demo\/9hhwfoeuf8mf?embed=inline"
+    },
+    {
+      "kind" : "video stream (331,907 bytes)",
+      "reason" : "Video playback omitted for static determinism; first frame (t=0s) pinned as assets\/assets\/hero-v3-min-poster.png and attached via poster attribute.",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/hero-v3-min.mp4"
+    },
+    {
+      "kind" : "video stream (72,103,921 bytes)",
+      "reason" : "Large video stream omitted; its existing poster frame https:\/\/crescat.io\/assets\/poster.webp is pinned locally.",
+      "sourceURL" : "https:\/\/crescat.io\/assets\/Crescat-x-USF-Verftet_16x9-HD.mp4"
+    },
+    {
+      "kind" : "first-party ES module script",
+      "reason" : "Application JS (Alpine.js \/ Livewire client bundle) stripped for static SSR comparison.",
+      "sourceURL" : "https:\/\/crescat.io\/build\/assets\/app-DP5oew5y.js"
+    },
+    {
+      "kind" : "third-party analytics script and noscript iframe",
+      "reason" : "Tracking script and noscript iframe removed.",
+      "sourceURL" : "https:\/\/www.googletagmanager.com\/gtm.js?id=GTM-PLJCNKVM"
+    },
+    {
+      "kind" : "third-party analytics script",
+      "reason" : "PostHog snippet removed.",
+      "sourceURL" : "https:\/\/eu.i.posthog.com"
+    },
+    {
+      "kind" : "third-party billing script",
+      "reason" : "Paddle SDK and initializer removed.",
+      "sourceURL" : "https:\/\/cdn.paddle.com\/paddle\/v2\/paddle.js"
+    },
+    {
+      "kind" : "third-party ads pixel script",
+      "reason" : "OpenAI ads pixel script and meta tag removed.",
+      "sourceURL" : "https:\/\/bzrcdn.openai.com\/sdk\/oaiq.min.js"
+    },
+    {
+      "kind" : "third-party embed script",
+      "reason" : "Storylane embed script removed.",
+      "sourceURL" : "https:\/\/js.storylane.io\/js\/v2\/storylane.js"
+    },
+    {
+      "kind" : "third-party chat\/CRM script",
+      "reason" : "HubSpot script loader removed.",
+      "sourceURL" : "https:\/\/js.hs-scripts.com\/3970754.js"
+    },
+    {
+      "kind" : "favicon and web manifest links (\/assets\/favicons\/*)",
+      "reason" : "Non-viewport browser chrome icons and manifest links removed from index.html to prevent offline requests.",
+      "sourceURL" : "https:\/\/crescat.io\/favicon.png"
+    }
+  ],
+  "offlineVerification" : {
+    "brokenImages" : 0,
+    "decodedImages" : 33,
+    "failedRequests" : 0,
+    "loadedFontFamilies" : [
+      "Inter"
+    ],
+    "networkPolicy" : "Blocked via --proxy-server=http:\/\/127.0.0.1:9 and --host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 plus CSP script-src 'none'; connect-src 'none'; child-src 'none'; frame-src 'none'; object-src 'none'",
+    "remoteHTTPRequests" : 0,
+    "totalLocalRequests" : 44
+  },
+  "references" : [
+    {
+      "browser" : "Google Chrome 159.0.8154.59",
+      "bytes" : 58558,
+      "captureMethod" : "Chrome DevTools Protocol (Emulation.setDeviceMetricsOverride 1280x900 mobile=false, Emulation.setEmulatedMedia prefers-reduced-motion=reduce prefers-color-scheme=light, Emulation.setScrollbarsHidden true, Page.captureScreenshot after document.fonts.ready); verified bit-identical across two fresh profiles and identical to --screenshot CLI capture.",
+      "chromeFlags" : [
+        "--headless=new",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--force-color-profile=srgb",
+        "--force-device-scale-factor=1",
+        "--force-prefers-reduced-motion",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        "--proxy-server=http:\/\/127.0.0.1:9",
+        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"
+      ],
+      "deterministic" : true,
+      "deviceScaleFactor" : 1,
+      "mimeType" : "image\/png",
+      "name" : "desktop",
+      "path" : "reference\/chrome-159.0.8154.59-macos15-arm64-desktop.png",
+      "platform" : "macOS 15.6 (24G84) arm64",
+      "sha256" : "5fe6e4905937906dd7da5b1637cad315cf3978483a5ecbeae11bcbce37b30352",
+      "viewportCSSPixels" : [
+        1280,
+        900
+      ]
+    },
+    {
+      "browser" : "Google Chrome 159.0.8154.59",
+      "bytes" : 59278,
+      "captureMethod" : "Chrome DevTools Protocol (Emulation.setDeviceMetricsOverride 390x844 mobile=false to avoid macOS minimum window width clipping and mobile viewport zoom-to-fit, Emulation.setEmulatedMedia prefers-reduced-motion=reduce prefers-color-scheme=light, Emulation.setScrollbarsHidden true, Page.captureScreenshot after document.fonts.ready); verified bit-identical across two fresh profiles.",
+      "chromeFlags" : [
+        "--headless=new",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--force-color-profile=srgb",
+        "--force-device-scale-factor=1",
+        "--force-prefers-reduced-motion",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        "--proxy-server=http:\/\/127.0.0.1:9",
+        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"
+      ],
+      "deterministic" : true,
+      "deviceScaleFactor" : 1,
+      "mimeType" : "image\/png",
+      "name" : "mobile",
+      "path" : "reference\/chrome-159.0.8154.59-macos15-arm64-mobile.png",
+      "platform" : "macOS 15.6 (24G84) arm64",
+      "sha256" : "9e37fc0c87b9da487b5fe15838c72f61deda66db025b5483f884b011113e2e8a",
+      "viewportCSSPixels" : [
+        390,
+        844
+      ]
+    }
+  ],
+  "rendering" : {
+    "colorProfile" : "sRGB",
+    "colorScheme" : "light",
+    "deviceScaleFactor" : 1,
+    "javascript" : "disabled by stripped scripts and CSP script-src 'none'",
+    "reducedMotion" : true,
+    "viewportsCSSPixels" : {
+      "desktop" : [
+        1280,
+        900
+      ],
+      "mobile" : [
+        390,
+        844
+      ]
+    }
+  },
+  "sourceDocument" : {
+    "bytes" : 278397,
+    "license" : "Proprietary — Crescat AS (all rights reserved); inline SVGs include Font Awesome Pro 7.3.1 icons (Commercial License, Copyright 2026 Fonticons, Inc.)",
+    "mimeType" : "text\/html",
+    "path" : "source.html",
+    "rawResponseBytes" : 278427,
+    "rawResponseSHA256" : "154755d965267d4882311ecd359d128e264c7e90733b308e9f34b80aad71bea3",
+    "sanitization" : "Redacted the per-request Laravel Livewire CSRF token in window.livewireScriptConfig before saving; HTTP Set-Cookie headers (XSRF-TOKEN, crescat_session) were discarded.",
+    "sha256" : "9e1e76ddf368fac8547b825f69b15d2eb95bad3bb5824837ace35284e120b591"
+  },
+  "sourceURL" : "https:\/\/crescat.io\/",
+  "transforms" : [
+    "Redacted the transient Laravel Livewire CSRF token in source.html and stripped all <script> elements in index.html.",
+    "Removed third-party analytics\/tracking embeds (GTM noscript iframe, OpenAI ads pixel meta tag) and the 403 Storylane stylesheet link.",
+    "Removed non-render favicon, manifest, and modulepreload <link> tags to prevent external or root-relative file:\/\/ requests.",
+    "Rewrote first-party stylesheet URLs (fonts.css, app-C7AXnBQB.css, app-CMfZ-1HT.css) and sibling WOFF2 URLs inside fonts.css to local assets\/ paths.",
+    "Rewrote all 33 <img> src attributes to local assets\/ paths.",
+    "Pinned https:\/\/crescat.io\/assets\/poster.webp locally, extracted a deterministic t=0s PNG poster from hero-v3-min.mp4, and removed remote MP4 src attributes (retained as data-inert-src).",
+    "Kept the Storylane <iframe> inert by removing src (retained as data-inert-src) while preserving its layout classes.",
+    "Added a prefers-reduced-motion: reduce stylesheet rule disabling animations and transitions so Tailwind .animate-bounce does not cause frame drift.",
+    "Added a restrictive CSP disallowing scripts, network connections, nested browsing contexts, frames, and plugin objects."
+  ]
+}
