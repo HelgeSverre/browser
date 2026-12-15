@@ -38,14 +38,13 @@ private struct Tokenizer {
             }
 
             if hasPrefix("<!--") {
-                position += 4
-                let comment = consume(upTo: "-->")
-                if hasPrefix("-->") { position += 3 }
-                result.append(.comment(comment))
+                result.append(.comment(consumeComment()))
             } else if hasPrefixCaseInsensitive("<!doctype") {
                 _ = consume(upTo: ">")
                 if position < input.count { position += 1 }
-            } else if hasPrefix("<?") || hasPrefix("<!") {
+            } else if hasPrefix("<?") {
+                result.append(.comment(consumeBogusComment()))
+            } else if hasPrefix("<!") {
                 _ = consume(upTo: ">")
                 if position < input.count { position += 1 }
             } else if hasPrefix("</") {
@@ -81,6 +80,39 @@ private struct Tokenizer {
         }
         position = end
         rawTextTag = nil
+    }
+
+    private mutating func consumeComment() -> String {
+        position += 4
+        let start = position
+        while position < input.count {
+            if hasPrefix("-->") {
+                let comment = String(input[start..<position])
+                position += 3
+                return comment
+            }
+            if hasPrefix("--!>") {
+                let comment = String(input[start..<position])
+                position += 4
+                return comment
+            }
+            // The HTML tokenizer's abrupt-closing-of-empty-comment recovery.
+            if (hasPrefix("->") || hasPrefix(">")), position == start {
+                position += hasPrefix("->") ? 2 : 1
+                return ""
+            }
+            position += 1
+        }
+        return String(input[start..<position])
+    }
+
+    private mutating func consumeBogusComment() -> String {
+        // The `?` is part of the bogus comment's data for a processing
+        // instruction in HTML syntax.
+        position += 1
+        let comment = consume(upTo: ">")
+        if position < input.count { position += 1 }
+        return comment
     }
 
     private mutating func consumeEndTag(into tokens: inout [Token]) {
@@ -293,11 +325,22 @@ private struct Tokenizer {
               (characters[index].isNumber || (radix == 16 && characters[index].isHexDigit)) {
             index += 1
         }
-        guard index > digitsStart, let scalarValue = UInt32(String(characters[digitsStart..<index]), radix: radix) else { return nil }
+        guard index > digitsStart else { return nil }
+        var scalarValue: UInt64 = 0
+        var overflowed = false
+        for character in characters[digitsStart..<index] {
+            guard let digit = character.hexDigitValue else { return nil }
+            if scalarValue > (UInt64.max - UInt64(digit)) / UInt64(radix) {
+                overflowed = true
+                continue
+            }
+            scalarValue = scalarValue * UInt64(radix) + UInt64(digit)
+        }
         if index < characters.count, characters[index] == ";" { index += 1 }
         let normalized: UInt32
         switch scalarValue {
-        case 0, 0xD800...0xDFFF, 0x110000...UInt32.max: normalized = 0xFFFD
+        case 0, 0xD800...0xDFFF, 0x110000...:
+            normalized = 0xFFFD
         case 0x80: normalized = 0x20AC
         case 0x82: normalized = 0x201A
         case 0x83: normalized = 0x0192
@@ -325,7 +368,7 @@ private struct Tokenizer {
         case 0x9C: normalized = 0x0153
         case 0x9E: normalized = 0x017E
         case 0x9F: normalized = 0x0178
-        default: normalized = scalarValue
+        default: normalized = overflowed ? 0xFFFD : UInt32(scalarValue)
         }
         guard let scalar = UnicodeScalar(normalized) else { return ("�", index) }
         return (String(Character(scalar)), index)
@@ -344,7 +387,7 @@ private final class Builder {
     private var body: Node?
     private let voidElements: Set<String> = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
     private let headElements: Set<String> = ["base", "basefont", "bgsound", "link", "meta", "noframes", "script", "style", "template", "title"]
-    private let blockElements: Set<String> = ["address", "article", "aside", "blockquote", "div", "dl", "fieldset", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul"]
+    private let blockElements: Set<String> = ["address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "section", "summary", "table", "ul"]
 
     init(tokens: [Token]) {
         self.tokens = tokens
@@ -413,6 +456,29 @@ private final class Builder {
             return
         }
         ensureBody()
+
+        if name == "table", shouldCloseTableForNewTable {
+            // A table start tag in table context closes the active table before
+            // creating its sibling. This also handles a select opened from a
+            // table through the parser's foster-parenting path.
+            closeActiveTable()
+        }
+        if name == "select", isInTableContext {
+            let node = Node(tag: name, attributes: attributes)
+            fosterAppend(node)
+            if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
+            return
+        }
+        if (name == "caption" && hasTableAncestorAboveCurrent) ||
+            (["tr", "td", "th"].contains(name) && hasSelectOrOptionAboveTable) {
+            popToTable()
+        }
+        if name == "caption", current.tag == "table" {
+            let node = Node(tag: name, attributes: attributes)
+            current.append(node)
+            if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
+            return
+        }
         closeForStartTag(name)
         if name == "col", current.tag == "table" {
             let group = Node(tag: "colgroup")
@@ -443,6 +509,10 @@ private final class Builder {
     private func text(_ value: String) {
         guard !value.isEmpty else { return }
         if current === document { ensureBody() }
+        if isInTableContext, !value.allSatisfy(\.isWhitespace) {
+            fosterText(value)
+            return
+        }
         if let prior = current.children.last, prior.tag == "#text" {
             prior.data += value
         } else {
@@ -479,6 +549,70 @@ private final class Builder {
         guard let index = stack.lastIndex(where: { $0.tag == tag }) else { return }
         stack.removeSubrange(index..<stack.count)
         if stack.isEmpty { stack = [document] }
+    }
+
+    private var tableIndex: Int? {
+        stack.lastIndex(where: { $0.tag == "table" })
+    }
+
+    /// The in-table insertion modes do not apply inside a cell or caption.
+    private var isInTableContext: Bool {
+        guard let tableIndex else { return false }
+        let descendants = stack[stack.index(after: tableIndex)..<stack.endIndex]
+        return !descendants.contains { ["caption", "select", "td", "th"].contains($0.tag) }
+    }
+
+    private var shouldCloseTableForNewTable: Bool {
+        guard let tableIndex else { return false }
+        let tableAndDescendants = stack[tableIndex..<stack.endIndex]
+        return isInTableContext || tableAndDescendants.contains { ["option", "select"].contains($0.tag) }
+    }
+
+    private var hasTableAncestorAboveCurrent: Bool {
+        guard let tableIndex else { return false }
+        return tableIndex < stack.index(before: stack.endIndex)
+    }
+
+    private var hasSelectOrOptionAboveTable: Bool {
+        guard let tableIndex else { return false }
+        return stack[stack.index(after: tableIndex)..<stack.endIndex]
+            .contains { ["option", "select"].contains($0.tag) }
+    }
+
+    private func popToTable() {
+        guard let tableIndex else { return }
+        stack.removeSubrange(stack.index(after: tableIndex)..<stack.endIndex)
+    }
+
+    private func closeActiveTable() {
+        guard let tableIndex else { return }
+        stack.removeSubrange(tableIndex..<stack.endIndex)
+        if stack.isEmpty { stack = [document] }
+    }
+
+    private func fosterAppend(_ node: Node) {
+        guard let tableIndex, let parent = stack[tableIndex].parent,
+              let insertionIndex = parent.children.firstIndex(where: { $0 === stack[tableIndex] }) else {
+            current.append(node)
+            return
+        }
+        node.parent = parent
+        parent.children.insert(node, at: insertionIndex)
+    }
+
+    private func fosterText(_ value: String) {
+        guard let tableIndex, let parent = stack[tableIndex].parent,
+              let insertionIndex = parent.children.firstIndex(where: { $0 === stack[tableIndex] }) else {
+            current.append(Node(tag: "#text", data: value))
+            return
+        }
+        if insertionIndex > 0, parent.children[insertionIndex - 1].tag == "#text" {
+            parent.children[insertionIndex - 1].data += value
+            return
+        }
+        let node = Node(tag: "#text", data: value)
+        node.parent = parent
+        parent.children.insert(node, at: insertionIndex)
     }
 
     @discardableResult

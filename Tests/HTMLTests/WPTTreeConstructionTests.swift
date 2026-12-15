@@ -95,9 +95,15 @@ private func parseCases(_ contents: String) -> [TreeCase] {
         index += 1
 
         var expected: [String] = []
-        while index < lines.count, lines[index].hasPrefix("| ") {
-            let line = String(lines[index].dropFirst(2))
-            if line != "<!DOCTYPE html>" { expected.append(line) }
+        while index < lines.count, !lines[index].isEmpty, lines[index] != "#data" {
+            if lines[index].hasPrefix("| ") {
+                let line = String(lines[index].dropFirst(2))
+                if line != "<!DOCTYPE html>" { expected.append(line) }
+            } else if !expected.isEmpty {
+                // WPT's tree format carries literal newlines in text/comment
+                // data as continuation lines without another `| ` prefix.
+                expected[expected.count - 1] += "\n" + lines[index]
+            }
             index += 1
         }
         result.append(TreeCase(source: source.joined(separator: "\n"), expected: expected))
