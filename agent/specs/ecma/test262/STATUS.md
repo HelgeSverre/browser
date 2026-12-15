@@ -32,7 +32,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/less-than` | 45 | 71 | 16 | 2 |
 | `language/expressions/less-than-or-equal` | 47 | 81 | 12 | 0 |
 | `language/expressions/logical-and` | 18 | 31 | 3 | 0 |
-| `language/expressions/logical-assignment` | 81 | 75 | 48 | 15 |
+| `language/expressions/logical-assignment` | 81 | 78 | 48 | 12 |
 | `language/expressions/logical-not` | 19 | 32 | 4 | 2 |
 | `language/expressions/logical-or` | 18 | 31 | 3 | 0 |
 | `language/expressions/member-expression` | 1 | 2 | 0 | 0 |
@@ -66,26 +66,26 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/literals/string` | 73 | 124 | 4 | 0 |
 | `language/punctuators` | 11 | 22 | 0 | 0 |
 | `language/reserved-words` | 27 | 52 | 2 | 0 |
-| `language/statements/block` | 17 | 28 | 2 | 2 |
+| `language/statements/block` | 17 | 30 | 2 | 0 |
 | `language/statements/block/early-errors` | 4 | 0 | 8 | 0 |
 | `language/statements/break` | 20 | 38 | 2 | 0 |
-| `language/statements/continue` | 26 | 39 | 4 | 9 |
+| `language/statements/continue` | 26 | 46 | 4 | 2 |
 | `language/statements/debugger` | 2 | 4 | 0 | 0 |
 | `language/statements/do-while` | 36 | 61 | 7 | 2 |
 | `language/statements/empty` | 2 | 4 | 0 | 0 |
 | `language/statements/expression` | 3 | 6 | 0 | 0 |
-| `language/statements/if` | 69 | 86 | 26 | 13 |
-| `language/statements/labeled` | 24 | 22 | 13 | 4 |
+| `language/statements/if` | 69 | 91 | 26 | 8 |
+| `language/statements/labeled` | 24 | 24 | 13 | 2 |
 | `language/statements/return` | 16 | 30 | 1 | 0 |
-| `language/statements/switch` | 47 | 74 | 3 | 12 |
-| `language/statements/switch/syntax/redeclaration` | 64 | 32 | 78 | 17 |
+| `language/statements/switch` | 47 | 78 | 3 | 8 |
+| `language/statements/switch/syntax/redeclaration` | 64 | 31 | 78 | 18 |
 | `language/statements/throw` | 14 | 28 | 0 | 0 |
-| `language/statements/try` | 108 | 186 | 7 | 9 |
+| `language/statements/try` | 108 | 188 | 7 | 7 |
 | `language/statements/try/dstr` | 93 | 0 | 186 | 0 |
 | `language/statements/variable` | 81 | 107 | 8 | 0 |
 | `language/statements/variable/dstr` | 97 | 0 | 194 | 0 |
-| `language/statements/while` | 38 | 61 | 7 | 4 |
-| `language/statements/with` | 181 | 154 | 23 | 5 |
+| `language/statements/while` | 38 | 63 | 7 | 2 |
+| `language/statements/with` | 181 | 158 | 23 | 1 |
 | `language/types/boolean` | 5 | 10 | 0 | 0 |
 | `language/types/list` | 3 | 6 | 0 | 0 |
 | `language/types/null` | 4 | 8 | 0 | 0 |
@@ -95,7 +95,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 80 | 4 | 50 |
-| **Total** | 3201 | 4436 | 1179 | 215 |
+| **Total** | 3201 | 4466 | 1179 | 185 |
 
 ## Skipped
 
@@ -132,9 +132,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| unsupported-syntax | 140 |
+| unsupported-syntax | 142 |
 | exception: ReferenceError | 29 |
-| syntax-error | 24 |
 | assertion | 10 |
-| missing-early-error | 8 |
 | limit | 4 |

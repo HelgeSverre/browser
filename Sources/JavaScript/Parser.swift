@@ -38,10 +38,12 @@ final class JSParser {
     private enum Position {
         /// A statement list item. Declarations are allowed.
         case list
-        /// The single statement of an `if`, `with` or label.
+        /// The item of a label in a statement list. Sloppy code may declare a function here.
+        case labelledItem
+        /// A branch of an `if` statement. Annex B lets sloppy code declare a function here.
+        case ifBody
+        /// Any other single statement: a loop or `with` body, or a labelled statement inside one.
         case body
-        /// The single statement of an iteration statement.
-        case loopBody
     }
 
     private static let strictReservedWords: Set<String> = [
@@ -312,13 +314,14 @@ final class JSParser {
             let declarators = try variableDeclarations(.const, allowIn: true)
             try consumeSemicolon()
             return .variable(.const, declarators)
-        case .identifier("let") where isLetDeclaration():
-            guard position == .list else { throw JSSyntaxFailure("a declaration cannot be a statement body") }
-            try checkIdentifier("let", token: current)
+        case .identifier("let") where position == .list && isLetDeclaration():
             advance()
             let declarators = try variableDeclarations(.let, allowIn: true)
             try consumeSemicolon()
             return .variable(.let, declarators)
+        case .identifier("let") where peek() == .punctuator("["):
+            // An expression statement cannot start with `let [`.
+            throw JSSyntaxFailure("a declaration cannot be a statement body")
         case .keyword("function"): return try functionDeclaration(position)
         case .keyword("class"): throw JSSyntaxFailure.unsupported("a class declaration")
         case .keyword("import"), .keyword("export"): throw JSSyntaxFailure.unsupported("module syntax")
@@ -422,11 +425,14 @@ final class JSParser {
         try checkIdentifier(name, token: current)
         advance()
         switch position {
-        case .list:
+        case .list, .labelledItem:
+            guard position == .list || !state.strict else {
+                throw JSSyntaxFailure("a function declaration cannot be labelled in strict mode code")
+            }
             let node = try function(name: name, isMethod: false)
             try declareFunction(node)
             return .function(node)
-        case .body:
+        case .ifBody:
             guard !state.strict else {
                 throw JSSyntaxFailure("a function declaration cannot be a statement body in strict mode code")
             }
@@ -436,7 +442,7 @@ final class JSParser {
             let node = try function(name: name, isMethod: false)
             try declareFunction(node)
             return .block(JSBlockNode(statements: [.function(node)], declarations: scope.declarations))
-        case .loopBody: throw JSSyntaxFailure("a function declaration cannot be a loop body")
+        case .body: throw JSSyntaxFailure("a function declaration cannot be a statement body")
         }
     }
 
@@ -449,10 +455,10 @@ final class JSParser {
             try expect("(")
             let condition = try expression()
             try expect(")")
-            arms.append((condition, try statement(.body)))
+            arms.append((condition, try statement(.ifBody)))
             guard consumeKeyword("else") else { break }
             if isKeyword("if") { continue }
-            alternative = try statement(.body)
+            alternative = try statement(.ifBody)
             break
         }
         var result = alternative
@@ -463,7 +469,7 @@ final class JSParser {
     private func loopBody() throws -> JSStatement {
         state.loopDepth += 1
         defer { state.loopDepth -= 1 }
-        return try statement(.loopBody)
+        return try statement(.body)
     }
 
     private func forStatement() throws -> JSStatement {
@@ -480,7 +486,6 @@ final class JSParser {
             // No initializer.
         } else if isKeyword("var") || isKeyword("const") || isLetDeclaration() {
             let kind: JSVariableKind = isKeyword("var") ? .var : (isKeyword("const") ? .const : .let)
-            if kind == .let { try checkIdentifier("let", token: current) }
             advance()
             let declarators = try variableDeclarations(kind, allowIn: false, inForHead: true)
             if isKeyword("in") {
@@ -569,13 +574,10 @@ final class JSParser {
         let isLoop = [.keyword("for"), .keyword("while"), .keyword("do")].contains(tokens[cursor].kind)
         state.labels.append((name, isLoop))
         defer { state.labels.removeLast() }
-        if isKeyword("function") {
-            guard !state.strict, position != .loopBody else {
-                throw JSSyntaxFailure("a function declaration cannot be labelled here")
-            }
-            return .labeled(name, try functionDeclaration(position == .list ? .list : .body))
-        }
-        return .labeled(name, try statement(position == .loopBody ? .loopBody : .body))
+        // A label keeps the position of a statement list. Anywhere else its item is a plain statement,
+        // so a labelled function cannot be the body of an `if`, a loop or a `with`.
+        return .labeled(
+            name, try statement(position == .list || position == .labelledItem ? .labelledItem : .body))
     }
 
     private func tryStatement() throws -> JSStatement {
@@ -820,7 +822,10 @@ final class JSParser {
         case .member: break
         case .call:
             // Web-compatible behaviour: sloppy code reports this as a ReferenceError when it runs.
-            if state.strict { throw JSSyntaxFailure("invalid assignment target") }
+            // Logical assignment postdates that allowance and always rejects a call.
+            if state.strict || ["&&=", "||=", "??="].contains(operation) {
+                throw JSSyntaxFailure("invalid assignment target")
+            }
         case .array, .object:
             guard operation == "=" else { throw JSSyntaxFailure("invalid assignment target") }
             throw JSSyntaxFailure.unsupported("destructuring assignment")
