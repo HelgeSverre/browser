@@ -36,7 +36,7 @@ extension Engine {
             for piece in pieces {
                 switch piece {
                 case .break:
-                    output.flush(force: true)
+                    output.flush(.forced)
                     collapsingSpace = true
                 case .space:
                     if mode.collapses && collapsingSpace { continue }
@@ -55,7 +55,7 @@ extension Engine {
                 return
             }
             if item.node.tag == "br" {
-                output.flush(force: true)
+                output.flush(.forced)
                 collapsingSpace = true
                 return
             }
@@ -72,7 +72,7 @@ extension Engine {
         for child in children where child.display != "none" {
             visit(child)
         }
-        output.flush(force: !output.items.isEmpty)
+        output.flush(.end)
         return output.cursor - y
     }
 
@@ -82,13 +82,10 @@ extension Engine {
     }
 
     fileprivate func whitespaceMode(of box: Box) -> InlineWhitespace {
-        switch box["white-space"].lowercased() {
-        case "pre": return .pre
-        case "pre-wrap", "break-spaces": return .preWrap
-        case "pre-line": return .preLine
-        case "nowrap": return .noWrap
-        default: return .normal
-        }
+        InlineWhitespace(
+            collapse: box["white-space-collapse"],
+            wrapMode: box["text-wrap-mode"]
+        )
     }
 
     private func textTransform(_ text: String, style: String) -> String {
@@ -138,12 +135,20 @@ extension Engine {
     }
 }
 
-private enum InlineWhitespace {
-    case normal, noWrap, pre, preWrap, preLine
+private struct InlineWhitespace {
+    let collapse: String
+    let wrapMode: String
 
-    var collapses: Bool { self == .normal || self == .noWrap || self == .preLine }
-    var preservesNewlines: Bool { self == .pre || self == .preWrap || self == .preLine }
-    var wraps: Bool { self == .normal || self == .preWrap || self == .preLine }
+    init(collapse: String, wrapMode: String) {
+        self.collapse = collapse.isEmpty ? "collapse" : collapse.lowercased()
+        self.wrapMode = wrapMode.lowercased()
+    }
+
+    var collapses: Bool { collapse == "collapse" || collapse == "preserve-breaks" }
+    var preservesNewlines: Bool {
+        collapse == "preserve" || collapse == "preserve-breaks" || collapse == "break-spaces"
+    }
+    var wraps: Bool { wrapMode != "nowrap" }
 }
 
 private enum InlinePiece {
@@ -175,12 +180,19 @@ private enum InlineItem {
     }
 }
 
+private struct InlineLine {
+    var items: [InlineItem]
+    var width: Double
+}
+
 private struct InlineLineAccumulator {
     let engine: Engine
     let container: Box
     var cursor: Double
     let width: Double
+    let prefersEvenEnding: Bool
     var items: [InlineItem] = []
+    private var pending: InlineLine?
     /// The measured advance of `items`. Keeping this incrementally avoids
     /// rescanning and reshaping every preceding run when adding a word.
     var used = 0.0
@@ -190,6 +202,8 @@ private struct InlineLineAccumulator {
         self.container = container
         self.cursor = y
         self.width = width
+        prefersEvenEnding = ["pretty", "avoid-short-last-line"].contains(container["text-wrap-style"].lowercased())
+            && engine.whitespaceMode(of: container).wraps
     }
 
     mutating func add(_ item: InlineItem) {
@@ -207,7 +221,7 @@ private struct InlineLineAccumulator {
                 let part = InlineItem.text(fragment, box: box, breakBefore: false)
                 append(part, width: measure(part))
                 if index + 1 < fragments.count {
-                    flush(force: true)
+                    flush(.soft)
                 }
             }
             return
@@ -216,12 +230,12 @@ private struct InlineLineAccumulator {
             if case .text(" ", _, _) = item {
                 // A collapsed space at the beginning of a wrapped line is
                 // discarded by CSS whitespace processing.
-                flush(force: true)
+                flush(.soft)
                 return
             }
             if item.canBreakBefore {
                 discardTrailingCollapsedSpace()
-                flush(force: true)
+                flush(.soft)
             } else if let boundary = items.lastIndex(where: \.canBreakBefore), boundary > 0 {
                 let boundaryItem = items[boundary]
                 let trailing: [InlineItem]
@@ -232,18 +246,58 @@ private struct InlineLineAccumulator {
                 }
                 items.removeSubrange(boundary...)
                 used = items.reduce(0) { $0 + measure($1) }
-                flush(force: true)
+                flush(.soft)
                 items = trailing
                 used = trailing.reduce(0) { $0 + measure($1) }
             } else if canBreakLongWords(item.box) {
-                flush(force: true)
+                flush(.soft)
             }
         }
         append(item, width: itemWidth)
     }
 
-    mutating func flush(force: Bool) {
-        guard force else { return }
+    enum LineBreak { case soft, forced, end }
+
+    mutating func flush(_ reason: LineBreak) {
+        // Keep at most one completed line available for the final break decision.
+        if var previous = pending {
+            pending = nil
+            if reason != .soft { improveEnding(after: &previous) }
+            swap(&items, &previous.items)
+            swap(&used, &previous.width)
+            paintCurrentLine()
+            items = previous.items
+            used = previous.width
+        }
+        if reason == .soft && prefersEvenEnding {
+            pending = InlineLine(items: items, width: used)
+            items = []
+            used = 0
+        } else if reason == .forced || !items.isEmpty {
+            paintCurrentLine()
+        }
+    }
+
+    private mutating func improveEnding(after previous: inout InlineLine) {
+        // CSS Text leaves the choice of breaks to the user agent. Move a word
+        // only if both resulting lines occupy at least a third of the measure.
+        let minimum = width / 3
+        guard items.count == 1, used < minimum, case let .text(_, box, _) = items[0],
+              engine.whitespaceMode(of: box).collapses, previous.items.count >= 3,
+              previous.items.allSatisfy({ $0.box === box }),
+              case .text(" ", _, _) = previous.items[previous.items.count - 2],
+              let word = previous.items.last, case .text = word else { return }
+        let space = previous.items[previous.items.count - 2]
+        let wordWidth = measure(word)
+        let advance = measure(space) + wordWidth
+        guard previous.width - advance >= minimum, used + advance <= width else { return }
+        previous.items.removeLast(2)
+        previous.width -= advance
+        items.insert(contentsOf: [word, space], at: 0)
+        used += advance
+    }
+
+    private mutating func paintCurrentLine() {
         let metrics = lineMetrics
         var x = alignedX(for: used)
         for item in items {

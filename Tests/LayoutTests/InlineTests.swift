@@ -68,6 +68,21 @@ struct InlineTests {
         }
     }
 
+    @Test(arguments: [125, 130])
+    func prettyWrappingAvoidsAnExcessivelyShortFinalLine(width: Int) throws {
+        func lastWordsShareLine(_ text: String, wrapping: String) throws -> Bool {
+            let runs = render(text, style: "font-family:Arial; text-wrap:\(wrapping)", width: width).runs
+            let last = try #require(runs.last { $0.text == "cobalt" })
+            let previous = try #require(runs.last { $0.text == "violet" })
+            return previous.origin.y == last.origin.y
+        }
+
+        let prose = "yellow crimson amber violet cobalt"
+        #expect(try !lastWordsShareLine(prose, wrapping: "wrap"))
+        #expect(try lastWordsShareLine(prose, wrapping: "pretty") == (width == 130))
+        #expect(try !lastWordsShareLine("amber violet<br>cobalt", wrapping: "pretty"))
+    }
+
     private typealias Run = (text: String, font: CTFont, origin: CGPoint)
 
     private func render(_ input: String, style: String = "", width: Int = 200) -> (runs: [Run], fills: [CGRect]) {

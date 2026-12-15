@@ -37,13 +37,21 @@ struct StyleSheetTests {
     let child = Node(tag: "a", attributes: ["class": "first second"])
     parent.append(child)
     let stylesheet = StyleSheet(
-      "a { color: red } .first { color: blue } .second { color: green; margin: initial; font-weight: unset }",
-      viewportWidth: 900)
-    let inherited = ["color": "purple", "font-weight": "700"]
+      """
+      main { color: purple; font-weight: 700; text-wrap: nowrap pretty }
+      a { color: red }
+      .first { color: blue; margin: 2px }
+      .second { color: green; margin: initial; font-weight: unset; white-space: pre-wrap }
+      """, viewportWidth: 900)
+    let inherited = stylesheet.style(for: parent)
     let style = stylesheet.style(for: child, inheriting: inherited)
     #expect(style["color"] == "green")
-    #expect(style["margin"] == nil)
+    #expect(style["margin-left"] == nil)
     #expect(style["font-weight"] == "700")
+    #expect(inherited["text-wrap-mode"] == "nowrap")
+    #expect(style["text-wrap-mode"] == "wrap")
+    #expect(style["white-space-collapse"] == "preserve")
+    #expect(style["text-wrap-style"] == "pretty")
   }
 
   @Test("custom properties inherit and variables use fallbacks")

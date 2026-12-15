@@ -155,7 +155,8 @@ public struct StyleSheet: Sendable {
 private let inheritedProperties: Set<String> = [
     "color", "cursor", "direction", "font-family", "font-size", "font-style", "font-variant",
     "font-weight", "font-stretch", "letter-spacing", "line-height", "text-align", "text-indent",
-    "text-transform", "visibility", "white-space", "word-spacing", "word-break", "overflow-wrap",
+    "text-transform", "visibility", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
+    "word-spacing", "word-break", "overflow-wrap",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
 ]
 
@@ -565,6 +566,8 @@ private struct CSSParser {
             ]
         }
         switch name {
+        case "text-wrap", "white-space":
+            return wrapping(name, values: values, make: declaration)
         case "margin", "padding": return quad(name)
         case "inset":
             return quad(name).map { declaration(String($0.name.dropFirst(6)), $0.value) }
@@ -655,6 +658,61 @@ private struct CSSParser {
         default: return [declaration(name, value)]
         }
     }
+}
+
+/// CSS Text 4. Both shorthands set the wrapping mode. Only text-wrap sets the style.
+private func wrapping(
+    _ name: String, values: [String], make: (String, String) -> Declaration
+) -> [Declaration] {
+    let whitespace = name == "white-space"
+    let tokens = values.map { $0.lowercased() }
+    if tokens.count == 1, let value = tokens.first {
+        if ["inherit", "initial", "unset"].contains(value) {
+            let properties = whitespace
+                ? ["white-space-collapse", "text-wrap-mode", "white-space-trim"]
+                : ["text-wrap-style", "text-wrap-mode"]
+            return properties.map { make($0, value) }
+        }
+        if whitespace {
+            let legacy: (collapse: String, mode: String)? = switch value {
+            case "normal": ("collapse", "wrap")
+            case "pre": ("preserve", "nowrap")
+            case "pre-wrap": ("preserve", "wrap")
+            case "pre-line": ("preserve-breaks", "wrap")
+            default: nil
+            }
+            if let legacy {
+                return [make("white-space-collapse", legacy.collapse), make("text-wrap-mode", legacy.mode),
+                        make("white-space-trim", "none")]
+            }
+        }
+    }
+    var mode: String?
+    var style: String?
+    var collapse: String?
+    var trim: [String] = []
+    for token in tokens {
+        switch token {
+        case "nowrap", "wrap":
+            guard mode == nil else { return [] }
+            mode = token
+        case "auto", "balance", "pretty", "stable", "avoid-short-last-line":
+            guard !whitespace, style == nil else { return [] }
+            style = token
+        case "preserve", "collapse", "preserve-spaces", "preserve-breaks", "break-spaces", "discard":
+            guard whitespace, collapse == nil else { return [] }
+            collapse = token
+        case "none", "discard-before", "discard-after", "discard-inner":
+            guard whitespace, !trim.contains(token), !trim.contains("none"), token != "none" || trim.isEmpty
+            else { return [] }
+            trim.append(token)
+        default: return []
+        }
+    }
+    let wrap = make("text-wrap-mode", mode ?? "wrap")
+    if !whitespace { return [wrap, make("text-wrap-style", style ?? "auto")] }
+    return [wrap, make("white-space-collapse", collapse ?? "collapse"),
+            make("white-space-trim", trim.isEmpty ? "none" : trim.joined(separator: " "))]
 }
 
 private func twoAxis(

@@ -201,7 +201,11 @@ final class Engine {
         var style: [String:String]
         if node.tag == "#text" {
             style = [:]
-            for property in ["font-family","font-size","font-weight","font-style","color","letter-spacing","line-height","white-space","text-transform","text-decoration","text-decoration-line","overflow-wrap","word-break","text-wrap"] {
+            for property in [
+                "font-family", "font-size", "font-weight", "font-style", "color", "letter-spacing", "line-height",
+                "white-space-collapse", "text-wrap-mode", "text-wrap-style", "text-transform", "text-decoration",
+                "text-decoration-line", "overflow-wrap", "word-break",
+            ] {
                 style[property] = inherited[property]
             }
         } else {
