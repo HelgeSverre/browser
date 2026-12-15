@@ -131,6 +131,20 @@ extension JSInterpreter {
         functionPrototype.defineOwn(
             "name", JSProperty(slot: .data(.string("")), writable: false, enumerable: false))
 
+        // `%ThrowTypeError%` and the restricted function properties that share it.
+        let thrower = makeBuiltin("", 0) { _, _, _, _ in
+            throw JSError.type("'caller', 'callee' and 'arguments' are restricted function properties")
+        }
+        for name in ["length", "name"] { thrower.storage[name]?.configurable = false }
+        thrower.extensible = false
+        throwTypeError = thrower
+        for name in ["caller", "arguments"] {
+            functionPrototype.defineOwn(
+                name,
+                JSProperty(
+                    slot: .accessor(getter: thrower, setter: thrower), writable: false, enumerable: false))
+        }
+
         installObject()
         installFunction()
         installErrors()

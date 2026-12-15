@@ -135,6 +135,35 @@ struct LanguageSemanticsTests {
         #expect(try value("null == undefined && null !== undefined && NaN !== NaN && '1' == 1") == "true")
     }
 
+    @Test("arguments mirror parameters in non-strict functions only")
+    func argumentsObject() throws {
+        #expect(
+            try value(
+                "function f(a, b) { a = 5; arguments[1] = 6; return [arguments[0], b].join(); } f(1, 2)")
+                == "5,6")
+        #expect(
+            try value(
+                """
+                function f(a) {
+                  Object.defineProperty(arguments, '0', { writable: false });
+                  a = 9;
+                  return arguments[0];
+                }
+                f(1)
+                """) == "1")
+        #expect(try value("function f(a) { delete arguments[0]; arguments[0] = 4; return a; } f(1)") == "1")
+        #expect(try value("function f(a) { arguments[0] = 2; return a; } f()") == "undefined")
+        #expect(
+            try value(
+                "function f(a) { 'use strict'; a = 5; arguments[0] = 7; return a + ',' + arguments[0]; } f(1)"
+            )
+                == "5,7")
+        #expect(throws: JSError.self) {
+            try JSContext().evaluate("(function () { 'use strict'; return arguments.callee; })()")
+        }
+        #expect(throws: JSError.self) { try JSContext().evaluate("(function () {}).caller") }
+    }
+
     @Test("eval and the Function constructor")
     func dynamicCode() throws {
         #expect(try value("var x = 1; function f() { var x = 2; return eval('x'); } f()") == "2")
