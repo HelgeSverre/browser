@@ -10,10 +10,10 @@ directories of `test/language/` are:
 
 | Parent | Directories |
 | --- | --- |
-| `language/` | `asi`, `comments`, `directive-prologue`, `future-reserved-words`, `identifier-resolution`, `keywords`, `line-terminators`, `punctuators`, `reserved-words`, `types`, `white-space` |
+| `language/` | `arguments-object`, `asi`, `block-scope`, `comments`, `directive-prologue`, `eval-code`, `function-code`, `future-reserved-words`, `global-code`, `identifier-resolution`, `identifiers`, `keywords`, `line-terminators`, `punctuators`, `reserved-words`, `types`, `white-space` |
 | `language/literals/` | `boolean`, `null`, `numeric`, `string` |
-| `language/expressions/` | `addition`, `bitwise-and`, `bitwise-not`, `bitwise-or`, `bitwise-xor`, `coalesce`, `comma`, `concatenation`, `conditional`, `delete`, `division`, `does-not-equals`, `equals`, `exponentiation`, `greater-than`, `greater-than-or-equal`, `grouping`, `in`, `instanceof`, `left-shift`, `less-than`, `less-than-or-equal`, `logical-and`, `logical-assignment`, `logical-not`, `logical-or`, `member-expression`, `modulus`, `multiplication`, `new`, `postfix-decrement`, `postfix-increment`, `prefix-decrement`, `prefix-increment`, `property-accessors`, `relational`, `right-shift`, `strict-does-not-equals`, `strict-equals`, `subtraction`, `this`, `typeof`, `unary-minus`, `unary-plus`, `unsigned-right-shift`, `void` |
-| `language/statements/` | `block`, `break`, `continue`, `debugger`, `do-while`, `empty`, `expression`, `if`, `labeled`, `return`, `switch`, `throw`, `try`, `variable`, `while`, `with` |
+| `language/expressions/` | `addition`, `array`, `assignment`, `bitwise-and`, `bitwise-not`, `bitwise-or`, `bitwise-xor`, `call`, `coalesce`, `comma`, `compound-assignment`, `concatenation`, `conditional`, `delete`, `division`, `does-not-equals`, `equals`, `exponentiation`, `function`, `greater-than`, `greater-than-or-equal`, `grouping`, `in`, `instanceof`, `left-shift`, `less-than`, `less-than-or-equal`, `logical-and`, `logical-assignment`, `logical-not`, `logical-or`, `member-expression`, `modulus`, `multiplication`, `new`, `postfix-decrement`, `postfix-increment`, `prefix-decrement`, `prefix-increment`, `property-accessors`, `relational`, `right-shift`, `strict-does-not-equals`, `strict-equals`, `subtraction`, `this`, `typeof`, `unary-minus`, `unary-plus`, `unsigned-right-shift`, `void` |
+| `language/statements/` | `block`, `break`, `const`, `continue`, `debugger`, `do-while`, `empty`, `expression`, `for`, `for-in`, `function`, `if`, `labeled`, `let`, `return`, `switch`, `throw`, `try`, `variable`, `while`, `with` |
 
 ## How the tests run
 
