@@ -69,6 +69,19 @@ final class JSClassNode {
     init(constructor: JSFunctionNode) { self.constructor = constructor }
 }
 
+/// The strings of one tagged template in the source. Every evaluation passes the same array to the tag.
+final class JSTemplateSite {
+    /// nil where the segment has an invalid escape sequence.
+    let cooked: [String?]
+    let raw: [String]
+    var object: JSObject?
+
+    init(cooked: [String?], raw: [String]) {
+        self.cooked = cooked
+        self.raw = raw
+    }
+}
+
 final class JSProgramNode {
     var body: [JSStatement] = []
     var strict = false
@@ -168,6 +181,7 @@ indirect enum JSExpression {
     case array([JSExpression?])
     case object([JSPropertyNode])
     case template([String], [JSExpression])
+    case taggedTemplate(JSExpression, JSTemplateSite, [JSExpression])
     case conditional(JSExpression, JSExpression, JSExpression)
     case function(JSFunctionNode)
     case unary(String, JSExpression)

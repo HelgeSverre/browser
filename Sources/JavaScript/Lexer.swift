@@ -399,40 +399,66 @@ final class JSLexer {
     }
 
     /// Splits the raw text of a template literal into cooked strings and interpolated expression sources.
-    static func templateParts(of raw: String) throws -> (strings: [String], expressions: [String]) {
+    /// Splits the source of a template into its cooked strings, raw strings and interpolated sources.
+    /// A tagged template tolerates invalid escapes: the cooked string of such a segment is nil.
+    static func templateParts(of raw: String, tagged: Bool = false) throws -> (
+        strings: [String?], raw: [String], expressions: [String]
+    ) {
         let lexer = JSLexer(source: raw, maximumTokens: 0)
-        var strings: [String] = []
+        var strings: [String?] = []
+        var rawStrings: [String] = []
         var expressions: [String] = []
-        var cooked = String.UnicodeScalarView()
+        var cooked: String.UnicodeScalarView? = String.UnicodeScalarView()
+        var literal = String.UnicodeScalarView()
         while lexer.index < lexer.scalars.count {
             let scalar = lexer.scalars[lexer.index]
             if scalar == "\\" {
+                let start = lexer.index
                 lexer.index += 1
-                _ = try lexer.appendEscape(to: &cooked, inTemplate: true)
+                var escaped = String.UnicodeScalarView()
+                do {
+                    _ = try lexer.appendEscape(to: &escaped, inTemplate: true)
+                    cooked?.append(contentsOf: escaped)
+                } catch {
+                    guard tagged else { throw error }
+                    cooked = nil
+                    lexer.index = min(start + 2, lexer.scalars.count)
+                }
+                for position in start..<lexer.index {
+                    let scalar = lexer.scalars[position]
+                    if scalar != "\r" {
+                        literal.append(scalar)
+                    } else if position + 1 >= lexer.index || lexer.scalars[position + 1] != "\n" {
+                        literal.append("\n")
+                    }
+                }
             } else if scalar == "$", lexer.peek(1) == "{" {
                 lexer.index += 2
                 let start = lexer.index
                 try lexer.skipInterpolation()
                 var source = String.UnicodeScalarView()
                 source.append(contentsOf: lexer.scalars[start..<(lexer.index - 1)])
-                strings.append(String(cooked))
+                strings.append(cooked.map { String($0) })
+                rawStrings.append(String(literal))
                 expressions.append(String(source))
                 cooked = String.UnicodeScalarView()
+                literal = String.UnicodeScalarView()
             } else if scalar == "\r" {
                 // Template values normalise CRLF and CR to LF.
                 lexer.index += 1
                 if lexer.index < lexer.scalars.count, lexer.scalars[lexer.index] == "\n" { lexer.index += 1 }
-                cooked.append("\n")
+                cooked?.append("\n")
+                literal.append("\n")
             } else {
-                cooked.append(scalar)
+                cooked?.append(scalar)
+                literal.append(scalar)
                 lexer.index += 1
             }
         }
-        strings.append(String(cooked))
-        return (strings, expressions)
+        strings.append(cooked.map { String($0) })
+        rawStrings.append(String(literal))
+        return (strings, rawStrings, expressions)
     }
-
-    // MARK: Numbers
 
     private func readNumber() throws -> JSToken {
         var legacyOctal = false

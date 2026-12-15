@@ -396,6 +396,14 @@ extension JSInterpreter {
                 }
             }
             return .string(result)
+        case .taggedTemplate(let tag, let site, let expressions):
+            let (function, receiver) = try evaluateCallee(tag, in: scope)
+            let strings = templateObject(for: site)
+            let values = try expressions.map { try evaluate($0, in: scope) }
+            guard JSInterpreter.isCallable(function) else {
+                throw JSError.type("\(JSInterpreter.describe(tag)) is not a function")
+            }
+            return try call(function, this: receiver, [.object(strings)] + values)
         case .conditional(let condition, let consequent, let alternative):
             return JSInterpreter.toBoolean(try evaluate(condition, in: scope))
                 ? try evaluate(consequent, in: scope) : try evaluate(alternative, in: scope)
@@ -455,6 +463,25 @@ extension JSInterpreter {
             try bind(pattern, to: value, mode: .assign, in: scope)
             return value
         }
+    }
+
+    /// `GetTemplateObject`: the frozen strings array of a tagged template, created once per site.
+    private func templateObject(for site: JSTemplateSite) -> JSObject {
+        if let object = site.object { return object }
+        let strings = makeArray(site.cooked.map { $0.map(JSValue.string) ?? .undefined })
+        let raw = makeArray(site.raw.map(JSValue.string))
+        for array in [raw, strings] {
+            array.sparsify(from: 0)
+            for key in array.storage.keys {
+                array.storage[key]?.writable = false
+                array.storage[key]?.configurable = false
+            }
+            array.lengthWritable = false
+            array.extensible = false
+        }
+        strings.defineOwn("raw", .constant(.object(raw)))
+        site.object = strings
+        return strings
     }
 
     static func isNullish(_ value: JSValue) -> Bool {

@@ -1,5 +1,11 @@
 # Test262 scenarios that fail in this engine: path, mode, failure category.
 # Generated. Regenerate with TEST262_RECORD=1 swift test --filter Test262ConformanceTests
+built-ins/JSON/stringify/value-tojson-not-function.js	sloppy	unsupported-syntax
+built-ins/JSON/stringify/value-tojson-not-function.js	strict	unsupported-syntax
+built-ins/Reflect/construct/newtarget-is-not-constructor-throws.js	sloppy	assertion
+built-ins/Reflect/construct/newtarget-is-not-constructor-throws.js	strict	assertion
+built-ins/Reflect/construct/target-is-not-constructor-throws.js	sloppy	assertion
+built-ins/Reflect/construct/target-is-not-constructor-throws.js	strict	assertion
 built-ins/Symbol/prototype/Symbol.toPrimitive/removed-symbol-wrapper-ordinary-toprimitive.js	sloppy	exception: ReferenceError
 built-ins/Symbol/prototype/Symbol.toPrimitive/removed-symbol-wrapper-ordinary-toprimitive.js	strict	exception: ReferenceError
 built-ins/Symbol/prototype/description/this-val-non-symbol.js	sloppy	assertion
@@ -138,12 +144,8 @@ language/expressions/assignment/destructuring/target-assign-throws-iterator-retu
 language/expressions/assignment/destructuring/target-assign-throws-iterator-return-is-not-callable.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/direct-asyncarrowfunction-2.js	sloppy	unsupported-syntax
 language/expressions/assignmenttargettype/direct-asyncarrowfunction-2.js	strict	unsupported-syntax
-language/expressions/assignmenttargettype/direct-callexpression-templateliteral.js	sloppy	unsupported-syntax
-language/expressions/assignmenttargettype/direct-callexpression-templateliteral.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/direct-import.meta.js	sloppy	unsupported-syntax
 language/expressions/assignmenttargettype/direct-import.meta.js	strict	unsupported-syntax
-language/expressions/assignmenttargettype/direct-memberexpression-templateliteral.js	sloppy	unsupported-syntax
-language/expressions/assignmenttargettype/direct-memberexpression-templateliteral.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/direct-primaryexpression-asyncfunctionexpression.js	sloppy	unsupported-syntax
 language/expressions/assignmenttargettype/direct-primaryexpression-asyncfunctionexpression.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/direct-primaryexpression-asyncgeneratorexpression.js	sloppy	unsupported-syntax
@@ -154,12 +156,8 @@ language/expressions/assignmenttargettype/direct-primaryexpression-regularexpres
 language/expressions/assignmenttargettype/direct-primaryexpression-regularexpressionliteral.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-asyncarrowfunction-2.js	sloppy	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-asyncarrowfunction-2.js	strict	unsupported-syntax
-language/expressions/assignmenttargettype/parenthesized-callexpression-templateliteral.js	sloppy	unsupported-syntax
-language/expressions/assignmenttargettype/parenthesized-callexpression-templateliteral.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-import.meta.js	sloppy	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-import.meta.js	strict	unsupported-syntax
-language/expressions/assignmenttargettype/parenthesized-memberexpression-templateliteral.js	sloppy	unsupported-syntax
-language/expressions/assignmenttargettype/parenthesized-memberexpression-templateliteral.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-primaryexpression-asyncfunctionexpression.js	sloppy	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-primaryexpression-asyncfunctionexpression.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-primaryexpression-asyncgeneratorexpression.js	sloppy	unsupported-syntax
@@ -168,8 +166,6 @@ language/expressions/assignmenttargettype/parenthesized-primaryexpression-genera
 language/expressions/assignmenttargettype/parenthesized-primaryexpression-generatorexpression.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-primaryexpression-regularexpressionliteral.js	sloppy	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-primaryexpression-regularexpressionliteral.js	strict	unsupported-syntax
-language/expressions/delete/11.4.1-4.a-10.js	sloppy	exception: ReferenceError
-language/expressions/delete/11.4.1-4.a-10.js	strict	exception: ReferenceError
 language/expressions/delete/11.4.1-5-a-28-s.js	sloppy	exception: ReferenceError
 language/expressions/delete/11.4.1-5-a-28-s.js	strict	exception: ReferenceError
 language/expressions/delete/S11.4.1_A5.js	strict	exception: ReferenceError
@@ -181,8 +177,6 @@ language/expressions/less-than/S11.8.1_A4.12_T1.js	sloppy	assertion
 language/expressions/less-than/S11.8.1_A4.12_T1.js	strict	assertion
 language/expressions/logical-not/S9.2_A6_T2.js	sloppy	exception: ReferenceError
 language/expressions/logical-not/S9.2_A6_T2.js	strict	exception: ReferenceError
-language/expressions/new.target/value-via-tagged-template.js	sloppy	unsupported-syntax
-language/expressions/new.target/value-via-tagged-template.js	strict	unsupported-syntax
 language/expressions/object/cpn-obj-lit-computed-property-name-from-async-arrow-function-expression.js	sloppy	syntax-error
 language/expressions/object/cpn-obj-lit-computed-property-name-from-async-arrow-function-expression.js	strict	syntax-error
 language/expressions/object/cpn-obj-lit-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
@@ -201,50 +195,16 @@ language/expressions/object/prop-def-invalid-async-prefix.js	sloppy	unsupported-
 language/expressions/object/prop-def-invalid-async-prefix.js	strict	unsupported-syntax
 language/expressions/object/prop-def-invalid-star-prefix.js	sloppy	unsupported-syntax
 language/expressions/object/prop-def-invalid-star-prefix.js	strict	unsupported-syntax
-language/expressions/optional-chaining/call-expression.js	sloppy	unsupported-syntax
-language/expressions/optional-chaining/call-expression.js	strict	unsupported-syntax
 language/expressions/optional-chaining/member-expression.js	sloppy	unsupported-syntax
 language/expressions/optional-chaining/member-expression.js	strict	unsupported-syntax
-language/expressions/optional-chaining/new-target-optional-call.js	sloppy	exception: ReferenceError
-language/expressions/optional-chaining/new-target-optional-call.js	strict	exception: ReferenceError
 language/expressions/property-accessors/S11.2.1_A4_T1.js	sloppy	assertion
 language/expressions/property-accessors/S11.2.1_A4_T1.js	strict	assertion
 language/expressions/property-accessors/S11.2.1_A4_T9.js	sloppy	exception: ReferenceError
 language/expressions/property-accessors/S11.2.1_A4_T9.js	strict	exception: ReferenceError
 language/expressions/template-literal/division-after-template-tail.js	sloppy	unsupported-syntax
 language/expressions/template-literal/division-after-template-tail.js	strict	unsupported-syntax
-language/expressions/template-literal/evaluation-order.js	sloppy	unsupported-syntax
-language/expressions/template-literal/evaluation-order.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-character-escape-sequence.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-character-escape-sequence.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-hex-escape-sequence.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-hex-escape-sequence.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-line-continuation.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-line-continuation.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-line-terminator-sequence.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-line-terminator-sequence.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-no-substitution.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-no-substitution.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-null-character-escape-sequence.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-null-character-escape-sequence.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-template-character.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-template-character.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-template-characters.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-template-characters.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-template-head.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-template-head.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-template-middle.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-template-middle.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-template-tail.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-template-tail.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-utf16-escape-sequence.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-utf16-escape-sequence.js	strict	unsupported-syntax
-language/expressions/template-literal/tv-zwnbsp.js	sloppy	unsupported-syntax
-language/expressions/template-literal/tv-zwnbsp.js	strict	unsupported-syntax
 language/expressions/typeof/built-in-exotic-objects-no-call.js	sloppy	exception: ReferenceError
 language/expressions/typeof/built-in-exotic-objects-no-call.js	strict	exception: ReferenceError
-language/expressions/typeof/built-in-ordinary-objects-no-call.js	sloppy	assertion
-language/expressions/typeof/built-in-ordinary-objects-no-call.js	strict	assertion
 language/expressions/typeof/native-call.js	sloppy	assertion
 language/expressions/typeof/native-call.js	strict	assertion
 language/expressions/typeof/null.js	sloppy	exception: ReferenceError
