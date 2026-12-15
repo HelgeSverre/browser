@@ -34,6 +34,7 @@ struct Test262Runner {
         "class-fields-public", "class-fields-private", "class-methods-private",
         "class-static-fields-public", "class-static-fields-private", "class-static-methods-private",
         "class-static-block", "class-fields-private-in", "hashbang",
+        "error-cause", "Error.isError", "u180e",
     ]
 
     /// Flags that require host behaviour the engine does not have: module loading, an event loop

@@ -159,6 +159,7 @@ extension JSInterpreter {
         installJSON()
         installKeyedCollections()
         installDate()
+        installURIFunctions()
     }
 
     private func installGlobals() {
@@ -614,6 +615,10 @@ extension JSInterpreter {
 
     private func installErrors() {
         let base = installError("Error", prototype: errorPrototype, parent: nil)
+        method(base, "isError", 1) { _, _, arguments, _ in
+            guard case .object(let object) = arguments.at(0) else { return .boolean(false) }
+            return .boolean(object.kind == .error)
+        }
         method(errorPrototype, "toString", 0) { interpreter, this, _, _ in
             let object = try interpreter.requireObject(this, "Error.prototype.toString")
             let nameValue = try interpreter.get(object, "name")
@@ -729,7 +734,62 @@ extension JSInterpreter {
                 throw JSError.range("toFixed() digits must be between 0 and 100")
             }
             guard value.isFinite, abs(value) < 1e21 else { return .string(JSNumber.string(from: value)) }
-            return .string(String(format: "%.\(Int(digits))f", value == 0 ? 0 : value))
+            let (digitList, exponent) = JSNumber.rounded(
+                abs(value), significantDigits: nil, fraction: Int(digits))
+            var whole = exponent >= 0 ? String(decoding: digitList.prefix(exponent + 1), as: UTF8.self) : "0"
+            if exponent >= 0, digitList.count < exponent + 1 {
+                whole += String(repeating: "0", count: exponent + 1 - digitList.count)
+            }
+            var fraction = ""
+            if digits > 0 {
+                let leading = max(0, min(Int(digits), -exponent - 1))
+                fraction = String(repeating: "0", count: leading)
+                fraction += String(decoding: digitList.dropFirst(max(0, exponent + 1)), as: UTF8.self)
+                fraction += String(repeating: "0", count: max(0, Int(digits) - fraction.count))
+                fraction = "." + fraction.prefix(Int(digits))
+            }
+            return .string((value < 0 ? "-" : "") + whole + fraction)
+        }
+        func exponential(_ digitList: [UInt8], _ exponent: Int) -> String {
+            var text = String(decoding: digitList.prefix(1), as: UTF8.self)
+            if digitList.count > 1 { text += "." + String(decoding: digitList.dropFirst(), as: UTF8.self) }
+            return text + "e" + (exponent < 0 ? "-" : "+") + String(abs(exponent))
+        }
+        method(numberPrototype, "toExponential", 1) { interpreter, this, arguments, _ in
+            let value = try interpreter.thisNumber(this, "Number.prototype.toExponential")
+            let digits = try interpreter.toIntegerOrInfinity(arguments.at(0))
+            guard value.isFinite else { return .string(JSNumber.string(from: value)) }
+            guard digits >= 0, digits <= 100 else {
+                throw JSError.range("toExponential() digits must be between 0 and 100")
+            }
+            let digitList: [UInt8]
+            let exponent: Int
+            if case .undefined = arguments.at(0) {
+                (digitList, exponent) = JSNumber.shortestDigits(abs(value))
+            } else {
+                (digitList, exponent) = JSNumber.rounded(
+                    abs(value), significantDigits: Int(digits) + 1, fraction: nil)
+            }
+            return .string((value < 0 ? "-" : "") + exponential(digitList, exponent))
+        }
+        method(numberPrototype, "toPrecision", 1) { interpreter, this, arguments, _ in
+            let value = try interpreter.thisNumber(this, "Number.prototype.toPrecision")
+            if case .undefined = arguments.at(0) { return .string(JSNumber.string(from: value)) }
+            let precision = try interpreter.toIntegerOrInfinity(arguments.at(0))
+            guard value.isFinite else { return .string(JSNumber.string(from: value)) }
+            guard precision >= 1, precision <= 100 else {
+                throw JSError.range("toPrecision() precision must be between 1 and 100")
+            }
+            let count = Int(precision)
+            let (digitList, exponent) = JSNumber.rounded(abs(value), significantDigits: count, fraction: nil)
+            let sign = value < 0 ? "-" : ""
+            if exponent < -6 || exponent >= count { return .string(sign + exponential(digitList, exponent)) }
+            let text = String(decoding: digitList, as: UTF8.self)
+            if exponent == count - 1 { return .string(sign + text) }
+            if exponent >= 0 {
+                return .string(sign + text.prefix(exponent + 1) + "." + text.dropFirst(exponent + 1))
+            }
+            return .string(sign + "0." + String(repeating: "0", count: -(exponent + 1)) + text)
         }
 
         let booleanPrototype = booleanPrototype
@@ -757,6 +817,7 @@ extension JSInterpreter {
     private func installMath() {
         let math = makeObject()
         globalObject.defineOwn("Math", .hidden(.object(math)))
+        defineTag(math, "Math")
         let constants: [(String, Double)] = [
             ("E", M_E), ("LN10", M_LN10), ("LN2", M_LN2), ("LOG10E", M_LOG10E), ("LOG2E", M_LOG2E),
             ("PI", Double.pi), ("SQRT1_2", 0.5.squareRoot()), ("SQRT2", 2.0.squareRoot()),
@@ -767,7 +828,10 @@ extension JSInterpreter {
             ("abs", { abs($0) }), ("floor", { $0.rounded(.down) }), ("ceil", { $0.rounded(.up) }),
             ("trunc", { $0.rounded(.towardZero) }), ("sqrt", { $0.squareRoot() }), ("cbrt", cbrt),
             ("sin", sin), ("cos", cos), ("tan", tan), ("asin", asin), ("acos", acos), ("atan", atan),
-            ("exp", exp), ("log", log), ("log2", log2), ("log10", log10),
+            ("exp", exp), ("log", log), ("log2", log2), ("log10", log10), ("expm1", expm1), ("log1p", log1p),
+            ("sinh", sinh), ("cosh", cosh), ("tanh", tanh), ("asinh", asinh), ("acosh", acosh),
+            ("atanh", atanh), ("fround", { Double(Float($0)) }),
+            ("clz32", { Double(JSNumber.toUint32($0).leadingZeroBitCount) }),
             ("sign", { $0.isNaN || $0 == 0 ? $0 : ($0 < 0 ? -1 : 1) }),
             (
                 "round",
@@ -791,6 +855,11 @@ extension JSInterpreter {
         method(math, "atan2", 2) { interpreter, _, arguments, _ in
             let y = try interpreter.toNumber(arguments.at(0))
             return .number(atan2(y, try interpreter.toNumber(arguments.at(1))))
+        }
+        method(math, "imul", 2) { interpreter, _, arguments, _ in
+            let left = try interpreter.toUint32(arguments.at(0))
+            let right = try interpreter.toUint32(arguments.at(1))
+            return .number(Double(Int32(bitPattern: left &* right)))
         }
         method(math, "random", 0) { _, _, _, _ in .number(Double.random(in: 0..<1)) }
         method(math, "hypot", 2) { interpreter, _, arguments, _ in

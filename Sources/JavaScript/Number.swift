@@ -166,6 +166,72 @@ enum JSNumber {
         return negative ? -magnitude : magnitude
     }
 
+    // MARK: Exact decimal digits
+
+    /// The exact decimal expansion of a finite number that is zero or positive: its significant digits as
+    /// ASCII, and the power of ten of the first one.
+    static func exactDigits(_ value: Double) -> (digits: [UInt8], exponent: Int) {
+        guard value != 0 else { return ([48], 0) }
+        // No double needs more than 767 significant digits.
+        var buffer = [CChar](repeating: 0, count: 832)
+        let length = withVaList([value]) { vsnprintf(&buffer, buffer.count, "%.800e", $0) }
+        let text = String(
+            decoding: buffer.prefix(max(0, Int(length))).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        let parts = text.split(separator: "e")
+        guard parts.count == 2 else { return ([48], 0) }
+        var digits = Array(parts[0].utf8.filter { $0 != 46 })
+        while digits.count > 1, digits.last == 48 { digits.removeLast() }
+        return (digits, Int(parts[1]) ?? 0)
+    }
+
+    /// The digits of the shortest decimal that converts back to `value`, which is zero or positive.
+    static func shortestDigits(_ value: Double) -> (digits: [UInt8], exponent: Int) {
+        guard value != 0 else { return ([48], 0) }
+        let parts = value.description.split(separator: "e")
+        let mantissa = Array(parts[0].utf8)
+        var exponent =
+            (mantissa.firstIndex(of: 46) ?? mantissa.count) - 1 + (parts.count > 1 ? Int(parts[1]) ?? 0 : 0)
+        var digits = mantissa.filter { $0 != 46 }
+        while digits.count > 1, digits.first == 48 {
+            digits.removeFirst()
+            exponent -= 1
+        }
+        while digits.count > 1, digits.last == 48 { digits.removeLast() }
+        return (digits, exponent)
+    }
+
+    /// Rounds a finite number that is zero or positive to `significantDigits` digits, or to `fraction`
+    /// digits after the decimal point. A tie rounds up. The result has exactly the digits kept, which is
+    /// none when the number rounds to zero at that position.
+    static func rounded(_ value: Double, significantDigits: Int?, fraction: Int?) -> (
+        digits: [UInt8], exponent: Int
+    ) {
+        var (digits, exponent) = exactDigits(value)
+        let zero = value == 0
+        var keep = significantDigits ?? (exponent + 1 + (fraction ?? 0))
+        if zero, let significantDigits { return (Array(repeating: 48, count: significantDigits), 0) }
+        if keep < 0 { return ([], exponent) }
+        let roundsUp = keep < digits.count && digits[keep] >= 53
+        digits = Array(digits.prefix(keep))
+        digits += Array(repeating: 48, count: keep - digits.count)
+        if roundsUp {
+            var position = keep - 1
+            while position >= 0, digits[position] == 57 {
+                digits[position] = 48
+                position -= 1
+            }
+            if position >= 0 {
+                digits[position] += 1
+            } else {
+                digits.insert(49, at: 0)
+                exponent += 1
+                if significantDigits != nil { digits.removeLast() } else { keep += 1 }
+            }
+        }
+        if significantDigits == nil, digits.isEmpty { return ([], exponent) }
+        return (digits, exponent)
+    }
+
     static func toInt32(_ number: Double) -> Int32 {
         Int32(truncatingIfNeeded: Int64(toUint32(number)))
     }

@@ -132,6 +132,25 @@ struct LanguageSemanticsTests {
         #expect(
             try value("(255).toString(16) + (0.5).toString(2) + parseInt('ff', 16) + parseFloat('3.5px')")
                 == "ff0.12553.5")
+        // Digit formatting rounds the exact binary value, and a tie goes up.
+        #expect(
+            try value(
+                """
+                [(0.5).toFixed(0), (2.5).toFixed(0), (1.005).toFixed(2), (-0.0000001).toFixed(2),
+                 (9.99).toFixed(1), (1e20).toFixed(1), (123.456).toExponential(2), (0).toExponential(),
+                 (1e21).toPrecision(3), (0.000123).toPrecision(2), (123456).toPrecision(2),
+                 (99.99).toPrecision(3), Math.imul(0xffffffff, 5), Math.clz32(1), Math.fround(5.5),
+                 Math.hypot(3, 4)].join(' ')
+                """)
+                == "1 3 1.00 -0.00 10.0 100000000000000000000.0 1.23e+2 0e+0 1.00e+21 0.00012 1.2e+5 100 -5 31 5.5 5"
+        )
+        #expect(
+            try value(
+                """
+                [encodeURIComponent('a b&c/\\u00e9'), encodeURI('a b&c/\\u00e9'), decodeURIComponent('%E2%82%AC%26'),
+                 decodeURI('%E2%82%AC%26')].join(' ')
+                """) == "a%20b%26c%2F%C3%A9 a%20b&c/%C3%A9 \u{20AC}& \u{20AC}%26")
+        #expect(try value("try { decodeURIComponent('%C0%80'); } catch (e) { e.name; }") == "URIError")
         #expect(try value("null == undefined && null !== undefined && NaN !== NaN && '1' == 1") == "true")
     }
 

@@ -5,6 +5,13 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Group | Files | Pass | Skip | Fail |
 | --- | ---: | ---: | ---: | ---: |
+| `built-ins/ArrayIteratorPrototype/Symbol.toStringTag` | 3 | 6 | 0 | 0 |
+| `built-ins/ArrayIteratorPrototype/next` | 25 | 22 | 20 | 0 |
+| `built-ins/Boolean` | 25 | 48 | 2 | 0 |
+| `built-ins/Boolean/prototype` | 5 | 9 | 0 | 0 |
+| `built-ins/Boolean/prototype/constructor` | 1 | 2 | 0 | 0 |
+| `built-ins/Boolean/prototype/toString` | 10 | 20 | 0 | 0 |
+| `built-ins/Boolean/prototype/valueOf` | 10 | 20 | 0 | 0 |
 | `built-ins/Date` | 79 | 152 | 6 | 0 |
 | `built-ins/Date/UTC` | 17 | 34 | 0 | 0 |
 | `built-ins/Date/now` | 6 | 12 | 0 | 0 |
@@ -56,6 +63,29 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Date/prototype/toTimeString` | 6 | 10 | 0 | 2 |
 | `built-ins/Date/prototype/toUTCString` | 9 | 16 | 0 | 2 |
 | `built-ins/Date/prototype/valueOf` | 6 | 12 | 0 | 0 |
+| `built-ins/Error` | 16 | 28 | 2 | 2 |
+| `built-ins/Error/isError` | 12 | 16 | 6 | 2 |
+| `built-ins/Error/prototype` | 9 | 18 | 0 | 0 |
+| `built-ins/Error/prototype/constructor` | 2 | 4 | 0 | 0 |
+| `built-ins/Error/prototype/message` | 1 | 2 | 0 | 0 |
+| `built-ins/Error/prototype/name` | 1 | 2 | 0 | 0 |
+| `built-ins/Error/prototype/stack` | 35 | 0 | 70 | 0 |
+| `built-ins/Error/prototype/toString` | 17 | 34 | 0 | 0 |
+| `built-ins/Function` | 179 | 220 | 29 | 0 |
+| `built-ins/Function/internals/Call` | 2 | 2 | 2 | 0 |
+| `built-ins/Function/internals/Construct` | 6 | 4 | 8 | 0 |
+| `built-ins/Function/length` | 13 | 26 | 0 | 0 |
+| `built-ins/Function/prototype` | 17 | 34 | 0 | 0 |
+| `built-ins/Function/prototype/Symbol.hasInstance` | 11 | 20 | 2 | 0 |
+| `built-ins/Function/prototype/apply` | 48 | 80 | 6 | 2 |
+| `built-ins/Function/prototype/arguments` | 1 | 2 | 0 | 0 |
+| `built-ins/Function/prototype/bind` | 100 | 192 | 6 | 2 |
+| `built-ins/Function/prototype/call` | 49 | 88 | 0 | 2 |
+| `built-ins/Function/prototype/caller` | 1 | 2 | 0 | 0 |
+| `built-ins/Function/prototype/caller-arguments` | 1 | 2 | 0 | 0 |
+| `built-ins/Function/prototype/constructor` | 1 | 2 | 0 | 0 |
+| `built-ins/Function/prototype/toString` | 80 | 22 | 58 | 80 |
+| `built-ins/Infinity` | 6 | 10 | 0 | 0 |
 | `built-ins/JSON` | 6 | 12 | 0 | 0 |
 | `built-ins/JSON/isRawJSON` | 6 | 0 | 12 | 0 |
 | `built-ins/JSON/parse` | 77 | 124 | 30 | 0 |
@@ -80,6 +110,84 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Map/prototype/values` | 10 | 20 | 0 | 0 |
 | `built-ins/MapIteratorPrototype` | 1 | 2 | 0 | 0 |
 | `built-ins/MapIteratorPrototype/next` | 10 | 20 | 0 | 0 |
+| `built-ins/Math` | 3 | 6 | 0 | 0 |
+| `built-ins/Math/E` | 2 | 4 | 0 | 0 |
+| `built-ins/Math/LN10` | 2 | 4 | 0 | 0 |
+| `built-ins/Math/LN2` | 2 | 4 | 0 | 0 |
+| `built-ins/Math/LOG10E` | 2 | 4 | 0 | 0 |
+| `built-ins/Math/LOG2E` | 2 | 4 | 0 | 0 |
+| `built-ins/Math/PI` | 2 | 4 | 0 | 0 |
+| `built-ins/Math/SQRT1_2` | 2 | 4 | 0 | 0 |
+| `built-ins/Math/SQRT2` | 2 | 4 | 0 | 0 |
+| `built-ins/Math/abs` | 8 | 16 | 0 | 0 |
+| `built-ins/Math/acos` | 8 | 16 | 0 | 0 |
+| `built-ins/Math/acosh` | 7 | 14 | 0 | 0 |
+| `built-ins/Math/asin` | 9 | 18 | 0 | 0 |
+| `built-ins/Math/asinh` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/atan` | 7 | 14 | 0 | 0 |
+| `built-ins/Math/atan2` | 11 | 22 | 0 | 0 |
+| `built-ins/Math/atanh` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/cbrt` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/ceil` | 11 | 22 | 0 | 0 |
+| `built-ins/Math/clz32` | 10 | 20 | 0 | 0 |
+| `built-ins/Math/cos` | 9 | 18 | 0 | 0 |
+| `built-ins/Math/cosh` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/exp` | 9 | 18 | 0 | 0 |
+| `built-ins/Math/expm1` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/f16round` | 5 | 0 | 10 | 0 |
+| `built-ins/Math/floor` | 11 | 22 | 0 | 0 |
+| `built-ins/Math/fround` | 9 | 18 | 0 | 0 |
+| `built-ins/Math/hypot` | 12 | 24 | 0 | 0 |
+| `built-ins/Math/imul` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/log` | 9 | 18 | 0 | 0 |
+| `built-ins/Math/log10` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/log1p` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/log2` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/max` | 10 | 20 | 0 | 0 |
+| `built-ins/Math/min` | 10 | 20 | 0 | 0 |
+| `built-ins/Math/pow` | 28 | 56 | 0 | 0 |
+| `built-ins/Math/random` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/round` | 11 | 22 | 0 | 0 |
+| `built-ins/Math/sign` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/sin` | 8 | 16 | 0 | 0 |
+| `built-ins/Math/sinh` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/sqrt` | 10 | 20 | 0 | 0 |
+| `built-ins/Math/sumPrecise` | 10 | 0 | 20 | 0 |
+| `built-ins/Math/tan` | 9 | 18 | 0 | 0 |
+| `built-ins/Math/tanh` | 5 | 10 | 0 | 0 |
+| `built-ins/Math/trunc` | 12 | 24 | 0 | 0 |
+| `built-ins/NaN` | 6 | 10 | 0 | 0 |
+| `built-ins/NativeErrors` | 4 | 8 | 0 | 0 |
+| `built-ins/NativeErrors/EvalError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/EvalError/prototype` | 5 | 10 | 0 | 0 |
+| `built-ins/NativeErrors/RangeError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/RangeError/prototype` | 5 | 10 | 0 | 0 |
+| `built-ins/NativeErrors/ReferenceError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/ReferenceError/prototype` | 5 | 10 | 0 | 0 |
+| `built-ins/NativeErrors/SyntaxError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/SyntaxError/prototype` | 5 | 10 | 0 | 0 |
+| `built-ins/NativeErrors/TypeError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/TypeError/prototype` | 5 | 10 | 0 | 0 |
+| `built-ins/NativeErrors/URIError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/URIError/prototype` | 5 | 10 | 0 | 0 |
+| `built-ins/Number` | 120 | 236 | 4 | 0 |
+| `built-ins/Number/MAX_VALUE` | 4 | 8 | 0 | 0 |
+| `built-ins/Number/MIN_VALUE` | 4 | 8 | 0 | 0 |
+| `built-ins/Number/NEGATIVE_INFINITY` | 4 | 8 | 0 | 0 |
+| `built-ins/Number/POSITIVE_INFINITY` | 4 | 8 | 0 | 0 |
+| `built-ins/Number/isFinite` | 8 | 16 | 0 | 0 |
+| `built-ins/Number/isInteger` | 9 | 18 | 0 | 0 |
+| `built-ins/Number/isNaN` | 7 | 14 | 0 | 0 |
+| `built-ins/Number/isSafeInteger` | 10 | 20 | 0 | 0 |
+| `built-ins/Number/parseFloat` | 1 | 2 | 0 | 0 |
+| `built-ins/Number/parseInt` | 1 | 2 | 0 | 0 |
+| `built-ins/Number/prototype` | 15 | 30 | 0 | 0 |
+| `built-ins/Number/prototype/toExponential` | 15 | 30 | 0 | 0 |
+| `built-ins/Number/prototype/toFixed` | 16 | 30 | 2 | 0 |
+| `built-ins/Number/prototype/toLocaleString` | 4 | 8 | 0 | 0 |
+| `built-ins/Number/prototype/toPrecision` | 17 | 34 | 0 | 0 |
+| `built-ins/Number/prototype/toString` | 90 | 180 | 0 | 0 |
+| `built-ins/Number/prototype/valueOf` | 11 | 22 | 0 | 0 |
 | `built-ins/Reflect` | 3 | 6 | 0 | 0 |
 | `built-ins/Reflect/apply` | 9 | 18 | 0 | 0 |
 | `built-ins/Reflect/construct` | 10 | 20 | 0 | 0 |
@@ -119,6 +227,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Set/prototype/values` | 18 | 36 | 0 | 0 |
 | `built-ins/SetIteratorPrototype` | 1 | 2 | 0 | 0 |
 | `built-ins/SetIteratorPrototype/next` | 10 | 20 | 0 | 0 |
+| `built-ins/StringIteratorPrototype` | 2 | 4 | 0 | 0 |
+| `built-ins/StringIteratorPrototype/next` | 5 | 8 | 0 | 2 |
 | `built-ins/Symbol` | 12 | 22 | 0 | 0 |
 | `built-ins/Symbol/asyncDispose` | 3 | 0 | 6 | 0 |
 | `built-ins/Symbol/asyncIterator` | 2 | 2 | 2 | 0 |
@@ -156,6 +266,17 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/WeakSet/prototype/constructor` | 2 | 4 | 0 | 0 |
 | `built-ins/WeakSet/prototype/delete` | 20 | 40 | 0 | 0 |
 | `built-ins/WeakSet/prototype/has` | 20 | 40 | 0 | 0 |
+| `built-ins/decodeURI` | 55 | 88 | 0 | 22 |
+| `built-ins/decodeURIComponent` | 56 | 90 | 0 | 22 |
+| `built-ins/encodeURI` | 31 | 50 | 0 | 12 |
+| `built-ins/encodeURIComponent` | 31 | 50 | 0 | 12 |
+| `built-ins/eval` | 10 | 20 | 0 | 0 |
+| `built-ins/global` | 29 | 44 | 0 | 12 |
+| `built-ins/isFinite` | 15 | 30 | 0 | 0 |
+| `built-ins/isNaN` | 15 | 30 | 0 | 0 |
+| `built-ins/parseFloat` | 54 | 106 | 0 | 2 |
+| `built-ins/parseInt` | 55 | 108 | 0 | 2 |
+| `built-ins/undefined` | 8 | 12 | 0 | 0 |
 | `language/arguments-object` | 215 | 177 | 232 | 0 |
 | `language/arguments-object/mapped` | 43 | 43 | 0 | 0 |
 | `language/arguments-object/unmapped` | 5 | 8 | 0 | 0 |
@@ -167,7 +288,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/block-scope/syntax/function-declarations` | 7 | 12 | 0 | 0 |
 | `language/block-scope/syntax/redeclaration` | 95 | 87 | 102 | 0 |
 | `language/block-scope/syntax/redeclaration-global` | 3 | 6 | 0 | 0 |
-| `language/comments` | 23 | 30 | 6 | 10 |
+| `language/comments` | 23 | 36 | 0 | 10 |
 | `language/comments/hashbang` | 29 | 31 | 1 | 3 |
 | `language/computed-property-names/basics` | 3 | 6 | 0 | 0 |
 | `language/computed-property-names/class/accessor` | 4 | 8 | 0 | 0 |
@@ -295,7 +416,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/subtraction` | 38 | 65 | 10 | 0 |
 | `language/expressions/super` | 94 | 178 | 6 | 0 |
 | `language/expressions/tagged-template` | 27 | 44 | 4 | 0 |
-| `language/expressions/template-literal` | 59 | 112 | 4 | 2 |
+| `language/expressions/template-literal` | 59 | 116 | 0 | 2 |
 | `language/expressions/this` | 6 | 11 | 0 | 0 |
 | `language/expressions/typeof` | 16 | 22 | 4 | 6 |
 | `language/expressions/unary-minus` | 14 | 24 | 4 | 0 |
@@ -313,7 +434,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/literals/null` | 3 | 4 | 0 | 2 |
 | `language/literals/numeric` | 94 | 175 | 0 | 0 |
 | `language/literals/numeric/numeric-separators` | 63 | 126 | 0 | 0 |
-| `language/literals/string` | 73 | 124 | 4 | 0 |
+| `language/literals/string` | 73 | 128 | 0 | 0 |
 | `language/punctuators` | 11 | 22 | 0 | 0 |
 | `language/reserved-words` | 27 | 52 | 2 | 0 |
 | `language/rest-parameters` | 21 | 34 | 8 | 0 |
@@ -382,7 +503,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/subclass/builtin-objects/GeneratorFunction` | 5 | 0 | 0 | 10 |
 | `language/statements/class/subclass/builtin-objects/Map` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/NativeError` | 18 | 36 | 0 | 0 |
-| `language/statements/class/subclass/builtin-objects/Number` | 2 | 2 | 0 | 2 |
+| `language/statements/class/subclass/builtin-objects/Number` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Object` | 4 | 8 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Promise` | 2 | 0 | 0 | 4 |
 | `language/statements/class/subclass/builtin-objects/Proxy` | 1 | 0 | 0 | 2 |
@@ -438,23 +559,24 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/reference` | 29 | 43 | 6 | 0 |
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
-| `language/white-space` | 67 | 80 | 4 | 50 |
-| **Total** | 20543 | 25078 | 13478 | 648 |
+| `language/white-space` | 67 | 84 | 0 | 50 |
+| **Total** | 22363 | 28159 | 13719 | 822 |
 
 ## Skipped
 
 | Reason | Scenarios |
 | --- | ---: |
-| feature: generators | 5676 |
+| feature: generators | 5682 |
 | flag: async | 4753 |
-| feature: async-iteration | 1258 |
+| feature: async-iteration | 1278 |
 | feature: set-methods | 372 |
-| feature: BigInt | 318 |
-| feature: async-functions | 317 |
+| feature: async-functions | 339 |
+| feature: BigInt | 324 |
 | feature: upsert | 142 |
-| feature: Proxy | 94 |
-| feature: TypedArray | 94 |
-| feature: cross-realm | 80 |
+| feature: cross-realm | 128 |
+| feature: TypedArray | 114 |
+| feature: Proxy | 110 |
+| feature: error-stack-accessor | 70 |
 | feature: decorators | 42 |
 | flag: module | 41 |
 | feature: json-parse-with-source | 40 |
@@ -463,18 +585,19 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: array-grouping | 28 |
 | feature: Reflect.setPrototypeOf | 24 |
 | feature: Symbol.unscopables | 24 |
-| feature: u180e | 18 |
+| feature: caller | 23 |
+| feature: Math.sumPrecise | 18 |
 | feature: Temporal | 16 |
 | feature: explicit-resource-management | 16 |
-| feature: resizable-arraybuffer | 14 |
+| feature: resizable-arraybuffer | 16 |
 | feature: for-in-order | 12 |
+| feature: Float16Array | 10 |
 | feature: for-of | 8 |
 | feature: AggregateError | 4 |
 | feature: Promise | 4 |
 | feature: SharedArrayBuffer | 4 |
 | feature: WeakRef | 4 |
 | feature: __proto__ | 2 |
-| feature: caller | 2 |
 | feature: nonextensible-applies-to-private | 2 |
 | feature: well-formed-json-stringify | 2 |
 
@@ -482,11 +605,12 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| unsupported-syntax | 505 |
+| unsupported-syntax | 513 |
+| harness | 80 |
+| limit | 64 |
 | syntax-error | 56 |
-| exception: ReferenceError | 45 |
+| exception: ReferenceError | 53 |
+| assertion | 36 |
 | exception: SyntaxError | 16 |
-| assertion | 14 |
-| limit | 6 |
-| exception: TypeError | 4 |
+| exception: TypeError | 2 |
 | missing-early-error | 2 |

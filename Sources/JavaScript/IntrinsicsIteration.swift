@@ -58,7 +58,7 @@ extension JSInterpreter {
                 state.target = nil
                 return interpreter.iteratorResult(.undefined, done: true)
             }
-            state.index += 1
+            state.index = index + 1
             switch state.kind {
             case .keys: return interpreter.iteratorResult(.number(Double(index)), done: false)
             case .values:
