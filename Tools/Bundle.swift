@@ -37,8 +37,13 @@ func build(_ configuration: String) throws {
         "CFBundleIdentifier": identifier, "CFBundleName":"Browser", "CFBundleExecutable":"Browser",
         "CFBundleDisplayName":"Browser", "CFBundleInfoDictionaryVersion":"6.0", "CFBundlePackageType":"APPL",
         "CFBundleVersion":version,"CFBundleShortVersionString":version,"LSMinimumSystemVersion":"15.0",
-        "NSPrincipalClass":"NSApplication"
+        "NSPrincipalClass":"NSApplication", "CFBundleIconFile":"AppIcon",
+        "NSHumanReadableCopyright":"Copyright © 2026 Helge Sverre",
+        "LSApplicationCategoryType":"public.app-category.productivity"
     ]
+    try files.createDirectory(at:staged.appending(path:"Contents/Resources"),withIntermediateDirectories:true)
+    try files.copyItem(at:root.appending(path:"Tools/AppIcon.icns"),
+                       to:staged.appending(path:"Contents/Resources/AppIcon.icns"))
     let encoder = PropertyListEncoder()
     encoder.outputFormat = .xml
     try encoder.encode(plist).write(to:staged.appending(path:"Contents/Info.plist"))

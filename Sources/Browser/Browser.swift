@@ -26,7 +26,13 @@ final class Browser: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
         for (name, items) in [
-            ("Browser", [("Quit Browser", "q", #selector(NSApplication.terminate(_:)))]),
+            (
+                "Browser",
+                [
+                    ("About Browser", "", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+                    ("Quit Browser", "q", #selector(NSApplication.terminate(_:))),
+                ]
+            ),
             (
                 "Edit",
                 [
