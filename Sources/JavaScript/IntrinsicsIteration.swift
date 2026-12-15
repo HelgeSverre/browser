@@ -1,0 +1,112 @@
+import Foundation
+
+/// The internal slots of an Array Iterator or String Iterator object.
+final class JSIterationState {
+    enum Kind {
+        case keys
+        case values
+        case entries
+    }
+
+    /// The iterated array-like. Cleared once the iterator is exhausted.
+    var target: JSObject?
+    /// The UTF-16 code units of an iterated string.
+    var units: [UInt16]?
+    var index = 0
+    let kind: Kind
+
+    init(target: JSObject?, units: [UInt16]? = nil, kind: Kind) {
+        self.target = target
+        self.units = units
+        self.kind = kind
+    }
+}
+
+extension JSInterpreter {
+    func iteratorResult(_ value: JSValue, done: Bool) -> JSValue {
+        let result = makeObject()
+        result.defineOwn("value", JSProperty(slot: .data(value)))
+        result.defineOwn("done", JSProperty(slot: .data(.boolean(done))))
+        return .object(result)
+    }
+
+    private func symbolMethod(_ object: JSObject, _ symbol: JSSymbol, _ function: JSObject) {
+        object.defineOwn(.symbol(symbol), .hidden(.object(function)))
+    }
+
+    func installIteration() {
+        let iteratorPrototype = makeObject()
+        symbolMethod(
+            iteratorPrototype, symbols.iterator, makeBuiltin("[Symbol.iterator]", 0) { _, this, _, _ in this }
+        )
+
+        let arrayIteratorPrototype = makeObject(prototype: iteratorPrototype)
+        method(arrayIteratorPrototype, "next", 0) { interpreter, this, _, _ in
+            guard case .object(let object) = this, let state = object.iteration, state.units == nil else {
+                throw JSError.type("next requires an Array Iterator")
+            }
+            guard let target = state.target else { return interpreter.iteratorResult(.undefined, done: true) }
+            let index = state.index
+            guard Double(index) < (try interpreter.lengthOfArrayLike(target)) else {
+                state.target = nil
+                return interpreter.iteratorResult(.undefined, done: true)
+            }
+            state.index += 1
+            switch state.kind {
+            case .keys: return interpreter.iteratorResult(.number(Double(index)), done: false)
+            case .values:
+                return interpreter.iteratorResult(try interpreter.get(target, String(index)), done: false)
+            case .entries:
+                let entry = interpreter.makeArray([
+                    .number(Double(index)), try interpreter.get(target, String(index)),
+                ])
+                return interpreter.iteratorResult(.object(entry), done: false)
+            }
+        }
+        defineTag(arrayIteratorPrototype, "Array Iterator")
+
+        func arrayIterator(_ name: String, _ kind: JSIterationState.Kind) -> JSObject {
+            makeBuiltin(name, 0) { interpreter, this, _, _ in
+                let iterator = interpreter.makeObject(prototype: arrayIteratorPrototype)
+                iterator.iteration = JSIterationState(target: try interpreter.toObject(this), kind: kind)
+                return .object(iterator)
+            }
+        }
+        let values = arrayIterator("values", .values)
+        arrayValues = values
+        arrayPrototype.defineOwn("values", .hidden(.object(values)))
+        arrayPrototype.defineOwn("keys", .hidden(.object(arrayIterator("keys", .keys))))
+        arrayPrototype.defineOwn("entries", .hidden(.object(arrayIterator("entries", .entries))))
+        symbolMethod(arrayPrototype, symbols.iterator, values)
+
+        let stringIteratorPrototype = makeObject(prototype: iteratorPrototype)
+        method(stringIteratorPrototype, "next", 0) { interpreter, this, _, _ in
+            guard case .object(let object) = this, let state = object.iteration, let units = state.units
+            else { throw JSError.type("next requires a String Iterator") }
+            guard state.index < units.count else {
+                return interpreter.iteratorResult(.undefined, done: true)
+            }
+            var length = 1
+            if UTF16.isLeadSurrogate(units[state.index]), state.index + 1 < units.count,
+                UTF16.isTrailSurrogate(units[state.index + 1])
+            {
+                length = 2
+            }
+            let text = String(decoding: units[state.index..<state.index + length], as: UTF16.self)
+            state.index += length
+            return interpreter.iteratorResult(.string(text), done: false)
+        }
+        defineTag(stringIteratorPrototype, "String Iterator")
+        symbolMethod(
+            stringPrototype, symbols.iterator,
+            makeBuiltin("[Symbol.iterator]", 0) { interpreter, this, _, _ in
+                if JSInterpreter.isNullish(this) {
+                    throw JSError.type("String.prototype[Symbol.iterator] requires a value")
+                }
+                let iterator = interpreter.makeObject(prototype: stringIteratorPrototype)
+                iterator.iteration = JSIterationState(
+                    target: nil, units: Array(try interpreter.toString(this).utf16), kind: .values)
+                return .object(iterator)
+            })
+    }
+}

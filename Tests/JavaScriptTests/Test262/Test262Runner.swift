@@ -28,6 +28,8 @@ struct Test262Runner {
         "Symbol.toStringTag", "Symbol.prototype.description", "Symbol.asyncIterator", "Symbol.match",
         "Symbol.matchAll", "Symbol.replace", "Symbol.search", "Symbol.split", "Symbol.species",
         "Symbol.isConcatSpreadable",
+        "Symbol.iterator", "destructuring-binding", "destructuring-assignment", "default-parameters",
+        "rest-parameters", "object-rest", "object-spread",
     ]
 
     /// Flags that require host behaviour the engine does not have: module loading, an event loop

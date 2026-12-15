@@ -21,7 +21,12 @@ final class JSFunctionNode {
     var name: String?
     /// A name taken from the binding or property that an anonymous function is assigned to.
     var inferredName: String?
+    /// The names bound by the parameter list, in source order.
     var parameters: [String] = []
+    /// The parameter list when it has a default value, a pattern or a rest parameter.
+    var formals: [JSParameter]?
+    /// The value of the `length` property: the parameters before the first default or rest.
+    var length = 0
     var body: [JSStatement] = []
     var strict = false
     var isArrow = false
@@ -65,6 +70,8 @@ struct JSPropertyNode {
         case getter
         case setter
         case prototype
+        /// `...value`. The key is unused.
+        case spread
     }
 
     let key: Key
@@ -79,8 +86,51 @@ struct JSSwitchCase {
 }
 
 struct JSVariableDeclarator {
+    /// The bound name. Empty when `pattern` is set.
     let name: String
+    let pattern: JSPattern?
     let initializer: JSExpression?
+}
+
+/// A binding pattern or a destructuring assignment target.
+indirect enum JSPattern {
+    /// An identifier in a binding pattern, or any simple assignment target.
+    case target(JSExpression)
+    case object([JSPatternProperty], rest: JSPattern?)
+    /// `nil` elements are elisions.
+    case array([JSPatternElement?], rest: JSPattern?)
+
+    var isIdentifier: Bool {
+        if case .target(.identifier) = self { return true }
+        return false
+    }
+
+    /// The identifiers a binding pattern declares, in source order.
+    var boundNames: [String] {
+        switch self {
+        case .target(.identifier(let name)): return [name]
+        case .target: return []
+        case .object(let properties, let rest):
+            return properties.flatMap(\.element.pattern.boundNames) + (rest?.boundNames ?? [])
+        case .array(let elements, let rest):
+            return elements.flatMap { $0?.pattern.boundNames ?? [] } + (rest?.boundNames ?? [])
+        }
+    }
+}
+
+struct JSPatternElement {
+    let pattern: JSPattern
+    let initializer: JSExpression?
+}
+
+struct JSPatternProperty {
+    let key: JSPropertyNode.Key
+    let element: JSPatternElement
+}
+
+struct JSParameter {
+    let element: JSPatternElement
+    let isRest: Bool
 }
 
 indirect enum JSExpression {
@@ -105,6 +155,10 @@ indirect enum JSExpression {
     /// The extent of an optional chain. A short-circuit inside it produces `undefined` here.
     case optionalChain(JSExpression)
     case update(JSExpression, delta: Double, prefix: Bool)
+    /// `...value` in an array literal or an argument list.
+    case spread(JSExpression)
+    /// A destructuring assignment.
+    case destructure(JSPattern, JSExpression)
 }
 
 indirect enum JSStatement {
@@ -120,11 +174,12 @@ indirect enum JSStatement {
     case `for`(
         initializer: JSStatement?, test: JSExpression?, update: JSExpression?, body: JSStatement,
         perIteration: [JSLexicalName])
-    case forIn(kind: JSVariableKind?, target: JSExpression, object: JSExpression, body: JSStatement)
+    /// `for-in`, or `for-of` when `isOf` is set.
+    case forIn(kind: JSVariableKind?, target: JSPattern, object: JSExpression, body: JSStatement, isOf: Bool)
     case `break`(String?)
     case `continue`(String?)
     case `throw`(JSExpression)
-    case `try`(JSBlockNode, parameter: String?, handler: JSBlockNode?, finalizer: JSBlockNode?)
+    case `try`(JSBlockNode, parameter: JSPattern?, handler: JSBlockNode?, finalizer: JSBlockNode?)
     case `switch`(JSExpression, [JSSwitchCase], JSDeclarations)
     case labeled(String, JSStatement)
     case with(JSExpression, JSStatement)

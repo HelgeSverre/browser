@@ -154,6 +154,7 @@ extension JSInterpreter {
         installNumberAndBoolean()
         installMath()
         installSymbol()
+        installIteration()
     }
 
     private func installGlobals() {

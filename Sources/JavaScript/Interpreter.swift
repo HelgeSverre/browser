@@ -91,6 +91,8 @@ final class JSInterpreter {
     var evalFunction: JSObject?
     /// `%ThrowTypeError%`.
     var throwTypeError: JSObject?
+    /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
+    var arrayValues: JSObject?
     var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
 
     private struct WeakObject { weak var object: JSObject? }
@@ -178,6 +180,8 @@ final class JSInterpreter {
         hostFunctions = [:]
         symbolRegistry = [:]
         evalFunction = nil
+        throwTypeError = nil
+        arrayValues = nil
     }
 
     // MARK: Entry points
@@ -865,7 +869,8 @@ final class JSInterpreter {
         function.defineOwn(
             "length",
             JSProperty(
-                slot: .data(.number(Double(node.parameters.count))), writable: false, enumerable: false))
+                slot: .data(.number(Double(node.formals == nil ? node.parameters.count : node.length))),
+                writable: false, enumerable: false))
         function.defineOwn(
             "name",
             JSProperty(
@@ -896,7 +901,7 @@ final class JSInterpreter {
             strict = savedStrict
         }
 
-        let scope = makeScope(parent: closure)
+        var scope = makeScope(parent: closure)
         scope.isVarScope = true
         if !node.isArrow {
             switch this {
@@ -905,16 +910,30 @@ final class JSInterpreter {
             default: scope.thisValue = node.strict ? this : .object(try toObject(this))
             }
         }
-        for (index, parameter) in node.parameters.enumerated() {
-            scope.declare(parameter, arguments.at(index))
+        strict = node.strict
+        // The environment of the parameters. With parameter expressions in non-strict code it is nested
+        // in the function environment, which then only receives variables declared by `eval`.
+        if node.formals == nil {
+            for (index, parameter) in node.parameters.enumerated() {
+                scope.declare(parameter, arguments.at(index))
+            }
+        } else {
+            if !node.strict { scope = makeScope(parent: scope) }
+            // Parameters are in their temporal dead zone until their own initializer has run.
+            for name in node.parameters {
+                scope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false)
+            }
         }
-        if node.usesArguments, !node.isArrow, scope.bindings["arguments"] == nil {
+        if node.usesArguments, !node.isArrow, !node.parameters.contains("arguments") {
             let object = makeObject(prototype: objectPrototype, kind: .arguments)
             for (index, value) in arguments.enumerated() {
                 object.defineOwn(String(index), JSProperty(slot: .data(value)))
             }
             object.defineOwn("length", .hidden(.number(Double(arguments.count))))
-            if node.strict {
+            if let arrayValues {
+                object.defineOwn(.symbol(symbols.iterator), .hidden(.object(arrayValues)))
+            }
+            if node.strict || node.formals != nil {
                 object.defineOwn(
                     "callee",
                     JSProperty(
@@ -934,12 +953,29 @@ final class JSInterpreter {
             }
             scope.declare("arguments", .object(object))
         }
-        for name in node.varNames where scope.bindings[name] == nil { scope.declare(name, .undefined) }
-        instantiate(node.declarations, in: scope)
+        var bodyScope = scope
+        if let formals = node.formals {
+            for (index, formal) in formals.enumerated() {
+                if formal.isRest {
+                    let rest = makeArray(Array(arguments.dropFirst(index)))
+                    try bind(formal.element.pattern, to: .object(rest), mode: .parameter, in: scope)
+                } else {
+                    try bind(formal.element, mode: .parameter, in: scope) { arguments.at(index) }
+                }
+            }
+            // The body gets its own variable environment so that closures in initializers do not see it.
+            bodyScope = makeScope(parent: scope)
+            bodyScope.isVarScope = true
+            for name in node.varNames {
+                bodyScope.declare(name, scope.bindings[name]?.value ?? .undefined)
+            }
+        } else {
+            for name in node.varNames where scope.bindings[name] == nil { scope.declare(name, .undefined) }
+        }
+        instantiate(node.declarations, in: bodyScope)
 
-        strict = node.strict
         for statement in node.body {
-            if case .returned(let value) = try execute(statement, in: scope) { return value }
+            if case .returned(let value) = try execute(statement, in: bodyScope) { return value }
         }
         return .undefined
     }

@@ -189,6 +189,45 @@ struct LanguageSemanticsTests {
         #expect(throws: JSError.self) { try JSContext().evaluate("new Symbol()") }
     }
 
+    @Test("patterns, defaults, rest, spread and for-of use the iteration protocol")
+    func patternsAndIteration() throws {
+        #expect(
+            try value("var [a, , b = 3, ...rest] = [1, 2, undefined, 4, 5]; [a, b, rest.length].join()")
+                == "1,3,2")
+        #expect(
+            try value(
+                "var { x, y: { z = 7 } = {}, ...others } = { x: 1, p: 2, q: 3 }; [x, z, Object.keys(others)].join()"
+            )
+                == "1,7,p,q")
+        #expect(
+            try value("var a, b; [a, b] = [1, 2]; [b, a] = [a, b]; ({ a = 9, c: b } = { c: 4 }); a + ',' + b")
+                == "9,4")
+        #expect(
+            try value(
+                "function f(a, b = a + 1, ...more) { return [a, b, more.length, f.length].join(); } f(1) + '|' + f(1, 2, 3, 4)"
+            )
+                == "1,2,0,1|1,2,2,1")
+        #expect(try value("function f({ a }, [b]) { return a + b; } f({ a: 1 }, [2])") == "3")
+        #expect(try value("Math.max(...[1, 5, 3], ...'42') + [...'ab', ...[1]].join('')") == "5ab1")
+        #expect(try value("var o = { ...{ a: 1, b: 2 }, b: 3 }; o.a + o.b") == "4")
+        #expect(
+            try value("var total = 0; for (var [k, v] of [[1, 2], [3, 4]]) total += k * v; total") == "14")
+        #expect(try value("var out = ''; for (const c of 'a\u{1F600}b') out += c.length; out") == "121")
+        #expect(
+            try value(
+                """
+                var closed = 0, it = { [Symbol.iterator]() { return {
+                  next() { return { value: 1, done: false }; }, return() { closed++; return {}; } }; } };
+                for (var v of it) break;
+                var [first] = it;
+                closed
+                """) == "2")
+        #expect(try value("try { var [q] = null; } catch (e) { e.name; }") == "TypeError")
+        #expect(try value("try { (function (a = b, b) {})(); } catch (e) { e.name; }") == "ReferenceError")
+        #expect(throws: JSError.self) { try JSContext().evaluate("({ a = 1 })") }
+        #expect(throws: JSError.self) { try JSContext().evaluate("function f(a = 1) { 'use strict'; }") }
+    }
+
     @Test("eval and the Function constructor")
     func dynamicCode() throws {
         #expect(try value("var x = 1; function f() { var x = 2; return eval('x'); } f()") == "2")
