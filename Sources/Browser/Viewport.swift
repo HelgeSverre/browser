@@ -14,6 +14,7 @@ struct FrameRequest: Sendable, Equatable {
 struct Frame: Sendable {
     let image: CGImage?
     let links: [(rect: CGRect, href: String)]
+    let focusTargets: [FocusTarget]
     let height: Double
     let request: FrameRequest
 }
@@ -29,8 +30,9 @@ actor Content {
 
     func navigate(to url: URL, reload: Bool = false) async throws -> (URL, String) {
         if !reload, let page, let activeURL,
-            (activeURL.fragment != nil || url.fragment != nil),
-            activeURL.hasSameDocumentURL(as: url) {
+            activeURL.fragment != nil || url.fragment != nil,
+            activeURL.hasSameDocumentURL(as: url)
+        {
             pendingFragment = url.fragment
             self.activeURL = url
             return (url, page.title)
@@ -54,9 +56,9 @@ actor Content {
         }
         guard let layout else { return nil }
         try Task.checkCancellation()
-        let limit = max(0, layout.contentHeight - request.size.height)
+        let range = ScrollRange(viewportHeight: request.size.height, contentHeight: layout.contentHeight)
         let desired = pendingFragment.map { layout.scrollOffset(forFragment: $0) } ?? request.scroll
-        let offset = min(limit, max(0, desired))
+        let offset = range.clamped(desired)
         pendingFragment = nil
         let result = layout.paint(scroll: offset, scale: request.scale)
         let image: CGImage?
@@ -69,7 +71,8 @@ actor Content {
             image = try SoftwareRenderer.render(result.displayList, scale: request.scale)
         }
         return Frame(
-            image: image, links: result.links, height: result.contentHeight,
+            image: image, links: result.links, focusTargets: result.focusTargets,
+            height: result.contentHeight,
             request: FrameRequest(size: request.size, scale: request.scale, scroll: offset))
     }
 }
@@ -80,8 +83,10 @@ actor Content {
 @MainActor
 final class Viewport: NSView {
     override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
     let content = Content()
     let surface = CALayer()
+    private let focusOverlay = CAShapeLayer()
     private let gpu: CAMetalLayer? = {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         let layer = CAMetalLayer()
@@ -94,12 +99,16 @@ final class Viewport: NSView {
         return layer
     }()
     var onLink: (String) -> Void = { _ in }
+    var onBack: () -> Void = {}
+    var onForward: () -> Void = {}
+    var onFocusExit: () -> Void = {}
     var onError: (Error) -> Void = { _ in }
     private(set) var frameData: Frame?
     private(set) var drawing: Task<Void, Never>?
     private var pending: FrameRequest?
     private var active: FrameRequest?
     private var scroll = 0.0
+    private(set) var focusedTargetID: ObjectIdentifier?
     private var hasPage = false
 
     override init(frame: NSRect) {
@@ -112,6 +121,12 @@ final class Viewport: NSView {
         surface.contentsGravity = .topLeft
         layer?.addSublayer(surface)
         if let gpu { surface.addSublayer(gpu) }
+        focusOverlay.fillColor = NSColor.clear.cgColor
+        focusOverlay.strokeColor = NSColor.keyboardFocusIndicatorColor.cgColor
+        focusOverlay.lineWidth = 2
+        focusOverlay.lineJoin = .round
+        focusOverlay.isHidden = true
+        layer?.addSublayer(focusOverlay)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -122,6 +137,7 @@ final class Viewport: NSView {
         active = nil
         pending = nil
         scroll = 0
+        clearFocus()
         frameData = nil
         hasPage = true
         requestFrame()
@@ -147,12 +163,18 @@ final class Viewport: NSView {
         requestFrame()
     }
 
+    private var scrollRange: ScrollRange {
+        ScrollRange(viewportHeight: bounds.height, contentHeight: frameData?.height ?? 0)
+    }
+
     func scroll(by delta: Double) {
-        let limit = max(0, (frameData?.height ?? 0) - bounds.height)
-        let offset = min(limit, max(0, scroll + delta))
-        guard offset != scroll else { return }
-        scroll = offset
-        requestFrame()
+        scroll(to: scrollRange.clamped(scroll + delta))
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        clearFocus()
+        return true
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -160,8 +182,27 @@ final class Viewport: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        clearFocus()
         let point = convert(event.locationInWindow, from: nil)
         if let link = frameData?.links.last(where: { $0.rect.contains(point) }) { onLink(link.href) }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard let command = KeyboardNavigation.command(for: event) else {
+            super.keyDown(with: event)
+            return
+        }
+        if event.isARepeat, command == .activate { return }
+        switch command {
+        case .scroll(let request):
+            scroll(to: scrollRange.offset(for: request, from: scroll))
+        case .focus(let direction):
+            moveFocus(direction)
+        case .activate: activateFocus()
+        case .back: onBack()
+        case .forward: onForward()
+        }
     }
 
     override func resetCursorRects() {
@@ -228,8 +269,61 @@ final class Viewport: NSView {
         gpu?.isHidden = drawable == nil
         gpu?.contentsScale = frame.request.scale
         gpu?.frame = surface.bounds
+        updateFocusOverlay(in: frame)
         drawable?.present()
         CATransaction.commit()
         window?.invalidateCursorRects(for: self)
+    }
+
+    private func scroll(to offset: Double) {
+        guard offset != scroll else { return }
+        scroll = offset
+        requestFrame()
+    }
+
+    private func clearFocus() {
+        focusedTargetID = nil
+        focusOverlay.isHidden = true
+    }
+
+    func moveFocus(_ direction: KeyboardNavigation.FocusDirection) {
+        guard let frame = frameData,
+            let target = KeyboardNavigation.nextTarget(
+                after: focusedTargetID, in: frame.focusTargets, direction: direction)
+        else {
+            clearFocus()
+            onFocusExit()
+            return
+        }
+        focusedTargetID = target.id
+        let delta = KeyboardNavigation.revealOffset(for: target, in: bounds)
+        updateFocusOverlay(in: frame)
+        // Rectangles belong to the presented frame. A pending scroll may already
+        // be newer when the user traverses several links before the next paint.
+        scroll(to: scrollRange.clamped(frame.request.scroll + delta))
+    }
+
+    private func activateFocus() {
+        guard let id = focusedTargetID,
+            let href = frameData?.focusTargets.first(where: { $0.id == id })?.href
+        else { return }
+        onLink(href)
+    }
+
+    private func updateFocusOverlay(in frame: Frame) {
+        guard let id = focusedTargetID,
+            let target = frame.focusTargets.first(where: { $0.id == id })
+        else {
+            clearFocus()
+            return
+        }
+        let path = CGMutablePath()
+        for rect in target.rects {
+            guard rect.intersects(bounds) else { continue }
+            path.addRoundedRect(in: rect, cornerWidth: 3, cornerHeight: 3)
+        }
+        focusOverlay.path = path
+        focusOverlay.frame = bounds
+        focusOverlay.isHidden = path.isEmpty
     }
 }

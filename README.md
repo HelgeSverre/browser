@@ -20,6 +20,8 @@ Use macOS 15 or later and Xcode. Swift 6.4.3 is the preferred toolchain. The pac
 
 Alternatively use `swift run Browser` and `swift test`. Press ⌘L to enter a URL and ⌘R to reload. Cookies and history last for the current session.
 
+Use Page Up, Page Down, Home, End, ↑, ↓, Space or Shift-Space to scroll. In the page, ⌘↑ and ⌘↓ jump to the ends and ⌘← and ⌘→ move through history. Tab and Shift-Tab move between the address field and page targets. Return follows a focused link. Form activation and DOM keyboard events are still in progress.
+
 ## Engine
 
 | Target | Responsibility |

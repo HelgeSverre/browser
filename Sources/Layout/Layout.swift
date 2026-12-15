@@ -21,6 +21,7 @@ public struct LayoutResult {
 public final class LayoutEngine {
     private var engine: Engine
     private var root: Box
+    private let interactionCandidates: [Node]
     public var contentHeight: Double { root.frame.height }
     public init(
         _ document: Node, css: String, viewport: CGSize, images: [String: CGImage], fonts: [String: [Data]],
@@ -28,6 +29,8 @@ public final class LayoutEngine {
     ) {
         let defaults = scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
         engine = Engine(viewport: viewport, sheet: StyleSheet(author: css, userAgent: defaults, viewportWidth: viewport.width), images: images, fonts: FontBook(fonts: fonts))
+        // Tree order survives reflow, scrolling and changes to paint order.
+        interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
         root = engine.build(document)
         engine.layout(root, width: viewport.width, height: viewport.height)
     }
@@ -40,7 +43,7 @@ public final class LayoutEngine {
         engine.layout(root, width: size.width, height: size.height)
     }
     public func paint(scroll: Double, scale: Double = 1) -> LayoutResult {
-        engine.paint(root, scroll: scroll, scale: scale)
+        engine.paint(root, scroll: scroll, scale: scale, candidates: interactionCandidates)
     }
 
     public func scrollOffset(forFragment fragment: String) -> Double {

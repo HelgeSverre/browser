@@ -33,7 +33,7 @@ let package = Package(
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
         .testTarget(name: "WebTests", dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking"]),
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
-        .testTarget(name: "BrowserTests", dependencies: ["Browser"]),
+        .testTarget(name: "BrowserTests", dependencies: ["Browser", "DOM", "Layout"]),
         .testTarget(name: "AcidTests", dependencies: [
             "Web", "DOM", "HTML", "CSS", "Graphics", "Layout", "Rendering", "PixelTest", "Networking",
         ]),

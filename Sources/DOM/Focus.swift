@@ -1,0 +1,57 @@
+package extension Node {
+    var canReceiveInteraction: Bool {
+        tag != "#text" && (self["tabindex"] != nil || naturallyFocusable)
+    }
+
+    var naturallyFocusable: Bool {
+        switch tag {
+        case "a": return self["href"] != nil
+        case "button", "input", "select", "textarea": return true
+        case "audio", "video": return self["controls"] != nil
+        case "summary":
+            return parent?.tag == "details" && parent?.children.first(where: { $0.tag == "summary" }) === self
+        default:
+            guard let editable = self["contenteditable"]?.lowercased() else { return false }
+            return ["", "true", "plaintext-only"].contains(editable)
+        }
+    }
+
+    /// HTML's integer parser consumes a signed decimal prefix after ASCII whitespace.
+    var parsedTabIndex: Int? {
+        guard let raw = self["tabindex"] else { return nil }
+        var input = raw.utf8.drop(while: { [9, 10, 12, 13, 32].contains($0) })
+        let sign = input.first == 45 ? -1 : 1
+        if input.first == 43 || input.first == 45 { input = input.dropFirst() }
+        guard let first = input.first, (48...57).contains(first) else { return nil }
+        var value = 0
+        for digit in input {
+            guard (48...57).contains(digit) else { break }
+            value = min(Int(Int32.max), value * 10 + Int(digit - 48))
+        }
+        return sign * value
+    }
+
+    var excludedFromInteraction: Bool {
+        if tag == "input", self["type"]?.lowercased() == "hidden" { return true }
+        let control = ["button", "input", "select", "textarea"].contains(tag)
+        if control, self["disabled"] != nil { return true }
+        var current: Node? = self
+        var previous: Node?
+        while let ancestor = current {
+            if ancestor["inert"] != nil || ancestor["hidden"] != nil { return true }
+            if control, ancestor.tag == "fieldset", ancestor["disabled"] != nil,
+                ancestor.children.first(where: { $0.tag == "legend" }) !== previous
+            {
+                return true
+            }
+            if ancestor !== self, ancestor.tag == "details", ancestor["open"] == nil,
+                ancestor.children.first(where: { $0.tag == "summary" }) !== previous
+            {
+                return true
+            }
+            previous = ancestor
+            current = ancestor.parent
+        }
+        return false
+    }
+}

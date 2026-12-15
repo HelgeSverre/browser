@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Testing
 
 @testable import Browser
@@ -6,6 +7,63 @@ import Testing
 @MainActor
 @Suite("Browser viewport", .serialized)
 struct ViewportTests {
+    @Test func keyboardFocusRevealsLinksAndActivatesTheFocusedDestination() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 360, height: 180),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let viewport = Viewport()
+        window.contentView = viewport
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        <style>body{margin:0}div{height:190px}a{display:block;height:20px}</style>
+        <div></div><a href="/first">First</a><div></div><div></div><a href="/second">Second</a><div></div>
+        """.write(to: file, atomically: true, encoding: .utf8)
+        _ = try await viewport.content.navigate(to: file)
+        var activated: [String] = []
+        viewport.onLink = { activated.append($0) }
+        viewport.startPage()
+        await viewport.drawing?.value
+        try #require(window.makeFirstResponder(viewport))
+        func press(_ key: Int, modifiers: NSEvent.ModifierFlags = [], repeated: Bool = false) throws {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: repeated, keyCode: UInt16(key)))
+            window.sendEvent(event)
+        }
+        let initial = try #require(viewport.frameData)
+        let first = try #require(initial.focusTargets.first)
+        let second = try #require(initial.focusTargets.last)
+        try press(kVK_Tab)
+        #expect(viewport.focusedTargetID == first.id)
+        try press(kVK_Tab)
+        await viewport.drawing?.value
+        #expect(viewport.focusedTargetID == second.id)
+        let revealed = try #require(viewport.frameData?.focusTargets.last?.rects.last)
+        #expect(revealed.maxY == viewport.bounds.maxY)
+        try press(kVK_Return)
+        try press(kVK_Return, repeated: true)
+        #expect(activated == ["/second"])
+
+        var exited = false
+        viewport.onFocusExit = { exited = true }
+        try press(kVK_Tab)
+        #expect(exited && viewport.focusedTargetID == nil)
+        try press(kVK_Tab, modifiers: .shift)
+        #expect(viewport.focusedTargetID == second.id)
+        try press(kVK_Tab, modifiers: .shift)
+        #expect(viewport.focusedTargetID == first.id)
+        try press(kVK_Home)
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.request.scroll == 0)
+        try #require(window.makeFirstResponder(nil))
+        #expect(viewport.focusedTargetID == nil)
+    }
+
     @Test func sameDocumentFragmentPreservesLoadedPageUntilReload() async throws {
         let content = Content()
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")

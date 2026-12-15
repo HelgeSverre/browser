@@ -3,7 +3,7 @@ import Web
 
 @main
 @MainActor
-final class Browser: NSObject, NSApplicationDelegate {
+final class Browser: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1280, height: 940),
         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -72,6 +72,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         }
         address.placeholderString = "Enter a web address"
         address.bezelStyle = .roundedBezel
+        address.delegate = self
         address.target = self
         address.action = #selector(go)
         address.lineBreakMode = .byTruncatingTail
@@ -98,6 +99,9 @@ final class Browser: NSObject, NSApplicationDelegate {
         viewport.onLink = { [weak self] href in
             if let url = URL(string: href, relativeTo: self?.current)?.absoluteURL { self?.navigate(url) }
         }
+        viewport.onBack = { [weak self] in self?.previous() }
+        viewport.onForward = { [weak self] in self?.next() }
+        viewport.onFocusExit = { [weak self] in self?.focus() }
         window.title = "Browser"
         window.minSize = NSSize(width: 360, height: 240)
         window.isReleasedWhenClosed = false
@@ -117,6 +121,18 @@ final class Browser: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        let direction: KeyboardNavigation.FocusDirection
+        switch selector {
+        case #selector(NSResponder.insertTab(_:)): direction = .forward
+        case #selector(NSResponder.insertBacktab(_:)): direction = .backward
+        default: return false
+        }
+        guard let frame = viewport.frameData, window.makeFirstResponder(viewport) else { return false }
+        if !frame.focusTargets.isEmpty { viewport.moveFocus(direction) }
+        return true
+    }
+
     @objc private func focus() { address.selectText(nil) }
     @objc private func go() {
         let input = address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -140,7 +156,7 @@ final class Browser: NSObject, NSApplicationDelegate {
             return
         }
         loading?.cancel()
-        window.makeFirstResponder(nil)
+        window.makeFirstResponder(viewport)
         window.title = "Loading…"
         address.stringValue = url.absoluteString
         loading = Task {

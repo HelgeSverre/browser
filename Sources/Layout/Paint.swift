@@ -4,7 +4,7 @@ import Foundation
 import Graphics
 
 extension Engine {
-    func paint(_ root: Box, scroll: Double, scale: Double) -> LayoutResult {
+    func paint(_ root: Box, scroll: Double, scale: Double, candidates: [Node]) -> LayoutResult {
         let canvas = CGRect(origin: .zero, size: viewport)
         var result = LayoutResult(displayList: DisplayList(size: viewport), frames: [:],
                                   contentHeight: root.frame.height, links: [])
@@ -87,7 +87,7 @@ extension Engine {
             commands.append(.fill(canvas, color, radius: 0))
         }
         visit(root, at: CGPoint(x:0, y: -scroll))
-        interactions.apply(to: &result, document: root.node)
+        interactions.apply(to: &result, candidates: candidates)
         result.displayList.commands = commands
         return result
     }
