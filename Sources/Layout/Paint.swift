@@ -4,6 +4,40 @@ import CoreText
 import Foundation
 import Graphics
 
+/// Layout positions stay in the viewport's untransformed coordinate system.
+/// Snap local edges first, then carry the full transform into paint and hit testing.
+struct PaintSpace {
+    private let scale: Double
+    private var offset: CGPoint = .zero
+
+    init(scale: Double) {
+        self.scale = scale
+    }
+
+    func translated(by box: Box) -> Self {
+        let value = box["translate"]
+        guard !value.isEmpty, value != "none" else { return self }
+        let components = splitWhitespace(value)
+        let lengths = box.lengths
+        guard (1...3).contains(components.count),
+              let x = lengths.resolve(components[0], basis: box.frame.width),
+              let y = lengths.resolve(components.dropFirst().first ?? "0", basis: box.frame.height)
+        else { return self }
+        var result = self
+        result.offset.x += x
+        result.offset.y += y
+        return result
+    }
+
+    func map(_ rect: CGRect) -> CGRect {
+        rect.offsetBy(dx: offset.x, dy: offset.y)
+    }
+
+    func snapped(_ rect: CGRect) -> CGRect {
+        map(rect.snapped(to: scale))
+    }
+}
+
 extension Engine {
     func paint(_ root: Box, scroll: Double, scale: Double, candidates: [Node]) -> LayoutResult {
         let canvas = CGRect(origin: .zero, size: viewport)
@@ -14,16 +48,17 @@ extension Engine {
         let html = root.children.first { $0.node.tag == "html" }
         let canvasSource = html?.hasBackground != true
             ? html?.children.first { $0.node.tag == "body" } : html
-        func visit(_ box: Box, at point: CGPoint) {
-            let translate = splitWhitespace(box["translate"])
-            var dx = translate.first.flatMap { box.length($0,box.frame.width) } ?? 0
-            var dy = translate.dropFirst().first.flatMap { box.length($0,box.frame.height) } ?? 0
+        let viewportSpace = PaintSpace(scale: scale)
+        func visit(_ box: Box, at point: CGPoint, in parent: PaintSpace) {
+            let space = parent.translated(by: box)
+            var local = box.frame.offsetBy(dx: point.x, dy: point.y)
             if box["position"] == "relative" {
                 let size = box.node.parent.flatMap { result.frames[ObjectIdentifier($0)]?.size } ?? viewport
-                dx += box.value("left",size.width) ?? -(box.value("right",size.width) ?? 0)
-                dy += box.value("top",size.height) ?? -(box.value("bottom",size.height) ?? 0)
+                local.origin.x += box.value("left", size.width) ?? -(box.value("right", size.width) ?? 0)
+                local.origin.y += box.value("top", size.height) ?? -(box.value("bottom", size.height) ?? 0)
             }
-            let rect = box.frame.offsetBy(dx: point.x + dx, dy: point.y + dy)
+            let rect = space.map(local)
+            let bounds = space.snapped(local)
             result.frames[ObjectIdentifier(box.node)] = rect
             if ["hidden", "collapse"].contains(box["visibility"]) { return }
             interactions.record(box.node, bounds: rect)
@@ -35,7 +70,6 @@ extension Engine {
             let radius = min(min(rect.width,rect.height)/2,
                              box.value("border-radius", rect.width) ?? 0)
             if !rect.isEmpty {
-                let bounds = rect.snapped(to: scale)
                 let shadows = box.shadows(in: bounds, radius: radius)
                 for shadow in shadows where !shadow.inset {
                     let margin = shadow.blur * 1.5
@@ -45,19 +79,19 @@ extension Engine {
                 }
                 if bounds.intersects(canvas) {
                     if box !== canvasSource {
-                        paintBackground(box, rect: rect, radius: radius, commands: &commands)
+                        paintBackground(box, rect: local, in: space, radius: radius, commands: &commands)
                     }
                     for shadow in shadows where shadow.inset { commands.append(.shadow(shadow)) }
                     box.paintBorder(in: bounds, radius: radius, commands: &commands)
                 }
             }
-            let origin = CGPoint(x: rect.minX + box.border.left + box.padding.left,
-                                 y: rect.minY + box.border.top + box.padding.top)
+            let content = box.contentBox(in: local)
+            let origin = space.map(content).origin
             for (fragment, target) in box.interactionFragments {
                 interactions.record(target, fragment: fragment.offsetBy(dx: origin.x, dy: origin.y))
             }
             let clip = ["hidden","clip","scroll","auto"].contains(box["overflow"]) || box.isReplaced && radius > 0
-            if clip { commands.append(.clip(rect.snapped(to: scale), radius:radius)) }
+            if clip { commands.append(.clip(bounds, radius: radius)) }
             if box.node.tag == "svg", rect.intersects(canvas) {
                 let size = CGSize(width: ceil((rect.width - box.extras.width) * scale),
                                   height: ceil((rect.height - box.extras.height) * scale))
@@ -66,9 +100,8 @@ extension Engine {
                 }
             }
             if let image = box.image, rect.intersects(canvas) {
-                let size = CGSize(width:max(0,rect.width - box.extras.width),height:max(0,rect.height - box.extras.height))
-                let target = CGRect(origin:origin,size:size)
-                var area = target
+                let size = content.size
+                var area = content
                 if ["cover","contain"].contains(box["object-fit"]) {
                     let sx = size.width / Double(image.width), sy = size.height / Double(image.height)
                     let scale = box["object-fit"] == "cover" ? max(sx,sy) : min(sx,sy)
@@ -77,9 +110,8 @@ extension Engine {
                     area.origin.x += (size.width - area.width) * (position.contains("left") ? 0 : position.contains("right") ? 1 : 0.5)
                     area.origin.y += (size.height - area.height) * (position.contains("top") ? 0 : position.contains("bottom") ? 1 : 0.5)
                 }
-                commands.append(.clip(target.snapped(to: scale),radius:0))
-                commands.append(.image(image,area.snapped(to: scale)))
-                commands.append(.restore)
+                let destination = space.snapped(area)
+                commands.append(.image(image, destination), bounds: destination, clippedTo: space.snapped(content))
             }
             for command in box.lines {
                 if case let .text(text, font, _, point, _) = command {
@@ -92,7 +124,11 @@ extension Engine {
             }
             let ordered = box.children.sorted { ($0.paintOrder) < ($1.paintOrder) }
             for item in ordered {
-                visit(item, at: item["position"] == "fixed" ? .zero : origin)
+                if item["position"] == "fixed" {
+                    visit(item, at: .zero, in: viewportSpace)
+                } else {
+                    visit(item, at: content.origin, in: space)
+                }
             }
             if clip { commands.append(.restore) }
         }
@@ -100,12 +136,18 @@ extension Engine {
         if let source = canvasSource, let html {
             // The propagated body background uses the root's positioning box.
             let rootRect = html.frame.offsetBy(dx: 0, dy: -scroll)
-            paintBackground(source, rect: rootRect, radius: 0, root: html, commands: &commands)
+            paintBackground(source, rect: rootRect, in: viewportSpace, radius: 0, root: html, commands: &commands)
         }
-        visit(root, at: CGPoint(x:0, y: -scroll))
+        visit(root, at: CGPoint(x: 0, y: -scroll), in: viewportSpace)
         interactions.apply(to: &result, candidates: candidates)
         result.displayList.commands = commands
         return result
+    }
+}
+
+extension Box {
+    func contentBox(in rect: CGRect) -> CGRect {
+        rect.inset(by: border).inset(by: padding)
     }
 }
 
@@ -157,6 +199,20 @@ private extension Box {
     }
 }
 
+extension Array where Element == DrawCommand {
+    /// A second clip along the same fractional boundary would square its coverage.
+    mutating func append(_ command: DrawCommand, bounds: CGRect, clippedTo clip: CGRect, radius: Double = 0) {
+        guard clip.intersects(bounds) else { return }
+        if radius == 0, clip.contains(bounds) {
+            append(command)
+        } else {
+            append(.clip(clip, radius: radius))
+            append(command)
+            append(.restore)
+        }
+    }
+}
+
 extension DrawCommand {
     func offset(_ p: CGPoint) -> DrawCommand {
         func move(_ r: CGRect) -> CGRect { r.offsetBy(dx:p.x,dy:p.y) }
@@ -177,7 +233,12 @@ extension DrawCommand {
 }
 
 extension CGRect {
-    func snapped(to scale: Double) -> CGRect {
+    func inset(by edges: Edges) -> CGRect {
+        CGRect(x: minX + edges.left, y: minY + edges.top,
+               width: max(0, width - edges.horizontal), height: max(0, height - edges.vertical))
+    }
+
+    fileprivate func snapped(to scale: Double) -> CGRect {
         let x = minX.snapped(to: scale), y = minY.snapped(to: scale)
         return CGRect(x: x, y: y, width: maxX.snapped(to: scale) - x, height: maxY.snapped(to: scale) - y)
     }

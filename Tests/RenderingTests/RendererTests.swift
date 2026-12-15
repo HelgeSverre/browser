@@ -63,6 +63,23 @@ final class RendererTests: XCTestCase {
     }
   }
 
+  func testTranslatedGradientCoversEachBoundaryOnce() throws {
+    let list = LayoutEngine.render(HTMLParser.parse("<div></div>"), css: """
+      body { margin: 0 }
+      div { width: 2px; height: 1px; translate: .75px;
+            background: linear-gradient(to right, red 50%, blue 50%) }
+      """, viewport: CGSize(width: 3, height: 1)).displayList
+    // The outer pixels see one quarter red and three quarters blue on white.
+    func check(_ image: CGImage) {
+      XCTAssertEqual(pixel(image, x: 0, y: 0), [255, 192, 192, 255])
+      XCTAssertEqual(pixel(image, x: 1, y: 0), [255, 0, 0, 255])
+      XCTAssertEqual(pixel(image, x: 2, y: 0), [64, 64, 255, 255])
+    }
+    check(try SoftwareRenderer.render(list))
+    try requireMetal()
+    check(try MetalRenderer().render(list))
+  }
+
   func testRoundRepeatBlendsAcrossAFractionalTileBoundary() throws {
     let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
     let list = LayoutEngine.render(document, css: """

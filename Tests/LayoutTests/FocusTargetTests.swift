@@ -52,6 +52,30 @@ struct FocusTargetTests {
         #expect(wide.first?.rects.count == 1)
     }
 
+    @Test func nestedTranslationsMoveLocalPaintAndUnsnappedFocusTogether() {
+        let document = parse("<div><a href='/go'></a></div>")
+        let result = LayoutEngine.render(document, css: """
+            body { margin: 0 }
+            div { position: relative; left: 2.25px; top: 4.25px; overflow: hidden;
+                  width: 11px; height: 8px; translate: 10% }
+            a { display: block; height: 6px; translate: 0 .375px; background: red }
+            """, viewport: CGSize(width: 30, height: 20), scroll: 1)
+
+        let target = CGRect(x: 3.35, y: 3.625, width: 11, height: 6)
+        #expect(result.focusTargets.first?.rects == [target])
+        #expect(result.links.first?.rect == target)
+        // Local box edges snap to pixels before ancestor and child translations.
+        let commands = result.displayList.commands
+        #expect(commands.contains {
+            if case .clip(let rect, _) = $0 { return rect == CGRect(x: 3.1, y: 3, width: 11, height: 8) }
+            return false
+        })
+        #expect(commands.contains {
+            if case .fill(let rect, _, _) = $0 { return rect == CGRect(x: 3.1, y: 3.375, width: 11, height: 6) }
+            return false
+        })
+    }
+
     @Test func omitsUnavailableTargetsButRetainsFocusableTransparentContent() {
         let result = render(
             parse(

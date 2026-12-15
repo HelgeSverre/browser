@@ -13,21 +13,19 @@ extension Box {
         (backgroundColor?.w ?? 0) > 0 || !["", "none"].contains(self["background-image"])
     }
 
-    private func inset(_ rect: CGRect, by edges: Edges) -> CGRect {
-        CGRect(x: rect.minX + edges.left, y: rect.minY + edges.top,
-               width: max(0, rect.width - edges.horizontal), height: max(0, rect.height - edges.vertical))
-    }
-
-    func backgroundBox(_ value: String, in rect: CGRect) -> CGRect {
-        if value == "border-box" { return rect }
-        let inner = inset(rect, by: border)
-        return value == "content-box" ? inset(inner, by: padding) : inner
+    fileprivate func backgroundBox(_ value: String, in rect: CGRect) -> CGRect {
+        switch value {
+        case "border-box": rect
+        case "content-box": contentBox(in: rect)
+        default: rect.inset(by: border)
+        }
     }
 }
 
 extension Engine {
     func paintBackground(
-        _ box: Box, rect: CGRect, radius: Double, root: Box? = nil, commands: inout [DrawCommand]
+        _ box: Box, rect: CGRect, in space: PaintSpace, radius: Double,
+        root: Box? = nil, commands: inout [DrawCommand]
     ) {
         let color = box.backgroundColor
         let image = box["background-image"]
@@ -41,7 +39,7 @@ extension Engine {
             if root != nil { return (canvas, 0) }
             let bounds = box.backgroundBox(clips[index], in: rect)
             let inset = max(bounds.minX - rect.minX, bounds.minY - rect.minY)
-            return (bounds.snapped(to: scale), max(0, radius - inset))
+            return (space.snapped(bounds), max(0, radius - inset))
         }
         // Color uses the bottom layer's clip even when its image is none.
         if let color, color.w > 0 {
@@ -59,7 +57,8 @@ extension Engine {
             let layer = layers[index]
             guard layer != "none" else { continue }
             let (bounds, corner) = clip(index)
-            let area = attachments[index] == "fixed" ? canvas : (root ?? box).backgroundBox(origins[index], in: rect).snapped(to: scale)
+            let positioningBox = (root ?? box).backgroundBox(origins[index], in: rect)
+            let area = attachments[index] == "fixed" ? canvas : space.snapped(positioningBox)
             let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }
             let intrinsic = source.map { CGSize(width: $0.width, height: $0.height) }
             guard let geometry = BackgroundGeometry(
@@ -72,14 +71,12 @@ extension Engine {
                 command = repeats[index] == "no-repeat"
                     ? .image(source, geometry.bounds)
                     : .tile(source, geometry.bounds, pattern: geometry.pattern)
-            } else if let gradient = Gradient(layer.lowercased(), box: box, pattern: geometry.pattern) {
+            } else if let gradient = Gradient(layer.lowercased(), box: box, geometry: geometry) {
                 command = .gradient(gradient, geometry.bounds)
             } else {
                 continue
             }
-            commands.append(.clip(bounds, radius: corner))
-            commands.append(command)
-            commands.append(.restore)
+            commands.append(command, bounds: geometry.bounds, clippedTo: bounds, radius: corner)
         }
     }
 }
@@ -97,8 +94,8 @@ private struct BackgroundValues {
 }
 
 private extension Gradient {
-    init?(_ layer: String, box: Box, pattern: TilePattern) {
-        let size = pattern.size
+    init?(_ layer: String, box: Box, geometry: BackgroundGeometry) {
+        let size = geometry.pattern.size
         guard let open = layer.firstIndex(of: "("), layer.last == ")", size.width > 0, size.height > 0 else { return nil }
         var parts = splitTopLevel(String(layer[layer.index(after: open)...].dropLast()), separator: ",")
         var origin = SIMD2<Double>(size.width / 2, size.height / 2)
@@ -185,6 +182,7 @@ private extension Gradient {
             last = end
         }
         self.init(origin: origin, direction: direction, repeating: layer.hasPrefix("repeating-"),
-                  stops: stops, aspectRatio: aspectRatio, pattern: pattern)
+                  stops: stops, aspectRatio: aspectRatio,
+                  pattern: size == geometry.bounds.size ? nil : geometry.pattern)
     }
 }

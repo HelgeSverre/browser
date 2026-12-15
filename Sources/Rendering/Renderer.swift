@@ -263,6 +263,7 @@ public final class MetalRenderer {
 
     struct DrawUniforms {
         float4 rect;
+        float4 visible;
         float4 color;
         float4 style;
         float4 canvas;
@@ -287,11 +288,14 @@ public final class MetalRenderer {
     }
 
     float clipCoverage(float2 point, DrawUniforms uniforms) {
-        float result = 1.0;
-        if (uniforms.clipRadii.x >= 0.0) result *= roundedCoverage(point, uniforms.clip0, uniforms.clipRadii.x);
-        if (uniforms.clipRadii.y >= 0.0) result *= roundedCoverage(point, uniforms.clip1, uniforms.clipRadii.y);
-        if (uniforms.clipRadii.z >= 0.0) result *= roundedCoverage(point, uniforms.clip2, uniforms.clipRadii.z);
-        if (uniforms.clipRadii.w >= 0.0) result *= roundedCoverage(point, uniforms.clip3, uniforms.clipRadii.w);
+        // Intersect straight clips before measuring pixel coverage. A repeated
+        // boundary must not multiply its own fractional coverage.
+        float2 span = min(point + 0.5, uniforms.visible.zw) - max(point - 0.5, uniforms.visible.xy);
+        float result = floor(saturate(span.x) * saturate(span.y) * 255.0) / 255.0;
+        if (uniforms.clipRadii.x >= 0.0) result = min(result, roundedCoverage(point, uniforms.clip0, uniforms.clipRadii.x));
+        if (uniforms.clipRadii.y >= 0.0) result = min(result, roundedCoverage(point, uniforms.clip1, uniforms.clipRadii.y));
+        if (uniforms.clipRadii.z >= 0.0) result = min(result, roundedCoverage(point, uniforms.clip2, uniforms.clipRadii.z));
+        if (uniforms.clipRadii.w >= 0.0) result = min(result, roundedCoverage(point, uniforms.clip3, uniforms.clipRadii.w));
         return result;
     }
 
@@ -300,10 +304,11 @@ public final class MetalRenderer {
             float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
             float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
         };
-        float2 point = uniforms.rect.xy + corners[vertexID] * uniforms.rect.zw;
+        // Include partially covered pixels even when their centers lie outside the box.
+        float2 point = mix(floor(uniforms.visible.xy), ceil(uniforms.visible.zw), corners[vertexID]);
         VertexOutput result;
         result.position = float4(point.x / uniforms.canvas.x * 2.0 - 1.0, 1.0 - point.y / uniforms.canvas.y * 2.0, 0.0, 1.0);
-        result.local = corners[vertexID];
+        result.local = (point - uniforms.rect.xy) / uniforms.rect.zw;
         return result;
     }
 
@@ -379,14 +384,17 @@ public final class MetalRenderer {
         if (coverage <= 0.0) discard_fragment();
         int kind = int(uniforms.style.z);
         if (kind == kindFill) {
-            coverage *= roundedCoverage(input.position.xy, uniforms.rect, uniforms.style.x);
+            if (uniforms.style.x > 0.0) {
+                coverage = min(coverage, roundedCoverage(input.position.xy, uniforms.rect, uniforms.style.x));
+            }
             return float4(uniforms.color.rgb * uniforms.color.a, uniforms.color.a) * coverage;
         }
         if (kind == kindStroke) {
             float outer = roundedCoverage(input.position.xy, uniforms.rect, uniforms.style.x);
             float4 inner = uniforms.rect + float4(uniforms.style.y, uniforms.style.y, -2.0 * uniforms.style.y, -2.0 * uniforms.style.y);
             float innerRadius = max(0.0, uniforms.style.x - uniforms.style.y);
-            coverage *= outer * (1.0 - roundedCoverage(input.position.xy, inner, innerRadius));
+            if (uniforms.style.x > 0.0) coverage = min(coverage, outer);
+            coverage *= 1.0 - roundedCoverage(input.position.xy, inner, innerRadius);
             return float4(uniforms.color.rgb * uniforms.color.a, uniforms.color.a) * coverage;
         }
         constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);

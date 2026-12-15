@@ -20,6 +20,7 @@ private extension TilePattern {
 /// Matches the Metal `DrawUniforms` declaration exactly. Every field is 16-byte aligned.
 private struct DrawUniforms {
   var rect: SIMD4<Float>
+  var visible: SIMD4<Float>
   var color: SIMD4<Float>
   var style: SIMD4<Float>
   var canvas: SIMD4<Float>
@@ -30,13 +31,14 @@ private struct DrawUniforms {
   var clipRadii: SIMD4<Float>
 
   init(
-    rect: SIMD4<Float>, color: Color, style: SIMD4<Float>, canvas: SIMD4<Float>, clips: [ClipRegion]
+    rect: SIMD4<Float>, visible: CGRect, color: Color, style: SIMD4<Float>, canvas: SIMD4<Float>, clips: [ClipRegion]
   ) {
     self.rect = rect
+    self.visible = SIMD4(Float(visible.minX), Float(visible.minY), Float(visible.maxX), Float(visible.maxY))
     self.color = color
     self.style = style
     self.canvas = canvas
-    let latest = Array(clips.suffix(CompositorConstants.maxClipRegions))
+    let latest = Array(clips.lazy.filter { $0.radius > 0 }.suffix(CompositorConstants.maxClipRegions))
     let empty = SIMD4<Float>(0, 0, 0, 0)
     clip0 = latest.indices.contains(0) ? latest[0].rect : empty
     clip1 = latest.indices.contains(1) ? latest[1].rect : empty
@@ -275,7 +277,8 @@ final class GPUCompositor {
     }
     let viewport = CGRect(x: 0, y: 0, width: context.width, height: context.height)
     let clipBounds = clips.reduce(viewport) { $0.intersection($1.bounds) }
-    let scissor = bounds.intersection(clipBounds).integral.intersection(viewport)
+    let visible = bounds.intersection(clipBounds)
+    let scissor = visible.integral.intersection(viewport)
     guard !scissor.isEmpty, !scissor.isNull else { return }
     context.encoder.setScissorRect(
       MTLScissorRect(
@@ -284,7 +287,7 @@ final class GPUCompositor {
     var uniforms = DrawUniforms(
       rect: SIMD4(
         Float(bounds.minX), Float(bounds.minY), Float(bounds.width), Float(bounds.height)),
-      color: color,
+      visible: visible, color: color,
       style: SIMD4(radius, lineWidth, Float(kind.rawValue), aspectRatio), canvas: context.canvas, clips: clips
     )
     context.encoder.setVertexBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)
