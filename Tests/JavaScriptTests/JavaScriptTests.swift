@@ -203,7 +203,8 @@ struct JavaScriptTests {
             try context.invoke(first, this: .object(receiver), arguments: [.number(7)]).description
                 == "target:7")
 
-        let arrow = try context.evaluate("let label = 'lexical:'; value => label + value")
+        let arrow = try context.evaluate(
+            "({ prefix: 'lexical:', make() { return value => this.prefix + value; } }).make()")
         #expect(
             try context.invoke(try context.callback(from: arrow), this: .object(receiver), arguments: [.number(3)])
                 .description == "lexical:3")
@@ -212,6 +213,14 @@ struct JavaScriptTests {
         host.defineHostFunction("answer") { _ in .number(9) }
         context.setGlobal("host", value: .object(host))
         #expect(try context.invoke(try context.callback(from: context.evaluate("host.answer"))).description == "9")
+
+        context.setHostFunction("makeTarget") { _ in
+            let target = JSObject()
+            target.defineHostFunction("listen") { _ in .number(4) }
+            return .object(target)
+        }
+        let listener = try context.callback(from: context.evaluate("makeTarget().listen"))
+        #expect(try context.invoke(listener).description == "4")
 
         let throwing = try context.callback(
             from: context.evaluate("function fail() { throw new TypeError('listener'); } fail"))
@@ -229,7 +238,19 @@ struct JavaScriptTests {
         #expect(throws: JSError.self) { try second.invoke(callback, arguments: [.number(1)]) }
         #expect(throws: JSError.self) { try first.callback(from: .number(1)) }
 
+        let host = JSObject()
+        first.setGlobal("host", value: .object(host))
+        weak var retainedByListener: JSObject?
+        do {
+            let payload = JSObject()
+            retainedByListener = payload
+            host.defineHostFunction("listen") { _ in .object(payload) }
+        }
+        let listener = try first.callback(from: first.evaluate("host.listen"))
+        #expect(retainedByListener != nil)
         first.invalidate()
+        #expect(retainedByListener == nil)
+        #expect(throws: JSError.self) { try first.invoke(listener) }
         first.invalidate()
         #expect(throws: JSError.self) { try first.invoke(callback, arguments: [.number(1)]) }
         #expect(throws: JSError.self) { try first.evaluate("1") }
@@ -237,6 +258,7 @@ struct JavaScriptTests {
         let deferred = JSContext()
         deferred.setHostFunction("dispose") { _ in
             deferred.invalidate()
+            #expect(throws: JSError.self) { try deferred.evaluate("1") }
             return .undefined
         }
         let disposer = try deferred.callback(

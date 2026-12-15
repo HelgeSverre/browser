@@ -3,7 +3,7 @@ import Foundation
 /// A value produced by the embedded ECMAScript interpreter.
 ///
 /// Objects use identity semantics. A value returned from `JSContext.evaluate(_:)`
-/// remains connected to its object graph for as long as the value is retained.
+/// remains connected to its object graph until the owning context is invalidated.
 public enum JSValue: CustomStringConvertible {
     case undefined
     case null
@@ -31,20 +31,16 @@ public enum JSValue: CustomStringConvertible {
 /// Callbacks are intentionally not `Sendable`. A host must invoke one on the
 /// same serialized execution path as the context that created it.
 public struct JSCallback: Hashable {
-    let function: JSObject
-    let realm: JSRealmIdentity
+    fileprivate let function: JSObject
 
     public static func == (left: JSCallback, right: JSCallback) -> Bool {
-        left.function === right.function && left.realm === right.realm
+        left.function === right.function
     }
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(ObjectIdentifier(function))
-        hasher.combine(ObjectIdentifier(realm))
     }
 }
-
-final class JSRealmIdentity {}
 
 /// Explicit resource limits for a single evaluation.
 public struct JSExecutionLimits: Sendable, Equatable {
@@ -93,34 +89,26 @@ public enum JSError: Error, Equatable, CustomStringConvertible {
 public final class JSContext {
     let limits: JSExecutionLimits
     let interpreter: JSInterpreter
-    private let realm = JSRealmIdentity()
     private var invalidated = false
-    private var invalidationPending = false
 
     public init(limits: JSExecutionLimits = .init()) {
         self.limits = limits
-        self.interpreter = JSInterpreter(limits: limits, realm: realm)
+        self.interpreter = JSInterpreter(limits: limits)
     }
 
     /// Evaluates a script using the context's persistent global scope.
     @discardableResult
     public func evaluate(_ source: String) throws -> JSValue {
-        try requireLive()
-        defer { finishPendingInvalidation() }
-        do {
-            return try interpreter.run(try interpreter.parse(source))
-        } catch {
-            throw interpreter.hostError(for: error)
-        }
+        try perform { try interpreter.run(try interpreter.parse(source)) }
     }
 
     /// Converts a callable value from this realm into a stable host callback.
     public func callback(from value: JSValue) throws -> JSCallback {
         try requireLive()
-        guard case .object(let function) = value, function.realm === realm, function.callable != nil else {
+        guard case .object(let function) = value, function.realm === interpreter.realm, function.callable != nil else {
             throw JSError.type("value is not a callable from this context")
         }
-        return JSCallback(function: function, realm: realm)
+        return JSCallback(function: function)
     }
 
     /// Invokes a callback with a supplied JavaScript receiver and arguments.
@@ -129,26 +117,21 @@ public final class JSContext {
     public func invoke(
         _ callback: JSCallback, this receiver: JSValue = .undefined, arguments: [JSValue] = []
     ) throws -> JSValue {
-        try requireLive()
-        guard callback.realm === realm else {
-            throw JSError.type("callback belongs to a different context")
-        }
-        defer { finishPendingInvalidation() }
-        do {
+        try perform {
+            guard callback.function.realm === interpreter.realm else {
+                throw JSError.type("callback belongs to a different context")
+            }
+            interpreter.realm.adopt(receiver)
+            for argument in arguments { interpreter.realm.adopt(argument) }
             return try interpreter.invoke(callback.function, this: receiver, arguments)
-        } catch {
-            throw interpreter.hostError(for: error)
         }
     }
 
     /// Releases script references after the owning document has finished using its realm.
     public func invalidate() {
         guard !invalidated else { return }
-        guard interpreter.activations == 0 else {
-            invalidationPending = true
-            return
-        }
-        invalidateNow()
+        invalidated = true
+        releaseIfIdle()
     }
 
     /// Installs an explicit bridge from JavaScript to the embedding application.
@@ -165,7 +148,7 @@ public final class JSContext {
     /// explicit Web IDL bindings such as `document` and `window`.
     public func setGlobal(_ name: String, value: JSValue) {
         guard !invalidated else { return }
-        interpreter.adopt(value)
+        interpreter.realm.adopt(value)
         interpreter.globalObject.defineOwn(name, JSProperty(slot: .data(value)))
     }
 
@@ -173,14 +156,14 @@ public final class JSContext {
         guard !invalidated else { throw JSError.host("context is invalidated") }
     }
 
-    private func finishPendingInvalidation() {
-        guard invalidationPending, interpreter.activations == 0 else { return }
-        invalidateNow()
+    private func perform(_ operation: () throws -> JSValue) throws -> JSValue {
+        try requireLive()
+        defer { releaseIfIdle() }
+        do { return try operation() }
+        catch { throw interpreter.hostError(for: error) }
     }
 
-    private func invalidateNow() {
-        invalidated = true
-        invalidationPending = false
-        interpreter.releaseObjectGraph()
+    private func releaseIfIdle() {
+        if invalidated && interpreter.activations == 0 { interpreter.releaseObjectGraph() }
     }
 }

@@ -62,7 +62,7 @@ final class JSInterpreter {
     static let maximumStringLength = 1 << 28
 
     let limits: JSExecutionLimits
-    let realm: JSRealmIdentity
+    let realm = JSRealm()
     var stepsRemaining = 0
     var activations = 0
     var callDepth = 0
@@ -98,16 +98,12 @@ final class JSInterpreter {
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
 
-    private struct WeakObject { weak var object: JSObject? }
     private struct WeakScope { weak var scope: JSScope? }
-    private var trackedObjects: [WeakObject] = []
     private var trackedScopes: [WeakScope] = []
-    private var objectCompactionThreshold = 4096
     private var scopeCompactionThreshold = 4096
 
-    init(limits: JSExecutionLimits, realm: JSRealmIdentity) {
+    init(limits: JSExecutionLimits) {
         self.limits = limits
-        self.realm = realm
         objectPrototype = JSObject(prototype: nil)
         functionPrototype = JSObject(prototype: objectPrototype, kind: .function)
         arrayPrototype = JSObject(prototype: objectPrototype, kind: .array)
@@ -128,10 +124,9 @@ final class JSInterpreter {
         globalObjectScope.thisValue = .object(globalObject)
         for object in [
             objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
-            booleanPrototype, symbolPrototype, errorPrototype, globalObject, arrayIteratorPrototypeObject,
+            booleanPrototype, symbolPrototype, errorPrototype, globalObject,
         ] {
-            object.realm = realm
-            trackedObjects.append(WeakObject(object: object))
+            realm.register(object)
         }
         trackedScopes = [WeakScope(scope: globalObjectScope), WeakScope(scope: globalScope)]
         installIntrinsics()
@@ -141,12 +136,7 @@ final class JSInterpreter {
 
     func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
         let object = JSObject(prototype: prototype, kind: kind)
-        object.realm = realm
-        trackedObjects.append(WeakObject(object: object))
-        if trackedObjects.count > objectCompactionThreshold {
-            trackedObjects.removeAll { $0.object == nil }
-            objectCompactionThreshold = max(4096, trackedObjects.count * 2)
-        }
+        realm.register(object)
         return object
     }
 
@@ -169,25 +159,6 @@ final class JSInterpreter {
         return array
     }
 
-    /// Assigns this realm to host-created objects before they are published.
-    /// Objects already owned by another realm stay foreign and cannot become callbacks here.
-    func adopt(_ value: JSValue) {
-        var visited: Set<ObjectIdentifier> = []
-        func visit(_ value: JSValue) {
-            guard case .object(let object) = value, visited.insert(ObjectIdentifier(object)).inserted else { return }
-            guard object.realm == nil || object.realm === realm else { return }
-            object.realm = realm
-            object.elements.forEach { visit($0) }
-            for property in object.storage.values {
-                if case .data(let value) = property.slot { visit(value) }
-            }
-            for property in object.symbolStorage.values {
-                if case .data(let value) = property.slot { visit(value) }
-            }
-        }
-        visit(value)
-    }
-
     func makeError(_ type: String, _ message: String) -> JSObject {
         let error = makeObject(prototype: nativeErrorPrototypes[type] ?? errorPrototype, kind: .error)
         error.defineOwn("message", .hidden(.string(message)))
@@ -197,9 +168,8 @@ final class JSInterpreter {
     /// Breaks every reference cycle in the realm. The context cannot evaluate code afterwards, and
     /// values obtained from it lose their properties.
     func releaseObjectGraph() {
-        for entry in trackedObjects { entry.object?.releaseReferences() }
+        realm.releaseReferences()
         for entry in trackedScopes { entry.scope?.releaseReferences() }
-        trackedObjects = []
         trackedScopes = []
         nativeErrorPrototypes = [:]
         hostFunctions = [:]
@@ -320,7 +290,7 @@ final class JSInterpreter {
                 case .accessor(let getter, _):
                     guard let getter else { return .undefined }
                     return try call(.object(getter), this: receiver, [])
-                case .host(let accessor): return accessor.getter()
+                case .host(let accessor): return realm.adopt(accessor.getter())
                 }
             }
             current = prototype(of: holder)
@@ -462,7 +432,7 @@ final class JSInterpreter {
         switch current.slot {
         case .data(let value): currentValue = value
         case .accessor(let getter, let setter): (currentGetter, currentSetter) = (getter, setter)
-        case .host(let accessor): currentValue = accessor.getter()
+        case .host(let accessor): currentValue = realm.adopt(accessor.getter())
         }
         let currentIsAccessor = current.isAccessor
 
@@ -847,10 +817,12 @@ final class JSInterpreter {
         defer { nativeDepth -= 1 }
         switch callable {
         case .native(let body):
-            do { return try body(arguments) } catch let error as JSError { throw error } catch let error
-                as JSThrow
-            { throw error } catch { throw JSError.host(String(describing: error)) }
-        case .host(let name): return try callHost(name, arguments: arguments)
+            do {
+                return realm.adopt(try body(arguments))
+            } catch let error as JSError { throw error }
+            catch let error as JSThrow { throw error }
+            catch { throw JSError.host(String(describing: error)) }
+        case .host(let name): return realm.adopt(try callHost(name, arguments: arguments))
         case .builtin(let body, _): return try body(self, this, arguments, nil)
         case .bound(let target, let boundThis, let boundArguments):
             return try call(.object(target), this: boundThis, boundArguments + arguments)
