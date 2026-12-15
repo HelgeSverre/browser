@@ -18,6 +18,7 @@ public enum BrowserSessionError: Error, Sendable, Equatable {
     case unsupportedScheme(String?)
     case nonHTTPResponse(URL?)
     case tooManyRedirects
+    case insecureRedirect
     case responseTooLarge
 }
 
@@ -70,37 +71,56 @@ public actor BrowserSession {
     deinit { session.invalidateAndCancel() }
 
     /// Fetches HTTP(S), applying cookies to each redirect hop.
-    /// An absent `topLevel` represents a top-level navigation for SameSite.
+    ///
+    /// An absent `topLevel` represents a top-level navigation. A supplied
+    /// top-level URL describes a subresource's site for cookies and prevents
+    /// an HTTPS document from following an insecure redirect.
     public func fetch(_ url: URL, topLevel: URL? = nil) async throws -> Response {
         guard url.isHTTP else { throw BrowserSessionError.unsupportedScheme(url.scheme) }
         var current = url
+        let cookieContext = CookieContext(
+            site: topLevel ?? url,
+            isTopLevelNavigation: topLevel == nil)
         var redirects = 0
         while true {
+            try Task.checkCancellation()
             var request = URLRequest(url: current)
             request.httpShouldHandleCookies = false
-            if let header = cookieStore.requestHeader(for: current, topLevel: topLevel) {
+            if let header = cookieStore.requestHeader(for: current, context: cookieContext) {
                 request.setValue(header, forHTTPHeaderField: "Cookie")
             }
             let (bytes, response) = try await session.bytes(for: request)
+            try Task.checkCancellation()
             guard let http = response as? HTTPURLResponse else {
                 throw BrowserSessionError.nonHTTPResponse(response.url)
             }
-            guard response.expectedContentLength < 0 || response.expectedContentLength <= Int64(Self.maximumResponseBytes) else {
+            guard
+                response.expectedContentLength < 0
+                    || response.expectedContentLength <= Int64(Self.maximumResponseBytes)
+            else {
                 throw BrowserSessionError.responseTooLarge
             }
             var data = Data()
-            data.reserveCapacity(Int(min(max(response.expectedContentLength, 0), Int64(Self.maximumResponseBytes))))
+            data.reserveCapacity(
+                Int(min(max(response.expectedContentLength, 0), Int64(Self.maximumResponseBytes))))
             for try await byte in bytes {
-                guard data.count < Self.maximumResponseBytes else { throw BrowserSessionError.responseTooLarge }
+                try Task.checkCancellation()
+                guard data.count < Self.maximumResponseBytes else {
+                    throw BrowserSessionError.responseTooLarge
+                }
                 data.append(byte)
             }
             cookieStore.receive(http, for: current)
             guard let redirected = redirectURL(from: http, relativeTo: current) else {
-                return Response(data: data, url: http.url ?? current, status: http.statusCode, mimeType: http.mimeType)
+                return Response(data: data, url: current, status: http.statusCode, mimeType: http.mimeType)
             }
             redirects += 1
             guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
             guard redirected.isHTTP else { throw BrowserSessionError.unsupportedScheme(redirected.scheme) }
+            guard topLevel?.scheme?.lowercased() != "https" || redirected.scheme?.lowercased() == "https"
+            else {
+                throw BrowserSessionError.insecureRedirect
+            }
             current = redirected
         }
     }
@@ -121,24 +141,38 @@ public actor BrowserSession {
 
     private func redirectURL(from response: HTTPURLResponse, relativeTo url: URL) -> URL? {
         guard [301, 302, 303, 307, 308].contains(response.statusCode),
-              let location = response.value(forHTTPHeaderField: "Location")
+            let location = response.value(forHTTPHeaderField: "Location")
         else { return nil }
-        return URL(string: location, relativeTo: url)?.absoluteURL
+        guard let resolved = URL(string: location, relativeTo: url)?.absoluteURL else { return nil }
+        guard !location.contains("#"), let fragment = url.fragment(percentEncoded: false) else {
+            return resolved
+        }
+        var components = URLComponents(url: resolved, resolvingAgainstBaseURL: false)
+        components?.fragment = fragment
+        return components?.url ?? resolved
     }
 }
 
 private final class RedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
         completionHandler(nil)
     }
 }
 
-private extension URL {
-    var isHTTP: Bool { ["http", "https"].contains(scheme?.lowercased() ?? "") }
+extension URL {
+    fileprivate var isHTTP: Bool { ["http", "https"].contains(scheme?.lowercased() ?? "") }
 }
 
 private enum CookieSource { case network, script }
 private enum SameSite: Sendable, Equatable { case strict, lax, none }
+
+private struct CookieContext: Sendable {
+    let site: URL
+    let isTopLevelNavigation: Bool
+}
 
 private struct Cookie: Sendable {
     let name: String
@@ -156,9 +190,9 @@ private struct Cookie: Sendable {
 
     func matches(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased(), domainMatches(host, domain),
-              !hostOnly || host == domain,
-              pathMatches(url.path.isEmpty ? "/" : url.path, path),
-              !secure || url.scheme?.lowercased() == "https"
+            !hostOnly || host == domain,
+            pathMatches(url.path.isEmpty ? "/" : url.path, path),
+            !secure || url.scheme?.lowercased() == "https"
         else { return false }
         return true
     }
@@ -178,11 +212,13 @@ private struct CookieStore: Sendable {
     mutating func set(_ raw: String, for url: URL, from source: CookieSource) {
         removeExpired()
         guard url.isHTTP, raw.utf8.count <= Self.maximumCookieBytes,
-              let parsed = ParsedCookie(raw), let host = url.host?.lowercased()
+            let parsed = ParsedCookie(raw), let host = url.host?.lowercased()
         else { return }
         let domain: String
         let hostOnly: Bool
-        if let requested = parsed.domain?.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(), !requested.isEmpty {
+        if let requested = parsed.domain?.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased(), !requested.isEmpty
+        {
             guard domainMatches(host, requested) else { return }
             if PublicSuffixRules.isPublicSuffix(requested) {
                 // RFC 6265bis turns a public-suffix domain equal to the host
@@ -202,7 +238,9 @@ private struct CookieStore: Sendable {
         guard !parsed.secure || url.scheme?.lowercased() == "https" else { return }
         guard parsed.sameSite != .none || parsed.secure else { return }
         guard source != .script || !parsed.httpOnly else { return }
-        let expiry = parsed.maxAge.map { $0 <= 0 ? Date.distantPast : Date.now.addingTimeInterval(TimeInterval($0)) } ?? parsed.expires
+        let expiry =
+            parsed.maxAge.map { $0 <= 0 ? Date.distantPast : Date.now.addingTimeInterval(TimeInterval($0)) }
+            ?? parsed.expires
         let existing = entries.firstIndex { $0.name == parsed.name && $0.domain == domain && $0.path == path }
         if expiry.map({ $0 <= .now }) == true {
             if let existing { entries.remove(at: existing) }
@@ -216,14 +254,19 @@ private struct CookieStore: Sendable {
             creationOrder = nextCreationOrder
             nextCreationOrder &+= 1
         }
-        entries.append(Cookie(name: parsed.name, value: parsed.value, domain: domain, hostOnly: hostOnly, path: path, expires: expiry, secure: parsed.secure, httpOnly: parsed.httpOnly, sameSite: parsed.sameSite, creationOrder: creationOrder))
+        entries.append(
+            Cookie(
+                name: parsed.name, value: parsed.value, domain: domain, hostOnly: hostOnly, path: path,
+                expires: expiry, secure: parsed.secure, httpOnly: parsed.httpOnly, sameSite: parsed.sameSite,
+                creationOrder: creationOrder))
         enforceLimits(for: domain)
     }
 
-    mutating func requestHeader(for url: URL, topLevel: URL?) -> String? {
+    mutating func requestHeader(for url: URL, context: CookieContext) -> String? {
         removeExpired()
-        let applicable = entries.filter { $0.matches(url) && sameSiteAllows($0, url, topLevel) }.sorted {
-            $0.path.count == $1.path.count ? $0.creationOrder < $1.creationOrder : $0.path.count > $1.path.count
+        let applicable = entries.filter { $0.matches(url) && sameSiteAllows($0, url, context) }.sorted {
+            $0.path.count == $1.path.count
+                ? $0.creationOrder < $1.creationOrder : $0.path.count > $1.path.count
         }
         guard !applicable.isEmpty else { return nil }
         return applicable.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
@@ -231,18 +274,24 @@ private struct CookieStore: Sendable {
 
     mutating func documentCookie(for url: URL) -> String {
         removeExpired()
-        return entries.filter { $0.matches(url) && !$0.httpOnly }.sorted { $0.creationOrder < $1.creationOrder }.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        return entries.filter { $0.matches(url) && !$0.httpOnly }.sorted {
+            $0.creationOrder < $1.creationOrder
+        }.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
     private mutating func removeExpired() { entries.removeAll { $0.expired() } }
 
     private mutating func enforceLimits(for domain: String) {
         while entries.filter({ $0.domain == domain }).count > Self.maximumCookiesPerDomain,
-              let oldest = entries.indices.filter({ entries[$0].domain == domain }).min(by: { entries[$0].creationOrder < entries[$1].creationOrder }) {
+            let oldest = entries.indices.filter({ entries[$0].domain == domain }).min(by: {
+                entries[$0].creationOrder < entries[$1].creationOrder
+            })
+        {
             entries.remove(at: oldest)
         }
         while entries.count > Self.maximumCookies,
-              let oldest = entries.indices.min(by: { entries[$0].creationOrder < entries[$1].creationOrder }) {
+            let oldest = entries.indices.min(by: { entries[$0].creationOrder < entries[$1].creationOrder })
+        {
             entries.remove(at: oldest)
         }
     }
@@ -263,7 +312,8 @@ private struct ParsedCookie {
         let parts = raw.split(separator: ";", omittingEmptySubsequences: false)
         guard let first = parts.first, let equal = first.firstIndex(of: "=") else { return nil }
         let name = first[..<equal].trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, !name.contains(where: { $0.isWhitespace || $0 == ";" || $0 == "," || $0 == "=" }) else { return nil }
+        guard !name.isEmpty, !name.contains(where: { $0.isWhitespace || $0 == ";" || $0 == "," || $0 == "=" })
+        else { return nil }
         self.name = name
         value = String(first[first.index(after: equal)...]).trimmingCharacters(in: .whitespaces)
         for part in parts.dropFirst() {
@@ -280,11 +330,12 @@ private struct ParsedCookie {
             case "secure": secure = true
             case "httponly": httpOnly = true
             case "samesite":
-                sameSite = switch attribute.lowercased() {
-                case "strict": .strict
-                case "none": .none
-                default: .lax
-                }
+                sameSite =
+                    switch attribute.lowercased() {
+                    case "strict": .strict
+                    case "none": .none
+                    default: .lax
+                    }
             default: continue
             }
         }
@@ -303,16 +354,17 @@ private func pathMatches(_ requested: String, _ cookie: String) -> Bool {
 
 private func defaultPath(for url: URL) -> String {
     let path = url.path
-    guard path.hasPrefix("/"), path.count > 1, let slash = path.lastIndex(of: "/"), slash != path.startIndex else { return "/" }
+    guard path.hasPrefix("/"), path.count > 1, let slash = path.lastIndex(of: "/"), slash != path.startIndex
+    else { return "/" }
     return String(path[..<slash])
 }
 
-private func sameSiteAllows(_ cookie: Cookie, _ url: URL, _ topLevel: URL?) -> Bool {
-    guard let topLevel else { return true }
-    let sameSite = schemefulSite(url) == schemefulSite(topLevel)
+private func sameSiteAllows(_ cookie: Cookie, _ url: URL, _ context: CookieContext) -> Bool {
+    let sameSite = schemefulSite(url) == schemefulSite(context.site)
     switch cookie.sameSite {
     case .none: return true
-    case .strict, .lax: return sameSite
+    case .strict: return sameSite
+    case .lax: return sameSite || context.isTopLevelNavigation
     }
 }
 
@@ -328,12 +380,12 @@ private func isIPAddress(_ host: String) -> Bool {
     return components.count == 4 && components.allSatisfy { UInt8($0) != nil }
 }
 
-private extension PublicSuffixRules {
-    static func isPublicSuffix(_ domain: String) -> Bool {
+extension PublicSuffixRules {
+    fileprivate static func isPublicSuffix(_ domain: String) -> Bool {
         publicSuffix(for: domain) == domain.lowercased()
     }
 
-    static func registrableDomain(for host: String) -> String? {
+    fileprivate static func registrableDomain(for host: String) -> String? {
         guard !isIPAddress(host), let suffix = publicSuffix(for: host) else { return nil }
         let labels = host.split(separator: ".")
         let suffixLabels = suffix.split(separator: ".").count
@@ -341,7 +393,7 @@ private extension PublicSuffixRules {
         return labels.suffix(suffixLabels + 1).joined(separator: ".")
     }
 
-    static func publicSuffix(for host: String) -> String? {
+    fileprivate static func publicSuffix(for host: String) -> String? {
         let labels = host.lowercased().split(separator: ".")
         guard !labels.isEmpty, !isIPAddress(host) else { return nil }
 
@@ -352,7 +404,7 @@ private extension PublicSuffixRules {
             }
         }
 
-        var ruleLength = 1 // The prevailing rule is '*'.
+        var ruleLength = 1  // The prevailing rule is '*'.
         for index in labels.indices {
             let candidate = labels[index...].joined(separator: ".")
             if exact.contains(candidate) {
@@ -367,7 +419,9 @@ private extension PublicSuffixRules {
 }
 
 private func parseHTTPDate(_ text: String) -> Date? {
-    for format in ["EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"] {
+    for format in [
+        "EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy",
+    ] {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
@@ -379,7 +433,9 @@ private func parseHTTPDate(_ text: String) -> Date? {
 
 private func setCookieHeaders(in response: HTTPURLResponse) -> [String] {
     response.allHeaderFields.reduce(into: [String]()) { result, item in
-        guard String(describing: item.key).caseInsensitiveCompare("Set-Cookie") == .orderedSame else { return }
+        guard String(describing: item.key).caseInsensitiveCompare("Set-Cookie") == .orderedSame else {
+            return
+        }
         if let values = item.value as? [String] {
             result.append(contentsOf: values.flatMap(splitCombinedSetCookie))
         } else {
@@ -395,11 +451,17 @@ private func splitCombinedSetCookie(_ text: String) -> [String] {
     var start = text.startIndex
     var index = text.startIndex
     while index < text.endIndex {
-        guard text[index] == "," else { index = text.index(after: index); continue }
+        guard text[index] == "," else {
+            index = text.index(after: index)
+            continue
+        }
         var next = text.index(after: index)
         while next < text.endIndex && text[next].isWhitespace { next = text.index(after: next) }
         let end = text[next...].firstIndex(where: { $0 == ";" || $0 == "," }) ?? text.endIndex
-        guard text[next..<end].contains("=") else { index = text.index(after: index); continue }
+        guard text[next..<end].contains("=") else {
+            index = text.index(after: index)
+            continue
+        }
         result.append(String(text[start..<index]).trimmingCharacters(in: .whitespaces))
         start = next
         index = next
