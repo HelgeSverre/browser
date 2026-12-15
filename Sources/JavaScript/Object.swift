@@ -53,6 +53,34 @@ public final class JSSymbol: Hashable, CustomStringConvertible {
     public func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
+/// A private name. Each evaluation of a class body creates its own.
+final class JSPrivateName: Hashable {
+    let name: String
+
+    init(_ name: String) { self.name = name }
+
+    static func == (left: JSPrivateName, right: JSPrivateName) -> Bool { left === right }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
+/// The elements a class constructor installs on each instance.
+final class JSClassElements {
+    enum FieldKey {
+        case property(JSPropertyKey)
+        case `private`(JSPrivateName)
+    }
+
+    var privateMethods: [(JSPrivateName, JSProperty)] = []
+    var fields: [Field] = []
+
+    struct Field {
+        let key: FieldKey
+        let initializer: JSObject?
+        /// The initializer is an anonymous function, which takes the name of a computed key.
+        let namesFunction: Bool
+    }
+}
+
 /// A property key: a string or a symbol.
 enum JSPropertyKey: Hashable, ExpressibleByStringLiteral, CustomStringConvertible {
     case string(String)
@@ -108,6 +136,7 @@ public final class JSObject: CustomStringConvertible {
         case string
         case arguments
         case symbol
+        case date
     }
 
     var kind: Kind
@@ -118,6 +147,12 @@ public final class JSObject: CustomStringConvertible {
     var storage: [String: JSProperty] = [:]
     /// Properties keyed by symbols. They share the creation sequence of `storage`.
     var symbolStorage: [JSSymbol: JSProperty] = [:]
+    /// Private fields, methods and accessors. Methods are data properties that are not writable.
+    var privateElements: [JSPrivateName: JSProperty] = [:]
+    /// The time value of a `Date`.
+    var dateValue: Double?
+    /// Set on a class constructor that has fields or private methods.
+    var classElements: JSClassElements?
     private var nextSequence = 0
     /// The dense prefix of an array. Indexes past it live in `storage`.
     var elements: [JSValue] = []
@@ -383,6 +418,8 @@ public final class JSObject: CustomStringConvertible {
     func releaseReferences() {
         storage = [:]
         symbolStorage = [:]
+        privateElements = [:]
+        classElements = nil
         elements = []
         prototype = nil
         callable = nil
@@ -429,6 +466,8 @@ final class JSScope {
     var newTarget: JSObject?
     /// Set for a derived constructor, whose `this` is unavailable until `super` returns.
     var awaitsSuper = false
+    /// The private names of a class body, set on the scope of its class definition.
+    var privateNames: [String: JSPrivateName]?
 
     init(parent: JSScope?) { self.parent = parent }
 

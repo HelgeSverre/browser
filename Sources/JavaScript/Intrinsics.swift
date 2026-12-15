@@ -158,6 +158,7 @@ extension JSInterpreter {
         installReflect()
         installJSON()
         installKeyedCollections()
+        installDate()
     }
 
     private func installGlobals() {
@@ -376,6 +377,42 @@ extension JSInterpreter {
             let key = try interpreter.toPropertyKey(arguments.at(0))
             return .boolean(try interpreter.toObject(this).ownProperty(key)?.enumerable ?? false)
         }
+        // Annex B accessor helpers.
+        for (name, isGetter) in [("__defineGetter__", true), ("__defineSetter__", false)] {
+            method(objectPrototype, name, 2) { interpreter, this, arguments, _ in
+                let target = try interpreter.toObject(this)
+                guard case .object(let function) = arguments.at(1), JSInterpreter.isCallable(arguments.at(1))
+                else { throw JSError.type("Object.prototype.\(name) requires a function") }
+                var descriptor = JSPropertyDescriptor(enumerable: true, configurable: true)
+                if isGetter {
+                    (descriptor.getter, descriptor.hasGetter) = (function, true)
+                } else {
+                    (descriptor.setter, descriptor.hasSetter) = (function, true)
+                }
+                let key = try interpreter.toPropertyKey(arguments.at(0))
+                guard try interpreter.defineOwnProperty(target, key, descriptor) else {
+                    throw JSError.type("cannot redefine property '\(key)'")
+                }
+                return .undefined
+            }
+        }
+        for (name, isGetter) in [("__lookupGetter__", true), ("__lookupSetter__", false)] {
+            method(objectPrototype, name, 1) { interpreter, this, arguments, _ in
+                var current: JSObject? = try interpreter.toObject(this)
+                let key = try interpreter.toPropertyKey(arguments.at(0))
+                while let object = current {
+                    try interpreter.step()
+                    if let property = object.ownProperty(key) {
+                        guard case .accessor(let getter, let setter) = property.slot else {
+                            return .undefined
+                        }
+                        return (isGetter ? getter : setter).map(JSValue.object) ?? .undefined
+                    }
+                    current = interpreter.prototype(of: object)
+                }
+                return .undefined
+            }
+        }
         method(objectPrototype, "valueOf", 0) { interpreter, this, _, _ in
             .object(try interpreter.toObject(this))
         }
@@ -499,6 +536,7 @@ extension JSInterpreter {
         case .number: return "[object Number]"
         case .string: return "[object String]"
         case .arguments: return "[object Arguments]"
+        case .date: return "[object Date]"
         case .function, .ordinary, .symbol: return "[object Object]"
         }
     }

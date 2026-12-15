@@ -274,6 +274,70 @@ struct LanguageSemanticsTests {
         }
     }
 
+    @Test("Date keeps a clipped time value and converts it to calendar fields and strings")
+    func dates() throws {
+        #expect(
+            try value(
+                """
+                var leap = new Date(Date.UTC(2020, 1, 29, 12, 30, 45, 123));
+                var rolled = new Date(2001, 0, 31);
+                rolled.setMonth(1);
+                [leap.toISOString(), leap.getUTCDay(), Date.parse('1970-01-02T00:00:00Z'),
+                 new Date(0).toUTCString(), rolled.getMonth() + ':' + rolled.getDate(),
+                 Date.parse(new Date(1e12).toString()), Date.parse(new Date(-1e12).toUTCString()),
+                 new Date(8.64e15 + 1).getTime(), new Date(1999, 11).getFullYear(), new Date(99, 0).getFullYear(),
+                 JSON.stringify({ at: new Date(0) }), typeof (new Date(0) + 1), new Date(5) - 2,
+                 Object.prototype.toString.call(new Date(0)), String(new Date(NaN))].join('|')
+                """)
+                == "2020-02-29T12:30:45.123Z|6|86400000|Thu, 01 Jan 1970 00:00:00 GMT|2:3|1000000000000"
+                + "|-1000000000000|NaN|1999|1999|{\"at\":\"1970-01-01T00:00:00.000Z\"}|string|3"
+                + "|[object Date]|Invalid Date")
+        #expect(try value("try { new Date(NaN).toISOString(); } catch (e) { e.name; }") == "RangeError")
+        #expect(try value("try { Date.prototype.getTime.call({}); } catch (e) { e.name; }") == "TypeError")
+    }
+
+    @Test("class fields, private names and static blocks")
+    func classElements() throws {
+        #expect(
+            try value(
+                """
+                var order = [];
+                class Counter {
+                  #count = (order.push('field'), 1);
+                  step = 2;
+                  static #made = 0;
+                  static label;
+                  static { order.push('static'); Counter.label = 'c'; }
+                  constructor() { order.push('constructor'); Counter.#made++; }
+                  #bump() { return this.#count += this.step; }
+                  get #twice() { return this.#count * 2; }
+                  next() { return [this.#bump(), this.#twice].join(':'); }
+                  static made() { return Counter.#made; }
+                  static owns(value) { return #count in value; }
+                }
+                class Child extends Counter { extra = this.step + 1; }
+                var c = new Child();
+                [c.next(), Counter.made(), Counter.owns(c), Counter.owns({}), Counter.label, c.extra,
+                 Object.keys(c).join(), order.join()].join('|')
+                """) == "3:6|1|true|false|c|3|step,extra|static,field,constructor")
+        #expect(
+            try value(
+                "class A { #x = 1; static read(o) { return o.#x; } } try { A.read({}); } catch (e) { e.name; }"
+            ) == "TypeError")
+        #expect(
+            try value(
+                "class A { #m() {} static write(o) { o.#m = 1; } } try { A.write(new A()); } catch (e) { e.name; }"
+            ) == "TypeError")
+        #expect(try value("#!ignored first line\n1 + 1") == "2")
+        for source in [
+            "class A { m() { return this.#missing; } }", "class A { #x; #x; }",
+            "class A { #x; m() { delete this.#x; } }", "class A { x = arguments; }",
+            "class A { static { return; } }", "class A { constructor; }", "var o = {}; o.#x;",
+        ] {
+            #expect(throws: JSError.self) { try JSContext().evaluate(source) }
+        }
+    }
+
     @Test("tagged templates, Reflect and JSON")
     func templatesReflectAndJSON() throws {
         #expect(

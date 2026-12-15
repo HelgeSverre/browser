@@ -30,6 +30,8 @@ final class JSFunctionNode {
     var name: String?
     /// A name taken from the binding or property that an anonymous function is assigned to.
     var inferredName: String?
+    /// A class field initializer or static block, where a direct `eval` may not mention `arguments`.
+    var forbidsArguments = false
     /// The names bound by the parameter list, in source order.
     var parameters: [String] = []
     /// The parameter list when it has a default value, a pattern or a rest parameter.
@@ -52,11 +54,21 @@ final class JSFunctionNode {
 }
 
 struct JSClassMember {
+    enum Kind {
+        case method
+        case getter
+        case setter
+        case field
+        case staticBlock
+    }
+
+    /// Unused when `privateName` is set and for a static block.
     let key: JSPropertyNode.Key
-    /// `.value` for a method, `.getter` or `.setter` for an accessor.
-    let kind: JSPropertyNode.Kind
+    let privateName: String?
+    let kind: Kind
     let isStatic: Bool
-    let function: JSFunctionNode
+    /// The method, accessor or static block body, or the initializer of a field. Nil for a bare field.
+    let function: JSFunctionNode?
 }
 
 final class JSClassNode {
@@ -65,6 +77,8 @@ final class JSClassNode {
     var heritage: JSExpression?
     let constructor: JSFunctionNode
     var members: [JSClassMember] = []
+    /// The private names the class body declares.
+    var privateNames: [String] = []
 
     init(constructor: JSFunctionNode) { self.constructor = constructor }
 }
@@ -204,6 +218,11 @@ indirect enum JSExpression {
     /// `super(...)`.
     case superCall([JSExpression])
     case newTarget
+    /// `object.#name`.
+    case privateMember(JSExpression, String)
+    case optionalPrivateMember(JSExpression, String)
+    /// `#name in object`.
+    case privateIn(String, JSExpression)
     /// A destructuring assignment.
     case destructure(JSPattern, JSExpression)
 }

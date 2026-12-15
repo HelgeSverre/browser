@@ -529,10 +529,14 @@ final class JSInterpreter {
             if case .object = result { throw JSError.type("cannot convert an object to a primitive value") }
             return result
         }
+        return try ordinaryToPrimitive(object, hint: hint)
+    }
+
+    func ordinaryToPrimitive(_ object: JSObject, hint: JSPrimitiveHint) throws -> JSValue {
         for name in hint == .string ? ["toString", "valueOf"] : ["valueOf", "toString"] {
             let method = try get(object, name)
             guard JSInterpreter.isCallable(method) else { continue }
-            let result = try call(method, this: value, [])
+            let result = try call(method, this: .object(object), [])
             if case .object = result { continue }
             return result
         }
@@ -847,7 +851,9 @@ final class JSInterpreter {
                     }
                     callDepth += 1
                     defer { callDepth -= 1 }
-                    return try construct(parent, arguments, newTarget: target)
+                    let result = try construct(parent, arguments, newTarget: target)
+                    if case .object(let object) = result { try initializeInstance(object, of: constructor) }
+                    return result
                 }
                 let (result, scope) = try runUser(
                     node, closure: closure, function: constructor, this: nil, arguments, newTarget: target)
@@ -863,6 +869,7 @@ final class JSInterpreter {
             var prototype = objectPrototype
             if case .object(let declared) = try get(target, "prototype") { prototype = declared }
             let object = makeObject(prototype: prototype)
+            try initializeInstance(object, of: constructor)
             let (result, _) = try runUser(
                 node, closure: closure, function: constructor, this: .object(object), arguments,
                 newTarget: target)
@@ -1192,7 +1199,13 @@ final class JSInterpreter {
                 context.allowsSuperProperty = function.homeObject != nil
                 if case .user(let node, _) = function.callable {
                     context.allowsSuperCall = node.kind == .derivedConstructor
+                    context.forbidsArguments = node.forbidsArguments
                 }
+            }
+            var enclosing = callerScope
+            while let scope = enclosing {
+                if let names = scope.privateNames { context.privateNames.formUnion(names.keys) }
+                enclosing = scope.parent
             }
             program = try parse(source, strict: isDirect && strict, context: context)
         } catch let failure as JSSyntaxFailure {

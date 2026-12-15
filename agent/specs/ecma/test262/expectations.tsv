@@ -1,13 +1,15 @@
 # Test262 scenarios that fail in this engine: path, mode, failure category.
 # Generated. Regenerate with TEST262_RECORD=1 swift test --filter Test262ConformanceTests
+built-ins/Date/prototype/toDateString/format.js	sloppy	unsupported-syntax
+built-ins/Date/prototype/toDateString/format.js	strict	unsupported-syntax
+built-ins/Date/prototype/toString/format.js	sloppy	unsupported-syntax
+built-ins/Date/prototype/toString/format.js	strict	unsupported-syntax
+built-ins/Date/prototype/toTimeString/format.js	sloppy	unsupported-syntax
+built-ins/Date/prototype/toTimeString/format.js	strict	unsupported-syntax
+built-ins/Date/prototype/toUTCString/format.js	sloppy	unsupported-syntax
+built-ins/Date/prototype/toUTCString/format.js	strict	unsupported-syntax
 built-ins/JSON/stringify/value-tojson-not-function.js	sloppy	unsupported-syntax
 built-ins/JSON/stringify/value-tojson-not-function.js	strict	unsupported-syntax
-built-ins/Reflect/construct/newtarget-is-not-constructor-throws.js	sloppy	assertion
-built-ins/Reflect/construct/newtarget-is-not-constructor-throws.js	strict	assertion
-built-ins/Reflect/construct/target-is-not-constructor-throws.js	sloppy	assertion
-built-ins/Reflect/construct/target-is-not-constructor-throws.js	strict	assertion
-built-ins/Symbol/prototype/Symbol.toPrimitive/removed-symbol-wrapper-ordinary-toprimitive.js	sloppy	exception: ReferenceError
-built-ins/Symbol/prototype/Symbol.toPrimitive/removed-symbol-wrapper-ordinary-toprimitive.js	strict	exception: ReferenceError
 built-ins/Symbol/prototype/description/this-val-non-symbol.js	sloppy	assertion
 built-ins/Symbol/prototype/description/this-val-non-symbol.js	strict	assertion
 built-ins/Symbol/species/builtin-getter-name.js	sloppy	exception: TypeError
@@ -24,6 +26,9 @@ language/comments/S7.4_A5.js	sloppy	limit
 language/comments/S7.4_A5.js	strict	limit
 language/comments/S7.4_A6.js	sloppy	limit
 language/comments/S7.4_A6.js	strict	limit
+language/comments/hashbang/function-constructor.js	sloppy	unsupported-syntax
+language/comments/hashbang/function-constructor.js	strict	unsupported-syntax
+language/comments/hashbang/multi-line-comment.js	sloppy	unsupported-syntax
 language/computed-property-names/class/method/constructor-can-be-generator.js	sloppy	unsupported-syntax
 language/computed-property-names/class/method/constructor-can-be-generator.js	strict	unsupported-syntax
 language/computed-property-names/class/method/generator.js	sloppy	unsupported-syntax
@@ -134,10 +139,10 @@ language/eval-code/direct/gen-meth-fn-body-cntns-arguments-var-bind-declare-argu
 language/eval-code/direct/gen-meth-fn-body-cntns-arguments-var-bind-declare-arguments.js	sloppy	unsupported-syntax
 language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js	sloppy	unsupported-syntax
 language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments.js	sloppy	unsupported-syntax
-language/expressions/addition/S11.6.1_A2.2_T2.js	sloppy	exception: ReferenceError
-language/expressions/addition/S11.6.1_A2.2_T2.js	strict	exception: ReferenceError
 language/expressions/arrow-function/dflt-params-template-literal-division.js	sloppy	unsupported-syntax
 language/expressions/arrow-function/dflt-params-template-literal-division.js	strict	unsupported-syntax
+language/expressions/arrow-function/static-init-await-reference.js	sloppy	missing-early-error
+language/expressions/arrow-function/static-init-await-reference.js	strict	missing-early-error
 language/expressions/assignment/destructuring/default-expr-throws-iterator-return-is-not-callable.js	sloppy	unsupported-syntax
 language/expressions/assignment/destructuring/default-expr-throws-iterator-return-is-not-callable.js	strict	unsupported-syntax
 language/expressions/assignment/destructuring/target-assign-throws-iterator-return-is-not-callable.js	sloppy	unsupported-syntax
@@ -166,17 +171,143 @@ language/expressions/assignmenttargettype/parenthesized-primaryexpression-genera
 language/expressions/assignmenttargettype/parenthesized-primaryexpression-generatorexpression.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-primaryexpression-regularexpressionliteral.js	sloppy	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-primaryexpression-regularexpressionliteral.js	strict	unsupported-syntax
+language/expressions/class/async-method-static/array-destructuring-param-strict-body.js	sloppy	unsupported-syntax
+language/expressions/class/async-method-static/array-destructuring-param-strict-body.js	strict	unsupported-syntax
+language/expressions/class/async-method-static/dflt-params-duplicates-trailing-comma.js	sloppy	unsupported-syntax
+language/expressions/class/async-method-static/dflt-params-duplicates-trailing-comma.js	strict	unsupported-syntax
+language/expressions/class/async-method-static/dflt-params-duplicates.js	sloppy	unsupported-syntax
+language/expressions/class/async-method-static/dflt-params-duplicates.js	strict	unsupported-syntax
+language/expressions/class/async-method-static/dflt-params-rest.js	sloppy	unsupported-syntax
+language/expressions/class/async-method-static/dflt-params-rest.js	strict	unsupported-syntax
+language/expressions/class/async-method-static/object-destructuring-param-strict-body.js	sloppy	unsupported-syntax
+language/expressions/class/async-method-static/object-destructuring-param-strict-body.js	strict	unsupported-syntax
+language/expressions/class/async-method-static/params-duplicates-rest.js	sloppy	unsupported-syntax
+language/expressions/class/async-method-static/params-duplicates-rest.js	strict	unsupported-syntax
+language/expressions/class/async-method-static/rest-param-strict-body.js	sloppy	unsupported-syntax
+language/expressions/class/async-method-static/rest-param-strict-body.js	strict	unsupported-syntax
+language/expressions/class/async-method-static/rest-params-dstr-duplicates.js	sloppy	unsupported-syntax
+language/expressions/class/async-method-static/rest-params-dstr-duplicates.js	strict	unsupported-syntax
+language/expressions/class/async-method-static/rest-params-duplicates.js	sloppy	unsupported-syntax
+language/expressions/class/async-method-static/rest-params-duplicates.js	strict	unsupported-syntax
+language/expressions/class/async-method-static/rest-params-trailing-comma-early-error.js	sloppy	unsupported-syntax
+language/expressions/class/async-method-static/rest-params-trailing-comma-early-error.js	strict	unsupported-syntax
+language/expressions/class/async-method/array-destructuring-param-strict-body.js	sloppy	unsupported-syntax
+language/expressions/class/async-method/array-destructuring-param-strict-body.js	strict	unsupported-syntax
+language/expressions/class/async-method/dflt-params-duplicates-trailing-comma.js	sloppy	unsupported-syntax
+language/expressions/class/async-method/dflt-params-duplicates-trailing-comma.js	strict	unsupported-syntax
+language/expressions/class/async-method/dflt-params-duplicates.js	sloppy	unsupported-syntax
+language/expressions/class/async-method/dflt-params-duplicates.js	strict	unsupported-syntax
+language/expressions/class/async-method/dflt-params-rest.js	sloppy	unsupported-syntax
+language/expressions/class/async-method/dflt-params-rest.js	strict	unsupported-syntax
+language/expressions/class/async-method/object-destructuring-param-strict-body.js	sloppy	unsupported-syntax
+language/expressions/class/async-method/object-destructuring-param-strict-body.js	strict	unsupported-syntax
+language/expressions/class/async-method/params-duplicates-rest.js	sloppy	unsupported-syntax
+language/expressions/class/async-method/params-duplicates-rest.js	strict	unsupported-syntax
+language/expressions/class/async-method/rest-param-strict-body.js	sloppy	unsupported-syntax
+language/expressions/class/async-method/rest-param-strict-body.js	strict	unsupported-syntax
+language/expressions/class/async-method/rest-params-dstr-duplicates.js	sloppy	unsupported-syntax
+language/expressions/class/async-method/rest-params-dstr-duplicates.js	strict	unsupported-syntax
+language/expressions/class/async-method/rest-params-duplicates.js	sloppy	unsupported-syntax
+language/expressions/class/async-method/rest-params-duplicates.js	strict	unsupported-syntax
+language/expressions/class/async-method/rest-params-trailing-comma-early-error.js	sloppy	unsupported-syntax
+language/expressions/class/async-method/rest-params-trailing-comma-early-error.js	strict	unsupported-syntax
+language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-async-arrow-function-expression.js	sloppy	syntax-error
+language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-async-arrow-function-expression.js	strict	syntax-error
+language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
+language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
+language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
+language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
+language/expressions/class/cpn-class-expr-computed-property-name-from-async-arrow-function-expression.js	sloppy	syntax-error
+language/expressions/class/cpn-class-expr-computed-property-name-from-async-arrow-function-expression.js	strict	syntax-error
+language/expressions/class/cpn-class-expr-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
+language/expressions/class/cpn-class-expr-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
+language/expressions/class/cpn-class-expr-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
+language/expressions/class/cpn-class-expr-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
+language/expressions/class/cpn-class-expr-fields-computed-property-name-from-async-arrow-function-expression.js	sloppy	syntax-error
+language/expressions/class/cpn-class-expr-fields-computed-property-name-from-async-arrow-function-expression.js	strict	syntax-error
+language/expressions/class/cpn-class-expr-fields-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
+language/expressions/class/cpn-class-expr-fields-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
+language/expressions/class/cpn-class-expr-fields-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
+language/expressions/class/cpn-class-expr-fields-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
+language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-async-arrow-function-expression.js	sloppy	syntax-error
+language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-async-arrow-function-expression.js	strict	syntax-error
+language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
+language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
+language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
+language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
+language/expressions/class/elements/after-same-line-method-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/expressions/class/elements/after-same-line-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/expressions/class/elements/after-same-line-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/expressions/class/elements/after-same-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/expressions/class/elements/after-same-line-static-method-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/expressions/class/elements/after-same-line-static-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/expressions/class/elements/after-same-line-static-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/expressions/class/elements/after-same-line-static-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/expressions/class/elements/fields-multiple-definitions-static-private-methods-proxy.js	sloppy	exception: ReferenceError
+language/expressions/class/elements/fields-multiple-definitions-static-private-methods-proxy.js	strict	exception: ReferenceError
+language/expressions/class/elements/multiple-definitions-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/expressions/class/elements/multiple-definitions-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/expressions/class/elements/multiple-definitions-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/expressions/class/elements/multiple-definitions-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/expressions/class/elements/multiple-stacked-definitions-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/expressions/class/elements/multiple-stacked-definitions-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/expressions/class/elements/multiple-stacked-definitions-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/expressions/class/elements/multiple-stacked-definitions-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/expressions/class/elements/new-no-sc-line-method-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/expressions/class/elements/new-no-sc-line-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/expressions/class/elements/new-no-sc-line-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/expressions/class/elements/new-no-sc-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/expressions/class/elements/new-sc-line-method-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/expressions/class/elements/new-sc-line-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/expressions/class/elements/new-sc-line-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/expressions/class/elements/new-sc-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/expressions/class/elements/private-async-generator-method-name.js	sloppy	unsupported-syntax
+language/expressions/class/elements/private-async-generator-method-name.js	strict	unsupported-syntax
+language/expressions/class/elements/private-async-method-name.js	sloppy	unsupported-syntax
+language/expressions/class/elements/private-async-method-name.js	strict	unsupported-syntax
+language/expressions/class/elements/private-fields-proxy-default-handler-throws.js	sloppy	exception: ReferenceError
+language/expressions/class/elements/private-fields-proxy-default-handler-throws.js	strict	exception: ReferenceError
+language/expressions/class/elements/private-generator-method-name.js	sloppy	unsupported-syntax
+language/expressions/class/elements/private-generator-method-name.js	strict	unsupported-syntax
+language/expressions/class/elements/private-static-async-generator-method-name.js	sloppy	unsupported-syntax
+language/expressions/class/elements/private-static-async-generator-method-name.js	strict	unsupported-syntax
+language/expressions/class/elements/private-static-async-method-name.js	sloppy	unsupported-syntax
+language/expressions/class/elements/private-static-async-method-name.js	strict	unsupported-syntax
+language/expressions/class/elements/private-static-generator-method-name.js	sloppy	unsupported-syntax
+language/expressions/class/elements/private-static-generator-method-name.js	strict	unsupported-syntax
+language/expressions/class/elements/regular-definitions-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/expressions/class/elements/regular-definitions-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/expressions/class/elements/regular-definitions-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/expressions/class/elements/regular-definitions-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/expressions/class/elements/same-line-method-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/expressions/class/elements/same-line-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/expressions/class/elements/same-line-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/expressions/class/elements/same-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/expressions/class/elements/static-private-fields-proxy-default-handler-throws.js	sloppy	exception: ReferenceError
+language/expressions/class/elements/static-private-fields-proxy-default-handler-throws.js	strict	exception: ReferenceError
+language/expressions/class/elements/static-private-methods-proxy-default-handler-throws.js	sloppy	exception: ReferenceError
+language/expressions/class/elements/static-private-methods-proxy-default-handler-throws.js	strict	exception: ReferenceError
+language/expressions/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/expressions/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/expressions/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/expressions/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/expressions/class/heritage-async-arrow-function.js	sloppy	syntax-error
+language/expressions/class/heritage-async-arrow-function.js	strict	syntax-error
+language/expressions/class/subclass-builtins/subclass-RegExp.js	sloppy	exception: ReferenceError
+language/expressions/class/subclass-builtins/subclass-RegExp.js	strict	exception: ReferenceError
 language/expressions/delete/11.4.1-5-a-28-s.js	sloppy	exception: ReferenceError
 language/expressions/delete/11.4.1-5-a-28-s.js	strict	exception: ReferenceError
 language/expressions/delete/S11.4.1_A5.js	strict	exception: ReferenceError
+language/expressions/function/static-init-await-binding.js	sloppy	syntax-error
+language/expressions/function/static-init-await-binding.js	strict	syntax-error
 language/expressions/greater-than/S11.8.2_A4.12_T1.js	sloppy	assertion
 language/expressions/greater-than/S11.8.2_A4.12_T1.js	strict	assertion
+language/expressions/in/private-field-rhs-yield-present.js	sloppy	unsupported-syntax
+language/expressions/in/private-field-rhs-yield-present.js	strict	unsupported-syntax
 language/expressions/in/rhs-yield-present.js	sloppy	unsupported-syntax
 language/expressions/in/rhs-yield-present.js	strict	unsupported-syntax
 language/expressions/less-than/S11.8.1_A4.12_T1.js	sloppy	assertion
 language/expressions/less-than/S11.8.1_A4.12_T1.js	strict	assertion
-language/expressions/logical-not/S9.2_A6_T2.js	sloppy	exception: ReferenceError
-language/expressions/logical-not/S9.2_A6_T2.js	strict	exception: ReferenceError
 language/expressions/object/cpn-obj-lit-computed-property-name-from-async-arrow-function-expression.js	sloppy	syntax-error
 language/expressions/object/cpn-obj-lit-computed-property-name-from-async-arrow-function-expression.js	strict	syntax-error
 language/expressions/object/cpn-obj-lit-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
@@ -191,16 +322,16 @@ language/expressions/object/method-definition/early-errors-object-method-async-l
 language/expressions/object/method-definition/early-errors-object-method-async-lineterminator.js	strict	unsupported-syntax
 language/expressions/object/method-definition/early-errors-object-method-formals-contains-super-call.js	sloppy	unsupported-syntax
 language/expressions/object/method-definition/early-errors-object-method-formals-contains-super-call.js	strict	unsupported-syntax
+language/expressions/object/method-definition/static-init-await-binding-generator.js	sloppy	unsupported-syntax
+language/expressions/object/method-definition/static-init-await-binding-generator.js	strict	unsupported-syntax
+language/expressions/object/method-definition/static-init-await-reference-generator.js	sloppy	unsupported-syntax
+language/expressions/object/method-definition/static-init-await-reference-generator.js	strict	unsupported-syntax
 language/expressions/object/prop-def-invalid-async-prefix.js	sloppy	unsupported-syntax
 language/expressions/object/prop-def-invalid-async-prefix.js	strict	unsupported-syntax
 language/expressions/object/prop-def-invalid-star-prefix.js	sloppy	unsupported-syntax
 language/expressions/object/prop-def-invalid-star-prefix.js	strict	unsupported-syntax
 language/expressions/optional-chaining/member-expression.js	sloppy	unsupported-syntax
 language/expressions/optional-chaining/member-expression.js	strict	unsupported-syntax
-language/expressions/property-accessors/S11.2.1_A4_T1.js	sloppy	assertion
-language/expressions/property-accessors/S11.2.1_A4_T1.js	strict	assertion
-language/expressions/property-accessors/S11.2.1_A4_T9.js	sloppy	exception: ReferenceError
-language/expressions/property-accessors/S11.2.1_A4_T9.js	strict	exception: ReferenceError
 language/expressions/template-literal/division-after-template-tail.js	sloppy	unsupported-syntax
 language/expressions/template-literal/division-after-template-tail.js	strict	unsupported-syntax
 language/expressions/typeof/built-in-exotic-objects-no-call.js	sloppy	exception: ReferenceError
@@ -209,8 +340,6 @@ language/expressions/typeof/native-call.js	sloppy	assertion
 language/expressions/typeof/native-call.js	strict	assertion
 language/expressions/typeof/null.js	sloppy	exception: ReferenceError
 language/expressions/typeof/null.js	strict	exception: ReferenceError
-language/expressions/typeof/string.js	sloppy	exception: ReferenceError
-language/expressions/typeof/string.js	strict	exception: ReferenceError
 language/global-code/export.js	sloppy	unsupported-syntax
 language/global-code/export.js	strict	unsupported-syntax
 language/global-code/import.js	sloppy	unsupported-syntax
@@ -309,6 +438,18 @@ language/statements/class/cpn-class-decl-computed-property-name-from-generator-f
 language/statements/class/cpn-class-decl-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
 language/statements/class/cpn-class-decl-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
 language/statements/class/cpn-class-decl-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
+language/statements/class/cpn-class-decl-fields-computed-property-name-from-async-arrow-function-expression.js	sloppy	syntax-error
+language/statements/class/cpn-class-decl-fields-computed-property-name-from-async-arrow-function-expression.js	strict	syntax-error
+language/statements/class/cpn-class-decl-fields-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
+language/statements/class/cpn-class-decl-fields-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
+language/statements/class/cpn-class-decl-fields-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
+language/statements/class/cpn-class-decl-fields-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
+language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-async-arrow-function-expression.js	sloppy	syntax-error
+language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-async-arrow-function-expression.js	strict	syntax-error
+language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
+language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
+language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
+language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
 language/statements/class/definition/early-errors-class-async-method-duplicate-parameters.js	sloppy	unsupported-syntax
 language/statements/class/definition/early-errors-class-async-method-duplicate-parameters.js	strict	unsupported-syntax
 language/statements/class/definition/early-errors-class-method-NSPL-with-USD.js	sloppy	unsupported-syntax
@@ -327,8 +468,68 @@ language/statements/class/definition/early-errors-class-method-formals-body-dupl
 language/statements/class/definition/early-errors-class-method-formals-body-duplicate.js	strict	unsupported-syntax
 language/statements/class/definition/early-errors-class-method-formals-contains-super-call.js	sloppy	unsupported-syntax
 language/statements/class/definition/early-errors-class-method-formals-contains-super-call.js	strict	unsupported-syntax
-language/statements/class/subclass-builtins/subclass-Date.js	sloppy	exception: ReferenceError
-language/statements/class/subclass-builtins/subclass-Date.js	strict	exception: ReferenceError
+language/statements/class/elements/after-same-line-method-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/statements/class/elements/after-same-line-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/statements/class/elements/after-same-line-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/statements/class/elements/after-same-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/statements/class/elements/after-same-line-static-method-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/statements/class/elements/after-same-line-static-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/statements/class/elements/after-same-line-static-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/statements/class/elements/after-same-line-static-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/statements/class/elements/multiple-definitions-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/statements/class/elements/multiple-definitions-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/statements/class/elements/multiple-definitions-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/statements/class/elements/multiple-definitions-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/statements/class/elements/multiple-stacked-definitions-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/statements/class/elements/multiple-stacked-definitions-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/statements/class/elements/multiple-stacked-definitions-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/statements/class/elements/multiple-stacked-definitions-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/statements/class/elements/new-no-sc-line-method-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/statements/class/elements/new-no-sc-line-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/statements/class/elements/new-no-sc-line-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/statements/class/elements/new-no-sc-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/statements/class/elements/new-sc-line-method-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/statements/class/elements/new-sc-line-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/statements/class/elements/new-sc-line-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/statements/class/elements/new-sc-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/statements/class/elements/private-async-generator-method-name.js	sloppy	unsupported-syntax
+language/statements/class/elements/private-async-generator-method-name.js	strict	unsupported-syntax
+language/statements/class/elements/private-async-method-name.js	sloppy	unsupported-syntax
+language/statements/class/elements/private-async-method-name.js	strict	unsupported-syntax
+language/statements/class/elements/private-generator-method-name.js	sloppy	unsupported-syntax
+language/statements/class/elements/private-generator-method-name.js	strict	unsupported-syntax
+language/statements/class/elements/private-static-async-generator-method-name.js	sloppy	unsupported-syntax
+language/statements/class/elements/private-static-async-generator-method-name.js	strict	unsupported-syntax
+language/statements/class/elements/private-static-async-method-name.js	sloppy	unsupported-syntax
+language/statements/class/elements/private-static-async-method-name.js	strict	unsupported-syntax
+language/statements/class/elements/private-static-generator-method-name.js	sloppy	unsupported-syntax
+language/statements/class/elements/private-static-generator-method-name.js	strict	unsupported-syntax
+language/statements/class/elements/public-class-field-initialization-is-visible-to-proxy.js	sloppy	assertion
+language/statements/class/elements/public-class-field-initialization-is-visible-to-proxy.js	strict	assertion
+language/statements/class/elements/regular-definitions-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/statements/class/elements/regular-definitions-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/statements/class/elements/regular-definitions-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/statements/class/elements/regular-definitions-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/statements/class/elements/same-line-method-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/statements/class/elements/same-line-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/statements/class/elements/same-line-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/statements/class/elements/same-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/statements/class/elements/static-private-fields-proxy-default-handler-throws.js	sloppy	exception: ReferenceError
+language/statements/class/elements/static-private-fields-proxy-default-handler-throws.js	strict	exception: ReferenceError
+language/statements/class/elements/syntax/valid/grammar-field-named-set-followed-by-generator-asi.js	sloppy	syntax-error
+language/statements/class/elements/syntax/valid/grammar-field-named-set-followed-by-generator-asi.js	strict	syntax-error
+language/statements/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
+language/statements/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
+language/statements/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
+language/statements/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
+language/statements/class/static-init-arguments-functions.js	sloppy	unsupported-syntax
+language/statements/class/static-init-arguments-functions.js	strict	unsupported-syntax
+language/statements/class/static-init-arguments-methods.js	sloppy	unsupported-syntax
+language/statements/class/static-init-arguments-methods.js	strict	unsupported-syntax
+language/statements/class/static-init-invalid-await.js	sloppy	unsupported-syntax
+language/statements/class/static-init-invalid-await.js	strict	unsupported-syntax
+language/statements/class/static-init-invalid-yield.js	sloppy	unsupported-syntax
+language/statements/class/static-init-invalid-yield.js	strict	unsupported-syntax
 language/statements/class/subclass-builtins/subclass-RegExp.js	sloppy	exception: ReferenceError
 language/statements/class/subclass-builtins/subclass-RegExp.js	strict	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/ArrayBuffer/regular-subclassing.js	sloppy	exception: ReferenceError
@@ -339,10 +540,6 @@ language/statements/class/subclass/builtin-objects/DataView/regular-subclassing.
 language/statements/class/subclass/builtin-objects/DataView/regular-subclassing.js	strict	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/DataView/super-must-be-called.js	sloppy	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/DataView/super-must-be-called.js	strict	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Date/regular-subclassing.js	sloppy	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Date/regular-subclassing.js	strict	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Date/super-must-be-called.js	sloppy	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Date/super-must-be-called.js	strict	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-length.js	sloppy	unsupported-syntax
 language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-length.js	strict	unsupported-syntax
 language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-name.js	sloppy	unsupported-syntax
@@ -371,8 +568,6 @@ language/statements/class/subclass/builtins.js	sloppy	exception: ReferenceError
 language/statements/class/subclass/builtins.js	strict	exception: ReferenceError
 language/statements/class/syntax/class-declaration-computed-method-generator-definition.js	sloppy	unsupported-syntax
 language/statements/class/syntax/class-declaration-computed-method-generator-definition.js	strict	unsupported-syntax
-language/statements/class/syntax/escaped-static.js	sloppy	unsupported-syntax
-language/statements/class/syntax/escaped-static.js	strict	unsupported-syntax
 language/statements/for-of/iterator-next-result-type.js	sloppy	unsupported-syntax
 language/statements/for-of/iterator-next-result-type.js	strict	unsupported-syntax
 language/statements/for/head-init-async-of.js	sloppy	unsupported-syntax
@@ -381,8 +576,6 @@ language/statements/function/S13.2.1_A1_T1.js	sloppy	limit
 language/statements/function/S13.2.1_A1_T1.js	strict	limit
 language/statements/function/invalid-function-body-1.js	sloppy	unsupported-syntax
 language/statements/function/invalid-function-body-1.js	strict	unsupported-syntax
-language/statements/function/invalid-function-body-3.js	sloppy	unsupported-syntax
-language/statements/function/invalid-function-body-3.js	strict	unsupported-syntax
 language/statements/switch/scope-lex-async-function.js	sloppy	unsupported-syntax
 language/statements/switch/scope-lex-async-function.js	strict	unsupported-syntax
 language/statements/switch/scope-lex-async-generator.js	sloppy	unsupported-syntax
