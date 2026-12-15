@@ -134,6 +134,10 @@ public final class JSObject: CustomStringConvertible {
     var mappedParameters: [String: String] = [:]
     /// The internal slots of an Array Iterator or String Iterator.
     var iteration: JSIterationState?
+    /// The `[[MapData]]` or `[[SetData]]` of a Map or Set.
+    var collection: JSCollection?
+    var weakCollection: JSWeakCollection?
+    var weakCollectionIsSet = false
 
     /// Creates a plain JavaScript object for values exposed by the host.
     public init() {
@@ -386,6 +390,10 @@ public final class JSObject: CustomStringConvertible {
         primitive = nil
         parameterScope = nil
         iteration = nil
+        collection?.removeAll()
+        collection = nil
+        weakCollection?.removeAll()
+        weakCollection = nil
         mappedParameters = [:]
     }
 }
