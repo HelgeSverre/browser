@@ -14,14 +14,18 @@ concurrency:
 jobs:
   test:
     name: Swift tests and generated files
-    runs-on: macos-26-intel
+    # Use a second runner pool if the first attempt cannot acquire an Apple Silicon host.
+    runs-on: ${{ github.run_attempt == 1 && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: swift --version
-      - run: swift test
+      - name: Build and test the browser
+        run: swift test --no-parallel --skip Test262ConformanceTests
+      - name: Run the pinned Test262 corpus
+        run: swift test --skip-build --filter Test262ConformanceTests
       - run: swift run --skip-build SpecGen --check
       - name: Verify generated public suffix rules
         run: |
