@@ -1,0 +1,25 @@
+# Research synthesis
+
+The [brief](brief.md) separates data extraction, browser behavior and visual verification. Start with a native macOS vertical slice whose inputs and expected outputs can be inspected independently.
+
+## Evidence matrix
+
+| Source | Data we can use | Behavior to implement or measure | Confidence |
+| --- | --- | --- | --- |
+| [Ladybird](ladybird.md) | Generator and process boundaries | Separate host, engine and graphics ownership | 🟢 architecture, 🟡 Swift translation |
+| [W3C Webref](webref.md) | Curated CSS, element and IDL fragments | Link partial interfaces, preserve unknown names | 🟢 |
+| [HTML](html.md) | WHATWG entities | State transitions, insertion modes, tree recovery | 🟢 |
+| [ECMA-262](ecma.md) | Grammar references and Test262 pilot | Parse and evaluate with host-defined bindings | 🟢 |
+| [CSS values](values.md) | Unit and color grammar | Resolve per element and containing block | 🟢 |
+| [CSS Fonts](fonts.md) and [Text](inline.md) | Page font bytes, advances | Shape with CoreText and place lines in Swift | 🟡 raster parity |
+| [Grid](grid.md), [Flex](flex.md), [Tables](table.md) | Track, item and cell constraints | Separate sizing and placement per formatting context | 🟢 algorithms, 🟡 coverage |
+| [Metal](metal.md) | Display commands and textures | Device compositing, independent pixel readback | 🟢 API, 🟡 parity |
+| [WPT](wpt.md) | Upstream assertions and reftests | Track supported and skipped cases separately | 🟢 |
+| [Chrome](chrome.md) | Versioned captures | Fixed viewport and assets, then live smoke | 🟢 capture, 🟡 live reproducibility |
+
+## Decisions
+
+1. **Generate stable vocabulary.** [Webref](https://github.com/w3c/webref) provides names and relationships. [HTML entities](https://html.spec.whatwg.org/entities.json) supply actual decoding data. Keep checked outputs and input digests together. WebIDL describes an API surface. The [HTML parser](https://html.spec.whatwg.org/multipage/parsing.html), [CSS cascade](https://www.w3.org/TR/css-cascade-5/) and [ECMAScript evaluator](https://tc39.es/ecma262/) require reviewed algorithms. A generated case says nothing about behavioral support.
+2. **Keep the DOM device independent.** The JavaScript interpreter exposes globals and accessors. Web binds these to document nodes. Layout consumes styles and nodes, then emits a display list using the [Graphics contract](../../Sources/Graphics/DisplayList.swift). Rendering has no DOM, parser or scripting dependency. The next isolation boundary is the content process.
+3. **Test independent outputs.** A zero-tolerance Chrome image comparison, reduced layout tests, WPT and Test262 answer different questions. Pin environmental inputs and report pixel counts without rounding to a pass. Initial static SSR coverage leaves hydration, animations and interactions open. The live deployment changes independently of commits.
+4. **Use OS primitives deliberately.** System HTTP and TLS, image codecs, font shaping, windows, and GPU access supply low-level services. Swift owns cookies, document interpretation, sizing, painting and the host bridge. CoreText and Chrome can differ in hinting, fallback and antialiasing. Keep both full screenshots and small isolated cases to distinguish positioning from raster differences.
