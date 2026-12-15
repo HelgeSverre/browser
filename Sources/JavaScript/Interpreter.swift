@@ -855,7 +855,7 @@ final class JSInterpreter {
     func instantiate(_ declarations: JSDeclarations, in scope: JSScope) {
         for lexical in declarations.lexicals {
             scope.bindings[lexical.name] = JSScope.Binding(
-                value: .undefined, initialized: false, mutable: !lexical.isConstant)
+                value: .undefined, initialized: false, mutable: !lexical.isConstant, lexical: true)
         }
         for node in declarations.functions {
             guard let name = node.name else { continue }
@@ -878,12 +878,11 @@ final class JSInterpreter {
         for name in program.varNames + functionNames where globalScope.bindings[name] != nil {
             throw JSThrow(value: .object(makeError("SyntaxError", "'\(name)' has already been declared")))
         }
-        for name in functionNames {
-            if let existing = globalObject.ownProperty(name), !existing.configurable,
-                existing.isAccessor || !existing.writable || !existing.enumerable
-            {
-                throw JSError.type("cannot declare global function '\(name)'")
-            }
+        for name in functionNames where !canDeclareGlobalFunction(name) {
+            throw JSError.type("cannot declare global function '\(name)'")
+        }
+        for name in program.varNames where globalObject.ownProperty(name) == nil && !globalObject.extensible {
+            throw JSError.type("cannot declare global variable '\(name)'")
         }
         for lexical in program.declarations.lexicals {
             globalScope.bindings[lexical.name] = JSScope.Binding(
@@ -891,21 +890,30 @@ final class JSInterpreter {
         }
         for node in program.declarations.functions {
             guard let name = node.name else { continue }
-            let function = JSValue.object(makeFunction(node, scope: globalScope))
-            if let existing = globalObject.ownProperty(name), !existing.configurable {
-                // A non-configurable global keeps its attributes and takes the new function as its value.
-                var updated = existing
-                updated.slot = .data(function)
-                globalObject.defineOwn(name, updated)
-            } else {
-                globalObject.defineOwn(name, JSProperty(slot: .data(function), configurable: false))
-            }
+            createGlobalFunctionBinding(name, makeFunction(node, scope: globalScope), deletable: false)
         }
         for name in program.varNames where globalObject.ownProperty(name) == nil {
-            guard globalObject.extensible else {
-                throw JSError.type("cannot declare global variable '\(name)'")
-            }
             globalObject.defineOwn(name, JSProperty(slot: .data(.undefined), configurable: false))
+        }
+    }
+
+    /// `CanDeclareGlobalFunction`.
+    private func canDeclareGlobalFunction(_ name: String) -> Bool {
+        guard let existing = globalObject.ownProperty(name) else { return globalObject.extensible }
+        if existing.configurable { return true }
+        if case .data = existing.slot { return existing.writable && existing.enumerable }
+        return false
+    }
+
+    /// `CreateGlobalFunctionBinding`.
+    private func createGlobalFunctionBinding(_ name: String, _ function: JSObject, deletable: Bool) {
+        if let existing = globalObject.ownProperty(name), !existing.configurable {
+            // A non-configurable global keeps its attributes and takes the new function as its value.
+            var updated = existing
+            updated.slot = .data(.object(function))
+            globalObject.defineOwn(name, updated)
+        } else {
+            globalObject.defineOwn(name, JSProperty(slot: .data(.object(function)), configurable: deletable))
         }
     }
 
@@ -1004,26 +1012,56 @@ final class JSInterpreter {
         } else {
             variables = varScope(of: outer)
         }
+        // `EvalDeclarationInstantiation`.
+        let functionNames = program.declarations.functions.compactMap(\.name)
+        if !program.strict {
+            let declared = program.varNames + functionNames
+            var current: JSScope? = outer
+            while let candidate = current, candidate !== variables {
+                if candidate.object == nil, !candidate.isCatchParameter,
+                    let name = declared.first(where: { candidate.bindings[$0] != nil })
+                {
+                    throw JSThrow(
+                        value: .object(makeError("SyntaxError", "'\(name)' has already been declared")))
+                }
+                current = candidate.parent
+            }
+            if let name = declared.first(where: { variables.bindings[$0]?.lexical == true }) {
+                throw JSThrow(value: .object(makeError("SyntaxError", "'\(name)' has already been declared")))
+            }
+        }
+        let isGlobal = variables === globalObjectScope
+        if isGlobal {
+            for name in functionNames where !canDeclareGlobalFunction(name) {
+                throw JSError.type("cannot declare global function '\(name)'")
+            }
+            for name in program.varNames
+            where globalObject.ownProperty(name) == nil && !globalObject.extensible {
+                throw JSError.type("cannot declare global variable '\(name)'")
+            }
+        }
+        instantiate(JSDeclarations(lexicals: program.declarations.lexicals), in: scope)
+        for node in program.declarations.functions {
+            guard let name = node.name else { continue }
+            let function = makeFunction(node, scope: scope)
+            if isGlobal {
+                createGlobalFunctionBinding(name, function, deletable: true)
+            } else if let object = variables.object {
+                object.defineOwn(name, JSProperty(slot: .data(.object(function))))
+            } else if variables.bindings[name] != nil {
+                variables.bindings[name]?.value = .object(function)
+            } else {
+                variables.bindings[name] = JSScope.Binding(
+                    value: .object(function), deletable: !program.strict)
+            }
+        }
         if let object = variables.object {
-            for name in program.varNames where !hasProperty(object, name) {
+            for name in program.varNames where object.ownProperty(name) == nil {
                 object.defineOwn(name, JSProperty(slot: .data(.undefined)))
             }
         } else {
             for name in program.varNames where variables.bindings[name] == nil {
-                variables.declare(name, .undefined)
-            }
-        }
-        for lexical in program.declarations.lexicals {
-            scope.bindings[lexical.name] = JSScope.Binding(
-                value: .undefined, initialized: false, mutable: !lexical.isConstant)
-        }
-        for node in program.declarations.functions {
-            guard let name = node.name else { continue }
-            let function = JSValue.object(makeFunction(node, scope: scope))
-            if let object = variables.object {
-                object.defineOwn(name, JSProperty(slot: .data(function)))
-            } else {
-                variables.declare(name, function)
+                variables.bindings[name] = JSScope.Binding(value: .undefined, deletable: !program.strict)
             }
         }
         let savedStrict = strict
