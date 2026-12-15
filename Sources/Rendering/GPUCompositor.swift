@@ -7,7 +7,8 @@ import Metal
 private enum RenderKind: Int32 {
   case fill
   case stroke
-  case texture
+  case imageTexture
+  case pixelAlignedTexture
 }
 
 /// Matches the Metal `DrawUniforms` declaration exactly. Every field is 16-byte aligned.
@@ -105,9 +106,7 @@ final class GPUCompositor {
     else {
       throw RenderingError.invalidCanvasSize(list.size)
     }
-    let width = Int((list.size.width * scale).rounded(.up))
-    let height = Int((list.size.height * scale).rounded(.up))
-    guard width > 0, height > 0 else { throw RenderingError.invalidCanvasSize(list.size) }
+    let (width, height) = try rasterDimensions(size: list.size, scale: scale)
 
     let descriptor = MTLTextureDescriptor.texture2DDescriptor(
       pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
@@ -191,21 +190,23 @@ final class GPUCompositor {
         guard rect.width > 0, rect.height > 0 else { continue }
         let texture = try makeTexture(from: rasterizeImage(image))
         try encodeItem(
-          pixelRect(rect, scale: scale), color: SIMD4(1, 1, 1, 1), kind: .texture, radius: 0,
+          pixelRect(rect, scale: scale), color: SIMD4(1, 1, 1, 1), kind: .imageTexture, radius: 0,
           lineWidth: 0, texture: texture, clips: clips, canvas: canvas, encoder: encoder,
           width: width, height: height)
       case .text(let string, let font, let color, let origin, let spacing):
         let text = try rasterizeText(
           string, font: font, color: color, origin: origin, spacing: spacing, scale: scale)
         try encodeItem(
-          text.bounds, color: SIMD4(1, 1, 1, 1), kind: .texture, radius: 0, lineWidth: 0,
+          text.bounds, color: SIMD4(1, 1, 1, 1), kind: .pixelAlignedTexture, radius: 0,
+          lineWidth: 0,
           texture: try makeTexture(from: text.raster), clips: clips, canvas: canvas,
           encoder: encoder, width: width, height: height)
       case .shadow(let rect, let color, let radius, let blur, let offset):
         let shadow = try rasterizeShadow(
           rect, color: color, radius: radius, blur: blur, offset: offset, scale: scale)
         try encodeItem(
-          shadow.bounds, color: SIMD4(1, 1, 1, 1), kind: .texture, radius: 0, lineWidth: 0,
+          shadow.bounds, color: SIMD4(1, 1, 1, 1), kind: .pixelAlignedTexture, radius: 0,
+          lineWidth: 0,
           texture: try makeTexture(from: shadow.raster), clips: clips, canvas: canvas,
           encoder: encoder, width: width, height: height)
       }

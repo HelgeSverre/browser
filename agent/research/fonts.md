@@ -36,6 +36,17 @@ from the immutable data, then selects an instance through its descriptor. This
 supports the target site's downloaded `Obel Mono` WOFF2 bytes where CoreText can
 decode the container. A decoding failure leaves the next CSS family available.
 
+### Variable-weight calibration 🟢
+
+The target's `ObelMono-VF.woff2` declares a `wght` variation axis with a native
+range of 100 through 900. Direct CoreText inspection confirms that its named
+instances are Thin at 100, Regular at 400, Medium at 500, SemiBold at 600, Bold
+at 700, ExtraBold at 800, and Black at 900. `kCTFontWeightTrait` is a separate
+non-linear native scale, so it must not be calculated from a CSS numeric weight.
+`FontBook` passes the CSS number directly to the `wght` variation axis and uses
+the trait only for static font face fallback. This fixed the initial capture's
+erroneous ExtraBold selection for CSS `font-weight: 700`.
+
 ## Resolution workflow 🟢
 
 ```mermaid

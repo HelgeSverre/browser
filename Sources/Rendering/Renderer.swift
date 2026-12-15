@@ -59,11 +59,7 @@ public enum SoftwareRenderer {
       throw RenderingError.invalidCanvasSize(list.size)
     }
 
-    let width = Int((list.size.width * scale).rounded(.up))
-    let height = Int((list.size.height * scale).rounded(.up))
-    guard width > 0, height > 0 else {
-      throw RenderingError.invalidCanvasSize(list.size)
-    }
+    let (width, height) = try rasterDimensions(size: list.size, scale: scale)
     let byteCount = try checkedByteCount(width: width, height: height)
     var pixels = [UInt8](repeating: 0, count: byteCount)
     let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -162,7 +158,10 @@ public enum SoftwareRenderer {
         mask.addPath(roundedPath(rect, radius: radius))
         context.addPath(mask)
         context.clip(using: .evenOdd)
-        context.setShadow(offset: offset, blur: CGFloat(max(0, blur)), color: cgColor(color))
+        // CSS uses y-down coordinates while Core Graphics shadows use y-up.
+        context.setShadow(
+          offset: CGSize(width: offset.width, height: -offset.height), blur: CGFloat(max(0, blur)),
+          color: cgColor(color))
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.addPath(roundedPath(rect, radius: radius))
         context.fillPath()
@@ -328,8 +327,10 @@ public final class MetalRenderer {
             coverage *= outer * (1.0 - roundedCoverage(input.position.xy, inner, innerRadius));
             return float4(uniforms.color.rgb * uniforms.color.a, uniforms.color.a) * coverage;
         }
-        constexpr sampler textureSampler(coord::normalized, address::clamp_to_edge, filter::linear);
-        return source.sample(textureSampler, input.local) * coverage;
+        constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+        constexpr sampler nearestSampler(coord::normalized, address::clamp_to_edge, filter::nearest);
+        float4 sampled = uniforms.style.z == 2.0 ? source.sample(linearSampler, input.local) : source.sample(nearestSampler, input.local);
+        return sampled * coverage;
     }
     """
 }
@@ -363,6 +364,26 @@ func checkedByteCount(width: Int, height: Int) throws -> Int {
     throw RenderingError.invalidCanvasSize(CGSize(width: width, height: height))
   }
   return byteCount
+}
+
+/// Keeps public rendering APIs from allocating unbounded CPU bitmaps or GPU readback buffers.
+func rasterDimensions(size: CGSize, scale: Double) throws -> (width: Int, height: Int) {
+  let scaledWidth = size.width * scale
+  let scaledHeight = size.height * scale
+  let maximumDimension = 16_384.0
+  let maximumPixels = 67_108_864
+  guard scaledWidth.isFinite, scaledHeight.isFinite, scaledWidth > 0, scaledHeight > 0,
+    scaledWidth <= maximumDimension, scaledHeight <= maximumDimension
+  else {
+    throw RenderingError.invalidCanvasSize(size)
+  }
+  let width = Int(scaledWidth.rounded(.up))
+  let height = Int(scaledHeight.rounded(.up))
+  let (area, overflow) = width.multipliedReportingOverflow(by: height)
+  guard !overflow, area <= maximumPixels else {
+    throw RenderingError.invalidCanvasSize(size)
+  }
+  return (width, height)
 }
 
 func alignedBytesPerRow(for width: Int) -> Int {

@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import Graphics
+import Metal
 import Rendering
 import XCTest
 
@@ -64,6 +65,7 @@ final class RendererTests: XCTestCase {
   }
 
   func testImageRowOrderIsPreservedInSoftwareAndMetal() throws {
+    try requireMetal()
     let source = try rgbaImage(
       width: 2, height: 2,
       pixels: [
@@ -86,6 +88,7 @@ final class RendererTests: XCTestCase {
   }
 
   func testMetalCompositorMatchesSoftwareForPixelAlignedFill() throws {
+    try requireMetal()
     let list = DisplayList(
       size: CGSize(width: 8, height: 8),
       commands: [.fill(CGRect(x: 0, y: 0, width: 4, height: 4), color(1, 0, 0), radius: 0)])
@@ -95,6 +98,7 @@ final class RendererTests: XCTestCase {
   }
 
   func testMetalCompositorHonorsClipStack() throws {
+    try requireMetal()
     let list = DisplayList(
       size: CGSize(width: 8, height: 8),
       commands: [
@@ -108,7 +112,21 @@ final class RendererTests: XCTestCase {
     XCTAssertEqual(pixel(image, x: 1, y: 1), [0, 0, 0, 0])
   }
 
+  func testMetalCompositorAppliesBackingScaleToGeometry() throws {
+    try requireMetal()
+    let list = DisplayList(
+      size: CGSize(width: 3, height: 2),
+      commands: [.fill(CGRect(x: 1, y: 0, width: 1, height: 1), color(0, 0, 1), radius: 0)])
+    let image = try MetalRenderer().render(list, scale: 2)
+
+    XCTAssertEqual(image.width, 6)
+    XCTAssertEqual(image.height, 4)
+    XCTAssertEqual(pixel(image, x: 2, y: 0), [0, 0, 255, 255])
+    XCTAssertEqual(pixel(image, x: 1, y: 0), [0, 0, 0, 0])
+  }
+
   func testMetalCompositorRendersAnInsideStroke() throws {
+    try requireMetal()
     let list = DisplayList(
       size: CGSize(width: 8, height: 8),
       commands: [
@@ -120,11 +138,39 @@ final class RendererTests: XCTestCase {
     XCTAssertEqual(pixel(image, x: 4, y: 4), [0, 0, 0, 0])
   }
 
+  func testShadowOffsetUsesCSSDownwardYAxisInBothRenderers() throws {
+    try requireMetal()
+    let list = DisplayList(
+      size: CGSize(width: 32, height: 32),
+      commands: [
+        .fill(CGRect(x: 0, y: 0, width: 32, height: 32), color(1, 1, 1), radius: 0),
+        .shadow(
+          CGRect(x: 10, y: 10, width: 8, height: 8), color(0, 0, 0, 0.8), radius: 0, blur: 1,
+          offset: CGSize(width: 0, height: 5)),
+      ])
+    let software = try SoftwareRenderer.render(list)
+    let metal = try MetalRenderer().render(list)
+
+    XCTAssertEqual(pixel(software, x: 14, y: 5), [255, 255, 255, 255])
+    XCTAssertLessThan(pixel(software, x: 14, y: 20)[0], 100)
+    XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+  }
+
   func testInvalidScaleIsRejected() {
     XCTAssertThrowsError(
       try SoftwareRenderer.render(DisplayList(size: CGSize(width: 1, height: 1)), scale: 0))
     XCTAssertThrowsError(
       try SoftwareRenderer.render(DisplayList(size: CGSize(width: 1, height: 1)), scale: .infinity))
+    XCTAssertThrowsError(
+      try SoftwareRenderer.render(DisplayList(size: CGSize(width: 20_000, height: 20_000))))
+    if MTLCreateSystemDefaultDevice() != nil {
+      XCTAssertThrowsError(
+        try MetalRenderer().render(DisplayList(size: CGSize(width: 20_000, height: 20_000))))
+    }
+  }
+
+  private func requireMetal() throws {
+    try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "This macOS host has no Metal device.")
   }
 
   private func color(_ red: Float, _ green: Float, _ blue: Float, _ alpha: Float = 1) -> Color {

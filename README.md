@@ -1,0 +1,59 @@
+# Browser
+
+A macOS browser written in Swift. It loads HTML over HTTP(S), constructs a DOM, evaluates a subset of JavaScript, cascades CSS, lays out boxes and paints them using Metal. The window has a location field, back, forward, reload and scrolling.
+
+**Experimental. Use trusted test pages only.** The engine runs in-process. It lacks browser-grade isolation, complete origin and content security policies, and full web standards coverage. The first Chrome comparison still fails. No version has been released.
+
+## Run
+
+Use macOS 15 or later and Xcode. Swift 6.4.3 is the preferred toolchain. The package remains buildable with Xcode 26.3's Swift 6.2.4. There are no external package dependencies. With [just](https://just.systems/) installed, run the following from the repository root.
+
+| Command | Result |
+| --- | --- |
+| `just dev` | Build and launch Browser at helgesver.re |
+| `just dev https://crescat.io/` | Open a development instance at another URL |
+| `just test` | Run the local tests, optionally passing SwiftPM test arguments |
+| `just build` | Build `dist/Browser.app` |
+| `just install` or `just reinstall` | Build an optimized app and replace `~/Applications/Browser.app` |
+| `just uninstall` | Remove only the installed app with bundle ID `no.helgesverre.browser` |
+
+Alternatively use `swift run Browser` and `swift test`. Press ⌘L to enter a URL and ⌘R to reload. Cookies and history last for the current session.
+
+## Engine
+
+| Target | Responsibility |
+| --- | --- |
+| DOM, HTML | Mutable tree, tokenizer, entities and tree construction |
+| CSS | Selectors, declarations, cascade and custom properties |
+| JavaScript | Independent lexer, parser, evaluator and host object interface |
+| Networking | Redirects and cookie policy over an ephemeral URLSession |
+| Web | Resource loading, document lifecycle and script bindings |
+| Layout | CSS lengths, inline, block, flex, grid, table and positioned layout |
+| Graphics, Rendering | Display commands, SIMD colors, Metal compositing and a software reference |
+| Browser | AppKit window and navigation |
+| SpecGen, Snapshot, PixelTest | Offline generation, headless rendering and exact image comparisons |
+
+Browser uses system HTTP/TLS, ImageIO, CoreText, Core Graphics, AppKit and Metal. It embeds no WebKit, Chromium or system JavaScript engine. Chrome is an external reference for development only. Script support includes simple classic scripts, lexical scopes, functions and objects. Modules, the complete Web API surface, hydration, most events and WebAssembly remain open.
+
+## Roadmap
+
+Follow the [project board](https://github.com/users/HelgeSverre/projects/3) and [issues](https://github.com/HelgeSverre/browser/issues).
+
+1. [helgesver.re](https://github.com/HelgeSverre/browser/milestone/1) — zero changed RGBA pixels against Chrome for the pinned static homepage, plus live and responsive checks.
+2. [crescat.io](https://github.com/HelgeSverre/browser/milestone/4) — responsive landing page, media and navigation.
+3. [sema-lang.com](https://github.com/HelgeSverre/browser/milestone/5) — documentation, code examples and theme behavior.
+4. [sema.run](https://github.com/HelgeSverre/browser/milestone/6) — stretch goal for a native Swift WebAssembly interpreter and module workers.
+
+[Interactive documents](https://github.com/HelgeSverre/browser/milestone/2) and [distribution](https://github.com/HelgeSverre/browser/milestone/3) track cross-cutting work. Bookmarks, extensions and sync are deferred.
+
+## Verify
+
+Run `swift run SpecGen --check` to verify pinned inputs and generated Swift. Use `swift run SpecGen` to regenerate after an intentional standards refresh. Generated names are an inventory, not a conformance score.
+
+```sh
+mkdir -p agent/output
+swift run -c release Snapshot agent/fixtures/homepage/index.html agent/output/browser.png 1280 900 \
+  --compare agent/fixtures/homepage/reference/*.png agent/output/diff.png
+```
+
+The comparison exits with status 3 on any pixel mismatch. Add `--metal` to use the GPU, `--trace` to print box geometry, or `--scripts` to enable supported scripts on a trusted input. The [fixture](agent/fixtures/homepage) isolates the server-rendered state with pinned assets and scripts removed. See [research](agent/research), [engineering notes](agent/README.md) and the [release procedure](agent/release.md).
