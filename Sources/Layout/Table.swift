@@ -194,12 +194,7 @@ private extension Engine {
         var columns = grid.columnHints.map { $0 ?? 0 }
         let requested = tableWidthHint(table, basis: available)
 
-        // Legacy pages commonly pair a table width with a complete `<col>`
-        // map.  Those tracks are the page's intended geometry.  Measuring a
-        // percentage-sized descendant as intrinsic content would otherwise
-        // feed the table's own resolved width back into a spanning cell and
-        // spuriously widen the table.  Keep fully declared tracks at their
-        // requested width. Overflow is handled by the cell's normal layout.
+        // Fully specified columns constrain spanning cells. Excess content overflows.
         if let requested, grid.columnHints.allSatisfy({ $0 != nil }) {
             let declared = trackTotal(columns, gap: spacing)
             if declared >= requested { return columns }
@@ -223,7 +218,9 @@ private extension Engine {
             switch widthHint {
             case .length(let length): hint = length
             case .percentage: hint = nil
-            case nil: hint = fixed ? nil : intrinsic(slot.cell, width: available)
+            case nil:
+                // Descendant percentages have no definite basis until the tracks are assigned.
+                hint = fixed ? nil : intrinsic(slot.cell, width: available, percentagesAreAuto: true)
             }
             guard let hint else { continue }
             grow(&columns, toFit: hint, at: slot.column, span: slot.columnSpan, spacing: spacing)

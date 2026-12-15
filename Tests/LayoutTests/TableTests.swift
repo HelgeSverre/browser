@@ -3,6 +3,7 @@ import CoreText
 import CSS
 import DOM
 import Foundation
+import HTML
 import Testing
 @testable import Layout
 
@@ -154,6 +155,32 @@ struct TableTests {
         #expect(abs(contentBaseline(in: cells[0]) - baseline) < 0.001)
         #expect(Double(cells[1].frame.height) - baseline >= cells[1].padding.bottom + CTFontGetDescent(cells[1].font).rounded())
         #expect(cells[0].frame.width > cells[1].frame.width * 2)
+    }
+
+    @Test("Auto table tracks use a percentage-sized image's natural width", arguments: [320.0, 480.0])
+    func measuresPercentageSizedReplacedContent(width: Double) throws {
+        let image = try #require(CGContext(
+            data: nil, width: 160, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.makeImage())
+        func widths(_ style: String) throws -> (cell: Double, image: Double) {
+            let document = HTMLParser.parse("""
+                <!doctype html><table><tr><td><span><img src="sample"></span></td><td>word</td></tr></table>
+                """)
+            let layout = LayoutEngine.render(
+                document, css: "table { width: 100% } td { padding: 0 } img { \(style) }",
+                viewport: CGSize(width: width, height: 120), images: ["sample": image])
+            func measuredWidth(_ tag: String) throws -> Double {
+                let node = try #require(document.descendants.first { $0.tag == tag })
+                return try #require(layout.frames[ObjectIdentifier(node)]).width
+            }
+            return try (measuredWidth("td"), measuredWidth("img"))
+        }
+
+        let natural = try widths("")
+        let percentage = try widths("width: 100%")
+        #expect(natural.cell == percentage.cell)
+        #expect(abs(percentage.image - percentage.cell) < 0.02)
     }
 
     private func makeEngine() -> Engine {

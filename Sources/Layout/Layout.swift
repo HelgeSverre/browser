@@ -123,7 +123,11 @@ final class Box {
             .resolve(value, basis: basis)?.layoutUnit()
     }
     func value(_ key: String, _ basis: Double) -> Double? { length(self[key], basis) }
-    func dimension(_ axis: String, _ basis: Double) -> Double? {
+    func dimension(_ axis: String, _ basis: Double, percentagesAreAuto: Bool = false) -> Double? {
+        if percentagesAreAuto {
+            let specified = self[axis].isEmpty ? node[axis] ?? "" : self[axis]
+            if specified.contains("%") { return nil }
+        }
         let extra = axis.hasSuffix("width") ? extras.width : extras.height
         if let size = value(axis, basis) {
             return max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
@@ -276,9 +280,9 @@ final class Engine {
         box.padding = edges("padding")
     }
 
-    func intrinsic(_ box: Box, width: Double) -> Double {
+    func intrinsic(_ box: Box, width: Double, percentagesAreAuto: Bool = false) -> Double {
         prepare(box, width: width)
-        if let size = box.dimension("width",width) { return size }
+        if let size = box.dimension("width", width, percentagesAreAuto: percentagesAreAuto) { return size }
         if box.node.tag == "#text" { return textWidth(box.node.data, box: box) }
         let avail = max(0, width - box.extras.width)
         var preferred = 0.0
@@ -297,7 +301,7 @@ final class Engine {
             for item in box.children where !item.outOfFlow {
                 let childWidth = box.display.contains("flex") && item.node.tag == "#text"
                     ? flexTextWidth(item)
-                    : intrinsic(item, width: avail) + item.margin.horizontal
+                    : intrinsic(item, width: avail, percentagesAreAuto: percentagesAreAuto) + item.margin.horizontal
                 if item.node.tag == "br" || (!item.display.hasPrefix("inline") && !box.display.contains("flex")) {
                     preferred = max(preferred, row, childWidth)
                     row = 0
