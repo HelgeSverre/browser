@@ -1,5 +1,6 @@
 import AppKit
 import Layout
+import Metal
 import Networking
 import Rendering
 import Web
@@ -11,7 +12,7 @@ struct FrameRequest: Sendable, Equatable {
 }
 
 struct Frame: Sendable {
-    let image: CGImage
+    let image: CGImage?
     let links: [(rect: CGRect, href: String)]
     let height: Double
     let request: FrameRequest
@@ -22,7 +23,7 @@ actor Content {
     private let session = BrowserSession()
     private var page: Page?
     private var layout: LayoutEngine?
-    private lazy var renderer = try? MetalRenderer()
+    private var renderer: MetalRenderer?
 
     func navigate(to url: URL) async throws -> (URL, String) {
         let loaded = try await Page.load(url, session: session)
@@ -32,7 +33,7 @@ actor Content {
         return (loaded.url, loaded.title)
     }
 
-    func frame(for request: FrameRequest) throws -> Frame? {
+    func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
         try Task.checkCancellation()
         guard let page else { return nil }
         if let layout {
@@ -47,9 +48,15 @@ actor Content {
         let limit = max(0, layout.contentHeight - request.size.height)
         let offset = min(limit, max(0, request.scroll))
         let result = layout.paint(scroll: offset)
-        let image =
-            try renderer?.render(result.displayList, scale: request.scale)
-            ?? SoftwareRenderer.render(result.displayList, scale: request.scale)
+        let image: CGImage?
+        if let target {
+            let gpu = try renderer ?? MetalRenderer(displaying: target)
+            renderer = gpu
+            try gpu.render(result.displayList, scale: request.scale, into: target)
+            image = nil
+        } else {
+            image = try SoftwareRenderer.render(result.displayList, scale: request.scale)
+        }
         return Frame(
             image: image, links: result.links, height: result.contentHeight,
             request: FrameRequest(size: request.size, scale: request.scale, scroll: offset))
@@ -64,6 +71,17 @@ final class Viewport: NSView {
     override var isFlipped: Bool { true }
     let content = Content()
     let surface = CALayer()
+    private let gpu: CAMetalLayer? = {
+        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
+        let layer = CAMetalLayer()
+        layer.device = device
+        layer.pixelFormat = .bgra8Unorm
+        layer.framebufferOnly = true
+        layer.presentsWithTransaction = true
+        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        layer.contentsGravity = .topLeft
+        return layer
+    }()
     var onLink: (String) -> Void = { _ in }
     var onError: (Error) -> Void = { _ in }
     private(set) var frameData: Frame?
@@ -71,6 +89,7 @@ final class Viewport: NSView {
     private var pending: FrameRequest?
     private var active: FrameRequest?
     private var scroll = 0.0
+    private var hasPage = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -81,6 +100,7 @@ final class Viewport: NSView {
         layer?.masksToBounds = true
         surface.contentsGravity = .topLeft
         layer?.addSublayer(surface)
+        if let gpu { surface.addSublayer(gpu) }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -92,6 +112,7 @@ final class Viewport: NSView {
         pending = nil
         scroll = 0
         frameData = nil
+        hasPage = true
         requestFrame()
     }
 
@@ -140,7 +161,7 @@ final class Viewport: NSView {
 
     private func requestFrame() {
         let size = bounds.size
-        guard size.width > 0, size.height > 0 else { return }
+        guard hasPage, size.width > 0, size.height > 0 else { return }
         let request = FrameRequest(size: size, scale: Double(window?.backingScaleFactor ?? 1), scroll: scroll)
         if let active {
             pending = active == request ? nil : request
@@ -159,9 +180,10 @@ final class Viewport: NSView {
                 pending = nil
                 active = request
                 do {
-                    let frame = try await content.frame(for: request)
+                    let drawable = drawable(for: request)
+                    let frame = try await content.frame(for: request, target: drawable.map(WindowTarget.init))
                     guard !Task.isCancelled else { return }
-                    if let frame { present(frame) }
+                    if let frame { present(frame, on: drawable) }
                 } catch {
                     guard !Task.isCancelled else { return }
                     onError(error)
@@ -172,7 +194,19 @@ final class Viewport: NSView {
         }
     }
 
-    private func present(_ frame: Frame) {
+    private func drawable(for request: FrameRequest) -> (any CAMetalDrawable)? {
+        guard let gpu else { return nil }
+        let pixels = CGSize(
+            width: ceil(request.size.width * request.scale),
+            height: ceil(request.size.height * request.scale))
+        guard pixels.width <= 16_384, pixels.height <= 16_384,
+            pixels.width * pixels.height <= 67_108_864
+        else { return nil }
+        if gpu.drawableSize != pixels { gpu.drawableSize = pixels }
+        return gpu.nextDrawable()
+    }
+
+    private func present(_ frame: Frame, on drawable: (any CAMetalDrawable)?) {
         frameData = frame
         if pending == nil { scroll = frame.request.scroll }
         CATransaction.begin()
@@ -180,6 +214,10 @@ final class Viewport: NSView {
         surface.contentsScale = frame.request.scale
         surface.frame = CGRect(origin: .zero, size: frame.request.size)
         surface.contents = frame.image
+        gpu?.isHidden = drawable == nil
+        gpu?.contentsScale = frame.request.scale
+        gpu?.frame = surface.bounds
+        drawable?.present()
         CATransaction.commit()
         window?.invalidateCursorRects(for: self)
     }

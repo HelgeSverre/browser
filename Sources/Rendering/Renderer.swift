@@ -3,6 +3,7 @@ import CoreText
 import Foundation
 import Graphics
 import Metal
+import QuartzCore
 import simd
 
 /// Errors raised while rasterizing a display list or moving pixels through Metal.
@@ -220,18 +221,33 @@ public enum SoftwareRenderer {
   }
 }
 
+/// Only the texture crosses the actor boundary. The window retains its drawable
+/// and does not present it until the renderer has scheduled its single write.
+/// Metal textures are thread-safe, but this SDK does not import them as Sendable.
+public struct WindowTarget: @unchecked Sendable {
+  fileprivate let texture: any MTLTexture
+  @MainActor public init(_ drawable: any CAMetalDrawable) { texture = drawable.texture }
+}
+
 /// A Metal compositor which accepts the same display list as `SoftwareRenderer`.
 /// Geometry is drawn by Metal. Text, shadows and images are uploaded as compact
 /// item textures, so a normal display list never uploads a CPU-rendered frame.
 public final class MetalRenderer {
-  private let device: any MTLDevice
-  private let commandQueue: any MTLCommandQueue
-  private let pipeline: any MTLRenderPipelineState
+  private let compositor: GPUCompositor
+  private let format: MTLPixelFormat
 
-  public init() throws {
+  public convenience init() throws {
     guard let device = MTLCreateSystemDefaultDevice() else {
       throw RenderingError.metalUnavailable
     }
+    try self.init(device: device, format: .rgba8Unorm)
+  }
+
+  public convenience init(displaying target: WindowTarget) throws {
+    try self.init(device: target.texture.device, format: target.texture.pixelFormat)
+  }
+
+  private init(device: any MTLDevice, format: MTLPixelFormat) throws {
     guard let commandQueue = device.makeCommandQueue() else {
       throw RenderingError.commandQueueCreationFailed
     }
@@ -249,7 +265,7 @@ public final class MetalRenderer {
     let descriptor = MTLRenderPipelineDescriptor()
     descriptor.vertexFunction = vertex
     descriptor.fragmentFunction = fragment
-    descriptor.colorAttachments[0].pixelFormat = .rgba8Unorm
+    descriptor.colorAttachments[0].pixelFormat = format
     descriptor.colorAttachments[0].isBlendingEnabled = true
     descriptor.colorAttachments[0].rgbBlendOperation = .add
     descriptor.colorAttachments[0].alphaBlendOperation = .add
@@ -257,19 +273,26 @@ public final class MetalRenderer {
     descriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
     descriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
     descriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+    let pipeline: any MTLRenderPipelineState
     do {
       pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
     } catch {
       throw RenderingError.pipelineCreationFailed(error.localizedDescription)
     }
-    self.device = device
-    self.commandQueue = commandQueue
+    self.format = format
+    compositor = try GPUCompositor(device: device, commandQueue: commandQueue, pipeline: pipeline)
   }
 
   /// Renders into an off-screen RGBA8 Metal texture and synchronously reads it back.
   public func render(_ list: DisplayList, scale: Double = 1) throws -> CGImage {
-    try GPUCompositor(device: device, commandQueue: commandQueue, pipeline: pipeline).render(
-      list, scale: scale)
+    guard format == .rgba8Unorm else { throw RenderingError.textureCreationFailed }
+    return try compositor.render(list, scale: scale)
+  }
+
+  /// Draw directly into the window's swap chain. No CPU image or readback.
+  public func render(_ list: DisplayList, scale: Double, into target: WindowTarget) throws {
+    guard format == target.texture.pixelFormat else { throw RenderingError.textureCreationFailed }
+    try compositor.render(list, scale: scale, into: target.texture)
   }
 
   private static let shaderSource = """

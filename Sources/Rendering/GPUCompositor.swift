@@ -123,20 +123,7 @@ final class GPUCompositor {
     else {
       throw RenderingError.bufferCreationFailed
     }
-    guard let commandBuffer = commandQueue.makeCommandBuffer() else {
-      throw RenderingError.commandBufferCreationFailed
-    }
-    let pass = MTLRenderPassDescriptor()
-    pass.colorAttachments[0].texture = target
-    pass.colorAttachments[0].loadAction = .clear
-    pass.colorAttachments[0].storeAction = .store
-    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
-    guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
-      throw RenderingError.renderPassCreationFailed
-    }
-    encoder.setRenderPipelineState(pipeline)
-    try encode(list.commands, into: encoder, width: width, height: height, scale: scale)
-    encoder.endEncoding()
+    let commandBuffer = try draw(list, scale: scale, into: target)
     guard let blit = commandBuffer.makeBlitCommandEncoder() else {
       throw RenderingError.commandBufferCreationFailed
     }
@@ -153,6 +140,7 @@ final class GPUCompositor {
       throw RenderingError.commandFailed(
         commandBuffer.error?.localizedDescription ?? "Unknown GPU failure.")
     }
+    defer { withExtendedLifetime(readback) {} }
     let padded = Data(bytesNoCopy: readback.contents(), count: readbackLength, deallocator: .none)
     var compact = Data(capacity: width * height * 4)
     padded.withUnsafeBytes { source in
@@ -163,6 +151,38 @@ final class GPUCompositor {
       }
     }
     return try image(width: width, height: height, pixels: compact)
+  }
+
+  func render(_ list: DisplayList, scale: Double, into target: any MTLTexture) throws {
+    let (width, height) = try rasterDimensions(size: list.size, scale: scale)
+    guard target.width == width, target.height == height, target.device === device else {
+      throw RenderingError.invalidCanvasSize(list.size)
+    }
+    let buffer = try draw(list, scale: scale, into: target)
+    buffer.commit()
+    // CAMetalLayer.presentsWithTransaction pairs presentation with the resize.
+    buffer.waitUntilScheduled()
+    if buffer.status == .error {
+      throw RenderingError.commandFailed(buffer.error?.localizedDescription ?? "Unknown GPU failure.")
+    }
+  }
+
+  private func draw(_ list: DisplayList, scale: Double, into target: any MTLTexture) throws -> any MTLCommandBuffer {
+    guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+      throw RenderingError.commandBufferCreationFailed
+    }
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = target
+    pass.colorAttachments[0].loadAction = .clear
+    pass.colorAttachments[0].storeAction = .store
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+    guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+      throw RenderingError.renderPassCreationFailed
+    }
+    defer { encoder.endEncoding() }
+    encoder.setRenderPipelineState(pipeline)
+    try encode(list.commands, into: encoder, width: target.width, height: target.height, scale: scale)
+    return commandBuffer
   }
 
   private func encode(

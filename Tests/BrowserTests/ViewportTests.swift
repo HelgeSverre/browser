@@ -49,7 +49,13 @@ struct ViewportTests {
         let narrow = try #require(viewport.frameData)
         #expect(narrow.request.size == CGSize(width: 330, height: 300))
         #expect(narrow.height > wide.height + 170)
-        #expect(narrow.image.width == Int(330 * window.backingScaleFactor))
+        if let layer = viewport.surface.sublayers?.first as? CAMetalLayer {
+            #expect(narrow.image == nil)
+            #expect(layer.drawableSize.width == 330 * window.backingScaleFactor)
+            #expect(layer.frame.size == narrow.request.size)
+        } else {
+            #expect(narrow.image?.width == Int(330 * window.backingScaleFactor))
+        }
         #expect(viewport.surface.frame.size == narrow.request.size)
         let previous = try #require(wide.links.first)
         let moved = try #require(narrow.links.first)
