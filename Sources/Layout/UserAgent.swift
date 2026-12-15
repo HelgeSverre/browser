@@ -2,6 +2,7 @@
 let userAgentCSS = """
 html,body,article,aside,section,main,nav,header,footer,div,figure,figcaption,hgroup,address,pre,blockquote,form,fieldset,p,hr,h1,h2,h3,h4,h5,h6,ol,ul,li,dl,dt,dd,details,summary,center { display:block }
 body { margin:8px }
+center { text-align:center }
 p,ol,ul,dl,pre,blockquote { margin-top:1em; margin-bottom:1em }
 ul,ol { padding-left:40px }
 dd { margin-left:40px }

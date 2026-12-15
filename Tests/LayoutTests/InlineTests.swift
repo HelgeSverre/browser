@@ -8,6 +8,15 @@ import Testing
 
 @Suite("Inline layout")
 struct InlineTests {
+    @Test(arguments: [100, 131])
+    func centerAlignmentYieldsToAuthorStyles(width: Int) throws {
+        let line = render("<center>AA</center><center style='text-align:right'>AA</center>", width: width)
+        let centered = try #require(line.runs.first?.origin.x)
+        let alignedRight = try #require(line.runs.last?.origin.x)
+        #expect(alignedRight > 0)
+        #expect(abs(centered - alignedRight / 2) < 0.01)
+    }
+
     @Test func shapedTextAdvancesByItsMeasuredWidth() throws {
         let line = render("<span>Wide</span><span>next</span>")
         let first = try #require(line.runs.first)
