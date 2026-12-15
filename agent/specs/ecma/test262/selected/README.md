@@ -29,6 +29,9 @@ The runner in `Tests/JavaScriptTests/Test262/` follows Test262's `INTERPRETING.m
   constructor has the named type.
 - **Features.** A test that names a feature outside the runner's supported set is skipped. So is a test
   with the `module`, `async`, `CanBlockIsFalse` or `CanBlockIsTrue` flag.
+- **Host data.** The engine classifies identifier characters with the Unicode data of the operating
+  system. The `language/identifiers` tests for a Unicode version newer than 16 are skipped, because
+  their result depends on the host.
 - **Limits.** Tests run under the engine's default `JSExecutionLimits`. A test that exhausts them fails
   in the `limit` category.
 

@@ -427,7 +427,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/future-reserved-words` | 55 | 85 | 0 | 0 |
 | `language/global-code` | 42 | 69 | 2 | 4 |
 | `language/identifier-resolution` | 14 | 20 | 2 | 0 |
-| `language/identifiers` | 268 | 519 | 0 | 16 |
+| `language/identifiers` | 268 | 519 | 16 | 0 |
 | `language/keywords` | 25 | 50 | 0 | 0 |
 | `language/line-terminators` | 41 | 74 | 0 | 8 |
 | `language/literals/boolean` | 4 | 8 | 0 | 0 |
@@ -560,7 +560,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 84 | 0 | 50 |
-| **Total** | 22363 | 28159 | 13719 | 822 |
+| **Total** | 22363 | 28159 | 13735 | 806 |
 
 ## Skipped
 
@@ -590,6 +590,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: Temporal | 16 |
 | feature: explicit-resource-management | 16 |
 | feature: resizable-arraybuffer | 16 |
+| host: Unicode 17 identifier data depends on the operating system | 16 |
 | feature: for-in-order | 12 |
 | feature: Float16Array | 10 |
 | feature: for-of | 8 |
@@ -608,8 +609,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | unsupported-syntax | 513 |
 | harness | 80 |
 | limit | 64 |
-| syntax-error | 56 |
 | exception: ReferenceError | 53 |
+| syntax-error | 40 |
 | assertion | 36 |
 | exception: SyntaxError | 16 |
 | exception: TypeError | 2 |
