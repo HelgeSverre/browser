@@ -233,6 +233,34 @@ final class RendererTests: XCTestCase {
     XCTAssertEqual(pixel(image, x: 1, y: 0), [0, 0, 0, 0])
   }
 
+  func testMixedBordersKeepDotAndDashGapsAtEachScale() throws {
+    let document = HTMLParser.parse("<div></div>")
+    let css = """
+      body { margin: 0 }
+      div { box-sizing: border-box; width: 33px; height: 28px;
+            border-top: .5px dotted black; border-left: 4px dotted red; border-right: 3px dashed blue }
+      """
+    let white: [UInt8] = [255, 255, 255, 255]
+    for scale in [1, 2] {
+      let list = LayoutEngine.render(
+        document, css: css, viewport: CGSize(width: 33, height: 28), scale: Double(scale)).displayList
+      func check(_ image: CGImage) {
+        let top = (8 * scale..<24 * scale).map { pixel(image, x: $0, y: 0) }
+        XCTAssertTrue(top.contains([0, 0, 0, 255]) && top.contains(white))
+        XCTAssertEqual(pixel(image, x: 2 * scale, y: 10 * scale), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 2 * scale, y: 6 * scale), white)
+        XCTAssertNotEqual(pixel(image, x: 0, y: 8 * scale), [255, 0, 0, 255])
+        let dashes = (3 * scale..<25 * scale).map { pixel(image, x: 31 * scale, y: $0) }
+        XCTAssertTrue(dashes.contains(white))
+        XCTAssertTrue(dashes.split { $0 != [0, 0, 255, 255] }.contains { $0.count >= 4 * scale })
+      }
+      check(try SoftwareRenderer.render(list, scale: Double(scale)))
+      if MTLCreateSystemDefaultDevice() != nil {
+        check(try MetalRenderer().render(list, scale: Double(scale)))
+      }
+    }
+  }
+
   func testMetalCompositorRendersAnInsideStroke() throws {
     try requireMetal()
     let list = DisplayList(

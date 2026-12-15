@@ -272,11 +272,7 @@ final class Engine {
         func edges(_ key: String) -> Edges {
             func side(_ name: String) -> Double {
                 let prefix = key + "-" + name
-                if key == "border" {
-                    let style = box[prefix + "-style"]
-                    if style == "none" || style == "hidden" { return 0 }
-                    return floor(box.value(prefix + "-width", width) ?? box.value("border-width", width) ?? 0)
-                }
+                if key == "border" { return box.borderWidth(prefix, scale: scale) }
                 return box.value(prefix, width) ?? box.value(key, width) ?? 0
             }
             return Edges(top: side("top"), right: side("right"), bottom: side("bottom"), left: side("left"))

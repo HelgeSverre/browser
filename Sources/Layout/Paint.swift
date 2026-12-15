@@ -82,7 +82,7 @@ extension Engine {
                         paintBackground(box, rect: local, in: space, radius: radius, commands: &commands)
                     }
                     for shadow in shadows where shadow.inset { commands.append(.shadow(shadow)) }
-                    box.paintBorder(in: bounds, radius: radius, commands: &commands)
+                    box.paintBorder(in: bounds, radius: radius, viewport: canvas, scale: scale, commands: &commands)
                 }
             }
             let content = box.contentBox(in: local)
@@ -173,28 +173,6 @@ private extension Box {
                 box, color: ink, radius: inset ? radius - max(border.top, border.left) : radius,
                 blur: sizes.count > 2 ? sizes[2] : 0, offset: CGSize(width: sizes[0], height: sizes[1]),
                 spread: sizes.count > 3 ? sizes[3] : 0, inset: inset)
-        }
-    }
-
-    func paintBorder(in rect: CGRect, radius: Double, commands: inout [DrawCommand]) {
-        guard border.horizontal + border.vertical > 0 else { return }
-        func ink(_ edge: String) -> Color {
-            parseColor(self["border-\(edge)-color"]) ?? parseColor(self["border-color"]) ?? color
-        }
-        let b = border
-        if b.left == b.top && b.top == b.right && b.top == b.bottom && ink("left") == ink("right")
-            && ink("left") == ink("top") && ink("left") == ink("bottom") {
-            commands.append(.stroke(rect,ink("top"),width:b.top,radius:radius))
-            return
-        }
-        let edges = [
-            ("top",CGRect(x:rect.minX,y:rect.minY,width:rect.width,height:b.top)),
-            ("right",CGRect(x:rect.maxX-b.right,y:rect.minY,width:b.right,height:rect.height)),
-            ("bottom",CGRect(x:rect.minX,y:rect.maxY-b.bottom,width:rect.width,height:b.bottom)),
-            ("left",CGRect(x:rect.minX,y:rect.minY,width:b.left,height:rect.height))
-        ]
-        for (name,edge) in edges where !edge.isEmpty {
-            commands.append(.fill(edge,ink(name),radius:0))
         }
     }
 }

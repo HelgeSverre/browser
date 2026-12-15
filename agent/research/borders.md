@@ -24,7 +24,7 @@ empty gaps. The 4px dashed edge contains square-ended segments and gaps. The
 intent that a renderer distributes the pattern over each edge rather than
 hardcoding a global phase.
 
-The current browser emits continuous solid rectangles for each input. The
+Before #76 the browser emitted continuous solid rectangles for each input. The
 focused fixture differs from Chrome at 612 of 12,100 pixels at 1× and 2,102 of
 48,400 pixels at 2×. The mixed and rounded fixture differs at 1,899 of 22,000
 pixels in the software renderer at 1× and 6,573 of 88,000 at 2×. Metal shows
@@ -32,38 +32,17 @@ the same missing pattern, within its existing edge-coverage variation.
 
 ## Cause
 
-The CSS layer preserves `border-*-style`, and layout already makes `none` and
-`hidden` zero-width. `Box.paintBorder` only reads width and color. It emits a
-single `stroke` for uniform borders or four solid `fill` rectangles for mixed
-edges, so every nonzero style paints as solid.
+The cascade preserved the style of each side. Painting previously considered only widths and colors, which turned all nonzero edges into solid bands.
 
-## Recommended bounded implementation
+## Implementation and measurements
 
-Keep the existing solid fast paths. Add a small pure-Graphics border segment
-planner that accepts an edge's snapped rectangle, style, width, orientation and
-backing scale. It returns paint rectangles with an optional corner radius.
+[CSS Values 4](https://www.w3.org/TR/css-values-4/#snap-a-length-as-a-border-width) defines device-space snapping of nonzero widths. Layout resolves each edge in backing pixels and keeps thin visible lines at least one device pixel wide.
 
-1. Resolve all four styles in `Box.paintBorder` and skip `none` and `hidden`.
-2. For `dotted`, produce square cells of one border-width with radius equal to
-   half that width. For `dashed`, produce square-ended cells. Select a nominal
-   device-space length and distribute the remaining space evenly across gaps so
-   the two ends are symmetric. The exact nominal values are an implementation
-   choice permitted by the specification.
-3. Convert planned cells back to CSS pixels and emit existing `.fill` commands.
-   Both software and Metal renderers already share `.fill` and rounded-rectangle
-   coverage, so this avoids duplicate pattern algorithms or a renderer-specific
-   branch.
-4. Cap planned cells per edge and increase their device-space step when the cap
-   is reached. Clip cell rectangles to their edge strip. This bounds work for
-   untrusted dimensions while retaining a visible pattern.
-5. Treat square corners as independent edge strips. For rounded corners, follow
-   up with arc-aware placement and a common border-band clip. The standard does
-   not prescribe the style transition between adjoining edges, so the initial
-   implementation can define a stable paint order and test it structurally.
+Layout calculates visible segments arithmetically. It sends existing fill commands with rounded or square corners to both renderers. Thin dots keep a regular pitch with whole-pixel gaps. Larger dots spread remaining space between the end caps. Short dashes may shrink to keep both ends painted. The solid stroke path remains shared and unchanged for uniform solid edges.
 
-`double`, `groove`, `ridge`, `inset` and `outset` should remain separate work.
-They need color derivation and nested border bands, whereas dotted and dashed
-can reuse the current opaque fill path.
+On the five-edge sample 274 software pixels and 260 Metal pixels differed at 1×, down from 612. At 2× those counts were 510 and 499, down from 2,102. A separate 98-case sample covered seven lengths, seven widths and both patterns. Its mean absolute channel error stayed under 0.38 at 1× and 0.30 at 2× on both renderers.
+
+A rounded outer clip is only an approximation for patterned corners. Following the arcs, joining dissimilar sides without overdraw and painting the relief and double styles remain open.
 
 ## Focused regression coverage
 
