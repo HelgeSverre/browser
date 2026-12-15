@@ -57,6 +57,17 @@ struct InlineTests {
         #expect(line.fills.contains { $0.minY > baseline && $0.height > 0 })
     }
 
+    @Test(arguments: [36, 64])
+    func atomicInlinesProvideWrappingBoundaries(width: Int) throws {
+        for space in ["", " "] {
+            let input = "<span>AA\(space)</span><span style='display:inline-block;width:24px;height:12px'></span><span>\(space)BB</span>"
+            let line = render(input, style: "line-height:20px", width: width)
+            let first = try #require(line.runs.first { $0.text == "AA" }?.origin.y)
+            let second = try #require(line.runs.first { $0.text == "BB" }?.origin.y)
+            #expect(second - first == (width == 36 ? 40 : 20))
+        }
+    }
+
     private typealias Run = (text: String, font: CTFont, origin: CGPoint)
 
     private func render(_ input: String, style: String = "", width: Int = 200) -> (runs: [Run], fills: [CGRect]) {

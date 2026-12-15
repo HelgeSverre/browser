@@ -43,7 +43,7 @@ extension Engine {
                     output.add(.text(" ", box: box, breakBefore: true))
                     collapsingSpace = mode.collapses
                 case let .word(value):
-                    output.add(.text(value, box: box, breakBefore: false))
+                    output.add(.text(value, box: box, breakBefore: output.items.last?.isAtomic == true))
                     collapsingSpace = false
                 }
             }
@@ -60,7 +60,7 @@ extension Engine {
                 return
             }
             if isAtomicInline(item) {
-                output.add(.atomic(item, breakBefore: true))
+                output.add(.atomic(item))
                 collapsingSpace = false
                 return
             }
@@ -154,17 +154,23 @@ private enum InlinePiece {
 
 private enum InlineItem {
     case text(String, box: Box, breakBefore: Bool)
-    case atomic(Box, breakBefore: Bool)
+    case atomic(Box)
 
     var box: Box {
         switch self {
-        case let .text(_, box, _), let .atomic(box, _): return box
+        case let .text(_, box, _), let .atomic(box): return box
         }
+    }
+
+    var isAtomic: Bool {
+        if case .atomic = self { return true }
+        return false
     }
 
     var canBreakBefore: Bool {
         switch self {
-        case let .text(_, _, allowed), let .atomic(_, allowed): return allowed
+        case let .text(_, _, allowed): return allowed
+        case .atomic: return true
         }
     }
 }
@@ -187,7 +193,7 @@ private struct InlineLineAccumulator {
     }
 
     mutating func add(_ item: InlineItem) {
-        if case let .atomic(box, _) = item, box.frame.size == .zero {
+        if case let .atomic(box) = item, box.frame.size == .zero {
             // Atomic inline boxes establish their own formatting context. Text
             // nodes never reach this path, which prevents recursive text layout.
             engine.layout(box, width: width)
@@ -213,7 +219,10 @@ private struct InlineLineAccumulator {
                 flush(force: true)
                 return
             }
-            if let boundary = items.lastIndex(where: \.canBreakBefore), boundary > 0 {
+            if item.canBreakBefore {
+                discardTrailingCollapsedSpace()
+                flush(force: true)
+            } else if let boundary = items.lastIndex(where: \.canBreakBefore), boundary > 0 {
                 let boundaryItem = items[boundary]
                 let trailing: [InlineItem]
                 if case .text(" ", _, _) = boundaryItem {
@@ -254,7 +263,7 @@ private struct InlineLineAccumulator {
                     container.interactionFragments.append((CGRect(x: x, y: cursor, width: itemWidth, height: metrics.height), target))
                 }
                 x += itemWidth
-            case let .atomic(box, _):
+            case let .atomic(box):
                 let itemWidth = measure(item)
                 let itemHeight = atomicHeight(box)
                 let outerHeight = itemHeight + box.margin.vertical
@@ -310,7 +319,7 @@ private struct InlineLineAccumulator {
         switch item {
         case let .text(string, box, _):
             return engine.textWidth(string, box: box)
-        case let .atomic(box, _):
+        case let .atomic(box):
             let content: Double
             if box.frame.width > 0 { content = box.frame.width }
             else if let explicit = box.value("width", width) { content = explicit }
@@ -374,6 +383,13 @@ private struct InlineLineAccumulator {
     private mutating func append(_ item: InlineItem, width: Double) {
         items.append(item)
         used += width
+    }
+
+    private mutating func discardTrailingCollapsedSpace() {
+        guard let last = items.last, case .text(" ", let box, _) = last,
+              engine.whitespaceMode(of: box).collapses else { return }
+        items.removeLast()
+        used -= measure(last)
     }
 
     private func breakText(_ text: String, box: Box, width: Double) -> [String] {
