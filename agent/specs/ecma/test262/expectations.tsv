@@ -84,6 +84,80 @@ language/comments/S7.4_A5.js	sloppy	limit
 language/comments/S7.4_A5.js	strict	limit
 language/comments/S7.4_A6.js	sloppy	limit
 language/comments/S7.4_A6.js	strict	limit
+language/computed-property-names/class/accessor/getter-duplicates.js	sloppy	unsupported-syntax
+language/computed-property-names/class/accessor/getter-duplicates.js	strict	unsupported-syntax
+language/computed-property-names/class/accessor/getter.js	sloppy	unsupported-syntax
+language/computed-property-names/class/accessor/getter.js	strict	unsupported-syntax
+language/computed-property-names/class/accessor/setter-duplicates.js	sloppy	unsupported-syntax
+language/computed-property-names/class/accessor/setter-duplicates.js	strict	unsupported-syntax
+language/computed-property-names/class/accessor/setter.js	sloppy	unsupported-syntax
+language/computed-property-names/class/accessor/setter.js	strict	unsupported-syntax
+language/computed-property-names/class/method/constructor-can-be-generator.js	sloppy	unsupported-syntax
+language/computed-property-names/class/method/constructor-can-be-generator.js	strict	unsupported-syntax
+language/computed-property-names/class/method/constructor-can-be-getter.js	sloppy	unsupported-syntax
+language/computed-property-names/class/method/constructor-can-be-getter.js	strict	unsupported-syntax
+language/computed-property-names/class/method/constructor-can-be-setter.js	sloppy	unsupported-syntax
+language/computed-property-names/class/method/constructor-can-be-setter.js	strict	unsupported-syntax
+language/computed-property-names/class/method/constructor-duplicate-1.js	sloppy	unsupported-syntax
+language/computed-property-names/class/method/constructor-duplicate-1.js	strict	unsupported-syntax
+language/computed-property-names/class/method/constructor-duplicate-2.js	sloppy	unsupported-syntax
+language/computed-property-names/class/method/constructor-duplicate-2.js	strict	unsupported-syntax
+language/computed-property-names/class/method/constructor-duplicate-3.js	sloppy	unsupported-syntax
+language/computed-property-names/class/method/constructor-duplicate-3.js	strict	unsupported-syntax
+language/computed-property-names/class/method/constructor.js	sloppy	unsupported-syntax
+language/computed-property-names/class/method/constructor.js	strict	unsupported-syntax
+language/computed-property-names/class/method/generator.js	sloppy	unsupported-syntax
+language/computed-property-names/class/method/generator.js	strict	unsupported-syntax
+language/computed-property-names/class/method/number.js	sloppy	unsupported-syntax
+language/computed-property-names/class/method/number.js	strict	unsupported-syntax
+language/computed-property-names/class/method/string.js	sloppy	unsupported-syntax
+language/computed-property-names/class/method/string.js	strict	unsupported-syntax
+language/computed-property-names/class/method/symbol.js	sloppy	unsupported-syntax
+language/computed-property-names/class/method/symbol.js	strict	unsupported-syntax
+language/computed-property-names/class/static/generator-constructor.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/generator-constructor.js	strict	unsupported-syntax
+language/computed-property-names/class/static/generator-prototype.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/generator-prototype.js	strict	unsupported-syntax
+language/computed-property-names/class/static/getter-constructor.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/getter-constructor.js	strict	unsupported-syntax
+language/computed-property-names/class/static/getter-prototype.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/getter-prototype.js	strict	unsupported-syntax
+language/computed-property-names/class/static/method-constructor.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/method-constructor.js	strict	unsupported-syntax
+language/computed-property-names/class/static/method-number-order.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/method-number-order.js	strict	unsupported-syntax
+language/computed-property-names/class/static/method-number.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/method-number.js	strict	unsupported-syntax
+language/computed-property-names/class/static/method-prototype.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/method-prototype.js	strict	unsupported-syntax
+language/computed-property-names/class/static/method-string-order.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/method-string-order.js	strict	unsupported-syntax
+language/computed-property-names/class/static/method-string.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/method-string.js	strict	unsupported-syntax
+language/computed-property-names/class/static/method-symbol-order.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/method-symbol-order.js	strict	unsupported-syntax
+language/computed-property-names/class/static/method-symbol.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/method-symbol.js	strict	unsupported-syntax
+language/computed-property-names/class/static/setter-constructor.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/setter-constructor.js	strict	unsupported-syntax
+language/computed-property-names/class/static/setter-prototype.js	sloppy	unsupported-syntax
+language/computed-property-names/class/static/setter-prototype.js	strict	unsupported-syntax
+language/computed-property-names/object/accessor/getter-super.js	sloppy	unsupported-syntax
+language/computed-property-names/object/accessor/getter-super.js	strict	unsupported-syntax
+language/computed-property-names/object/accessor/setter-super.js	sloppy	unsupported-syntax
+language/computed-property-names/object/accessor/setter-super.js	strict	unsupported-syntax
+language/computed-property-names/object/method/generator.js	sloppy	unsupported-syntax
+language/computed-property-names/object/method/generator.js	strict	unsupported-syntax
+language/computed-property-names/object/method/super.js	sloppy	unsupported-syntax
+language/computed-property-names/object/method/super.js	strict	unsupported-syntax
+language/computed-property-names/to-name-side-effects/class.js	sloppy	unsupported-syntax
+language/computed-property-names/to-name-side-effects/class.js	strict	unsupported-syntax
+language/computed-property-names/to-name-side-effects/numbers-class.js	sloppy	unsupported-syntax
+language/computed-property-names/to-name-side-effects/numbers-class.js	strict	unsupported-syntax
+language/destructuring/binding/syntax/destructuring-array-parameters-function-arguments-length.js	sloppy	unsupported-syntax
+language/destructuring/binding/syntax/destructuring-array-parameters-function-arguments-length.js	strict	unsupported-syntax
+language/destructuring/binding/syntax/destructuring-object-parameters-function-arguments-length.js	sloppy	unsupported-syntax
+language/destructuring/binding/syntax/destructuring-object-parameters-function-arguments-length.js	strict	unsupported-syntax
 language/eval-code/direct/async-gen-func-decl-a-following-parameter-is-named-arguments-declare-arguments-and-assign.js	sloppy	unsupported-syntax
 language/eval-code/direct/async-gen-func-decl-a-following-parameter-is-named-arguments-declare-arguments.js	sloppy	unsupported-syntax
 language/eval-code/direct/async-gen-func-decl-a-preceding-parameter-is-named-arguments-declare-arguments-and-assign.js	sloppy	unsupported-syntax
@@ -182,6 +256,24 @@ language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-presen
 language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments.js	sloppy	unsupported-syntax
 language/expressions/addition/S11.6.1_A2.2_T2.js	sloppy	exception: ReferenceError
 language/expressions/addition/S11.6.1_A2.2_T2.js	strict	exception: ReferenceError
+language/expressions/arrow-function/dflt-params-template-literal-division.js	sloppy	unsupported-syntax
+language/expressions/arrow-function/dflt-params-template-literal-division.js	strict	unsupported-syntax
+language/expressions/arrow-function/dstr/ary-ptrn-elem-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/expressions/arrow-function/dstr/ary-ptrn-elem-id-init-fn-name-class.js	strict	unsupported-syntax
+language/expressions/arrow-function/dstr/dflt-ary-ptrn-elem-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/expressions/arrow-function/dstr/dflt-ary-ptrn-elem-id-init-fn-name-class.js	strict	unsupported-syntax
+language/expressions/arrow-function/dstr/dflt-obj-ptrn-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/expressions/arrow-function/dstr/dflt-obj-ptrn-id-init-fn-name-class.js	strict	unsupported-syntax
+language/expressions/arrow-function/dstr/obj-ptrn-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/expressions/arrow-function/dstr/obj-ptrn-id-init-fn-name-class.js	strict	unsupported-syntax
+language/expressions/arrow-function/lexical-super-call-from-within-constructor.js	sloppy	unsupported-syntax
+language/expressions/arrow-function/lexical-super-call-from-within-constructor.js	strict	unsupported-syntax
+language/expressions/arrow-function/lexical-super-property-from-within-constructor.js	sloppy	unsupported-syntax
+language/expressions/arrow-function/lexical-super-property-from-within-constructor.js	strict	unsupported-syntax
+language/expressions/arrow-function/lexical-super-property.js	sloppy	unsupported-syntax
+language/expressions/arrow-function/lexical-super-property.js	strict	unsupported-syntax
+language/expressions/arrow-function/lexical-supercall-from-immediately-invoked-arrow.js	sloppy	unsupported-syntax
+language/expressions/arrow-function/lexical-supercall-from-immediately-invoked-arrow.js	strict	unsupported-syntax
 language/expressions/assignment/destructuring/default-expr-throws-iterator-return-is-not-callable.js	sloppy	unsupported-syntax
 language/expressions/assignment/destructuring/default-expr-throws-iterator-return-is-not-callable.js	strict	unsupported-syntax
 language/expressions/assignment/destructuring/target-assign-throws-iterator-return-is-not-callable.js	sloppy	unsupported-syntax
@@ -192,6 +284,42 @@ language/expressions/assignment/target-super-computed-reference.js	sloppy	unsupp
 language/expressions/assignment/target-super-computed-reference.js	strict	unsupported-syntax
 language/expressions/assignment/target-super-identifier-reference-null.js	sloppy	unsupported-syntax
 language/expressions/assignment/target-super-identifier-reference-null.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/direct-asyncarrowfunction-2.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/direct-asyncarrowfunction-2.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/direct-callexpression-templateliteral.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/direct-callexpression-templateliteral.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/direct-import.meta.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/direct-import.meta.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/direct-memberexpression-templateliteral.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/direct-memberexpression-templateliteral.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/direct-primaryexpression-asyncfunctionexpression.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/direct-primaryexpression-asyncfunctionexpression.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/direct-primaryexpression-asyncgeneratorexpression.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/direct-primaryexpression-asyncgeneratorexpression.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/direct-primaryexpression-classexpression.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/direct-primaryexpression-classexpression.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/direct-primaryexpression-generatorexpression.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/direct-primaryexpression-generatorexpression.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/direct-primaryexpression-regularexpressionliteral.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/direct-primaryexpression-regularexpressionliteral.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-asyncarrowfunction-2.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-asyncarrowfunction-2.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-callexpression-templateliteral.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-callexpression-templateliteral.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-import.meta.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-import.meta.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-memberexpression-templateliteral.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-memberexpression-templateliteral.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-primaryexpression-asyncfunctionexpression.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-primaryexpression-asyncfunctionexpression.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-primaryexpression-asyncgeneratorexpression.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-primaryexpression-asyncgeneratorexpression.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-primaryexpression-classexpression.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-primaryexpression-classexpression.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-primaryexpression-generatorexpression.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-primaryexpression-generatorexpression.js	strict	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-primaryexpression-regularexpressionliteral.js	sloppy	unsupported-syntax
+language/expressions/assignmenttargettype/parenthesized-primaryexpression-regularexpressionliteral.js	strict	unsupported-syntax
 language/expressions/delete/11.4.1-4.a-10.js	sloppy	exception: ReferenceError
 language/expressions/delete/11.4.1-4.a-10.js	strict	exception: ReferenceError
 language/expressions/delete/11.4.1-5-a-28-s.js	sloppy	exception: ReferenceError
@@ -231,10 +359,84 @@ language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluat
 language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-class-expression.js	strict	unsupported-syntax
 language/expressions/logical-not/S9.2_A6_T2.js	sloppy	exception: ReferenceError
 language/expressions/logical-not/S9.2_A6_T2.js	strict	exception: ReferenceError
+language/expressions/object/cpn-obj-lit-computed-property-name-from-async-arrow-function-expression.js	sloppy	syntax-error
+language/expressions/object/cpn-obj-lit-computed-property-name-from-async-arrow-function-expression.js	strict	syntax-error
+language/expressions/object/cpn-obj-lit-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
+language/expressions/object/cpn-obj-lit-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
+language/expressions/object/cpn-obj-lit-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
+language/expressions/object/cpn-obj-lit-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
+language/expressions/object/dstr/meth-ary-ptrn-elem-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/expressions/object/dstr/meth-ary-ptrn-elem-id-init-fn-name-class.js	strict	unsupported-syntax
+language/expressions/object/dstr/meth-dflt-ary-ptrn-elem-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/expressions/object/dstr/meth-dflt-ary-ptrn-elem-id-init-fn-name-class.js	strict	unsupported-syntax
+language/expressions/object/dstr/meth-dflt-obj-ptrn-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/expressions/object/dstr/meth-dflt-obj-ptrn-id-init-fn-name-class.js	strict	unsupported-syntax
+language/expressions/object/dstr/meth-obj-ptrn-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/expressions/object/dstr/meth-obj-ptrn-id-init-fn-name-class.js	strict	unsupported-syntax
+language/expressions/object/getter-super-prop.js	sloppy	unsupported-syntax
+language/expressions/object/getter-super-prop.js	strict	unsupported-syntax
+language/expressions/object/method-definition/early-errors-object-async-method-duplicate-parameters.js	sloppy	unsupported-syntax
+language/expressions/object/method-definition/early-errors-object-async-method-duplicate-parameters.js	strict	unsupported-syntax
+language/expressions/object/method-definition/early-errors-object-method-async-lineterminator.js	sloppy	unsupported-syntax
+language/expressions/object/method-definition/early-errors-object-method-async-lineterminator.js	strict	unsupported-syntax
+language/expressions/object/method-definition/early-errors-object-method-formals-contains-super-call.js	sloppy	unsupported-syntax
+language/expressions/object/method-definition/early-errors-object-method-formals-contains-super-call.js	strict	unsupported-syntax
+language/expressions/object/method-definition/name-super-call-body.js	sloppy	unsupported-syntax
+language/expressions/object/method-definition/name-super-call-body.js	strict	unsupported-syntax
+language/expressions/object/method-definition/name-super-call-param.js	sloppy	unsupported-syntax
+language/expressions/object/method-definition/name-super-call-param.js	strict	unsupported-syntax
+language/expressions/object/method.js	sloppy	unsupported-syntax
+language/expressions/object/method.js	strict	unsupported-syntax
+language/expressions/object/prop-def-invalid-async-prefix.js	sloppy	unsupported-syntax
+language/expressions/object/prop-def-invalid-async-prefix.js	strict	unsupported-syntax
+language/expressions/object/prop-def-invalid-star-prefix.js	sloppy	unsupported-syntax
+language/expressions/object/prop-def-invalid-star-prefix.js	strict	unsupported-syntax
+language/expressions/object/setter-super-prop.js	sloppy	unsupported-syntax
+language/expressions/object/setter-super-prop.js	strict	unsupported-syntax
+language/expressions/optional-chaining/call-expression-super-no-base.js	sloppy	unsupported-syntax
+language/expressions/optional-chaining/call-expression-super-no-base.js	strict	unsupported-syntax
+language/expressions/optional-chaining/call-expression.js	sloppy	unsupported-syntax
+language/expressions/optional-chaining/call-expression.js	strict	unsupported-syntax
+language/expressions/optional-chaining/member-expression.js	sloppy	unsupported-syntax
+language/expressions/optional-chaining/member-expression.js	strict	unsupported-syntax
+language/expressions/optional-chaining/new-target-optional-call.js	sloppy	unsupported-syntax
+language/expressions/optional-chaining/new-target-optional-call.js	strict	unsupported-syntax
+language/expressions/optional-chaining/super-property-optional-call.js	sloppy	unsupported-syntax
+language/expressions/optional-chaining/super-property-optional-call.js	strict	unsupported-syntax
 language/expressions/property-accessors/S11.2.1_A4_T1.js	sloppy	assertion
 language/expressions/property-accessors/S11.2.1_A4_T1.js	strict	assertion
 language/expressions/property-accessors/S11.2.1_A4_T9.js	sloppy	exception: ReferenceError
 language/expressions/property-accessors/S11.2.1_A4_T9.js	strict	exception: ReferenceError
+language/expressions/template-literal/division-after-template-tail.js	sloppy	unsupported-syntax
+language/expressions/template-literal/division-after-template-tail.js	strict	unsupported-syntax
+language/expressions/template-literal/evaluation-order.js	sloppy	unsupported-syntax
+language/expressions/template-literal/evaluation-order.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-character-escape-sequence.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-character-escape-sequence.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-hex-escape-sequence.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-hex-escape-sequence.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-line-continuation.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-line-continuation.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-line-terminator-sequence.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-line-terminator-sequence.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-no-substitution.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-no-substitution.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-null-character-escape-sequence.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-null-character-escape-sequence.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-template-character.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-template-character.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-template-characters.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-template-characters.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-template-head.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-template-head.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-template-middle.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-template-middle.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-template-tail.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-template-tail.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-utf16-escape-sequence.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-utf16-escape-sequence.js	strict	unsupported-syntax
+language/expressions/template-literal/tv-zwnbsp.js	sloppy	unsupported-syntax
+language/expressions/template-literal/tv-zwnbsp.js	strict	unsupported-syntax
 language/expressions/typeof/built-in-exotic-objects-no-call.js	sloppy	exception: ReferenceError
 language/expressions/typeof/built-in-exotic-objects-no-call.js	strict	exception: ReferenceError
 language/expressions/typeof/built-in-ordinary-objects-no-call.js	sloppy	assertion
@@ -277,6 +479,32 @@ language/line-terminators/invalid-regexp-ps.js	sloppy	unsupported-syntax
 language/line-terminators/invalid-regexp-ps.js	strict	unsupported-syntax
 language/literals/null/S7.8.1_A1_T2.js	sloppy	exception: ReferenceError
 language/literals/null/S7.8.1_A1_T2.js	strict	exception: ReferenceError
+language/rest-parameters/with-new-target.js	sloppy	unsupported-syntax
+language/rest-parameters/with-new-target.js	strict	unsupported-syntax
+language/statementList/block-regexp-literal-flags.js	sloppy	syntax-error
+language/statementList/block-regexp-literal-flags.js	strict	syntax-error
+language/statementList/block-regexp-literal.js	sloppy	syntax-error
+language/statementList/block-regexp-literal.js	strict	syntax-error
+language/statementList/block-with-statment-regexp-literal-flags.js	sloppy	syntax-error
+language/statementList/block-with-statment-regexp-literal-flags.js	strict	syntax-error
+language/statementList/block-with-statment-regexp-literal.js	sloppy	syntax-error
+language/statementList/block-with-statment-regexp-literal.js	strict	syntax-error
+language/statementList/eval-block-regexp-literal-flags.js	sloppy	exception: SyntaxError
+language/statementList/eval-block-regexp-literal-flags.js	strict	exception: SyntaxError
+language/statementList/eval-block-regexp-literal.js	sloppy	exception: SyntaxError
+language/statementList/eval-block-regexp-literal.js	strict	exception: SyntaxError
+language/statementList/eval-block-with-statment-regexp-literal-flags.js	sloppy	exception: SyntaxError
+language/statementList/eval-block-with-statment-regexp-literal-flags.js	strict	exception: SyntaxError
+language/statementList/eval-block-with-statment-regexp-literal.js	sloppy	exception: SyntaxError
+language/statementList/eval-block-with-statment-regexp-literal.js	strict	exception: SyntaxError
+language/statementList/eval-fn-regexp-literal-flags.js	sloppy	exception: SyntaxError
+language/statementList/eval-fn-regexp-literal-flags.js	strict	exception: SyntaxError
+language/statementList/eval-fn-regexp-literal.js	sloppy	exception: SyntaxError
+language/statementList/eval-fn-regexp-literal.js	strict	exception: SyntaxError
+language/statementList/fn-regexp-literal-flags.js	sloppy	syntax-error
+language/statementList/fn-regexp-literal-flags.js	strict	syntax-error
+language/statementList/fn-regexp-literal.js	sloppy	syntax-error
+language/statementList/fn-regexp-literal.js	strict	syntax-error
 language/statements/const/dstr/ary-ptrn-elem-id-init-fn-name-class.js	sloppy	unsupported-syntax
 language/statements/const/dstr/ary-ptrn-elem-id-init-fn-name-class.js	strict	unsupported-syntax
 language/statements/const/dstr/obj-ptrn-id-init-fn-name-class.js	sloppy	unsupported-syntax
@@ -285,6 +513,22 @@ language/statements/do-while/decl-cls.js	sloppy	unsupported-syntax
 language/statements/do-while/decl-cls.js	strict	unsupported-syntax
 language/statements/for-in/decl-cls.js	sloppy	unsupported-syntax
 language/statements/for-in/decl-cls.js	strict	unsupported-syntax
+language/statements/for-of/decl-cls.js	sloppy	unsupported-syntax
+language/statements/for-of/decl-cls.js	strict	unsupported-syntax
+language/statements/for-of/dstr/const-ary-ptrn-elem-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/statements/for-of/dstr/const-ary-ptrn-elem-id-init-fn-name-class.js	strict	unsupported-syntax
+language/statements/for-of/dstr/const-obj-ptrn-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/statements/for-of/dstr/const-obj-ptrn-id-init-fn-name-class.js	strict	unsupported-syntax
+language/statements/for-of/dstr/let-ary-ptrn-elem-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/statements/for-of/dstr/let-ary-ptrn-elem-id-init-fn-name-class.js	strict	unsupported-syntax
+language/statements/for-of/dstr/let-obj-ptrn-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/statements/for-of/dstr/let-obj-ptrn-id-init-fn-name-class.js	strict	unsupported-syntax
+language/statements/for-of/dstr/var-ary-ptrn-elem-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/statements/for-of/dstr/var-ary-ptrn-elem-id-init-fn-name-class.js	strict	unsupported-syntax
+language/statements/for-of/dstr/var-obj-ptrn-id-init-fn-name-class.js	sloppy	unsupported-syntax
+language/statements/for-of/dstr/var-obj-ptrn-id-init-fn-name-class.js	strict	unsupported-syntax
+language/statements/for-of/iterator-next-result-type.js	sloppy	unsupported-syntax
+language/statements/for-of/iterator-next-result-type.js	strict	unsupported-syntax
 language/statements/for/decl-cls.js	sloppy	unsupported-syntax
 language/statements/for/decl-cls.js	strict	unsupported-syntax
 language/statements/for/dstr/const-ary-ptrn-elem-id-init-fn-name-class.js	sloppy	unsupported-syntax

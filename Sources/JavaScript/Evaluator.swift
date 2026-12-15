@@ -495,6 +495,11 @@ extension JSInterpreter {
             let value = try readBinding(name, in: holder)
             if holder.isWith, let object = holder.object { return (value, .object(object)) }
             return (value, .undefined)
+        case .optionalChain(let chain):
+            // A parenthesized optional chain still provides the `this` value of its last member access.
+            do { return try evaluateCallee(chain, in: scope) } catch is JSOptionalChainExit {
+                return (.undefined, .undefined)
+            }
         default: return (try evaluate(callee, in: scope), .undefined)
         }
     }
