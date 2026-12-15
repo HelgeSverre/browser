@@ -14,8 +14,7 @@ extension Engine {
 
         func flushInlineRun() {
             guard !inlineRun.isEmpty else { return }
-            y = context.cleared(y, by: inlineClearance(inlineRun))
-            let span = context.span(at: y, lineHeight: box.lineHeight)
+            let span = context.span(at: y + previousMarginBottom, lineHeight: box.lineHeight)
             let beforeCommand = box.lines.count
             let beforeLink = box.linkFragments.count
             let lineHeight = inline(inlineRun, in: box, y: y + previousMarginBottom, width: span.width)
@@ -87,7 +86,16 @@ extension Engine {
             // Passing the full float-constrained span prevents subtracting
             // margins twice from an automatic block width.
             layout(child, width: span.width, height: height)
-            child.frame.origin = CGPoint(x: span.left + margin.left, y: y)
+            // CSS 2 §10.3.3 distributes positive space to automatic margins
+            // once the block's used width (including min/max constraints) is known.
+            let remaining = max(0, span.width - child.frame.width - child.margin.horizontal)
+            if child["margin-left"] == "auto" {
+                child.margin.left = child["margin-right"] == "auto" ? (remaining / 2).layoutUnit : remaining
+            }
+            if child["margin-right"] == "auto" {
+                child.margin.right = remaining - (child["margin-left"] == "auto" ? child.margin.left : 0)
+            }
+            child.frame.origin = CGPoint(x: span.left + child.margin.left, y: y)
             y += child.frame.height
             previousMarginBottom = margin.bottom
         }
@@ -249,13 +257,6 @@ private extension Engine {
         case "both": return .both
         default: return .none
         }
-    }
-
-    func inlineClearance(_ run: [Box]) -> ClearMode {
-        // `clear` on inline boxes does not apply. A nested block will handle
-        // its own clearance when it enters this formatting context.
-        _ = run
-        return .none
     }
 
     func collapsedMargin(_ previous: Double, _ next: Double) -> Double {

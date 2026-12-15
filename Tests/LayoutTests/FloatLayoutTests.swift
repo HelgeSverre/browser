@@ -5,6 +5,25 @@ import Testing
 
 @Suite("CSS float and clearance layout")
 struct FloatLayoutTests {
+    @Test("auto margins divide free space after sizing", arguments: [125, 200, 325])
+    func horizontalMargins(available: Int) throws {
+        let fixture = fixture([
+            ("middle", "width:160px; margin:0 auto; height:10px"),
+            ("end", "max-width:100px; margin-left:auto; margin-right:10px; height:10px"),
+            ("start", "width:55px; margin-left:17px; margin-right:auto; height:10px"),
+            ("grid", "display:table; width:70px; margin-inline:auto; height:2px"),
+        ], containerStyle: "width:\(available)px")
+        let result = render(fixture)
+        let container = frame(fixture.container, result)
+        func offset(_ name: String) throws -> Double {
+            frame(try #require(fixture.nodes[name]), result).minX - container.minX
+        }
+        #expect(try offset("middle") == max(0, (container.width - 160) / 2))
+        #expect(try offset("end") == container.width - 110)
+        #expect(try offset("start") == 17)
+        #expect(try offset("grid") == (container.width - 70) / 2)
+    }
+
     @Test("opposing floats occupy the same available line and clear both advances below the tallest")
     func opposingFloatsAndClearBoth() {
         let fixture = fixture([
