@@ -1,0 +1,115 @@
+import Testing
+
+@testable import JavaScript
+
+@Suite("JavaScript interpreter")
+struct JavaScriptTests {
+  @Test("arithmetic uses JavaScript precedence and coercion")
+  func arithmetic() throws {
+    let context = JSContext()
+    #expect(try context.evaluate("1 + 2 * 3").description == "7")
+    #expect(try context.evaluate("'answer=' + 42").description == "answer=42")
+    #expect(try context.evaluate("'4' * 2 + true").description == "9")
+    #expect(try context.evaluate("10 % 4").description == "2")
+  }
+
+  @Test("variables persist in a context and assignments return their value")
+  func persistentGlobalScope() throws {
+    let context = JSContext()
+    #expect(try context.evaluate("let total = 4").description == "undefined")
+    #expect(try context.evaluate("total += 6").description == "10")
+    #expect(try context.evaluate("total").description == "10")
+  }
+
+  @Test("objects, arrays, bracket syntax, and nested values")
+  func collections() throws {
+    let context = JSContext()
+    let result = try context.evaluate(
+      "let item = {name: 'Ada', scores: [2, 3]}; item.scores[1] = 5; item.name + ':' + item.scores.length"
+    )
+    #expect(result.description == "Ada:2")
+    #expect(try context.evaluate("item.scores[1]").description == "5")
+  }
+
+  @Test("function declarations capture their lexical scope")
+  func closures() throws {
+    let context = JSContext()
+    let result = try context.evaluate(
+      "let offset = 3; function plusOffset(value) { return value + offset; } plusOffset(7)")
+    #expect(result.description == "10")
+  }
+
+  @Test("function expressions and arguments work")
+  func functionExpressions() throws {
+    let context = JSContext()
+    let result = try context.evaluate("let twice = function(value) { return value * 2; }; twice(9)")
+    #expect(result.description == "18")
+  }
+
+  @Test("if, while, for, break, and continue")
+  func controlFlow() throws {
+    let context = JSContext()
+    let result = try context.evaluate(
+      "let sum = 0; for (let i = 0; i < 10; i = i + 1) { if (i === 7) break; if (i % 2 === 0) continue; sum += i; } sum"
+    )
+    #expect(result.description == "9")
+    #expect(try context.evaluate("let i = 0; while (i < 3) { i += 1; } i").description == "3")
+  }
+
+  @Test("host functions provide explicit synchronous browser bridges")
+  func hostFunction() throws {
+    let context = JSContext()
+    var received: [String] = []
+    context.setHostFunction("record") { values in
+      received = values.map(\.description)
+      return .number(Double(values.count))
+    }
+    #expect(try context.evaluate("record('title', 4)").description == "2")
+    #expect(received == ["title", "4"])
+  }
+
+  @Test("host accessor hooks read and write native state synchronously")
+  func hostAccessors() throws {
+    let context = JSContext()
+    let document = JSObject()
+    var title = "Initial"
+    document.defineAccessor(
+      "title", getter: { .string(title) }, setter: { value in title = value.description })
+    context.setGlobal("document", value: .object(document))
+    #expect(try context.evaluate("document.title").description == "Initial")
+    #expect(try context.evaluate("document.title = 'Updated'").description == "Updated")
+    #expect(title == "Updated")
+  }
+
+  @Test("undefined identifiers and malformed programs report engine errors")
+  func errors() throws {
+    let context = JSContext()
+    #expect(throws: JSError.self) { try context.evaluate("missingName") }
+    #expect(throws: JSError.self) { try context.evaluate("let = 4;") }
+    #expect(throws: JSError.self) { try context.evaluate("4()") }
+  }
+
+  @Test("step and recursion limits terminate untrusted programs")
+  func budgets() throws {
+    let limited = JSContext(limits: .init(maximumSteps: 100, maximumCallDepth: 8))
+    #expect(throws: JSError.self) { try limited.evaluate("while (true) { }") }
+    #expect(throws: JSError.self) {
+      try limited.evaluate("function recurse() { return recurse(); } recurse()")
+    }
+  }
+
+  @Test("large numeric literals, cyclic arrays, and sparse indexes remain safe")
+  func safetyEdges() throws {
+    let context = JSContext()
+    #expect(try context.evaluate("1e308 + 1e308").description == "Infinity")
+    #expect(try context.evaluate("9223372036854775808").description.contains("e"))
+    #expect(
+      try context.evaluate("let a = []; a[1000000000] = a; a[1000000000] === a").description
+        == "true")
+    #expect(
+      try context.evaluate("let b = []; b['9223372036854775807'] = 1; b.length").description
+        == "0")
+    let deeplyNested = String(repeating: "(", count: 513) + "1" + String(repeating: ")", count: 513)
+    #expect(throws: JSError.self) { try context.evaluate(deeplyNested) }
+  }
+}
