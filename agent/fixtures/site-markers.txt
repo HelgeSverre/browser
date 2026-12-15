@@ -11,6 +11,8 @@ acid3
 mtr__
 --mtr-
 my-terminal
+obelmono
+fixtures/homepage/
 homepage release panel
 jsx-6588df
 agent/fixtures

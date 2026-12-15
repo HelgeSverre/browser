@@ -26,13 +26,20 @@ Every agent and reviewer must treat target sites, screenshots and conformance pa
 
 - Keep site names, domains and identifying examples out of production code, comments, identifiers, diagnostics, user-agent styles and launch defaults. Describe the web-platform behavior involved. Site-specific material belongs in test fixtures, comparison tools, issue reports and documentation.
 - Never branch on a site's identity or fingerprint. This includes hosts, URL fragments, distinctive selectors, text, asset names, hashes, tree shapes and unique combinations of styles or viewport sizes. Do not introduce hardcoded offsets, colors, metrics, fallback fonts or exceptions to match a screenshot. Engine code must never read fixtures, captured geometry or reference pixels.
-- Reduce each discrepancy to a neutral example. Identify the relevant standard or interoperable behavior and add a focused regression test in the owning layer. Vary content, identifiers, dimensions or other inputs to show that the rule generalizes. Check an unrelated case for regressions. Keep the original reference intact.
-- Run `swift test --filter SourceIndependenceTests` and the affected tests. Add distinctive markers to `agent/fixtures/site-markers.txt` when introducing a target. The normal CI suite scans production files, including comments. Review the diff for indirect special cases even when the scan passes. Reject fixes that only work on a target page.
+- Run `swift test --filter SourceIndependenceTests` and the affected tests. Add distinctive markers to `agent/fixtures/site-markers.txt` when introducing a target. CI scans engine code and behavior tests, including comments. Review the diff for indirect special cases even when the scan passes.
+
+## Keep regression tests small and behavioral
+
+- Identify the broken web-platform rule and isolate it in the smallest unrelated example that reproduces the failure. Confirm it fails for the intended reason before the fix and passes afterward. Derive the expected result from a standard, a simple calculation or an independent implementation.
+- Search the owning layer's tests first. Extend an existing test, use a parameter for a distinct boundary, or consolidate overlapping cases. Add a test only when it can catch a distinct behavior regression. Avoid one test per issue, page, screenshot or implementation detail.
+- Use neutral markup, values, synthetic pixels and generic assets. Exercise a different input to confirm the rule generalizes. Keep copied page fragments, unique selectors, branding, production assets and page-specific geometry out of unit tests. Describe the behavior in the test name.
+- Keep whole-page comparisons and upstream conformance suites in their dedicated harnesses. Preserve reference inputs and provenance. Use the comparison to find problems and check overall progress. Do not freeze incidental counts of nodes, paint commands or internal steps.
 
 ## Working agreements
 
 - Keep plans, research, standards snapshots, fixtures and decisions under `agent/`. Write transient output in `agent/output/`.
 - Preserve other contributors' edits. Coordinate shared files with the integrator, especially Package.swift and workflows.
 - Use idiomatic Swift 6 and system frameworks. Keep the JavaScript engine independent of HTML, layout and rendering. Embed no third-party browser engines.
-- Add focused tests and run the affected suite. Verify generated files after input changes.
+- Refactor duplicated or needlessly complicated code in the area being changed. Share behavior at the layer that owns it, keep Swift interfaces idiomatic and avoid unrelated churn.
+- Run the affected suite and verify generated files after input changes.
 - Keep the root justfile limited to the user's build, launch, test, visual Acid comparison and installation commands. Do not add agent recipes.

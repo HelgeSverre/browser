@@ -1,3 +1,4 @@
+import AppKit
 import CoreText
 import Foundation
 import Testing
@@ -27,33 +28,26 @@ struct FontsTests {
     @Test("system UI aliases use native macOS weights at the requested CSS size")
     func resolvesSystemUI() {
         let book = FontBook(fonts: [:])
-        let regular = book.font(family: "system-ui", size: 15, weight: 400, italic: false)
-        let bold = book.font(family: "BlinkMacSystemFont", size: 15, weight: 700, italic: false)
-        #expect(CTFontGetSize(regular) == 15)
-        #expect(CTFontGetSize(bold) == 15)
-        #expect(CTFontCopyPostScriptName(regular) as String == ".SFNS-Regular")
-        #expect(CTFontCopyPostScriptName(bold) as String == ".SFNS-Bold")
+        for (family, weight, nativeWeight) in [
+            ("system-ui", 400.0, NSFont.Weight.regular), ("BlinkMacSystemFont", 700.0, .bold),
+        ] {
+            let font = book.font(family: family, size: 15, weight: weight, italic: false)
+            let expected = NSFont.systemFont(ofSize: 15, weight: nativeWeight)
+            #expect(CTFontGetSize(font) == 15)
+            #expect(CTFontCopyPostScriptName(font) as String == CTFontCopyPostScriptName(expected as CTFont) as String)
+        }
     }
 
-    @Test("OpenType variable wght axis uses CSS coordinates directly")
+    @Test("a variable face preserves intermediate CSS weights on its OpenType wght axis")
     func selectsVariableWeight() throws {
-        let url = URL(fileURLWithPath: "agent/fixtures/homepage/assets/terminal/fonts/ObelMono-VF.woff2")
-        let data = try Data(contentsOf: url)
-        let book = FontBook(fonts: ["Variable Test Face": [data]])
-
-        let expected = [
-            (100.0, "ObelMono-Thin"),
-            (400.0, "ObelMono-Regular"),
-            (500.0, "ObelMono-Medium"),
-            (600.0, "ObelMono-SemiBold"),
-            (700.0, "ObelMono-Bold"),
-            (800.0, "ObelMono-ExtraBold"),
-            (900.0, "ObelMono-Black"),
-        ]
-        for (weight, postScriptName) in expected {
-            let font = book.font(family: "Variable Test Face", size: 19, weight: weight, italic: false)
-            #expect(CTFontGetSize(font) == 19)
-            #expect(CTFontCopyPostScriptName(font) as String == postScriptName)
+        let system = NSFont.systemFont(ofSize: 15) as CTFont
+        let url = try #require(CTFontCopyAttribute(system, kCTFontURLAttribute) as? URL)
+        let book = FontBook(fonts: ["Test Face": [try Data(contentsOf: url)]])
+        let weightAxis = NSNumber(value: UInt32(0x7767_6874))
+        for weight in [350.0, 625.0] {
+            let font = book.font(family: "Test Face", size: 19, weight: weight, italic: false)
+            let coordinates = try #require(CTFontCopyVariation(font) as? [NSNumber: NSNumber])
+            #expect(coordinates[weightAxis]?.doubleValue == weight)
         }
     }
 }

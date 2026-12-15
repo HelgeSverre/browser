@@ -9,10 +9,11 @@ Work from a [GitHub issue](https://github.com/HelgeSverre/browser/issues) with a
 
 ## Regression protocol
 
-1. Minimize a failure to HTML, CSS or JavaScript. Add a focused Swift test in the owning layer.
-2. Run the focused tests, then the complete suite. Verify generated files independently.
-3. Compare the fixture with and without Metal. Save diagnostics in ignored `agent/output/`. Preserve the reference and provenance during implementation changes.
-4. Check the live page separately. Record deployment drift, missing resources and unsupported script syntax separately from RGBA counts.
+1. Isolate the failing standard or interoperable behavior in minimal, unrelated input. Reproduce it before the fix. Follow the [test policy](../AGENTS.md#keep-regression-tests-small-and-behavioral).
+2. Check existing coverage first. Prefer extending or combining cases in the owning layer. Keep a new regression only when it catches a distinct failure. Assert a meaningful observable result and try a different input.
+3. Run the focused tests, then the complete suite. Verify generated files independently.
+4. Compare full fixtures separately with and without Metal. Preserve references and provenance. Keep diagnostic experiments in ignored `agent/output/`.
+5. Check the live page separately. Record deployment drift, missing resources and unsupported script syntax separately from RGBA counts.
 
 ## Website sequence
 

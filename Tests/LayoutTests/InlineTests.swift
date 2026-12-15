@@ -43,24 +43,6 @@ struct InlineTests {
         #expect(parentBox.lines.count > 1)
     }
 
-    @Test("anchor fragments retain the nearest href")
-    func recordsAnchorFragments() {
-        let parent = Node(tag: "p")
-        let anchor = Node(tag: "a", attributes: ["href": "/about"])
-        let text = Node(tag: "#text", data: "about")
-        anchor.append(text)
-        parent.append(anchor)
-        let engine = makeEngine()
-        let parentBox = Box(node: parent, style: [:], parent: nil, engine: engine)
-        let anchorBox = Box(node: anchor, style: [:], parent: parentBox, engine: engine)
-        let textBox = Box(node: text, style: [:], parent: anchorBox, engine: engine)
-        anchorBox.children = [textBox]
-        parentBox.children = [anchorBox]
-
-        _ = engine.inline(parentBox.children, in: parentBox, y: 0, width: 100)
-        #expect(parentBox.interactionFragments.first?.1 === anchor)
-    }
-
     @Test("specified line height distributes half-leading around the baseline")
     func respectsSpecifiedLineHeight() {
         let parent = Node(tag: "p")

@@ -34,7 +34,10 @@ struct FocusTargetTests {
         let engine = LayoutEngine(
             document, css: "body { margin:0; font:16px/20px monospace; }",
             viewport: CGSize(width: 94, height: 45), images: [:], fonts: [:])
-        let narrow = engine.paint(scroll: 0).focusTargets
+        let initial = engine.paint(scroll: 0)
+        let narrow = initial.focusTargets
+        #expect(initial.links.map(\.rect) == narrow.flatMap(\.rects))
+        #expect(initial.links.allSatisfy { $0.href == "/same" })
         #expect(narrow.map(\.id) == elements.map(ObjectIdentifier.init))
         let first = try #require(narrow.first)
         #expect(first.rects.count > 1)

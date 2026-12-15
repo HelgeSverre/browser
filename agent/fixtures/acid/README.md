@@ -55,7 +55,7 @@ and the change in mismatched pixels since the last saved run on this computer.
 The raw full-resolution PNGs and unmodified channel deltas remain available in
 `agent/output/acid/`.
 
-Run `swift test --filter AcidTests` for integrity checks, structural assertions
+Run `swift test --filter AcidTests` for integrity checks, fragment alignment
 and regression limits. Use `BROWSER_WRITE_ACID=1` to save the same artifacts
 without opening Preview. `BROWSER_STRICT_ACID=1 swift test --filter AcidTests`
 requires zero differing RGBA pixels on both tests. Both still have differences.

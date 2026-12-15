@@ -3,25 +3,29 @@ import Testing
 
 @testable import Browser
 
-@Suite("Production code is independent of reference pages")
+@Suite("Engine and behavior tests are independent of reference pages")
 struct SourceIndependenceTests {
-    @Test func noSiteIdentifiersOrFixturePaths() throws {
+    @Test(arguments: ["Sources", "Tests"])
+    func noSiteIdentifiersOrFixturePaths(in directory: String) throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let sourceRoot = root.appending(path: "Sources")
+        let sourceRoot = root.appending(path: directory)
         let list = try String(
-            contentsOf: root.appending(path: "agent/fixtures/site-markers.txt"), encoding: .utf8)
+            contentsOf: root.appending(path: "agent").appending(path: "fixtures/site-markers.txt"),
+            encoding: .utf8)
         let markers = list.split(whereSeparator: \.isNewline).map { $0.lowercased() }
         try #require(!markers.isEmpty)
         let files = try FileManager.default.subpathsOfDirectory(atPath: sourceRoot.path)
-        try #require(files.contains("Browser/Browser.swift"))
+        try #require(files.contains { $0.hasSuffix(".swift") })
         for path in files.sorted() {
+            // The conformance runner verifies and compares its upstream inputs directly.
+            if directory == "Tests", path.hasPrefix("AcidTests/") { continue }
             let url = sourceRoot.appending(path: path)
             guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
             let source = String(decoding: try Data(contentsOf: url), as: UTF8.self)
             for marker in matches(in: path + "\n" + source, markers: markers) {
                 Issue.record(
-                    "Sources/\(path) contains '\(marker)'. Keep site identifiers and fixture paths in tests.")
+                    "\(directory)/\(path) contains '\(marker)'. Reduce the case to neutral inputs.")
             }
         }
     }
