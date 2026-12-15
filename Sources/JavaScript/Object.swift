@@ -126,6 +126,8 @@ public final class JSObject: CustomStringConvertible {
     /// The `[[BooleanData]]`, `[[NumberData]]` or `[[StringData]]` of a wrapper object.
     var primitive: JSValue?
     var callable: JSCallable?
+    /// The `[[HomeObject]]` of a method, where its `super` references start their lookup.
+    var homeObject: JSObject?
     /// The function environment whose parameters a non-strict arguments object mirrors.
     var parameterScope: JSScope?
     /// Maps an index key of a non-strict arguments object to the parameter it mirrors.
@@ -380,6 +382,7 @@ public final class JSObject: CustomStringConvertible {
         elements = []
         prototype = nil
         callable = nil
+        homeObject = nil
         primitive = nil
         parameterScope = nil
         iteration = nil
@@ -412,6 +415,12 @@ final class JSScope {
     var isCatchParameter = false
     /// The `this` value of a function or script. Arrow functions and blocks leave it unset.
     var thisValue: JSValue?
+    /// The function this scope was created to call. Arrow functions and blocks leave it unset.
+    var function: JSObject?
+    /// The `new.target` of the call.
+    var newTarget: JSObject?
+    /// Set for a derived constructor, whose `this` is unavailable until `super` returns.
+    var awaitsSuper = false
 
     init(parent: JSScope?) { self.parent = parent }
 
@@ -422,6 +431,8 @@ final class JSScope {
         parent = nil
         object = nil
         thisValue = nil
+        function = nil
+        newTarget = nil
     }
 }
 

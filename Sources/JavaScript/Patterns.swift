@@ -29,6 +29,7 @@ private enum JSReference {
     case binding(String, JSScope?)
     /// The key is converted when the value is stored.
     case property(JSValue, JSValue)
+    case superProperty(JSSuperReference)
 }
 
 extension JSInterpreter {
@@ -203,6 +204,8 @@ extension JSInterpreter {
                 throw JSError.type("cannot set a property of \(base.description)")
             }
             return .property(base, keyValue)
+        case .superMember(let key):
+            return .superProperty(try superReference(key, in: scope))
         default:
             _ = try evaluate(target, in: scope)
             throw JSError.reference("invalid assignment target")
@@ -223,6 +226,8 @@ extension JSInterpreter {
         switch reference {
         case .binding(let name, let holder): try writeBinding(name, value, in: holder)
         case .property(let base, let key): try put(base, try toPropertyKey(key), value)
+        case .superProperty(let reference):
+            try putSuper(reference, try toPropertyKey(reference.key), value)
         case nil:
             guard case .identifier(let name) = target else { return }
             switch mode {

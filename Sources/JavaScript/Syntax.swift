@@ -18,6 +18,15 @@ struct JSDeclarations {
 }
 
 final class JSFunctionNode {
+    enum Kind {
+        case normal
+        case baseConstructor
+        case derivedConstructor
+    }
+
+    var kind = Kind.normal
+    /// The constructor of a class that declares none.
+    var isDefaultConstructor = false
     var name: String?
     /// A name taken from the binding or property that an anonymous function is assigned to.
     var inferredName: String?
@@ -40,6 +49,24 @@ final class JSFunctionNode {
     var hoistsToVarScope = false
     var varNames: [String] = []
     var declarations = JSDeclarations()
+}
+
+struct JSClassMember {
+    let key: JSPropertyNode.Key
+    /// `.value` for a method, `.getter` or `.setter` for an accessor.
+    let kind: JSPropertyNode.Kind
+    let isStatic: Bool
+    let function: JSFunctionNode
+}
+
+final class JSClassNode {
+    var name: String?
+    var inferredName: String?
+    var heritage: JSExpression?
+    let constructor: JSFunctionNode
+    var members: [JSClassMember] = []
+
+    init(constructor: JSFunctionNode) { self.constructor = constructor }
 }
 
 final class JSProgramNode {
@@ -157,6 +184,12 @@ indirect enum JSExpression {
     case update(JSExpression, delta: Double, prefix: Bool)
     /// `...value` in an array literal or an argument list.
     case spread(JSExpression)
+    case `class`(JSClassNode)
+    /// `super[key]`.
+    case superMember(JSExpression)
+    /// `super(...)`.
+    case superCall([JSExpression])
+    case newTarget
     /// A destructuring assignment.
     case destructure(JSPattern, JSExpression)
 }
@@ -167,6 +200,8 @@ indirect enum JSStatement {
     case variable(JSVariableKind, [JSVariableDeclarator])
     /// Function declarations are instantiated when their scope is entered.
     case function(JSFunctionNode)
+    /// A class declaration initializes its lexical binding when it is executed.
+    case classDeclaration(JSClassNode)
     case `return`(JSExpression?)
     case `if`(JSExpression, JSStatement, JSStatement?)
     case `while`(JSExpression, JSStatement)

@@ -228,6 +228,52 @@ struct LanguageSemanticsTests {
         #expect(throws: JSError.self) { try JSContext().evaluate("function f(a = 1) { 'use strict'; }") }
     }
 
+    @Test("classes, super and new.target")
+    func classes() throws {
+        #expect(
+            try value(
+                """
+                class Animal {
+                  constructor(name) { this.name = name; }
+                  speak() { return this.name + ' makes a sound'; }
+                  static create(name) { return new this(name); }
+                  get upper() { return this.name.toUpperCase(); }
+                }
+                class Dog extends Animal {
+                  constructor(name) { super(name); this.kind = new.target.name; }
+                  speak() { return super.speak() + ', woof'; }
+                }
+                var d = Dog.create('Rex');
+                [d.speak(), d.kind, d.upper, d instanceof Animal, typeof Dog, Dog.name, Dog.length,
+                 Object.keys(Dog.prototype).length, Object.getPrototypeOf(Dog) === Animal].join('|')
+                """) == "Rex makes a sound, woof|Dog|REX|true|function|Dog|1|0|true")
+        #expect(
+            try value(
+                "class A extends Array {} var a = new A(); a.push(1, 2); a.length + ',' + (a instanceof A)")
+                == "2,true")
+        #expect(
+            try value(
+                "class E extends Error {} try { throw new E('m'); } catch (e) { (e instanceof E) + e.message; }"
+            ) == "truem")
+        #expect(
+            try value("var o = { __proto__: { f() { return 1; } }, f() { return super.f() + 1; } }; o.f()")
+                == "2")
+        #expect(try value("try { class A {} A(); } catch (e) { e.name; }") == "TypeError")
+        #expect(
+            try value(
+                "class A {} class B extends A { constructor() { this.x = 1; } } try { new B(); } catch (e) { e.name; }"
+            )
+                == "ReferenceError")
+        #expect(try value("try { C; class C {} } catch (e) { e.name; }") == "ReferenceError")
+        #expect(
+            try value("function F() { return new.target === F; } [new F() instanceof F, F()].join()")
+                == "true,false")
+        #expect(throws: JSError.self) { try JSContext().evaluate("function f() { super.x; }") }
+        #expect(throws: JSError.self) {
+            try JSContext().evaluate("class A { constructor() {} constructor() {} }")
+        }
+    }
+
     @Test("eval and the Function constructor")
     func dynamicCode() throws {
         #expect(try value("var x = 1; function f() { var x = 2; return eval('x'); } f()") == "2")

@@ -503,7 +503,7 @@ extension JSInterpreter {
     // MARK: Function
 
     private func installFunction() {
-        constructor("Function", 1, prototype: functionPrototype) { interpreter, _, arguments, _ in
+        constructor("Function", 1, prototype: functionPrototype) { interpreter, _, arguments, newTarget in
             let parameters = try arguments.dropLast().map { try interpreter.toString($0) }.joined(
                 separator: ",")
             let body = try arguments.last.map { try interpreter.toString($0) } ?? ""
@@ -516,7 +516,10 @@ extension JSInterpreter {
                     .lex()
                 let parser = JSParser(tokens: tokens, maximumTokens: interpreter.limits.maximumTokens)
                 let node = try parser.parseFunctionConstructorBody(name: "anonymous")
-                return .object(interpreter.makeFunction(node, scope: interpreter.globalScope))
+                let function = interpreter.makeFunction(node, scope: interpreter.globalScope)
+                function.prototype = try interpreter.prototype(
+                    forNew: newTarget, default: interpreter.functionPrototype)
+                return .object(function)
             } catch let failure as JSSyntaxFailure {
                 throw JSThrow(value: .object(interpreter.makeError("SyntaxError", failure.message)))
             }

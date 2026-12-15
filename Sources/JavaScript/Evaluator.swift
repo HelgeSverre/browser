@@ -47,6 +47,9 @@ extension JSInterpreter {
 
         switch statement {
         case .empty, .debugger, .function: break
+        case .classDeclaration(let node):
+            guard let name = node.name else { break }
+            scope.bindings[name] = JSScope.Binding(value: try evaluateClass(node, in: scope), lexical: true)
         case .expression(let expression): return .normal(try evaluate(expression, in: scope))
         case .block(let block): return try executeBlock(block, in: scope)
         case .variable(let kind, let declarators):
@@ -374,7 +377,13 @@ extension JSInterpreter {
         switch expression {
         case .literal(let value): return value
         case .identifier(let name): return try readIdentifier(name, in: scope)
-        case .this: return thisValue(in: scope)
+        case .this: return try thisValue(in: scope)
+        case .class(let node): return try evaluateClass(node, in: scope)
+        case .superMember(let key):
+            let reference = try superReference(key, in: scope)
+            return try getSuper(reference, try toPropertyKey(reference.key))
+        case .superCall(let arguments): return try callSuper(arguments, in: scope)
+        case .newTarget: return functionScope(of: scope)?.newTarget.map(JSValue.object) ?? .undefined
         case .array(let elements): return try evaluateArray(elements, in: scope)
         case .object(let properties): return try evaluateObject(properties, in: scope)
         case .template(let strings, let expressions):
@@ -482,6 +491,10 @@ extension JSInterpreter {
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
             return (try getValue(base, try propertyKey(keyValue, of: base)), base)
+        case .superMember(let key):
+            try step()
+            let reference = try superReference(key, in: scope)
+            return (try getSuper(reference, try toPropertyKey(reference.key)), reference.receiver)
         case .optionalMember(let object, let key):
             try step()
             let base = try evaluate(object, in: scope)
@@ -542,6 +555,9 @@ extension JSInterpreter {
                 isComputed = true
             }
             let value = try evaluate(property.value, in: scope)
+            if case .function(let node) = property.value, node.isMethod, case .object(let function) = value {
+                function.homeObject = object
+            }
             if isComputed, case .object(let function) = value, case .user(let node, _) = function.callable,
                 node.name == nil, case .function = property.value
             {
@@ -608,6 +624,10 @@ extension JSInterpreter {
             let deleted = deleteProperty(try toObject(base), name)
             if !deleted, strict { throw JSError.type("cannot delete property '\(name)'") }
             return deleted
+        case .superMember(let key):
+            _ = try thisValue(in: scope)
+            _ = try evaluate(key, in: scope)
+            throw JSError.reference("a 'super' property cannot be deleted")
         case .identifier(let name):
             guard let holder = lookup(name, in: scope) else { return true }
             guard let object = holder.object else {
@@ -619,20 +639,6 @@ extension JSInterpreter {
         default:
             _ = try evaluate(operand, in: scope)
             return true
-        }
-    }
-
-    /// `PutValue` for an already evaluated value.
-    private func assign(_ value: JSValue, to target: JSExpression, in scope: JSScope) throws {
-        switch target {
-        case .identifier(let name): try writeBinding(name, value, in: lookup(name, in: scope))
-        case .member(let object, let key):
-            let base = try evaluate(object, in: scope)
-            let keyValue = try evaluate(key, in: scope)
-            try put(base, try propertyKey(keyValue, of: base), value)
-        default:
-            _ = try evaluate(target, in: scope)
-            throw JSError.reference("invalid assignment target")
         }
     }
 
@@ -685,6 +691,18 @@ extension JSInterpreter {
             guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
             try put(base, name, value)
             return value
+        case .superMember(let key):
+            let reference = try superReference(key, in: scope)
+            if operation == "=" {
+                let value = try evaluate(expression, in: scope)
+                try putSuper(reference, try toPropertyKey(reference.key), value)
+                return value
+            }
+            let name = try toPropertyKey(reference.key)
+            let existing = try getSuper(reference, name)
+            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
+            try putSuper(reference, name, value)
+            return value
         default:
             // Only a call expression in sloppy code reaches this point.
             _ = try evaluate(target, in: scope)
@@ -712,6 +730,12 @@ extension JSInterpreter {
             let name = try propertyKey(keyValue, of: base)
             let existing = try toNumber(try getValue(base, name))
             try put(base, name, .number(existing + delta))
+            return .number(prefix ? existing + delta : existing)
+        case .superMember(let key):
+            let reference = try superReference(key, in: scope)
+            let name = try toPropertyKey(reference.key)
+            let existing = try toNumber(try getSuper(reference, name))
+            try putSuper(reference, name, .number(existing + delta))
             return .number(prefix ? existing + delta : existing)
         default:
             _ = try evaluate(target, in: scope)

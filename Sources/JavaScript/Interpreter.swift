@@ -186,13 +186,19 @@ final class JSInterpreter {
 
     // MARK: Entry points
 
-    func parse(_ source: String, strict: Bool = false) throws -> JSProgramNode {
+    func parse(
+        _ source: String,
+        strict: Bool = false,
+        context: JSParser.EvalContext = JSParser.EvalContext()
+    ) throws -> JSProgramNode {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
         let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex()
-        return try JSParser(tokens: tokens, maximumTokens: limits.maximumTokens, strict: strict)
-            .parseProgram()
+        return try JSParser(
+            tokens: tokens, maximumTokens: limits.maximumTokens, strict: strict, context: context
+        )
+        .parseProgram()
     }
 
     /// Runs a script in the global scope. Uncaught exceptions surface as `JSThrow` or `JSError`.
@@ -616,7 +622,7 @@ final class JSInterpreter {
 
     static func isConstructor(_ object: JSObject) -> Bool {
         switch object.callable {
-        case .user(let node, _): return !node.isArrow && !node.isMethod
+        case .user(let node, _): return node.kind != .normal || (!node.isArrow && !node.isMethod)
         case .builtin(_, let constructs): return constructs
         case .bound(let target, _, _): return isConstructor(target)
         case .native, .host: return true
@@ -791,6 +797,9 @@ final class JSInterpreter {
             throw JSError.type("value is not a function")
         }
         if case .user(let node, let closure) = callable {
+            guard node.kind == .normal else {
+                throw JSError.type("a class constructor cannot be invoked without 'new'")
+            }
             return try callUser(node, closure: closure, function: object, this: this, arguments)
         }
         guard nativeDepth < JSInterpreter.maximumNativeDepth else {
@@ -825,12 +834,36 @@ final class JSInterpreter {
     {
         let target = newTarget ?? constructor
         switch constructor.callable {
-        case .user(let node, let closure) where !node.isArrow && !node.isMethod:
+        case .user(let node, let closure) where JSInterpreter.isConstructor(constructor):
+            if node.kind == .derivedConstructor {
+                if node.isDefaultConstructor {
+                    // The default derived constructor forwards its arguments without iterating them.
+                    guard let parent = self.prototype(of: constructor), JSInterpreter.isConstructor(parent)
+                    else { throw JSError.type("the superclass is not a constructor") }
+                    guard callDepth < limits.maximumCallDepth else {
+                        throw JSError.range("maximumCallDepth reached")
+                    }
+                    callDepth += 1
+                    defer { callDepth -= 1 }
+                    return try construct(parent, arguments, newTarget: target)
+                }
+                let (result, scope) = try runUser(
+                    node, closure: closure, function: constructor, this: nil, arguments, newTarget: target)
+                if case .object = result { return result }
+                guard case .undefined = result else {
+                    throw JSError.type("a derived constructor may only return an object or undefined")
+                }
+                guard let this = scope.thisValue else {
+                    throw JSError.reference("'super' must be called before a derived constructor returns")
+                }
+                return this
+            }
             var prototype = objectPrototype
             if case .object(let declared) = try get(target, "prototype") { prototype = declared }
             let object = makeObject(prototype: prototype)
-            let result = try callUser(
-                node, closure: closure, function: constructor, this: .object(object), arguments)
+            let (result, _) = try runUser(
+                node, closure: closure, function: constructor, this: .object(object), arguments,
+                newTarget: target)
             if case .object = result { return result }
             return .object(object)
         case .builtin(let body, constructs: true):
@@ -893,6 +926,19 @@ final class JSInterpreter {
         this: JSValue,
         _ arguments: [JSValue]
     ) throws -> JSValue {
+        try runUser(node, closure: closure, function: function, this: this, arguments, newTarget: nil).0
+    }
+
+    /// Calls a function defined by a script. A nil `this` leaves it unbound until `super` returns.
+    /// The second result is the function environment, which holds the final `this` value.
+    func runUser(
+        _ node: JSFunctionNode,
+        closure: JSScope,
+        function: JSObject,
+        this: JSValue?,
+        _ arguments: [JSValue],
+        newTarget: JSObject?
+    ) throws -> (JSValue, JSScope) {
         guard callDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
         callDepth += 1
         let savedStrict = strict
@@ -901,13 +947,17 @@ final class JSInterpreter {
             strict = savedStrict
         }
 
-        var scope = makeScope(parent: closure)
+        let functionScope = makeScope(parent: closure)
+        var scope = functionScope
         scope.isVarScope = true
         if !node.isArrow {
+            scope.function = function
+            scope.newTarget = newTarget
             switch this {
-            case .undefined, .null: scope.thisValue = node.strict ? this : .object(globalObject)
-            case .object: scope.thisValue = this
-            default: scope.thisValue = node.strict ? this : .object(try toObject(this))
+            case nil: scope.awaitsSuper = true
+            case .undefined?, .null?: scope.thisValue = node.strict ? this : .object(globalObject)
+            case .object?: scope.thisValue = this
+            case .some(let value): scope.thisValue = node.strict ? value : .object(try toObject(value))
             }
         }
         strict = node.strict
@@ -975,9 +1025,11 @@ final class JSInterpreter {
         instantiate(node.declarations, in: bodyScope)
 
         for statement in node.body {
-            if case .returned(let value) = try execute(statement, in: bodyScope) { return value }
+            if case .returned(let value) = try execute(statement, in: bodyScope) {
+                return (value, functionScope)
+            }
         }
-        return .undefined
+        return (.undefined, functionScope)
     }
 
     // MARK: Declarations
@@ -1106,10 +1158,13 @@ final class JSInterpreter {
         holder.bindings[name]?.value = value
     }
 
-    func thisValue(in scope: JSScope) -> JSValue {
+    func thisValue(in scope: JSScope) throws -> JSValue {
         var current: JSScope? = scope
         while let candidate = current {
             if let value = candidate.thisValue { return value }
+            if candidate.awaitsSuper {
+                throw JSError.reference("'super' must be called before 'this' is used")
+            }
             current = candidate.parent
         }
         return .undefined
@@ -1129,7 +1184,15 @@ final class JSInterpreter {
         let isDirect = callerScope != nil
         let program: JSProgramNode
         do {
-            program = try parse(source, strict: isDirect && strict)
+            var context = JSParser.EvalContext()
+            if let callerScope, let function = functionScope(of: callerScope)?.function {
+                context.allowsNewTarget = true
+                context.allowsSuperProperty = function.homeObject != nil
+                if case .user(let node, _) = function.callable {
+                    context.allowsSuperCall = node.kind == .derivedConstructor
+                }
+            }
+            program = try parse(source, strict: isDirect && strict, context: context)
         } catch let failure as JSSyntaxFailure {
             throw JSThrow(value: .object(makeError("SyntaxError", failure.message)))
         }

@@ -8,6 +8,11 @@ final class JSParser {
         var usesArguments = false
         /// The body has its own `"use strict"` directive.
         var hasStrictDirective = false
+        /// `super.name` is valid in methods and in arrow functions inside them.
+        var allowsSuperProperty = false
+        /// `super(...)` is valid in derived constructors and in arrow functions inside them.
+        var allowsSuperCall = false
+        var allowsNewTarget = false
         var varNames: [String] = []
         var varSet: Set<String> = []
         var parameters: Set<String> = []
@@ -81,10 +86,20 @@ final class JSParser {
     /// Positions of spread elements followed by a comma, which an assignment pattern does not allow.
     private var spreadsBeforeComma: [Int] = []
 
-    init(tokens: [JSToken], maximumTokens: Int, strict: Bool = false) {
+    /// What the code around a direct `eval` allows the evaluated source to refer to.
+    struct EvalContext {
+        var allowsSuperProperty = false
+        var allowsSuperCall = false
+        var allowsNewTarget = false
+    }
+
+    init(tokens: [JSToken], maximumTokens: Int, strict: Bool = false, context: EvalContext = EvalContext()) {
         self.tokens = tokens
         self.maximumTokens = maximumTokens
         self.state = FunctionState(strict: strict, isFunction: false)
+        self.state.allowsSuperProperty = context.allowsSuperProperty
+        self.state.allowsSuperCall = context.allowsSuperCall
+        self.state.allowsNewTarget = context.allowsNewTarget
         self.nesting = 0
         self.recursion = 0
     }
@@ -340,7 +355,15 @@ final class JSParser {
             // An expression statement cannot start with `let [`.
             throw JSSyntaxFailure("a declaration cannot be a statement body")
         case .keyword("function"): return try functionDeclaration(position)
-        case .keyword("class"): throw JSSyntaxFailure.unsupported("a class declaration")
+        case .keyword("class"):
+            guard position == .list else { throw JSSyntaxFailure("a declaration cannot be a statement body") }
+            advance()
+            guard case .identifier(let name) = current.kind else {
+                throw JSSyntaxFailure("expected class name")
+            }
+            let node = try classDefinition(name: try classBindingName(name))
+            try declareLexical(name, isConstant: false)
+            return .classDeclaration(node)
         case .keyword("import"), .keyword("export"): throw JSSyntaxFailure.unsupported("module syntax")
         case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
             throw JSSyntaxFailure.unsupported("an async function")
@@ -430,6 +453,9 @@ final class JSParser {
                 if case .function(let node) = initializer, node.name == nil, !name.isEmpty {
                     node.inferredName = name
                 }
+                if case .class(let node) = initializer, node.name == nil, !name.isEmpty {
+                    node.inferredName = name
+                }
             } else if kind == .const || name.isEmpty, !inForHead {
                 throw JSSyntaxFailure("missing initializer in a declaration")
             }
@@ -489,6 +515,9 @@ final class JSParser {
                             if case .function(let node) = initializer, node.name == nil {
                                 node.inferredName = name
                             }
+                            if case .class(let node) = initializer, node.name == nil {
+                                node.inferredName = name
+                            }
                         }
                         properties.append(
                             JSPatternProperty(
@@ -512,6 +541,11 @@ final class JSParser {
         if consume("=") {
             initializer = try assignment()
             if case .target(.identifier(let name)) = pattern, case .function(let node) = initializer,
+                node.name == nil
+            {
+                node.inferredName = name
+            }
+            if case .target(.identifier(let name)) = pattern, case .class(let node) = initializer,
                 node.name == nil
             {
                 node.inferredName = name
@@ -843,14 +877,20 @@ final class JSParser {
     // MARK: Functions
 
     /// Parses the parameter list and body of a function. The `function` keyword and name are consumed.
-    private func function(name: String?, isMethod: Bool) throws -> JSFunctionNode {
+    private func function(name: String?, isMethod: Bool, kind: JSFunctionNode.Kind = .normal) throws
+        -> JSFunctionNode
+    {
         try nested {
             let outer = state
             let inner = FunctionState(strict: outer.strict, isFunction: true)
+            inner.allowsSuperProperty = isMethod
+            inner.allowsSuperCall = kind == .derivedConstructor
+            inner.allowsNewTarget = true
             state = inner
             defer { state = outer }
 
             let node = JSFunctionNode()
+            node.kind = kind
             node.name = name
             node.isMethod = isMethod
             try expect("(")
@@ -919,6 +959,102 @@ final class JSParser {
         }
     }
 
+    // MARK: Classes
+
+    private func classBindingName(_ name: String) throws -> String {
+        let wasStrict = state.strict
+        state.strict = true
+        defer { state.strict = wasStrict }
+        try checkIdentifier(name, token: current)
+        try checkBindingName(name)
+        advance()
+        return name
+    }
+
+    /// Parses a class after its optional name. All of a class definition is strict mode code.
+    private func classDefinition(name: String?) throws -> JSClassNode {
+        let wasStrict = state.strict
+        state.strict = true
+        defer { state.strict = wasStrict }
+        return try nested {
+            var heritage: JSExpression?
+            if consumeKeyword("extends") { heritage = try leftHandSide() }
+            try expect("{")
+            var constructor: JSFunctionNode?
+            var members: [JSClassMember] = []
+            while !consume("}") {
+                if consume(";") { continue }
+                var isStatic = false
+                if case .identifier("static") = current.kind, !current.escaped {
+                    switch peek() {
+                    case .punctuator("("), .punctuator("="), .punctuator(";"), .punctuator("}"): break
+                    case .punctuator("{"): throw JSSyntaxFailure.unsupported("a class static block")
+                    default:
+                        isStatic = true
+                        advance()
+                    }
+                }
+                if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator method") }
+                let keyToken = current
+                var kind = JSPropertyNode.Kind.value
+                if case .identifier(let word) = keyToken.kind, !keyToken.escaped,
+                    ["get", "set", "async"].contains(word)
+                {
+                    switch peek() {
+                    case .punctuator("("), .punctuator("="), .punctuator(";"), .punctuator("}"): break
+                    default:
+                        if word == "async" {
+                            guard tokens[index + 1].newlineBefore else {
+                                throw JSSyntaxFailure.unsupported("an async method")
+                            }
+                        } else {
+                            kind = word == "get" ? .getter : .setter
+                            advance()
+                        }
+                    }
+                }
+                let (key, fixedName) = try propertyKey()
+                guard isPunctuator("(") else { throw JSSyntaxFailure.unsupported("a class field") }
+                if !isStatic, fixedName == "constructor" {
+                    guard kind == .value else {
+                        throw JSSyntaxFailure("a class constructor cannot be an accessor")
+                    }
+                    guard constructor == nil else { throw JSSyntaxFailure("duplicate class constructor") }
+                    constructor = try function(
+                        name: name, isMethod: true,
+                        kind: heritage == nil ? .baseConstructor : .derivedConstructor)
+                    continue
+                }
+                if isStatic, fixedName == "prototype" {
+                    throw JSSyntaxFailure("a class cannot have a static member named 'prototype'")
+                }
+                let node = try function(name: nil, isMethod: true)
+                let count = node.formals?.count ?? node.parameters.count
+                if kind != .value {
+                    guard count == (kind == .getter ? 0 : 1), node.formals?.contains(where: \.isRest) != true
+                    else { throw JSSyntaxFailure("wrong number of accessor parameters") }
+                }
+                members.append(JSClassMember(key: key, kind: kind, isStatic: isStatic, function: node))
+            }
+            let node = JSClassNode(
+                constructor: constructor ?? defaultConstructor(name, derived: heritage != nil))
+            node.name = name
+            node.heritage = heritage
+            node.members = members
+            return node
+        }
+    }
+
+    private func defaultConstructor(_ name: String?, derived: Bool) -> JSFunctionNode {
+        let node = JSFunctionNode()
+        node.kind = derived ? .derivedConstructor : .baseConstructor
+        node.isDefaultConstructor = true
+        node.name = name
+        node.isMethod = true
+        node.strict = true
+        return node
+    }
+
     private enum ArrowHead {
         case identifier(String)
         case list
@@ -951,6 +1087,9 @@ final class JSParser {
         try nested {
             let outer = state
             let inner = FunctionState(strict: outer.strict, isFunction: true)
+            inner.allowsSuperProperty = outer.allowsSuperProperty
+            inner.allowsSuperCall = outer.allowsSuperCall
+            inner.allowsNewTarget = outer.allowsNewTarget
             state = inner
             defer {
                 state = outer
@@ -1031,6 +1170,11 @@ final class JSParser {
             {
                 node.inferredName = name
             }
+            if namesFunction, case .class(let node) = right, node.name == nil,
+                case .identifier(let name) = left, ["=", "&&=", "||=", "??="].contains(operation)
+            {
+                node.inferredName = name
+            }
             return .assignment(left, operation, right)
         }
     }
@@ -1041,7 +1185,7 @@ final class JSParser {
             if state.strict, name == "eval" || name == "arguments" {
                 throw JSSyntaxFailure("'\(name)' cannot be assigned in strict mode code")
             }
-        case .member: break
+        case .member, .superMember: break
         case .call:
             // Web-compatible behaviour: sloppy code reports this as a ReferenceError when it runs.
             // Logical assignment postdates that allowance and always rejects a call.
@@ -1158,7 +1302,14 @@ final class JSParser {
 
     private func newExpression() throws -> JSExpression {
         advance()
-        if isPunctuator(".") { throw JSSyntaxFailure.unsupported("new.target") }
+        if consume(".") {
+            guard case .identifier("target") = current.kind, !current.escaped else {
+                throw JSSyntaxFailure("expected 'target' after 'new.'")
+            }
+            guard state.allowsNewTarget else { throw JSSyntaxFailure("'new.target' outside a function") }
+            advance()
+            return .newTarget
+        }
         return try recursing {
             var callee = isKeyword("new") ? try newExpression() : try primary()
             while true {
@@ -1258,8 +1409,25 @@ final class JSParser {
             let node = try function(name: name, isMethod: false)
             node.bindsOwnName = name != nil
             return .function(node)
-        case .keyword("class"): throw JSSyntaxFailure.unsupported("a class expression")
-        case .keyword("super"): throw JSSyntaxFailure.unsupported("super")
+        case .keyword("class"):
+            advance()
+            var name: String?
+            if case .identifier(let value) = current.kind { name = try classBindingName(value) }
+            return .class(try classDefinition(name: name))
+        case .keyword("super"):
+            advance()
+            if consume("(") {
+                guard state.allowsSuperCall else {
+                    throw JSSyntaxFailure("'super' call outside a derived constructor")
+                }
+                return .superCall(try arguments())
+            }
+            guard state.allowsSuperProperty else { throw JSSyntaxFailure("'super' outside a method") }
+            if consume(".") { return .superMember(.literal(.string(try propertyName()))) }
+            guard consume("[") else { throw JSSyntaxFailure("expected a property after 'super'") }
+            let key = try expression()
+            try expect("]")
+            return .superMember(key)
         case .keyword("import"): throw JSSyntaxFailure.unsupported("module syntax")
         case .punctuator("("):
             let start = index
@@ -1342,6 +1510,9 @@ final class JSParser {
                 if case .function(let node) = value, node.name == nil, !setsPrototype {
                     node.inferredName = fixedName
                 }
+                if case .class(let node) = value, node.name == nil, !setsPrototype {
+                    node.inferredName = fixedName
+                }
                 if setsPrototype {
                     if hasPrototype { deferredErrors.append((index - 1, "duplicate __proto__ property")) }
                     hasPrototype = true
@@ -1362,6 +1533,7 @@ final class JSParser {
                     advance()
                     let initializer = try assignment()
                     if case .function(let node) = initializer, node.name == nil { node.inferredName = name }
+                    if case .class(let node) = initializer, node.name == nil { node.inferredName = name }
                     value = .assignment(value, "=", initializer)
                 }
                 properties.append(JSPropertyNode(key: key, kind: .value, value: value))
