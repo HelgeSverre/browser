@@ -384,6 +384,18 @@ extension JSInterpreter {
             return try getSuper(reference, try toPropertyKey(reference.key))
         case .superCall(let arguments): return try callSuper(arguments, in: scope)
         case .newTarget: return functionScope(of: scope)?.newTarget.map(JSValue.object) ?? .undefined
+        case .privateMember(let object, let name):
+            let base = try evaluate(object, in: scope)
+            return try privateGet(base, try privateName(name, in: scope))
+        case .optionalPrivateMember(let object, let name):
+            let base = try evaluate(object, in: scope)
+            if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
+            return try privateGet(base, try privateName(name, in: scope))
+        case .privateIn(let name, let object):
+            guard case .object(let target) = try evaluate(object, in: scope) else {
+                throw JSError.type("the right-hand side of 'in' is not an object")
+            }
+            return .boolean(target.privateElements[try privateName(name, in: scope)] != nil)
         case .array(let elements): return try evaluateArray(elements, in: scope)
         case .object(let properties): return try evaluateObject(properties, in: scope)
         case .template(let strings, let expressions):
@@ -518,6 +530,15 @@ extension JSInterpreter {
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
             return (try getValue(base, try propertyKey(keyValue, of: base)), base)
+        case .privateMember(let object, let name):
+            try step()
+            let base = try evaluate(object, in: scope)
+            return (try privateGet(base, try privateName(name, in: scope)), base)
+        case .optionalPrivateMember(let object, let name):
+            try step()
+            let base = try evaluate(object, in: scope)
+            if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
+            return (try privateGet(base, try privateName(name, in: scope)), base)
         case .superMember(let key):
             try step()
             let reference = try superReference(key, in: scope)
@@ -718,6 +739,18 @@ extension JSInterpreter {
             guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
             try put(base, name, value)
             return value
+        case .privateMember(let object, let name):
+            let base = try evaluate(object, in: scope)
+            let key = try privateName(name, in: scope)
+            if operation == "=" {
+                let value = try evaluate(expression, in: scope)
+                try privateSet(base, key, value)
+                return value
+            }
+            let existing = try privateGet(base, key)
+            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
+            try privateSet(base, key, value)
+            return value
         case .superMember(let key):
             let reference = try superReference(key, in: scope)
             if operation == "=" {
@@ -757,6 +790,12 @@ extension JSInterpreter {
             let name = try propertyKey(keyValue, of: base)
             let existing = try toNumber(try getValue(base, name))
             try put(base, name, .number(existing + delta))
+            return .number(prefix ? existing + delta : existing)
+        case .privateMember(let object, let name):
+            let base = try evaluate(object, in: scope)
+            let key = try privateName(name, in: scope)
+            let existing = try toNumber(try privateGet(base, key))
+            try privateSet(base, key, .number(existing + delta))
             return .number(prefix ? existing + delta : existing)
         case .superMember(let key):
             let reference = try superReference(key, in: scope)

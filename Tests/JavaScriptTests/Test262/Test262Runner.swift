@@ -31,6 +31,9 @@ struct Test262Runner {
         "Symbol.iterator", "destructuring-binding", "destructuring-assignment", "default-parameters",
         "rest-parameters", "object-rest", "object-spread", "class", "new.target", "super", "Reflect",
         "Reflect.construct", "Map", "Set", "WeakMap", "WeakSet", "symbols-as-weakmap-keys",
+        "class-fields-public", "class-fields-private", "class-methods-private",
+        "class-static-fields-public", "class-static-fields-private", "class-static-methods-private",
+        "class-static-block", "class-fields-private-in", "hashbang",
     ]
 
     /// Flags that require host behaviour the engine does not have: module loading, an event loop

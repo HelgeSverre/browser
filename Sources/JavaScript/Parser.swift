@@ -13,6 +13,10 @@ final class JSParser {
         /// `super(...)` is valid in derived constructors and in arrow functions inside them.
         var allowsSuperCall = false
         var allowsNewTarget = false
+        /// Set in a class field initializer or static block, and in arrow functions inside them.
+        var forbidsArguments = false
+        /// A static block allows neither `return` nor `await`.
+        var isStaticBlock = false
         var varNames: [String] = []
         var varSet: Set<String> = []
         var parameters: Set<String> = []
@@ -42,6 +46,55 @@ final class JSParser {
             self.isFunctionTop = isFunctionTop
             self.catchParameters = Set(catchParameters)
             self.catchIsSimple = catchIsSimple
+        }
+    }
+
+    /// The private names of the classes being parsed, innermost last.
+    final class PrivateNames {
+        struct Declared {
+            var isStatic: Bool
+            var hasGetter = false
+            var hasSetter = false
+            var isAccessorOnly = true
+        }
+
+        struct Frame {
+            var declared: [String: Declared] = [:]
+            /// Names referred to, which may be declared later in this class or by an enclosing one.
+            var used: [String] = []
+        }
+
+        var frames: [Frame] = []
+        /// Names the code around a direct `eval` declares.
+        var outer: Set<String> = []
+
+        func declare(_ name: String, _ kind: JSClassMember.Kind, isStatic: Bool) throws {
+            var entry = frames[frames.count - 1].declared[name] ?? Declared(isStatic: isStatic)
+            let isNew = frames[frames.count - 1].declared[name] == nil
+            switch kind {
+            case .getter
+            where isNew || (entry.isAccessorOnly && !entry.hasGetter && entry.isStatic == isStatic):
+                entry.hasGetter = true
+            case .setter
+            where isNew || (entry.isAccessorOnly && !entry.hasSetter && entry.isStatic == isStatic):
+                entry.hasSetter = true
+            default:
+                guard isNew else {
+                    throw JSSyntaxFailure("private name '#\(name)' has already been declared")
+                }
+                entry.isAccessorOnly = false
+            }
+            frames[frames.count - 1].declared[name] = entry
+        }
+
+        func use(_ name: String) throws {
+            if frames.isEmpty {
+                guard outer.contains(name) else {
+                    throw JSSyntaxFailure("private name '#\(name)' is not declared")
+                }
+            } else {
+                frames[frames.count - 1].used.append(name)
+            }
         }
     }
 
@@ -85,12 +138,15 @@ final class JSParser {
     private var deferredErrors: [(index: Int, message: String)] = []
     /// Positions of spread elements followed by a comma, which an assignment pattern does not allow.
     private var spreadsBeforeComma: [Int] = []
+    private let privateNames: PrivateNames
 
     /// What the code around a direct `eval` allows the evaluated source to refer to.
     struct EvalContext {
         var allowsSuperProperty = false
         var allowsSuperCall = false
         var allowsNewTarget = false
+        var forbidsArguments = false
+        var privateNames: Set<String> = []
     }
 
     init(tokens: [JSToken], maximumTokens: Int, strict: Bool = false, context: EvalContext = EvalContext()) {
@@ -100,6 +156,9 @@ final class JSParser {
         self.state.allowsSuperProperty = context.allowsSuperProperty
         self.state.allowsSuperCall = context.allowsSuperCall
         self.state.allowsNewTarget = context.allowsNewTarget
+        self.state.forbidsArguments = context.forbidsArguments
+        self.privateNames = PrivateNames()
+        self.privateNames.outer = context.privateNames
         self.nesting = 0
         self.recursion = 0
     }
@@ -108,6 +167,7 @@ final class JSParser {
         self.tokens = tokens
         self.maximumTokens = parent.maximumTokens
         self.state = parent.state
+        self.privateNames = parent.privateNames
         self.nesting = parent.nesting
         self.recursion = parent.recursion
     }
@@ -195,6 +255,9 @@ final class JSParser {
         }
         if state.strict, JSParser.strictReservedWords.contains(name) {
             throw JSSyntaxFailure("'\(name)' is reserved in strict mode code")
+        }
+        if name == "await", state.isStaticBlock {
+            throw JSSyntaxFailure("'await' is reserved in a class static block")
         }
     }
 
@@ -368,7 +431,9 @@ final class JSParser {
         case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
             throw JSSyntaxFailure.unsupported("an async function")
         case .keyword("return"):
-            guard state.isFunction else { throw JSSyntaxFailure("'return' outside a function") }
+            guard state.isFunction, !state.isStaticBlock else {
+                throw JSSyntaxFailure("'return' outside a function")
+            }
             advance()
             var value: JSExpression?
             if !isPunctuator(";"), !isPunctuator("}"), current.kind != .eof, !current.newlineBefore {
@@ -557,7 +622,7 @@ final class JSParser {
     /// Reinterprets an array or object literal as an assignment pattern.
     private func toPattern(_ expression: JSExpression) throws -> JSPattern {
         switch expression {
-        case .identifier, .member:
+        case .identifier, .member, .privateMember:
             try checkTarget(expression, operation: "=")
             return .target(expression)
         case .array(let values):
@@ -594,7 +659,7 @@ final class JSParser {
                         throw JSSyntaxFailure("a rest element must be last")
                     }
                     switch property.value {
-                    case .identifier, .member: rest = try toPattern(property.value)
+                    case .identifier, .member, .privateMember: rest = try toPattern(property.value)
                     default: throw JSSyntaxFailure("invalid rest target")
                     }
                 case .getter, .setter: throw JSSyntaxFailure("invalid assignment target")
@@ -979,6 +1044,10 @@ final class JSParser {
         return try nested {
             var heritage: JSExpression?
             if consumeKeyword("extends") { heritage = try leftHandSide() }
+            // The heritage is outside the scope of the private names the body declares.
+            privateNames.frames.append(PrivateNames.Frame())
+            var isOpen = true
+            defer { if isOpen { privateNames.frames.removeLast() } }
             try expect("{")
             var constructor: JSFunctionNode?
             var members: [JSClassMember] = []
@@ -988,7 +1057,19 @@ final class JSParser {
                 if case .identifier("static") = current.kind, !current.escaped {
                     switch peek() {
                     case .punctuator("("), .punctuator("="), .punctuator(";"), .punctuator("}"): break
-                    case .punctuator("{"): throw JSSyntaxFailure.unsupported("a class static block")
+                    case .punctuator("{"):
+                        advance()
+                        advance()
+                        let block = try classElementFunction(isStaticBlock: true) {
+                            let body = try statementList(directives: false) { $0 == .punctuator("}") }
+                            advance()
+                            return body
+                        }
+                        members.append(
+                            JSClassMember(
+                                key: .fixed(""), privateName: nil, kind: .staticBlock, isStatic: true,
+                                function: block))
+                        continue
                     default:
                         isStatic = true
                         advance()
@@ -996,7 +1077,7 @@ final class JSParser {
                 }
                 if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator method") }
                 let keyToken = current
-                var kind = JSPropertyNode.Kind.value
+                var kind = JSClassMember.Kind.method
                 if case .identifier(let word) = keyToken.kind, !keyToken.escaped,
                     ["get", "set", "async"].contains(word)
                 {
@@ -1013,10 +1094,53 @@ final class JSParser {
                         }
                     }
                 }
-                let (key, fixedName) = try propertyKey()
-                guard isPunctuator("(") else { throw JSSyntaxFailure.unsupported("a class field") }
-                if !isStatic, fixedName == "constructor" {
-                    guard kind == .value else {
+                var key = JSPropertyNode.Key.fixed("")
+                var fixedName: String?
+                var privateName: String?
+                if case .privateName(let text) = current.kind {
+                    guard text != "constructor" else {
+                        throw JSSyntaxFailure("a private name cannot be '#constructor'")
+                    }
+                    advance()
+                    privateName = text
+                } else {
+                    (key, fixedName) = try propertyKey()
+                }
+
+                guard isPunctuator("(") else {
+                    guard kind == .method else {
+                        throw JSSyntaxFailure("expected '(' after an accessor name")
+                    }
+                    if privateName == nil,
+                        fixedName == "constructor" || (isStatic && fixedName == "prototype")
+                    {
+                        throw JSSyntaxFailure("a class field cannot be named '\(fixedName ?? "")'")
+                    }
+                    if let privateName { try privateNames.declare(privateName, .field, isStatic: isStatic) }
+                    var initializer: JSFunctionNode?
+                    if consume("=") {
+                        let inferredName = privateName.map { "#" + $0 } ?? fixedName
+                        initializer = try classElementFunction(isStaticBlock: false) {
+                            let value = try assignment()
+                            if case .function(let node) = value, node.name == nil {
+                                node.inferredName = inferredName
+                            }
+                            if case .class(let node) = value, node.name == nil {
+                                node.inferredName = inferredName
+                            }
+                            return [.return(value)]
+                        }
+                    }
+                    try consumeSemicolon()
+                    members.append(
+                        JSClassMember(
+                            key: key, privateName: privateName, kind: .field, isStatic: isStatic,
+                            function: initializer))
+                    continue
+                }
+
+                if privateName == nil, !isStatic, fixedName == "constructor" {
+                    guard kind == .method else {
                         throw JSSyntaxFailure("a class constructor cannot be an accessor")
                     }
                     guard constructor == nil else { throw JSSyntaxFailure("duplicate class constructor") }
@@ -1025,22 +1149,53 @@ final class JSParser {
                         kind: heritage == nil ? .baseConstructor : .derivedConstructor)
                     continue
                 }
-                if isStatic, fixedName == "prototype" {
+                if privateName == nil, isStatic, fixedName == "prototype" {
                     throw JSSyntaxFailure("a class cannot have a static member named 'prototype'")
                 }
                 let node = try function(name: nil, isMethod: true)
                 let count = node.formals?.count ?? node.parameters.count
-                if kind != .value {
+                if kind != .method {
                     guard count == (kind == .getter ? 0 : 1), node.formals?.contains(where: \.isRest) != true
                     else { throw JSSyntaxFailure("wrong number of accessor parameters") }
                 }
-                members.append(JSClassMember(key: key, kind: kind, isStatic: isStatic, function: node))
+                if let privateName { try privateNames.declare(privateName, kind, isStatic: isStatic) }
+                members.append(
+                    JSClassMember(
+                        key: key, privateName: privateName, kind: kind, isStatic: isStatic, function: node))
             }
+            let frame = privateNames.frames.removeLast()
+            isOpen = false
+            for name in frame.used where frame.declared[name] == nil { try privateNames.use(name) }
             let node = JSClassNode(
                 constructor: constructor ?? defaultConstructor(name, derived: heritage != nil))
             node.name = name
             node.heritage = heritage
             node.members = members
+            node.privateNames = frame.declared.keys.sorted()
+            return node
+        }
+    }
+
+    /// Parses a field initializer or the statements of a static block as the body of a method.
+    private func classElementFunction(isStaticBlock: Bool, _ body: () throws -> [JSStatement]) throws
+        -> JSFunctionNode
+    {
+        try nested {
+            let outer = state
+            let inner = FunctionState(strict: true, isFunction: true)
+            inner.allowsSuperProperty = true
+            inner.allowsNewTarget = true
+            inner.forbidsArguments = true
+            inner.isStaticBlock = isStaticBlock
+            state = inner
+            defer { state = outer }
+            let top = BlockState(isFunctionTop: true)
+            inner.blocks = [top]
+            let node = JSFunctionNode()
+            node.isMethod = true
+            node.forbidsArguments = true
+            node.body = try body()
+            try finishDeclarations(of: node, state: inner, top: top)
             return node
         }
     }
@@ -1090,6 +1245,7 @@ final class JSParser {
             inner.allowsSuperProperty = outer.allowsSuperProperty
             inner.allowsSuperCall = outer.allowsSuperCall
             inner.allowsNewTarget = outer.allowsNewTarget
+            inner.forbidsArguments = outer.forbidsArguments
             state = inner
             defer {
                 state = outer
@@ -1185,7 +1341,7 @@ final class JSParser {
             if state.strict, name == "eval" || name == "arguments" {
                 throw JSSyntaxFailure("'\(name)' cannot be assigned in strict mode code")
             }
-        case .member, .superMember: break
+        case .member, .superMember, .privateMember: break
         case .call:
             // Web-compatible behaviour: sloppy code reports this as a ReferenceError when it runs.
             // Logical assignment postdates that allowance and always rejects a call.
@@ -1230,7 +1386,18 @@ final class JSParser {
         case .keyword(let text): startsWithUnaryOperator = ["delete", "void", "typeof"].contains(text)
         default: startsWithUnaryOperator = false
         }
-        var left = try unary()
+        var left: JSExpression
+        if case .privateName(let name) = current.kind {
+            guard allowIn, peek() == .keyword("in"), minimumPrecedence <= 8 else {
+                throw JSSyntaxFailure("unexpected private name '#\(name)'")
+            }
+            try privateNames.use(name)
+            advance()
+            advance()
+            left = .privateIn(name, try recursing { try binary(minimumPrecedence: 9, allowIn: allowIn) })
+        } else {
+            left = try unary()
+        }
         var leftIsBare = true
         var leftParenthesized = isParenthesized(from: leftStart)
         while let operation = binaryOperator(allowIn: allowIn),
@@ -1277,6 +1444,15 @@ final class JSParser {
             if operation == "delete", state.strict, case .identifier = operand {
                 throw JSSyntaxFailure("an unqualified name cannot be deleted in strict mode code")
             }
+            if operation == "delete" {
+                var target = operand
+                if case .optionalChain(let chain) = target { target = chain }
+                switch target {
+                case .privateMember, .optionalPrivateMember:
+                    throw JSSyntaxFailure("a private member cannot be deleted")
+                default: break
+                }
+            }
             return .unary(operation, operand)
         default: return try postfix()
         }
@@ -1314,7 +1490,7 @@ final class JSParser {
             var callee = isKeyword("new") ? try newExpression() : try primary()
             while true {
                 if consume(".") {
-                    callee = .member(callee, .literal(.string(try propertyName())))
+                    callee = try member(of: callee)
                 } else if consume("[") {
                     let key = try expression()
                     try expect("]")
@@ -1334,12 +1510,23 @@ final class JSParser {
         }
     }
 
+    /// Parses the name after `.` or `?.`.
+    private func member(of object: JSExpression, optional: Bool = false) throws -> JSExpression {
+        if case .privateName(let name) = current.kind {
+            try privateNames.use(name)
+            advance()
+            return optional ? .optionalPrivateMember(object, name) : .privateMember(object, name)
+        }
+        let key = JSExpression.literal(.string(try propertyName()))
+        return optional ? .optionalMember(object, key) : .member(object, key)
+    }
+
     private func leftHandSide() throws -> JSExpression {
         var value = isKeyword("new") ? try newExpression() : try primary()
         var isOptionalChain = false
         while true {
             if consume(".") {
-                value = .member(value, .literal(.string(try propertyName())))
+                value = try member(of: value)
             } else if consume("?.") {
                 isOptionalChain = true
                 if consume("(") {
@@ -1351,7 +1538,7 @@ final class JSParser {
                 } else if case .template = current.kind {
                     throw JSSyntaxFailure("a template cannot follow an optional chain")
                 } else {
-                    value = .optionalMember(value, .literal(.string(try propertyName())))
+                    value = try member(of: value, optional: true)
                 }
             } else if consume("[") {
                 let key = try expression()
@@ -1391,6 +1578,10 @@ final class JSParser {
             return try template(raw)
         case .identifier(let name):
             try checkIdentifier(name, token: token)
+            if name == "arguments", state.forbidsArguments {
+                throw JSSyntaxFailure(
+                    "'arguments' is not allowed in a class field initializer or static block")
+            }
             if name == "arguments" || name == "eval" { state.usesArguments = true }
             advance()
             return .identifier(name)
