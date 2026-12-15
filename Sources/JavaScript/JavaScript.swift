@@ -11,6 +11,7 @@ public enum JSValue: CustomStringConvertible {
     case number(Double)
     case string(String)
     case object(JSObject)
+    case symbol(JSSymbol)
 
     public var description: String {
         switch self {
@@ -20,6 +21,7 @@ public enum JSValue: CustomStringConvertible {
         case .number(let value): return JSNumber.string(from: value)
         case .string(let value): return value
         case .object(let object): return object.description
+        case .symbol(let symbol): return symbol.description
         }
     }
 }

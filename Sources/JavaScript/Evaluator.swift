@@ -417,9 +417,9 @@ extension JSInterpreter {
     }
 
     /// Converts a member key after checking that the base can have properties.
-    private func propertyKey(_ key: JSValue, of base: JSValue) throws -> String {
+    private func propertyKey(_ key: JSValue, of base: JSValue) throws -> JSPropertyKey {
         if JSInterpreter.isNullish(base) {
-            let name = (try? toPropertyKey(key)) ?? "?"
+            let name = (try? toPropertyKey(key))?.description ?? "?"
             throw JSError.type("cannot read property '\(name)' of \(base.description)")
         }
         return try toPropertyKey(key)
@@ -463,12 +463,25 @@ extension JSInterpreter {
     private func evaluateObject(_ properties: [JSPropertyNode], in scope: JSScope) throws -> JSValue {
         let object = makeObject()
         for property in properties {
-            let key: String
+            let key: JSPropertyKey
+            var isComputed = false
             switch property.key {
-            case .fixed(let name): key = name
-            case .computed(let expression): key = try toPropertyKey(try evaluate(expression, in: scope))
+            case .fixed(let name): key = .string(name)
+            case .computed(let expression):
+                key = try toPropertyKey(try evaluate(expression, in: scope))
+                isComputed = true
             }
             let value = try evaluate(property.value, in: scope)
+            if isComputed, case .object(let function) = value, case .user(let node, _) = function.callable,
+                node.name == nil, case .function = property.value
+            {
+                // `SetFunctionName` for a key that is only known when the literal is evaluated.
+                let prefix = property.kind == .getter ? "get " : property.kind == .setter ? "set " : ""
+                function.defineOwn(
+                    "name",
+                    JSProperty(
+                        slot: .data(.string(prefix + key.functionName)), writable: false, enumerable: false))
+            }
             switch property.kind {
             case .value: object.defineOwn(key, JSProperty(slot: .data(value)))
             case .prototype:

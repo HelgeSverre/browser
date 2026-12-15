@@ -6,7 +6,7 @@ Every `.js` file below `test/` is copied byte for byte from
 licence is in [`../LICENSE`](../LICENSE). Digests are in [`../SHA256SUMS`](../SHA256SUMS).
 
 Each directory is complete: no file of an upstream directory is left out because it fails. The pinned
-directories of `test/language/` are:
+directories of `test/` are:
 
 | Parent | Directories |
 | --- | --- |
@@ -14,6 +14,7 @@ directories of `test/language/` are:
 | `language/literals/` | `boolean`, `null`, `numeric`, `string` |
 | `language/expressions/` | `addition`, `array`, `assignment`, `bitwise-and`, `bitwise-not`, `bitwise-or`, `bitwise-xor`, `call`, `coalesce`, `comma`, `compound-assignment`, `concatenation`, `conditional`, `delete`, `division`, `does-not-equals`, `equals`, `exponentiation`, `function`, `greater-than`, `greater-than-or-equal`, `grouping`, `in`, `instanceof`, `left-shift`, `less-than`, `less-than-or-equal`, `logical-and`, `logical-assignment`, `logical-not`, `logical-or`, `member-expression`, `modulus`, `multiplication`, `new`, `postfix-decrement`, `postfix-increment`, `prefix-decrement`, `prefix-increment`, `property-accessors`, `relational`, `right-shift`, `strict-does-not-equals`, `strict-equals`, `subtraction`, `this`, `typeof`, `unary-minus`, `unary-plus`, `unsigned-right-shift`, `void` |
 | `language/statements/` | `block`, `break`, `const`, `continue`, `debugger`, `do-while`, `empty`, `expression`, `for`, `for-in`, `function`, `if`, `labeled`, `let`, `return`, `switch`, `throw`, `try`, `variable`, `while`, `with` |
+| `built-ins/` | `Symbol` |
 
 ## How the tests run
 

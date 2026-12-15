@@ -40,6 +40,50 @@ struct JSProperty {
     }
 }
 
+/// A unique Symbol value. Symbols use identity semantics.
+public final class JSSymbol: Hashable, CustomStringConvertible {
+    /// The `[[Description]]` of the symbol.
+    let label: String?
+
+    init(_ label: String?) { self.label = label }
+
+    public var description: String { "Symbol(\(label ?? ""))" }
+
+    public static func == (left: JSSymbol, right: JSSymbol) -> Bool { left === right }
+    public func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
+/// A property key: a string or a symbol.
+enum JSPropertyKey: Hashable, ExpressibleByStringLiteral, CustomStringConvertible {
+    case string(String)
+    case symbol(JSSymbol)
+
+    init(stringLiteral value: String) { self = .string(value) }
+
+    var description: String {
+        switch self {
+        case .string(let name): name
+        case .symbol(let symbol): symbol.description
+        }
+    }
+
+    /// The key as a JavaScript value.
+    var value: JSValue {
+        switch self {
+        case .string(let name): .string(name)
+        case .symbol(let symbol): .symbol(symbol)
+        }
+    }
+
+    /// The name a function takes from this key.
+    var functionName: String {
+        switch self {
+        case .string(let name): name
+        case .symbol(let symbol): symbol.label.map { "[\($0)]" } ?? ""
+        }
+    }
+}
+
 typealias JSBuiltinBody = (JSInterpreter, JSValue, [JSValue], JSObject?) throws -> JSValue
 
 enum JSCallable {
@@ -63,6 +107,7 @@ public final class JSObject: CustomStringConvertible {
         case number
         case string
         case arguments
+        case symbol
     }
 
     var kind: Kind
@@ -71,6 +116,8 @@ public final class JSObject: CustomStringConvertible {
     var usesIntrinsicPrototype = false
     var extensible = true
     var storage: [String: JSProperty] = [:]
+    /// Properties keyed by symbols. They share the creation sequence of `storage`.
+    var symbolStorage: [JSSymbol: JSProperty] = [:]
     private var nextSequence = 0
     /// The dense prefix of an array. Indexes past it live in `storage`.
     var elements: [JSValue] = []
@@ -193,6 +240,45 @@ public final class JSObject: CustomStringConvertible {
         return storage[key]
     }
 
+    func ownProperty(_ key: JSPropertyKey) -> JSProperty? {
+        switch key {
+        case .string(let name): ownProperty(name)
+        case .symbol(let symbol): symbolStorage[symbol]
+        }
+    }
+
+    func defineOwn(_ key: JSPropertyKey, _ property: JSProperty) {
+        switch key {
+        case .string(let name): defineOwn(name, property)
+        case .symbol(let symbol):
+            var stored = property
+            if let existing = symbolStorage[symbol] {
+                stored.sequence = existing.sequence
+            } else {
+                stored.sequence = nextSequence
+                nextSequence += 1
+            }
+            symbolStorage[symbol] = stored
+        }
+    }
+
+    func removeOwn(_ key: JSPropertyKey) {
+        switch key {
+        case .string(let name): removeOwn(name)
+        case .symbol(let symbol): symbolStorage[symbol] = nil
+        }
+    }
+
+    /// Own symbol keys in creation order.
+    func ownSymbols() -> [JSSymbol] {
+        symbolStorage.sorted { $0.value.sequence < $1.value.sequence }.map(\.key)
+    }
+
+    /// Every own key in specification order: indexes, names, then symbols.
+    func allOwnKeys() -> [JSPropertyKey] {
+        ownKeys().map(JSPropertyKey.string) + ownSymbols().map(JSPropertyKey.symbol)
+    }
+
     /// Creates or replaces an own property without applying any validation.
     func defineOwn(_ key: String, _ property: JSProperty) {
         if kind == .array, let index = JSObject.arrayIndex(key) {
@@ -288,6 +374,7 @@ public final class JSObject: CustomStringConvertible {
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
     func releaseReferences() {
         storage = [:]
+        symbolStorage = [:]
         elements = []
         prototype = nil
         callable = nil

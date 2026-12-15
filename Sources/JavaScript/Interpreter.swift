@@ -35,6 +35,23 @@ extension Array where Element == JSValue {
     func at(_ index: Int) -> JSValue { index < count ? self[index] : .undefined }
 }
 
+/// The well-known symbols of a realm.
+struct JSWellKnownSymbols {
+    let iterator = JSSymbol("Symbol.iterator")
+    let asyncIterator = JSSymbol("Symbol.asyncIterator")
+    let hasInstance = JSSymbol("Symbol.hasInstance")
+    let toPrimitive = JSSymbol("Symbol.toPrimitive")
+    let toStringTag = JSSymbol("Symbol.toStringTag")
+    let unscopables = JSSymbol("Symbol.unscopables")
+    let isConcatSpreadable = JSSymbol("Symbol.isConcatSpreadable")
+    let species = JSSymbol("Symbol.species")
+    let match = JSSymbol("Symbol.match")
+    let matchAll = JSSymbol("Symbol.matchAll")
+    let replace = JSSymbol("Symbol.replace")
+    let search = JSSymbol("Symbol.search")
+    let split = JSSymbol("Symbol.split")
+}
+
 /// The realm and execution state behind a `JSContext`.
 final class JSInterpreter {
     static let maximumStatementDepth = 128
@@ -60,6 +77,10 @@ final class JSInterpreter {
     let stringPrototype: JSObject
     let numberPrototype: JSObject
     let booleanPrototype: JSObject
+    let symbolPrototype: JSObject
+    let symbols = JSWellKnownSymbols()
+    /// The global symbol registry behind `Symbol.for`.
+    var symbolRegistry: [String: JSSymbol] = [:]
     let errorPrototype: JSObject
     var nativeErrorPrototypes: [String: JSObject] = [:]
     let globalObject: JSObject
@@ -87,6 +108,7 @@ final class JSInterpreter {
         stringPrototype = JSObject(prototype: objectPrototype, kind: .string)
         numberPrototype = JSObject(prototype: objectPrototype, kind: .number)
         booleanPrototype = JSObject(prototype: objectPrototype, kind: .boolean)
+        symbolPrototype = JSObject(prototype: objectPrototype)
         errorPrototype = JSObject(prototype: objectPrototype)
         globalObject = JSObject(prototype: objectPrototype)
         globalObjectScope = JSScope(parent: nil)
@@ -100,7 +122,7 @@ final class JSInterpreter {
         globalObjectScope.thisValue = .object(globalObject)
         for object in [
             objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
-            booleanPrototype, errorPrototype, globalObject,
+            booleanPrototype, symbolPrototype, errorPrototype, globalObject,
         ] {
             trackedObjects.append(WeakObject(object: object))
         }
@@ -154,6 +176,7 @@ final class JSInterpreter {
         trackedScopes = []
         nativeErrorPrototypes = [:]
         hostFunctions = [:]
+        symbolRegistry = [:]
         evalFunction = nil
     }
 
@@ -233,10 +256,18 @@ final class JSInterpreter {
     }
 
     func get(_ object: JSObject, _ key: String) throws -> JSValue {
+        try get(object, .string(key), receiver: .object(object))
+    }
+
+    func get(_ object: JSObject, _ key: JSPropertyKey) throws -> JSValue {
         try get(object, key, receiver: .object(object))
     }
 
     func get(_ object: JSObject, _ key: String, receiver: JSValue) throws -> JSValue {
+        try get(object, .string(key), receiver: receiver)
+    }
+
+    func get(_ object: JSObject, _ key: JSPropertyKey, receiver: JSValue) throws -> JSValue {
         var current: JSObject? = object
         while let holder = current {
             if let property = holder.ownProperty(key) {
@@ -255,22 +286,33 @@ final class JSInterpreter {
 
     /// `GetV`: reads a property of any value that is not `undefined` or `null`.
     func getValue(_ base: JSValue, _ key: String) throws -> JSValue {
+        try getValue(base, JSPropertyKey.string(key))
+    }
+
+    func getValue(_ base: JSValue, _ key: JSPropertyKey) throws -> JSValue {
         switch base {
         case .object(let object): return try get(object, key, receiver: base)
         case .string(let text):
-            if key == "length" { return .number(Double(text.utf16.count)) }
-            if let index = JSObject.arrayIndex(key), let unit = JSText.unit(text, at: index) {
-                return .string(unit)
+            if case .string(let name) = key {
+                if name == "length" { return .number(Double(text.utf16.count)) }
+                if let index = JSObject.arrayIndex(name), let unit = JSText.unit(text, at: index) {
+                    return .string(unit)
+                }
             }
             return try get(stringPrototype, key, receiver: base)
         case .number: return try get(numberPrototype, key, receiver: base)
         case .boolean: return try get(booleanPrototype, key, receiver: base)
+        case .symbol: return try get(symbolPrototype, key, receiver: base)
         case .undefined, .null:
             throw JSError.type("cannot read property '\(key)' of \(base.description)")
         }
     }
 
     func hasProperty(_ object: JSObject, _ key: String) -> Bool {
+        hasProperty(object, JSPropertyKey.string(key))
+    }
+
+    func hasProperty(_ object: JSObject, _ key: JSPropertyKey) -> Bool {
         var current: JSObject? = object
         while let holder = current {
             if holder.ownProperty(key) != nil { return true }
@@ -281,6 +323,10 @@ final class JSInterpreter {
 
     /// `OrdinarySet`. Returns false when the assignment is rejected.
     func set(_ object: JSObject, _ key: String, _ value: JSValue, receiver: JSValue) throws -> Bool {
+        try set(object, JSPropertyKey.string(key), value, receiver: receiver)
+    }
+
+    func set(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
         var current: JSObject? = object
         search: while let holder = current {
             if let property = holder.ownProperty(key) {
@@ -310,6 +356,10 @@ final class JSInterpreter {
 
     /// Assigns a property and applies the strict mode rule for rejected assignments.
     func put(_ base: JSValue, _ key: String, _ value: JSValue) throws {
+        try put(base, JSPropertyKey.string(key), value)
+    }
+
+    func put(_ base: JSValue, _ key: JSPropertyKey, _ value: JSValue) throws {
         let accepted: Bool
         switch base {
         case .object(let object): accepted = try set(object, key, value, receiver: base)
@@ -320,6 +370,10 @@ final class JSInterpreter {
     }
 
     func deleteProperty(_ object: JSObject, _ key: String) -> Bool {
+        deleteProperty(object, JSPropertyKey.string(key))
+    }
+
+    func deleteProperty(_ object: JSObject, _ key: JSPropertyKey) -> Bool {
         guard let property = object.ownProperty(key) else { return true }
         guard property.configurable else { return false }
         object.removeOwn(key)
@@ -330,9 +384,15 @@ final class JSInterpreter {
     func defineOwnProperty(_ object: JSObject, _ key: String, _ descriptor: JSPropertyDescriptor) throws
         -> Bool
     {
-        if object.kind == .array {
-            if key == "length" { return try defineArrayLength(object, descriptor) }
-            if let index = JSObject.arrayIndex(key), index >= object.arrayLength, !object.lengthWritable {
+        try defineOwnProperty(object, JSPropertyKey.string(key), descriptor)
+    }
+
+    func defineOwnProperty(_ object: JSObject, _ key: JSPropertyKey, _ descriptor: JSPropertyDescriptor)
+        throws -> Bool
+    {
+        if object.kind == .array, case .string(let name) = key {
+            if name == "length" { return try defineArrayLength(object, descriptor) }
+            if let index = JSObject.arrayIndex(name), index >= object.arrayLength, !object.lengthWritable {
                 return false
             }
         }
@@ -398,7 +458,7 @@ final class JSInterpreter {
         if let configurable = descriptor.configurable { updated.configurable = configurable }
 
         // The characters and length of a String object are fixed and are not stored.
-        if object.kind == .string, object.storage[key] == nil { return true }
+        if object.kind == .string, case .string(let name) = key, object.storage[name] == nil { return true }
         object.defineOwn(key, updated)
         return true
     }
@@ -424,6 +484,10 @@ final class JSInterpreter {
 
     /// `CreateDataPropertyOrThrow`.
     func createDataProperty(_ object: JSObject, _ key: String, _ value: JSValue) throws {
+        try createDataProperty(object, JSPropertyKey.string(key), value)
+    }
+
+    func createDataProperty(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue) throws {
         guard try defineOwnProperty(object, key, .data(value)) else {
             throw JSError.type("cannot define property '\(key)'")
         }
@@ -437,12 +501,22 @@ final class JSInterpreter {
         case .boolean(let value): value
         case .number(let value): !value.isNaN && value != 0
         case .string(let value): !value.isEmpty
-        case .object: true
+        case .object, .symbol: true
         }
     }
 
     func toPrimitive(_ value: JSValue, hint: JSPrimitiveHint = .none) throws -> JSValue {
         guard case .object(let object) = value else { return value }
+        let exotic = try get(object, .symbol(symbols.toPrimitive))
+        if !JSInterpreter.isNullish(exotic) {
+            guard JSInterpreter.isCallable(exotic) else {
+                throw JSError.type("Symbol.toPrimitive is not a function")
+            }
+            let name = hint == .string ? "string" : hint == .number ? "number" : "default"
+            let result = try call(exotic, this: value, [.string(name)])
+            if case .object = result { throw JSError.type("cannot convert an object to a primitive value") }
+            return result
+        }
         for name in hint == .string ? ["toString", "valueOf"] : ["valueOf", "toString"] {
             let method = try get(object, name)
             guard JSInterpreter.isCallable(method) else { continue }
@@ -461,6 +535,7 @@ final class JSInterpreter {
         case .number(let value): return value
         case .string(let value): return JSNumber.parse(value)
         case .object: return try toNumber(try toPrimitive(value, hint: .number))
+        case .symbol: throw JSError.type("cannot convert a Symbol to a number")
         }
     }
 
@@ -468,18 +543,24 @@ final class JSInterpreter {
         switch value {
         case .string(let value): return value
         case .object: return try toString(try toPrimitive(value, hint: .string))
+        case .symbol: throw JSError.type("cannot convert a Symbol to a string")
         default: return value.description
         }
     }
 
-    func toPropertyKey(_ value: JSValue) throws -> String {
+    func toPropertyKey(_ value: JSValue) throws -> JSPropertyKey {
         switch value {
-        case .string(let value): return value
+        case .string(let value): return .string(value)
+        case .symbol(let symbol): return .symbol(symbol)
         case .number(let value):
             // Small non-negative integers are the common case for element access.
-            if value >= 0, value < 1e15, value.rounded(.down) == value { return String(Int(value)) }
-            return JSNumber.string(from: value)
-        default: return try toString(value)
+            if value >= 0, value < 1e15, value.rounded(.down) == value { return .string(String(Int(value))) }
+            return .string(JSNumber.string(from: value))
+        case .object:
+            let primitive = try toPrimitive(value, hint: .string)
+            if case .symbol(let symbol) = primitive { return .symbol(symbol) }
+            return .string(try toString(primitive))
+        default: return .string(try toString(value))
         }
     }
 
@@ -490,6 +571,7 @@ final class JSInterpreter {
         case .boolean: return makeWrapper(value, prototype: booleanPrototype, kind: .boolean)
         case .number: return makeWrapper(value, prototype: numberPrototype, kind: .number)
         case .string: return makeWrapper(value, prototype: stringPrototype, kind: .string)
+        case .symbol: return makeWrapper(value, prototype: symbolPrototype, kind: .symbol)
         }
     }
 
@@ -545,6 +627,7 @@ final class JSInterpreter {
         case .boolean: "boolean"
         case .number: "number"
         case .string: "string"
+        case .symbol: "symbol"
         case .object(let object): object.callable == nil ? "object" : "function"
         }
     }
@@ -558,6 +641,7 @@ final class JSInterpreter {
         case (.number(let a), .number(let b)): return a == b
         case (.string(let a), .string(let b)): return JSText.equal(a, b)
         case (.object(let a), .object(let b)): return a === b
+        case (.symbol(let a), .symbol(let b)): return a === b
         default: return false
         }
     }
@@ -581,8 +665,10 @@ final class JSInterpreter {
         case (.number, .string), (.string, .number): return try toNumber(left) == toNumber(right)
         case (.boolean, _): return try isLooselyEqual(.number(try toNumber(left)), right)
         case (_, .boolean): return try isLooselyEqual(left, .number(try toNumber(right)))
-        case (.object, .number), (.object, .string): return try isLooselyEqual(try toPrimitive(left), right)
-        case (.number, .object), (.string, .object): return try isLooselyEqual(left, try toPrimitive(right))
+        case (.object, .number), (.object, .string), (.object, .symbol):
+            return try isLooselyEqual(try toPrimitive(left), right)
+        case (.number, .object), (.string, .object), (.symbol, .object):
+            return try isLooselyEqual(left, try toPrimitive(right))
         default: return JSInterpreter.isStrictlyEqual(left, right)
         }
     }
@@ -597,15 +683,23 @@ final class JSInterpreter {
     }
 
     func instanceOf(_ value: JSValue, _ target: JSValue) throws -> Bool {
-        guard case .object(let constructor) = target, constructor.callable != nil else {
+        guard case .object(let constructor) = target else {
+            throw JSError.type("the right-hand side of 'instanceof' is not an object")
+        }
+        let method = try get(constructor, .symbol(symbols.hasInstance))
+        if !JSInterpreter.isNullish(method) {
+            return JSInterpreter.toBoolean(try call(method, this: target, [value]))
+        }
+        guard constructor.callable != nil else {
             throw JSError.type("the right-hand side of 'instanceof' is not callable")
         }
         return try ordinaryHasInstance(constructor, value)
     }
 
     func ordinaryHasInstance(_ constructor: JSObject, _ value: JSValue) throws -> Bool {
+        guard constructor.callable != nil else { return false }
         if case .bound(let target, _, _) = constructor.callable {
-            return try ordinaryHasInstance(target, value)
+            return try instanceOf(value, .object(target))
         }
         guard case .object(let object) = value else { return false }
         guard case .object(let expected) = try get(constructor, "prototype") else {

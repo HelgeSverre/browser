@@ -162,7 +162,7 @@ struct Test262ConformanceTests {
         #expect(category(outcome("", "undeclared = 1;", .strict)) == "exception: ReferenceError")
         #expect(outcome(parseError, "with ({}) {}", .strict) == .pass)
 
-        #expect(outcome("features: [Symbol]", "Symbol();") == .skip("feature: Symbol"))
+        #expect(outcome("features: [Atomics]", "Atomics;") == .skip("feature: Atomics"))
         #expect(outcome("flags: [module]", "export default 1;") == .skip("flag: module"))
         #expect(outcome("includes: [missing.js]", "") == .skip("include: missing.js"))
         #expect(outcome("includes: [compareArray.js]", "assert.compareArray([1, 2], [1, 2]);") == .pass)
