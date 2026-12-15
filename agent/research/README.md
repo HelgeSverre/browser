@@ -11,9 +11,11 @@ The [brief](brief.md) separates data extraction, browser behavior and visual ver
 | [HTML](html.md) | WHATWG entities | State transitions, insertion modes, tree recovery | 🟢 |
 | [ECMA-262](ecma.md) | Grammar references and Test262 pilot | Parse and evaluate with host-defined bindings | 🟢 |
 | [CSS values](values.md) | Unit and color grammar | Resolve per element and containing block | 🟢 |
-| [CSS Fonts](fonts.md) and [Text](inline.md) | Page font bytes, advances | Shape with CoreText and place lines in Swift | 🟡 raster parity |
+| [CSS Fonts](fonts.md), [Text](inline.md), [metrics](font-metrics.md) and [coverage](text-coverage.md) | Page font bytes, advances | Shape with CoreText and place lines in Swift | 🟡 raster parity |
 | [Grid](grid.md), [Flex](flex.md), [Tables](table.md) | Track, item and cell constraints | Separate sizing and placement per formatting context | 🟢 algorithms, 🟡 coverage |
 | [Metal](metal.md) | Display commands and textures | Device compositing, independent pixel readback | 🟢 API, 🟡 parity |
+| [Backgrounds](gradients.md) | Box geometry and pixel samples | Position and tile layers before clipping | 🟡 paint parity |
+| [DOM events](dom-events.md) and [cookies](cookie-policy.md) | Dispatch and navigation policies | Keep target state in DOM and cookie state in Networking | 🟡 host integration |
 | [WPT](wpt.md) | Upstream assertions and reftests | Track supported and skipped cases separately | 🟢 |
 | [Chrome](chrome.md) | Versioned captures | Fixed viewport and assets, then live smoke | 🟢 capture, 🟡 live reproducibility |
 
