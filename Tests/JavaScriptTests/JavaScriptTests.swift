@@ -85,7 +85,7 @@ struct JavaScriptTests {
     func errors() throws {
         let context = JSContext()
         #expect(throws: JSError.self) { try context.evaluate("missingName") }
-        #expect(throws: JSError.self) { try context.evaluate("let = 4;") }
+        #expect(throws: JSError.self) { try context.evaluate("var = 4;") }
         #expect(throws: JSError.self) { try context.evaluate("4()") }
     }
 
@@ -102,7 +102,7 @@ struct JavaScriptTests {
     func safetyEdges() throws {
         let context = JSContext()
         #expect(try context.evaluate("1e308 + 1e308").description == "Infinity")
-        #expect(try context.evaluate("9223372036854775808").description.contains("e"))
+        #expect(try context.evaluate("9223372036854775808").description == "9223372036854776000")
         #expect(
             try context.evaluate("let a = []; a[1000000000] = a; a[1000000000] === a").description
                 == "true")
@@ -160,7 +160,7 @@ struct JavaScriptTests {
             try context.evaluate("let values = [1, 2]; values.push(3); values.join('-')").description
                 == "1-2-3")
         #expect(
-            try context.evaluate("let values = [1, 2, 3]; values.slice(-2).includes(2)").description == "true"
+            try context.evaluate("let tail = [1, 2, 3]; tail.slice(-2).includes(2)").description == "true"
         )
         #expect(
             try context.evaluate("' A,B,C '.trim().toLowerCase().split(',')[1]").description == "b")

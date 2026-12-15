@@ -1,0 +1,331 @@
+import Foundation
+
+struct JSAccessor {
+    let getter: () -> JSValue
+    let setter: ((JSValue) -> Void)?
+}
+
+struct JSProperty {
+    enum Slot {
+        case data(JSValue)
+        case accessor(getter: JSObject?, setter: JSObject?)
+        /// A property backed by the embedding application.
+        case host(JSAccessor)
+    }
+
+    var slot: Slot
+    /// Only meaningful for data properties.
+    var writable = true
+    var enumerable = true
+    var configurable = true
+    /// Creation order within the owning object.
+    var sequence = 0
+
+    static func hidden(_ value: JSValue) -> JSProperty {
+        JSProperty(slot: .data(value), enumerable: false)
+    }
+
+    static func constant(_ value: JSValue) -> JSProperty {
+        JSProperty(slot: .data(value), writable: false, enumerable: false, configurable: false)
+    }
+
+    var isAccessor: Bool {
+        if case .accessor = slot { return true }
+        return false
+    }
+
+    var isPlainData: Bool {
+        if case .data = slot { return writable && enumerable && configurable }
+        return false
+    }
+}
+
+typealias JSBuiltinBody = (JSInterpreter, JSValue, [JSValue], JSObject?) throws -> JSValue
+
+enum JSCallable {
+    /// A function defined through the public host API. It receives no `this` value.
+    case native(([JSValue]) throws -> JSValue)
+    case host(String)
+    /// An intrinsic. The last closure argument is the constructor that `new` was applied to.
+    case builtin(JSBuiltinBody, constructs: Bool)
+    case user(JSFunctionNode, JSScope)
+    case bound(target: JSObject, thisValue: JSValue, arguments: [JSValue])
+}
+
+/// A JavaScript object shared by object, array and function values.
+public final class JSObject: CustomStringConvertible {
+    enum Kind {
+        case ordinary
+        case array
+        case function
+        case error
+        case boolean
+        case number
+        case string
+        case arguments
+    }
+
+    var kind: Kind
+    var prototype: JSObject?
+    /// Objects created by the host inherit from the intrinsic prototype of the context that reads them.
+    var usesIntrinsicPrototype = false
+    var extensible = true
+    var storage: [String: JSProperty] = [:]
+    private var nextSequence = 0
+    /// The dense prefix of an array. Indexes past it live in `storage`.
+    var elements: [JSValue] = []
+    var arrayLength = 0
+    var lengthWritable = true
+    /// The `[[BooleanData]]`, `[[NumberData]]` or `[[StringData]]` of a wrapper object.
+    var primitive: JSValue?
+    var callable: JSCallable?
+
+    /// Creates a plain JavaScript object for values exposed by the host.
+    public init() {
+        self.kind = .ordinary
+        self.usesIntrinsicPrototype = true
+    }
+
+    init(prototype: JSObject?, kind: Kind = .ordinary) {
+        self.kind = kind
+        self.prototype = prototype
+    }
+
+    init(hostFunction body: @escaping ([JSValue]) throws -> JSValue) {
+        self.kind = .function
+        self.usesIntrinsicPrototype = true
+        self.callable = .native(body)
+    }
+
+    /// Gets or sets an own property. Array indexes and `length` are supported for arrays.
+    public subscript(property: String) -> JSValue? {
+        get {
+            switch ownProperty(property)?.slot {
+            case .data(let value): return value
+            case .host(let accessor): return accessor.getter()
+            default: return nil
+            }
+        }
+        set {
+            if case .host(let accessor) = storage[property]?.slot {
+                accessor.setter?(newValue ?? .undefined)
+            } else {
+                defineOwn(property, JSProperty(slot: .data(newValue ?? .undefined)))
+            }
+        }
+    }
+
+    /// Defines a synchronously evaluated host property. The getter and setter
+    /// execute on the same thread as JavaScript evaluation.
+    public func defineAccessor(
+        _ property: String,
+        getter: @escaping () -> JSValue,
+        setter: ((JSValue) -> Void)? = nil
+    ) {
+        defineOwn(property, JSProperty(slot: .host(JSAccessor(getter: getter, setter: setter))))
+    }
+
+    /// Defines a callable host function on this object.
+    public func defineHostFunction(
+        _ property: String,
+        body: @escaping ([JSValue]) throws -> JSValue
+    ) {
+        defineOwn(property, JSProperty(slot: .data(.object(JSObject(hostFunction: body)))))
+    }
+
+    public var description: String {
+        if kind == .array {
+            return "[" + elements.map(JSObject.safeElementDescription).joined(separator: ",") + "]"
+        }
+        return "[object Object]"
+    }
+
+    private static func safeElementDescription(_ value: JSValue) -> String {
+        switch value {
+        case .object: return "[object Object]"
+        default: return value.description
+        }
+    }
+
+    // MARK: Own properties
+
+    /// Returns the index for a canonical array index string below 2^32 - 1.
+    static func arrayIndex(_ key: String) -> Int? {
+        let utf8 = key.utf8
+        guard let first = utf8.first, first >= 48, first <= 57, utf8.count <= 10 else { return nil }
+        if first == 48 { return utf8.count == 1 ? 0 : nil }
+        var value = 0
+        for byte in utf8 {
+            guard byte >= 48, byte <= 57 else { return nil }
+            value = value * 10 + Int(byte - 48)
+        }
+        return value < 4_294_967_295 ? value : nil
+    }
+
+    func ownProperty(_ key: String) -> JSProperty? {
+        switch kind {
+        case .array:
+            if let index = JSObject.arrayIndex(key) {
+                if index < elements.count { return JSProperty(slot: .data(elements[index])) }
+            } else if key == "length" {
+                return JSProperty(
+                    slot: .data(.number(Double(arrayLength))), writable: lengthWritable, enumerable: false,
+                    configurable: false)
+            }
+        case .string:
+            guard case .string(let text) = primitive else { break }
+            if key == "length" { return .constant(.number(Double(text.utf16.count))) }
+            if let index = JSObject.arrayIndex(key), let unit = JSText.unit(text, at: index) {
+                return JSProperty(slot: .data(.string(unit)), writable: false, configurable: false)
+            }
+        default: break
+        }
+        return storage[key]
+    }
+
+    /// Creates or replaces an own property without applying any validation.
+    func defineOwn(_ key: String, _ property: JSProperty) {
+        if kind == .array, let index = JSObject.arrayIndex(key) {
+            if index < elements.count {
+                if property.isPlainData, case .data(let value) = property.slot {
+                    elements[index] = value
+                    return
+                }
+                sparsify(from: index)
+            } else if index == elements.count, property.isPlainData, case .data(let value) = property.slot,
+                storage.isEmpty || storage[key] == nil
+            {
+                elements.append(value)
+                arrayLength = max(arrayLength, index + 1)
+                return
+            }
+            arrayLength = max(arrayLength, index + 1)
+        }
+        var stored = property
+        if let existing = storage[key] {
+            stored.sequence = existing.sequence
+        } else {
+            stored.sequence = nextSequence
+            nextSequence += 1
+        }
+        storage[key] = stored
+    }
+
+    func removeOwn(_ key: String) {
+        if kind == .array, let index = JSObject.arrayIndex(key), index < elements.count {
+            sparsify(from: index + 1)
+            elements.removeLast()
+            return
+        }
+        storage[key] = nil
+    }
+
+    /// Moves dense elements from `index` onwards into keyed storage.
+    func sparsify(from index: Int) {
+        guard index < elements.count else { return }
+        for position in index..<elements.count {
+            storage[String(position)] = JSProperty(slot: .data(elements[position]), sequence: nextSequence)
+            nextSequence += 1
+        }
+        elements.removeSubrange(index...)
+    }
+
+    /// Sets the length of an array. Returns false when a non-configurable element stops the truncation.
+    func setArrayLength(_ length: Int) -> Bool {
+        guard length < arrayLength else {
+            arrayLength = length
+            return true
+        }
+        if length < elements.count { elements.removeSubrange(length...) }
+        var blocked = -1
+        for (key, property) in storage {
+            guard let index = JSObject.arrayIndex(key), index >= length else { continue }
+            if property.configurable { storage[key] = nil } else { blocked = max(blocked, index) }
+        }
+        arrayLength = max(length, blocked + 1)
+        return blocked < 0
+    }
+
+    /// Own property keys in specification order: indexes ascending, then names in creation order.
+    func ownKeys() -> [String] {
+        var indexes: [Int] = []
+        var names: [(Int, String)] = []
+        for (key, property) in storage {
+            if let index = JSObject.arrayIndex(key) {
+                indexes.append(index)
+            } else {
+                names.append((property.sequence, key))
+            }
+        }
+        indexes.sort()
+        names.sort { $0.0 < $1.0 }
+        var result: [String] = []
+        if kind == .string, case .string(let text) = primitive {
+            result.append(contentsOf: (0..<text.utf16.count).map(String.init))
+        }
+        result.append(contentsOf: (0..<elements.count).map(String.init))
+        result.append(contentsOf: indexes.map(String.init))
+        if kind == .array || kind == .string { result.append("length") }
+        result.append(contentsOf: names.map(\.1))
+        return result
+    }
+
+    /// Drops every reference this object holds so that reference cycles in its graph can be freed.
+    func releaseReferences() {
+        storage = [:]
+        elements = []
+        prototype = nil
+        callable = nil
+        primitive = nil
+    }
+}
+
+/// An environment record.
+final class JSScope {
+    struct Binding {
+        var value: JSValue
+        var initialized = true
+        var mutable = true
+        /// Assigning to an immutable binding throws only in strict code when this is false.
+        var throwsOnAssignment = true
+    }
+
+    var parent: JSScope?
+    var bindings: [String: Binding] = [:]
+    /// The binding object of an object environment record: the global object or a `with` target.
+    var object: JSObject?
+    var isWith = false
+    /// `var` declarations are hoisted to the nearest scope that has this set.
+    var isVarScope = false
+    /// The `this` value of a function or script. Arrow functions and blocks leave it unset.
+    var thisValue: JSValue?
+
+    init(parent: JSScope?) { self.parent = parent }
+
+    func declare(_ name: String, _ value: JSValue) { bindings[name] = Binding(value: value) }
+
+    func releaseReferences() {
+        bindings = [:]
+        parent = nil
+        object = nil
+        thisValue = nil
+    }
+}
+
+/// UTF-16 views of string values. The engine stores Swift strings, so lone surrogates are not preserved.
+enum JSText {
+    static func unit(_ text: String, at index: Int) -> String? {
+        let units = text.utf16
+        guard index >= 0, index < units.count else { return nil }
+        let unit = units[units.index(units.startIndex, offsetBy: index)]
+        return String(decoding: [unit], as: UTF16.self)
+    }
+
+    static func equal(_ left: String, _ right: String) -> Bool {
+        left.utf8.elementsEqual(right.utf8)
+    }
+
+    static func precedes(_ left: String, _ right: String) -> Bool {
+        left.utf16.lexicographicallyPrecedes(right.utf16)
+    }
+}
