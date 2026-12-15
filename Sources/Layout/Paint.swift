@@ -12,10 +12,10 @@ extension Engine {
         var commands: [DrawCommand] = []
         var interactions = InteractionGeometry()
         let html = root.children.first { $0.node.tag == "html" }
-        let canvasSource = html?.background == nil && (html?["background-image"] ?? "").isEmpty
+        let canvasSource = html?.hasBackground != true
             ? html?.children.first { $0.node.tag == "body" } : html
         func visit(_ box: Box, at point: CGPoint) {
-            let translate = box["translate"].replacingOccurrences(of:"%",with:"% ").split(separator:" ").map(String.init)
+            let translate = splitWhitespace(box["translate"])
             var dx = translate.first.flatMap { box.length($0,box.frame.width) } ?? 0
             var dy = translate.dropFirst().first.flatMap { box.length($0,box.frame.height) } ?? 0
             if box["position"] == "relative" {
@@ -35,7 +35,7 @@ extension Engine {
             let radius = min(min(rect.width,rect.height)/2,
                              box.value("border-radius", rect.width) ?? 0)
             if !rect.isEmpty {
-                let bounds = rect.snapped
+                let bounds = rect.snapped(to: scale)
                 let shadows = box.shadows(in: bounds, radius: radius)
                 for shadow in shadows where !shadow.inset {
                     let margin = shadow.blur * 1.5
@@ -44,8 +44,9 @@ extension Engine {
                     }
                 }
                 if bounds.intersects(canvas) {
-                    if let color = box.background { commands.append(.fill(bounds, color, radius: radius)) }
-                    paintBackground(box, rect: bounds, radius: radius, commands: &commands)
+                    if box !== canvasSource {
+                        paintBackground(box, rect: rect, radius: radius, commands: &commands)
+                    }
                     for shadow in shadows where shadow.inset { commands.append(.shadow(shadow)) }
                     box.paintBorder(in: bounds, radius: radius, commands: &commands)
                 }
@@ -56,7 +57,7 @@ extension Engine {
                 interactions.record(target, fragment: fragment.offsetBy(dx: origin.x, dy: origin.y))
             }
             let clip = ["hidden","clip","scroll","auto"].contains(box["overflow"]) || box.isReplaced && radius > 0
-            if clip { commands.append(.clip(rect.snapped, radius:radius)) }
+            if clip { commands.append(.clip(rect.snapped(to: scale), radius:radius)) }
             if box.node.tag == "svg", rect.intersects(canvas) {
                 let size = CGSize(width: ceil((rect.width - box.extras.width) * scale),
                                   height: ceil((rect.height - box.extras.height) * scale))
@@ -76,8 +77,8 @@ extension Engine {
                     area.origin.x += (size.width - area.width) * (position.contains("left") ? 0 : position.contains("right") ? 1 : 0.5)
                     area.origin.y += (size.height - area.height) * (position.contains("top") ? 0 : position.contains("bottom") ? 1 : 0.5)
                 }
-                commands.append(.clip(target.snapped,radius:0))
-                commands.append(.image(image,area.snapped))
+                commands.append(.clip(target.snapped(to: scale),radius:0))
+                commands.append(.image(image,area.snapped(to: scale)))
                 commands.append(.restore)
             }
             for command in box.lines {
@@ -96,8 +97,10 @@ extension Engine {
             if clip { commands.append(.restore) }
         }
         commands.append(.fill(canvas,Color(repeating:1),radius:0))
-        if let color = canvasSource?.background {
-            commands.append(.fill(canvas, color, radius: 0))
+        if let source = canvasSource, let html {
+            // The propagated body background uses the root's positioning box.
+            let rootRect = html.frame.offsetBy(dx: 0, dy: -scroll)
+            paintBackground(source, rect: rootRect, radius: 0, root: html, commands: &commands)
         }
         visit(root, at: CGPoint(x:0, y: -scroll))
         interactions.apply(to: &result, candidates: candidates)
@@ -109,10 +112,6 @@ extension Engine {
 private extension Box {
     var paintOrder: Int {
         Int(self["z-index"]) ?? (outOfFlow ? 1 : 0)
-    }
-
-    var background: Color? {
-        parseColor(self["background-color"]) ?? parseColor(self["background"])
     }
 
     func shadows(in rect: CGRect, radius: Double) -> [BoxShadow] {
@@ -169,7 +168,7 @@ extension DrawCommand {
             shadow.box = move(shadow.box)
             return .shadow(shadow)
         case let .image(i,r): return .image(i,move(r))
-        case let .tile(i,r,size): return .tile(i,move(r),size:size)
+        case let .tile(image, rect, pattern): return .tile(image, move(rect), pattern: pattern)
         case let .gradient(g,r): return .gradient(g,move(r))
         case let .text(t,f,c,o,s): return .text(t,f,c,origin:CGPoint(x:o.x+p.x,y:o.y+p.y),spacing:s)
         case .restore: return .restore
@@ -177,8 +176,9 @@ extension DrawCommand {
     }
 }
 
-private extension CGRect {
-    var snapped: CGRect {
-        CGRect(x:minX.rounded(),y:minY.rounded(),width:maxX.rounded()-minX.rounded(),height:maxY.rounded()-minY.rounded())
+extension CGRect {
+    func snapped(to scale: Double) -> CGRect {
+        let x = minX.snapped(to: scale), y = minY.snapped(to: scale)
+        return CGRect(x: x, y: y, width: maxX.snapped(to: scale) - x, height: maxY.snapped(to: scale) - y)
     }
 }

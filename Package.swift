@@ -29,7 +29,7 @@ let package = Package(
         .testTarget(name: "CSSTests", dependencies: ["CSS", "DOM"]),
         .testTarget(name: "JavaScriptTests", dependencies: ["JavaScript"]),
         .testTarget(name: "NetworkingTests", dependencies: ["Networking"]),
-        .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics"]),
+        .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
         .testTarget(name: "WebTests", dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking"]),
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),

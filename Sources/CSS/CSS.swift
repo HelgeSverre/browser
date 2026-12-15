@@ -952,7 +952,7 @@ package func splitWhitespace(_ value: String) -> [String] {
     var token = ""
     var depth = 0
     var quote: Character?
-    var endedFunction = false
+    var endedComponent = false
     var escaped = false
     for character in value {
         if escaped {
@@ -971,23 +971,23 @@ package func splitWhitespace(_ value: String) -> [String] {
         if quote == nil {
             if character == "(" || character == "[" { depth += 1 }
             if character == ")" || character == "]" { depth -= 1 }
-            // A closing parenthesis separates adjacent function tokens even without whitespace.
-            if depth == 0 && endedFunction && character.isLetter {
+            // A percentage or function can abut the next component without whitespace.
+            if depth == 0 && endedComponent && !character.isWhitespace {
                 output.append(token)
                 token = ""
-                endedFunction = false
+                endedComponent = false
             }
             if character.isWhitespace && depth == 0 {
                 if !token.isEmpty {
                     output.append(token)
                     token = ""
                 }
-                endedFunction = false
+                endedComponent = false
                 continue
             }
         }
         token.append(character)
-        endedFunction = quote == nil && depth == 0 && character == ")"
+        endedComponent = quote == nil && depth == 0 && (character == ")" || character == "%")
     }
     if !token.isEmpty { output.append(token) }
     return output

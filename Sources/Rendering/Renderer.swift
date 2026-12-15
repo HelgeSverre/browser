@@ -129,14 +129,29 @@ public enum SoftwareRenderer {
         let line = makeTextLine(string, font: font, color: color, spacing: spacing)
         // Core Text glyph outlines are y-up. The browser canvas is y-down.
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        context.textPosition = CGPoint(x: origin.x, y: floor(origin.y * scale + 0.5) / scale)
+        context.textPosition = CGPoint(x: origin.x, y: origin.y.snapped(to: scale))
         CTLineDraw(line, context)
         context.restoreGState()
 
-      case .tile(let image, let rect, let size):
-        withFlippedRect(rect, clip: rect, in: context) {
-          context.interpolationQuality = .none
-          context.draw(image, in: CGRect(origin: .zero, size: size), byTiling: true)
+      case .tile(let image, let rect, let pattern):
+        guard pattern.isValid else { continue }
+        let size = CGSize(width: pattern.size.width * scale, height: pattern.size.height * scale)
+        let sampled = try images.resource(for: image, size: size) { try $0?.makeImage() ?? image }
+        if pattern.step == pattern.size, size.width.rounded() == size.width, size.height.rounded() == size.height {
+          withFlippedRect(rect, clip: rect, in: context) {
+            context.interpolationQuality = .none
+            context.draw(sampled, in: CGRect(origin: .zero, size: pattern.size), byTiling: true)
+          }
+        } else {
+          let raster = try ImageSampling.raster(of: sampled)
+          try raster.pixels.withUnsafeBytes { bytes in
+            let pixels = bytes.bindMemory(to: SIMD4<UInt8>.self)
+            try paintPattern(pattern, rect: rect, in: context) { point in
+              let x = min(raster.width - 1, Int(point.x / pattern.size.width * Double(raster.width)))
+              let y = min(raster.height - 1, Int(point.y / pattern.size.height * Double(raster.height)))
+              return Color(pixels[y * raster.width + x]) / 255
+            }
+          }
         }
 
       case .gradient(let gradient, let rect):
@@ -292,6 +307,66 @@ public final class MetalRenderer {
         return result;
     }
 
+    float4 layerColor(float2 local, constant DrawUniforms& uniforms,
+                      constant float4* stops, texture2d<float> source) {
+        if (int(uniforms.style.z) == \(RenderKind.tile.rawValue)) {
+            constexpr sampler nearest(coord::normalized, address::clamp_to_edge, filter::nearest);
+            return source.sample(nearest, local / uniforms.color.xy);
+        }
+        int count = int(uniforms.style.x);
+        stops += 1;
+        local -= uniforms.color.xy;
+        float2 axis = uniforms.color.zw;
+        local.y *= uniforms.style.w;
+        float d = all(axis == float2(0)) ? length(local) : dot(local, axis);
+        float start = stops[0].x;
+        float period = stops[(count - 1) * 2].x - start;
+        if (uniforms.style.y > 0.0 && period > 0.0) {
+            d -= floor((d - start) / period) * period;
+        }
+        float4 color = stops[1];
+        for (int i = 1; i < count; ++i) {
+            float end = stops[i * 2].x;
+            float4 next = stops[i * 2 + 1];
+            if (d < end) {
+                if (d > start) color = mix(color, next, (d - start) / (end - start));
+                break;
+            }
+            start = end;
+            color = next;
+        }
+        return color;
+    }
+
+    float4 patternColor(float2 local, float4 pattern, constant DrawUniforms& uniforms,
+                        constant float4* stops, texture2d<float> source) {
+        float2 step = pattern.zw;
+        if (step.x <= 0.0) return layerColor(local, uniforms, stops, source);
+        local -= floor(local / step) * step;
+        float2 cells = ceil(step);
+        if (all(cells == step)) {
+            if (any(local >= pattern.xy)) return float4(0.0);
+            return layerColor(local, uniforms, stops, source);
+        }
+
+        // Match the software sampler's integral texture grid and periodic edges.
+        float2 texel = step / cells;
+        float2 p = local / texel - 0.5;
+        float2 t = fract(p);
+        float4 result = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            float2 offset = float2(i & 1, i >> 1);
+            float2 weight = mix(1.0 - t, t, offset);
+            float2 index = floor(p) + offset;
+            index -= floor(index / cells) * cells;
+            weight *= saturate(pattern.xy / texel - index);
+            if (all(weight > 0.0)) {
+                result += layerColor((index + 0.5) * texel, uniforms, stops, source) * (weight.x * weight.y);
+            }
+        }
+        return result;
+    }
+
     float4 itemColor(VertexOutput input, constant DrawUniforms& uniforms,
                      constant float4* stops, texture2d<float> source) {
         constexpr int kindFill = \(RenderKind.fill.rawValue);
@@ -316,32 +391,10 @@ public final class MetalRenderer {
         }
         constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
         constexpr sampler nearestSampler(coord::normalized, address::clamp_to_edge, filter::nearest);
-        if (kind == kindGradient) {
-            int count = int(uniforms.style.x);
-            float2 local = input.position.xy - uniforms.rect.xy - uniforms.color.xy;
-            float2 axis = uniforms.color.zw;
-            float d = all(axis == float2(0)) ? length(local) : dot(local, axis);
-            float start = stops[0].x;
-            float period = stops[(count - 1) * 2].x - start;
-            if (uniforms.style.y > 0.0 && period > 0.0) {
-                d -= floor((d - start) / period) * period;
-            }
-            float4 color = stops[1];
-            for (int i = 1; i < count; ++i) {
-                float end = stops[i * 2].x;
-                float4 next = stops[i * 2 + 1];
-                if (d < end) {
-                    if (d > start) color = mix(color, next, (d - start) / (end - start));
-                    break;
-                }
-                start = end;
-                color = next;
-            }
-            return color * coverage;
-        }
-        if (kind == kindTile) {
-            float2 uv = fract((input.position.xy - uniforms.rect.xy) / uniforms.style.xy);
-            return source.sample(nearestSampler, uv) * coverage;
+        if (kind == kindGradient || kind == kindTile) {
+            float4 pattern = kind == kindTile ? uniforms.color : stops[0];
+            float2 local = input.position.xy - uniforms.rect.xy;
+            return patternColor(local, pattern, uniforms, stops, source) * coverage;
         }
         float4 sampled = kind == kindImageTexture ? source.sample(linearSampler, input.local) : source.sample(nearestSampler, input.local);
         return sampled * coverage;
@@ -512,42 +565,61 @@ extension Float {
   }
 }
 
+/// Evaluate just the visible raster, independent of how many tiles fit into it.
+private func paintPattern(
+  _ pattern: TilePattern?, rect: CGRect, in context: CGContext,
+  sample: (SIMD2<Double>) -> Color
+) throws {
+  let scale = Double(abs(context.ctm.a))
+  let visible = rect.intersection(context.boundingBoxOfClipPath)
+  guard !visible.isEmpty else { return }
+  let device = pixelRect(visible, scale: scale).integral
+  let area = pixelRect(device, scale: 1 / scale)
+  let (w, h) = try rasterDimensions(size: device.size, scale: 1)
+  let offset = SIMD2<Double>(area.minX - rect.minX, area.minY - rect.minY)
+  let sampler = pattern.map { PatternSampler($0, scale: scale) }
+  var pixels = [SIMD4<UInt8>](repeating: .zero, count: w * h)
+  for y in 0..<h {
+    for x in 0..<w {
+      let point = SIMD2(Double(x) + 0.5, Double(y) + 0.5) / scale + offset
+      let color = sampler?.color(at: point, sample: sample) ?? sample(point)
+      let channels = simd_clamp(color, .zero, Color(repeating: 1)) * 255
+      pixels[y * w + x] = SIMD4<UInt8>(channels.rounded(.toNearestOrEven))
+    }
+  }
+  let bitmap = try image(width: w, height: h, pixels: pixels.withUnsafeBytes { Data($0) })
+  withFlippedRect(area, clip: rect, in: context) {
+    context.draw(bitmap, in: CGRect(origin: .zero, size: area.size))
+  }
+}
+
 private func paintGradient(_ gradient: Gradient, rect: CGRect, in context: CGContext) throws {
-    let area = rect.intersection(context.boundingBoxOfClipPath).integral
-    guard !area.isEmpty else { return }
-    let scale = Double(abs(context.ctm.a))
-    let (w, h) = try rasterDimensions(size: area.size, scale: scale)
-    let stops = gradient.stops
-    let period = stops[stops.count - 1].offset - stops[0].offset
-    let origin = gradient.origin + SIMD2(rect.minX - area.minX, rect.minY - area.minY)
-    var pixels = [SIMD4<UInt8>]()
-    pixels.reserveCapacity(w * h)
-    for y in 0..<h {
-        for x in 0..<w {
-            let vector = SIMD2(Double(x) + 0.5, Double(y) + 0.5) / scale - origin
-            var distance = gradient.direction.map { simd_dot(vector, $0) } ?? simd_length(vector)
-            if gradient.repeating, period > 0 {
-                distance -= floor((distance - stops[0].offset) / period) * period
-            }
-            var last = stops[0]
-            var color = last.color
-            for next in stops.dropFirst() {
-                if distance < next.offset {
-                    if distance > last.offset {
-                        let t = Float((distance - last.offset) / (next.offset - last.offset))
-                        color = last.color + (next.color - last.color) * t
-                    }
-                    break
-                }
-                last = next
-                color = next.color
-            }
-            let channels = simd_clamp(color, Color.zero, Color(repeating: 1)) * 255
-            pixels.append(SIMD4<UInt8>(channels.rounded(.toNearestOrEven)))
+  // Use the same device-space precision as Metal at discontinuous color stops.
+  let scale = Double(abs(context.ctm.a))
+  let stops = gradient.stops.map { (offset: Float($0.offset * scale), color: $0.color) }
+  let period = stops[stops.count - 1].offset - stops[0].offset
+  let origin = SIMD2<Float>(gradient.origin * scale)
+  let axis = gradient.direction.map { SIMD2<Float>($0) }
+  try paintPattern(gradient.pattern, rect: rect, in: context) { point in
+    var vector = SIMD2<Float>(point * scale) - origin
+    vector.y *= Float(gradient.aspectRatio)
+    var distance = axis.map { simd_dot(vector, $0) } ?? simd_length(vector)
+    if gradient.repeating, period > 0 {
+      distance -= floor((distance - stops[0].offset) / period) * period
+    }
+    var last = stops[0]
+    var color = last.color
+    for next in stops.dropFirst() {
+      if distance < next.offset {
+        if distance > last.offset {
+          let t = (distance - last.offset) / (next.offset - last.offset)
+          color = last.color + (next.color - last.color) * t
         }
+        break
+      }
+      last = next
+      color = next.color
     }
-    let bitmap = try image(width: w, height: h, pixels: pixels.withUnsafeBytes { Data($0) })
-    withFlippedRect(area, clip: rect, in: context) {
-        context.draw(bitmap, in: CGRect(origin: .zero, size: area.size))
-    }
+    return color
+  }
 }

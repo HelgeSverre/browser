@@ -118,9 +118,12 @@ final class Box {
     }
 
     subscript(_ key: String) -> String { style[key] ?? "" }
-    func length(_ value: String, _ basis: Double) -> Double? {
+    var lengths: CSSLength {
         CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize, zeroAdvance: zeroAdvance)
-            .resolve(value, basis: basis)?.layoutUnit()
+    }
+
+    func length(_ value: String, _ basis: Double) -> Double? {
+        lengths.resolve(value, basis: basis)?.layoutUnit()
     }
     func value(_ key: String, _ basis: Double) -> Double? { length(self[key], basis) }
     func dimension(_ axis: String, _ basis: Double, percentagesAreAuto: Bool = false) -> Double? {

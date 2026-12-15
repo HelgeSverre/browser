@@ -1,6 +1,12 @@
 import CoreGraphics
 import CoreText
 
+/// Snap pixel edges and baselines in backing coordinates. Half-pixel ties
+/// resolve toward increasing coordinates on both sides of the origin.
+package extension CGFloat {
+    func snapped(to scale: Double) -> CGFloat { floor(self * scale + 0.5) / scale }
+}
+
 /// Straight alpha sRGB components, in the range 0...1.
 public typealias Color = SIMD4<Float>
 
@@ -21,7 +27,7 @@ public enum DrawCommand {
     case shadow(BoxShadow)
     case text(String, CTFont, Color, origin: CGPoint, spacing: Double)
     case image(CGImage, CGRect)
-    case tile(CGImage, CGRect, size: CGSize)
+    case tile(CGImage, CGRect, pattern: TilePattern)
     case gradient(Gradient, CGRect)
     case clip(CGRect, radius: Double)
     case restore
@@ -66,21 +72,45 @@ public struct BoxShadow {
     }
 }
 
+/// The painted size of one tile and the distance to the next tile on each axis.
+public struct TilePattern: Sendable {
+    public let size: CGSize
+    public let step: CGSize
+
+    public var isValid: Bool {
+        size.width > 0 && size.height > 0 && step.width >= size.width && step.height >= size.height
+            && step.width.isFinite && step.height.isFinite
+    }
+
+    public init(size: CGSize, spacing: CGSize = .zero) {
+        self.size = size
+        step = CGSize(width: size.width + spacing.width, height: size.height + spacing.height)
+    }
+}
+
 /// Gradient coordinates are local to the paint box. Stops carry premultiplied
 /// colors so interpolating through transparent black preserves the visible hue.
 public struct Gradient {
     public let origin: SIMD2<Double>
     public let direction: SIMD2<Double>?
     public let repeating: Bool
+    /// Ratio of horizontal to vertical radius for elliptical gradients.
+    public let aspectRatio: Double
+    /// Background tiling is independent of repetition within a gradient.
+    public let pattern: TilePattern?
     public let stops: [(offset: Double, color: Color)]
 
     public init?(origin: SIMD2<Double>, direction: SIMD2<Double>? = nil,
-                 repeating: Bool, stops: [(Double, Color)]) {
-        guard (2...64).contains(stops.count), origin.x.isFinite, origin.y.isFinite,
+                 repeating: Bool, stops: [(Double, Color)], aspectRatio: Double = 1,
+                 pattern: TilePattern? = nil) {
+        guard pattern?.isValid != false, aspectRatio.isFinite && aspectRatio > 0,
+              (2...64).contains(stops.count), origin.x.isFinite, origin.y.isFinite,
               stops.allSatisfy({ $0.0.isFinite }) else { return nil }
         self.origin = origin
         self.direction = direction
         self.repeating = repeating
+        self.aspectRatio = aspectRatio
+        self.pattern = pattern
         self.stops = stops
     }
 }

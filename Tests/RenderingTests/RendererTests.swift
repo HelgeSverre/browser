@@ -2,6 +2,8 @@ import CoreGraphics
 import CoreText
 import Foundation
 import Graphics
+import HTML
+import Layout
 import Metal
 @testable import Rendering
 import XCTest
@@ -13,7 +15,7 @@ final class RendererTests: XCTestCase {
       0,0,255,255, 0,0,0,255
     ])
     let list = DisplayList(size: CGSize(width: 8, height: 8), commands: [
-      .tile(tile, CGRect(x: 1, y: 1, width: 6, height: 6), size: CGSize(width: 2, height: 2))
+      .tile(tile, CGRect(x: 1, y: 1, width: 6, height: 6), pattern: TilePattern(size: CGSize(width: 2, height: 2)))
     ])
     let image = try SoftwareRenderer.render(list)
     XCTAssertEqual(pixel(image, x: 1, y: 1), [255,0,0,255])
@@ -35,6 +37,56 @@ final class RendererTests: XCTestCase {
     XCTAssertEqual(pixel(image, x: 2, y: 0), [255,0,0,255])
     XCTAssertEqual(pixel(image, x: 3, y: 0), [0,0,255,255])
     XCTAssertEqual(pixel(image, x: 2, y: 3), [0,0,255,255])
+    try requireMetal()
+    XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
+  }
+
+  func testBackgroundTilesUseThePositioningBoxAndPaintOnlyInsideTheClip() throws {
+    let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
+    let list = LayoutEngine.render(document, css: """
+      body { margin: 0 }
+      div {
+        width: 34px; height: 12px; padding: 3px; border: 2px solid transparent;
+        background-image: linear-gradient(to right, red 50%, blue 50%);
+        background-size: 25%100%; background-clip: content-box;
+      }
+      """, viewport: CGSize(width: 44, height: 22)).displayList
+    for scale in [1.0, 2.0] {
+      let image = try SoftwareRenderer.render(list, scale: scale)
+      // Tiles start at the padding edge (2) while the clip starts at the content edge (5).
+      let row = [4, 5, 7, 12, 32, 39].map { pixel(image, x: $0 * Int(scale), y: 7 * Int(scale)) }
+      let white: [UInt8] = [255,255,255,255], red: [UInt8] = [255,0,0,255], blue: [UInt8] = [0,0,255,255]
+      XCTAssertEqual(row, [white, red, blue, red, red, white])
+      if MTLCreateSystemDefaultDevice() != nil {
+        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list, scale: scale)), rgbaBytes(image))
+      }
+    }
+  }
+
+  func testRoundRepeatBlendsAcrossAFractionalTileBoundary() throws {
+    let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
+    let list = LayoutEngine.render(document, css: """
+      body { margin: 0 }
+      div { width: 5px; height: 1px;
+            background: linear-gradient(to right, red 50%, blue 50%) 0 0 / 3px 100% round no-repeat }
+      """, viewport: CGSize(width: 5, height: 1)).displayList
+    // Two tiles fill five pixels. The middle pixel straddles the red/blue seam.
+    let midpoint: [UInt8] = [128, 0, 128, 255]
+    XCTAssertEqual(pixel(try SoftwareRenderer.render(list), x: 2, y: 0), midpoint)
+    try requireMetal()
+    XCTAssertEqual(pixel(try MetalRenderer().render(list), x: 2, y: 0), midpoint)
+  }
+
+  func testDefaultRadialGradientIsAnEllipseThroughTheFarthestCorner() throws {
+    let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
+    let list = LayoutEngine.render(document, css: """
+      body { margin: 0 }
+      div { width: 40px; height: 10px; background-image: radial-gradient(red 50%, blue 50%) }
+      """, viewport: CGSize(width: 40, height: 10)).displayList
+    let image = try SoftwareRenderer.render(list)
+    // Halfway to the corner gives radii of 10√2 horizontally and 2.5√2 vertically.
+    XCTAssertEqual(pixel(image, x: 20, y: 0), [0,0,255,255])
+    XCTAssertEqual(pixel(image, x: 31, y: 5), [255,0,0,255])
     try requireMetal()
     XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
   }

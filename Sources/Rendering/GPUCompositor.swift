@@ -10,6 +10,13 @@ private enum CompositorConstants {
   static let textPaddingPixels = 2.0
 }
 
+private extension TilePattern {
+  func deviceGeometry(scale: Double) -> SIMD4<Float> {
+    SIMD4(Float(size.width * scale), Float(size.height * scale),
+          Float(step.width * scale), Float(step.height * scale))
+  }
+}
+
 /// Matches the Metal `DrawUniforms` declaration exactly. Every field is 16-byte aligned.
 private struct DrawUniforms {
   var rect: SIMD4<Float>
@@ -215,7 +222,7 @@ final class GPUCompositor {
       case .gradient(let gradient, let rect):
         let origin = gradient.origin * scale
         let axis = gradient.direction ?? .zero
-        var stops = [SIMD4<Float>]()
+        var stops = [gradient.pattern?.deviceGeometry(scale: scale) ?? .zero]
         for stop in gradient.stops {
             stops.append(SIMD4(Float(stop.offset * scale), 0, 0, 0))
             stops.append(stop.color)
@@ -227,13 +234,13 @@ final class GPUCompositor {
         try encodeItem(
           pixelRect(rect, scale: scale), color: geometry, kind: .gradient,
           radius: Float(gradient.stops.count), lineWidth: gradient.repeating ? 1 : 0,
-          clips: clips, context: context)
-      case .tile(let image, let rect, let size):
-        guard size.width > 0, size.height > 0 else { continue }
-        let texture = try imageTexture(image, size: CGSize(width: image.width, height: image.height))
+          aspectRatio: Float(gradient.aspectRatio), clips: clips, context: context)
+      case .tile(let image, let rect, let pattern):
+        guard pattern.isValid else { continue }
+        let size = CGSize(width: pattern.size.width * scale, height: pattern.size.height * scale)
+        let texture = try imageTexture(image, size: size)
         try encodeItem(
-          pixelRect(rect, scale: scale), color: .zero, kind: .tile,
-          radius: Float(size.width * scale), lineWidth: Float(size.height * scale),
+          pixelRect(rect, scale: scale), color: pattern.deviceGeometry(scale: scale), kind: .tile,
           texture: texture, clips: clips, context: context)
       case .image(let image, let rect):
         guard rect.width > 0, rect.height > 0 else { continue }
@@ -261,7 +268,7 @@ final class GPUCompositor {
 
   private func encodeItem(
     _ bounds: CGRect, color: Color, kind: RenderKind, radius: Float = 0, lineWidth: Float = 0,
-    texture: (any MTLTexture)? = nil, clips: [ClipRegion], context: EncodeContext
+    aspectRatio: Float = 1, texture: (any MTLTexture)? = nil, clips: [ClipRegion], context: EncodeContext
   ) throws {
     guard bounds.width > 0, bounds.height > 0, bounds.minX.isFinite, bounds.minY.isFinite else {
       return
@@ -278,7 +285,7 @@ final class GPUCompositor {
       rect: SIMD4(
         Float(bounds.minX), Float(bounds.minY), Float(bounds.width), Float(bounds.height)),
       color: color,
-      style: SIMD4(radius, lineWidth, Float(kind.rawValue), 0), canvas: context.canvas, clips: clips
+      style: SIMD4(radius, lineWidth, Float(kind.rawValue), aspectRatio), canvas: context.canvas, clips: clips
     )
     context.encoder.setVertexBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)
     context.encoder.setFragmentBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)

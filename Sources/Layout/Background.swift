@@ -3,55 +3,149 @@ import Foundation
 import Graphics
 import simd
 
+extension Box {
+    var backgroundColor: Color? {
+        let value = self["background-color"]
+        return value.lowercased() == "currentcolor" ? color : parseColor(value)
+    }
+
+    var hasBackground: Bool {
+        (backgroundColor?.w ?? 0) > 0 || !["", "none"].contains(self["background-image"])
+    }
+
+    private func inset(_ rect: CGRect, by edges: Edges) -> CGRect {
+        CGRect(x: rect.minX + edges.left, y: rect.minY + edges.top,
+               width: max(0, rect.width - edges.horizontal), height: max(0, rect.height - edges.vertical))
+    }
+
+    func backgroundBox(_ value: String, in rect: CGRect) -> CGRect {
+        if value == "border-box" { return rect }
+        let inner = inset(rect, by: border)
+        return value == "content-box" ? inset(inner, by: padding) : inner
+    }
+}
+
 extension Engine {
-    func paintBackground(_ box: Box, rect: CGRect, radius: Double, commands: inout [DrawCommand]) {
-        let value = box["background-image"]
-        guard !value.isEmpty, value != "none" else { return }
-        let viewportRect = CGRect(origin:.zero,size:viewport)
-        let area = rect.intersection(viewportRect)
-        guard !area.isEmpty else { return }
-        commands.append(.clip(rect,radius:radius))
-        defer { commands.append(.restore) }
-        for layer in splitTopLevel(value, separator: ",").reversed() {
-            if layer.lowercased().hasPrefix("url(") {
-                guard let source = cssResourceURLs(in: layer).first, let tile = images[source.value] else { continue }
-                let w = Double(tile.width), h = Double(tile.height)
-                let start = CGPoint(x: rect.minX + floor((area.minX - rect.minX)/w)*w,
-                                    y: rect.minY + floor((area.minY - rect.minY)/h)*h)
-                let size = CGSize(width:ceil((area.maxX-start.x)/w)*w,height:ceil((area.maxY-start.y)/h)*h)
-                if box["background-repeat"] == "no-repeat" {
-                    commands.append(.image(tile,CGRect(origin:rect.origin,size:CGSize(width:w,height:h))))
-                } else {
-                    commands.append(.tile(tile,CGRect(origin:start,size:size),size:CGSize(width:w,height:h)))
-                }
-            } else if layer.contains("gradient("), let gradient = Gradient(layer,box:box,size:rect.size) {
-                commands.append(.gradient(gradient,rect))
+    func paintBackground(
+        _ box: Box, rect: CGRect, radius: Double, root: Box? = nil, commands: inout [DrawCommand]
+    ) {
+        let color = box.backgroundColor
+        let image = box["background-image"]
+        let hasImages = !image.isEmpty && image != "none"
+        guard hasImages || (color?.w ?? 0) > 0 else { return }
+        let canvas = CGRect(origin: .zero, size: viewport)
+        let layers = hasImages ? splitTopLevel(image, separator: ",") : ["none"]
+        let clips = BackgroundValues(box["background-clip"], initial: "border-box")
+
+        func clip(_ index: Int) -> (CGRect, Double) {
+            if root != nil { return (canvas, 0) }
+            let bounds = box.backgroundBox(clips[index], in: rect)
+            let inset = max(bounds.minX - rect.minX, bounds.minY - rect.minY)
+            return (bounds.snapped(to: scale), max(0, radius - inset))
+        }
+        // Color uses the bottom layer's clip even when its image is none.
+        if let color, color.w > 0 {
+            let (area, corner) = clip(max(0, layers.count - 1))
+            if !area.isEmpty { commands.append(.fill(area, color, radius: corner)) }
+        }
+        guard hasImages else { return }
+
+        let origins = BackgroundValues(box["background-origin"], initial: "padding-box")
+        let sizes = BackgroundValues(box["background-size"], initial: "auto")
+        let positions = BackgroundValues(box["background-position"], initial: "0% 0%")
+        let repeats = BackgroundValues(box["background-repeat"], initial: "repeat")
+        let attachments = BackgroundValues(box["background-attachment"], initial: "scroll")
+        for index in layers.indices.reversed() {
+            let layer = layers[index]
+            guard layer != "none" else { continue }
+            let (bounds, corner) = clip(index)
+            let area = attachments[index] == "fixed" ? canvas : (root ?? box).backgroundBox(origins[index], in: rect).snapped(to: scale)
+            let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }
+            let intrinsic = source.map { CGSize(width: $0.width, height: $0.height) }
+            guard let geometry = BackgroundGeometry(
+                box: box, area: area, visible: bounds.intersection(canvas), intrinsic: intrinsic, scale: scale,
+                size: sizes[index], position: positions[index], repeatValue: repeats[index]
+            ) else { continue }
+
+            let command: DrawCommand
+            if let source {
+                command = repeats[index] == "no-repeat"
+                    ? .image(source, geometry.bounds)
+                    : .tile(source, geometry.bounds, pattern: geometry.pattern)
+            } else if let gradient = Gradient(layer.lowercased(), box: box, pattern: geometry.pattern) {
+                command = .gradient(gradient, geometry.bounds)
+            } else {
+                continue
             }
+            commands.append(.clip(bounds, radius: corner))
+            commands.append(command)
+            commands.append(.restore)
         }
     }
 }
 
+/// Shorter background property lists repeat to match the image list.
+private struct BackgroundValues {
+    let values: [String]
+
+    init(_ text: String, initial: String) {
+        let values = splitTopLevel(text.lowercased(), separator: ",")
+        self.values = values.isEmpty ? [initial] : values
+    }
+
+    subscript(index: Int) -> String { values[index % values.count] }
+}
+
 private extension Gradient {
-    init?(_ layer: String, box: Box, size: CGSize) {
+    init?(_ layer: String, box: Box, pattern: TilePattern) {
+        let size = pattern.size
         guard let open = layer.firstIndex(of: "("), layer.last == ")", size.width > 0, size.height > 0 else { return nil }
         var parts = splitTopLevel(String(layer[layer.index(after: open)...].dropLast()), separator: ",")
         var origin = SIMD2<Double>(size.width / 2, size.height / 2)
         var direction: SIMD2<Double>?
         let extent: Double
+        var aspectRatio = 1.0
         if layer.contains("radial-gradient(") {
-            if let head = parts.first, head.hasPrefix("circle") || head.hasPrefix("at ") {
-                let words = head.replacingOccurrences(of:"%",with:"% ").split(separator:" ").map(String.init)
-                if let index = words.firstIndex(of:"at"), words.indices.contains(index+2) {
-                    origin.x = box.length(words[index+1],size.width) ?? origin.x
-                    origin.y = box.length(words[index+2],size.height) ?? origin.y
+            var header: [String] = []
+            if let first = parts.first {
+                let words = splitWhitespace(first)
+                if let start = words.first,
+                   ["circle", "ellipse", "at", "closest-side", "closest-corner", "farthest-side", "farthest-corner"].contains(start)
+                    || box.length(start, size.width) != nil {
+                    header = words
+                    parts.removeFirst()
                 }
-                parts.removeFirst()
             }
-            extent = hypot(max(origin.x, size.width-origin.x), max(origin.y, size.height-origin.y))
+            if let at = header.firstIndex(of: "at") {
+                let point = box.position(Array(header[(at + 1)...]), in: size)
+                origin = SIMD2(point.x, point.y)
+                header.removeSubrange(at...)
+            }
+            let near = header.contains { $0.hasPrefix("closest-") }
+            let side = header.contains { $0.hasSuffix("-side") }
+            let x = near ? min(abs(origin.x), abs(size.width - origin.x)) : max(abs(origin.x), abs(size.width - origin.x))
+            let y = near ? min(abs(origin.y), abs(size.height - origin.y)) : max(abs(origin.y), abs(size.height - origin.y))
+            let lengths = header.filter { $0 != "circle" && $0 != "ellipse" && !$0.hasSuffix("-side") && !$0.hasSuffix("-corner") }
+            if lengths.count == 2, let rx = box.lengths.resolve(lengths[0], basis: size.width),
+               let ry = box.lengths.resolve(lengths[1], basis: size.height) {
+                guard rx > 0, ry > 0 else { return nil }
+                extent = rx
+                aspectRatio = rx / ry
+            } else if lengths.count == 1, let radius = box.lengths.resolve(lengths[0], basis: size.width) {
+                guard radius >= 0 else { return nil }
+                extent = radius
+            } else if header.contains("circle") {
+                extent = side ? (near ? min(x, y) : max(x, y)) : hypot(x, y)
+            } else {
+                // At a corner both normalized coordinates are 1 / sqrt(2).
+                extent = side ? x : x * sqrt(2)
+                aspectRatio = x > 0 && y > 0 ? x / y : 1
+            }
         } else if layer.contains("linear-gradient(") {
             var axis = SIMD2<Double>(0, 1)
-            if let head = parts.first, head.hasSuffix("deg"), let degrees = Double(head.dropLast(3)), degrees.isFinite {
-                let angle = degrees.truncatingRemainder(dividingBy: 360) * .pi / 180
+            if let head = parts.first, let degrees = cssAngle(head),
+               degrees == 0 || head.last?.isLetter == true {
+                let angle = degrees * .pi / 180
                 axis = SIMD2(sin(angle), -cos(angle))
                 parts.removeFirst()
             } else if let head = parts.first, head.hasPrefix("to ") {
@@ -71,7 +165,7 @@ private extension Gradient {
             let tokens = splitWhitespace(part)
             guard let name = tokens.first, var color = name.lowercased() == "currentcolor" ? box.color : parseColor(name) else { return nil }
             color *= SIMD4(color.w, color.w, color.w, 1)
-            let positions = tokens.dropFirst().compactMap { box.length($0, extent) }
+            let positions = tokens.dropFirst().compactMap { box.lengths.resolve($0, basis: extent) }
             if positions.isEmpty { raw.append((nil, color)) }
             for position in positions { raw.append((position, color)) }
         }
@@ -90,6 +184,7 @@ private extension Gradient {
             }
             last = end
         }
-        self.init(origin: origin, direction: direction, repeating: layer.hasPrefix("repeating-"), stops: stops)
+        self.init(origin: origin, direction: direction, repeating: layer.hasPrefix("repeating-"),
+                  stops: stops, aspectRatio: aspectRatio, pattern: pattern)
     }
 }
