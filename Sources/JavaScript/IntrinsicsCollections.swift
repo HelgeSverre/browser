@@ -491,6 +491,9 @@ extension JSInterpreter {
         let stringPrototype = stringPrototype
         let string = constructor("String", 1, prototype: stringPrototype) {
             interpreter, _, arguments, newTarget in
+            if newTarget == nil, case .symbol(let symbol) = arguments.at(0) {
+                return .string(symbol.description)
+            }
             let value = JSValue.string(arguments.isEmpty ? "" : try interpreter.toString(arguments[0]))
             guard let newTarget else { return value }
             let prototype = try interpreter.prototype(forNew: newTarget, default: stringPrototype)

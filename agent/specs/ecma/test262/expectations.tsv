@@ -1,5 +1,13 @@
 # Test262 scenarios that fail in this engine: path, mode, failure category.
 # Generated. Regenerate with TEST262_RECORD=1 swift test --filter Test262ConformanceTests
+built-ins/Symbol/prototype/Symbol.toPrimitive/removed-symbol-wrapper-ordinary-toprimitive.js	sloppy	exception: ReferenceError
+built-ins/Symbol/prototype/Symbol.toPrimitive/removed-symbol-wrapper-ordinary-toprimitive.js	strict	exception: ReferenceError
+built-ins/Symbol/prototype/description/this-val-non-symbol.js	sloppy	assertion
+built-ins/Symbol/prototype/description/this-val-non-symbol.js	strict	assertion
+built-ins/Symbol/species/builtin-getter-name.js	sloppy	exception: TypeError
+built-ins/Symbol/species/builtin-getter-name.js	strict	exception: TypeError
+built-ins/Symbol/species/subclassing.js	sloppy	unsupported-syntax
+built-ins/Symbol/species/subclassing.js	strict	unsupported-syntax
 language/arguments-object/cls-decl-meth-args-trailing-comma-multiple.js	sloppy	unsupported-syntax
 language/arguments-object/cls-decl-meth-args-trailing-comma-multiple.js	strict	unsupported-syntax
 language/arguments-object/cls-decl-meth-args-trailing-comma-null.js	sloppy	unsupported-syntax
@@ -286,10 +294,6 @@ language/expressions/call/spread-sngl-literal.js	sloppy	unsupported-syntax
 language/expressions/call/spread-sngl-literal.js	strict	unsupported-syntax
 language/expressions/call/trailing-comma.js	sloppy	unsupported-syntax
 language/expressions/call/trailing-comma.js	strict	unsupported-syntax
-language/expressions/coalesce/short-circuit-number-symbol.js	sloppy	exception: ReferenceError
-language/expressions/coalesce/short-circuit-number-symbol.js	strict	exception: ReferenceError
-language/expressions/conditional/coalesce-expr-ternary.js	sloppy	exception: ReferenceError
-language/expressions/conditional/coalesce-expr-ternary.js	strict	exception: ReferenceError
 language/expressions/delete/11.4.1-4.a-10.js	sloppy	exception: ReferenceError
 language/expressions/delete/11.4.1-4.a-10.js	strict	exception: ReferenceError
 language/expressions/delete/11.4.1-5-a-28-s.js	sloppy	exception: ReferenceError
@@ -311,9 +315,6 @@ language/expressions/function/early-params-super-call.js	sloppy	unsupported-synt
 language/expressions/function/early-params-super-call.js	strict	unsupported-syntax
 language/expressions/function/early-params-super-prop.js	sloppy	unsupported-syntax
 language/expressions/function/early-params-super-prop.js	strict	unsupported-syntax
-language/expressions/function/forbidden-ext/b2/func-expr-forbidden-ext-indirect-access-own-prop-caller-get.js	sloppy	exception: ReferenceError
-language/expressions/function/forbidden-ext/b2/func-expr-forbidden-ext-indirect-access-own-prop-caller-value.js	sloppy	exception: ReferenceError
-language/expressions/function/forbidden-ext/b2/func-expr-forbidden-ext-indirect-access-prop-caller.js	sloppy	exception: ReferenceError
 language/expressions/function/rest-params-trailing-comma-early-error.js	sloppy	unsupported-syntax
 language/expressions/function/rest-params-trailing-comma-early-error.js	strict	unsupported-syntax
 language/expressions/function/scope-name-var-open-non-strict.js	sloppy	unsupported-syntax
@@ -336,16 +337,10 @@ language/expressions/less-than/S11.8.1_A4.12_T1.js	sloppy	assertion
 language/expressions/less-than/S11.8.1_A4.12_T1.js	strict	assertion
 language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-class-expression.js	sloppy	unsupported-syntax
 language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-class-expression.js	strict	unsupported-syntax
-language/expressions/logical-assignment/lgcl-and-assignment-operator.js	sloppy	exception: ReferenceError
-language/expressions/logical-assignment/lgcl-and-assignment-operator.js	strict	exception: ReferenceError
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-class-expression.js	sloppy	unsupported-syntax
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-class-expression.js	strict	unsupported-syntax
-language/expressions/logical-assignment/lgcl-nullish-assignment-operator.js	sloppy	exception: ReferenceError
-language/expressions/logical-assignment/lgcl-nullish-assignment-operator.js	strict	exception: ReferenceError
 language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-class-expression.js	sloppy	unsupported-syntax
 language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-class-expression.js	strict	unsupported-syntax
-language/expressions/logical-assignment/lgcl-or-assignment-operator.js	sloppy	exception: ReferenceError
-language/expressions/logical-assignment/lgcl-or-assignment-operator.js	strict	exception: ReferenceError
 language/expressions/logical-not/S9.2_A6_T2.js	sloppy	exception: ReferenceError
 language/expressions/logical-not/S9.2_A6_T2.js	strict	exception: ReferenceError
 language/expressions/new/spread-err-mult-err-unresolvable.js	sloppy	unsupported-syntax
@@ -465,9 +460,6 @@ language/statements/function/early-params-super-call.js	sloppy	unsupported-synta
 language/statements/function/early-params-super-call.js	strict	unsupported-syntax
 language/statements/function/early-params-super-prop.js	sloppy	unsupported-syntax
 language/statements/function/early-params-super-prop.js	strict	unsupported-syntax
-language/statements/function/forbidden-ext/b2/func-decl-forbidden-ext-indirect-access-own-prop-caller-get.js	sloppy	exception: ReferenceError
-language/statements/function/forbidden-ext/b2/func-decl-forbidden-ext-indirect-access-own-prop-caller-value.js	sloppy	exception: ReferenceError
-language/statements/function/forbidden-ext/b2/func-decl-forbidden-ext-indirect-access-prop-caller.js	sloppy	exception: ReferenceError
 language/statements/function/invalid-function-body-1.js	sloppy	unsupported-syntax
 language/statements/function/invalid-function-body-1.js	strict	unsupported-syntax
 language/statements/function/invalid-function-body-3.js	sloppy	unsupported-syntax

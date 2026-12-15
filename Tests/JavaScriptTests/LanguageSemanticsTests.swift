@@ -164,6 +164,31 @@ struct LanguageSemanticsTests {
         #expect(throws: JSError.self) { try JSContext().evaluate("(function () {}).caller") }
     }
 
+    @Test("symbols are unique property keys with well-known protocol hooks")
+    func symbols() throws {
+        #expect(
+            try value(
+                """
+                var key = Symbol('k'), o = { [key]: 1, plain: 2 };
+                [typeof key, o[key], Object.keys(o).length, Object.getOwnPropertySymbols(o)[0] === key,
+                 key.toString(), key.description, Symbol.for('a') === Symbol.for('a'),
+                 Symbol('a') === Symbol('a')].join()
+                """) == "symbol,1,1,true,Symbol(k),k,true,false")
+        #expect(
+            try value("var o = { [Symbol.toPrimitive]: function (hint) { return hint; } }; `${o}` + (o + '')")
+                == "stringdefault")
+        #expect(
+            try value(
+                "var Even = { [Symbol.hasInstance]: function (n) { return n % 2 === 0; } }; 4 instanceof Even"
+            )
+                == "true")
+        #expect(
+            try value("Object.prototype.toString.call({ [Symbol.toStringTag]: 'Tagged' })")
+                == "[object Tagged]")
+        #expect(throws: JSError.self) { try JSContext().evaluate("Symbol() + ''") }
+        #expect(throws: JSError.self) { try JSContext().evaluate("new Symbol()") }
+    }
+
     @Test("eval and the Function constructor")
     func dynamicCode() throws {
         #expect(try value("var x = 1; function f() { var x = 2; return eval('x'); } f()") == "2")

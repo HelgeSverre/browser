@@ -153,6 +153,7 @@ extension JSInterpreter {
         installGlobals()
         installNumberAndBoolean()
         installMath()
+        installSymbol()
     }
 
     private func installGlobals() {
@@ -284,6 +285,10 @@ extension JSInterpreter {
             let target = try interpreter.toObject(arguments.at(0))
             return .object(interpreter.makeArray(target.ownKeys().map(JSValue.string)))
         }
+        method(object, "getOwnPropertySymbols", 1) { interpreter, _, arguments, _ in
+            let target = try interpreter.toObject(arguments.at(0))
+            return .object(interpreter.makeArray(target.ownSymbols().map(JSValue.symbol)))
+        }
         method(object, "keys", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
             return .object(
@@ -305,7 +310,9 @@ extension JSInterpreter {
             let target = try interpreter.toObject(arguments.at(0))
             for source in arguments.dropFirst() where !JSInterpreter.isNullish(source) {
                 let from = try interpreter.toObject(source)
-                for key in try interpreter.enumerableKeys(of: from) {
+                for key in from.allOwnKeys() {
+                    try interpreter.step()
+                    guard from.ownProperty(key)?.enumerable == true else { continue }
                     try interpreter.put(.object(target), key, try interpreter.get(from, key))
                 }
             }
@@ -429,8 +436,10 @@ extension JSInterpreter {
 
     func defineProperties(_ target: JSObject, _ properties: JSValue) throws {
         let source = try toObject(properties)
-        var descriptors: [(String, JSPropertyDescriptor)] = []
-        for key in try enumerableKeys(of: source) {
+        var descriptors: [(JSPropertyKey, JSPropertyDescriptor)] = []
+        for key in source.allOwnKeys() {
+            try step()
+            guard source.ownProperty(key)?.enumerable == true else { continue }
             descriptors.append((key, try toPropertyDescriptor(try get(source, key))))
         }
         for (key, descriptor) in descriptors {
@@ -452,11 +461,17 @@ extension JSInterpreter {
             if frozen, case .data = property.slot { property.writable = false }
             object.storage[key] = property
         }
+        for symbol in object.symbolStorage.keys {
+            guard var property = object.symbolStorage[symbol] else { continue }
+            property.configurable = false
+            if frozen, case .data = property.slot { property.writable = false }
+            object.symbolStorage[symbol] = property
+        }
     }
 
     static func hasIntegrity(_ object: JSObject, frozen: Bool) -> Bool {
         if object.extensible { return false }
-        for key in object.ownKeys() {
+        for key in object.allOwnKeys() {
             guard let property = object.ownProperty(key) else { continue }
             if property.configurable { return false }
             if frozen, case .data = property.slot, property.writable { return false }
@@ -471,6 +486,7 @@ extension JSInterpreter {
         default: break
         }
         let object = try toObject(value)
+        if case .string(let tag) = try get(object, .symbol(symbols.toStringTag)) { return "[object \(tag)]" }
         if object.callable != nil { return "[object Function]" }
         switch object.kind {
         case .array: return "[object Array]"
@@ -479,7 +495,7 @@ extension JSInterpreter {
         case .number: return "[object Number]"
         case .string: return "[object String]"
         case .arguments: return "[object Arguments]"
-        case .function, .ordinary: return "[object Object]"
+        case .function, .ordinary, .symbol: return "[object Object]"
         }
     }
 
