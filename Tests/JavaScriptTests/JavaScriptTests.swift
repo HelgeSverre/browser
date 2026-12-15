@@ -187,4 +187,75 @@ struct JavaScriptTests {
             _ = try context.evaluate("`${1 + 2 + 3}`")
         }
     }
+
+    @Test("callbacks retain callable identity and invoke with a receiver")
+    func callbacksPreserveIdentityAndReceiver() throws {
+        let context = JSContext()
+        let function = try context.evaluate(
+            "function listener(value) { return this.prefix + ':' + value; } listener")
+        let first = try context.callback(from: function)
+        let second = try context.callback(from: function)
+        let receiver = JSObject()
+        receiver["prefix"] = .string("target")
+
+        #expect(first == second)
+        #expect(
+            try context.invoke(first, this: .object(receiver), arguments: [.number(7)]).description
+                == "target:7")
+
+        let arrow = try context.evaluate("let label = 'lexical:'; value => label + value")
+        #expect(
+            try context.invoke(try context.callback(from: arrow), this: .object(receiver), arguments: [.number(3)])
+                .description == "lexical:3")
+
+        let host = JSObject()
+        host.defineHostFunction("answer") { _ in .number(9) }
+        context.setGlobal("host", value: .object(host))
+        #expect(try context.invoke(try context.callback(from: context.evaluate("host.answer"))).description == "9")
+
+        let throwing = try context.callback(
+            from: context.evaluate("function fail() { throw new TypeError('listener'); } fail"))
+        #expect(throws: JSError.type("listener")) { try context.invoke(throwing) }
+    }
+
+    @Test("callbacks stay within their realm and invalidate with the context")
+    func callbackRealmAndLifetime() throws {
+        let first = JSContext()
+        let function = try first.evaluate("value => value + 1")
+        let callback = try first.callback(from: function)
+        let second = JSContext()
+
+        #expect(throws: JSError.self) { try second.callback(from: function) }
+        #expect(throws: JSError.self) { try second.invoke(callback, arguments: [.number(1)]) }
+        #expect(throws: JSError.self) { try first.callback(from: .number(1)) }
+
+        first.invalidate()
+        first.invalidate()
+        #expect(throws: JSError.self) { try first.invoke(callback, arguments: [.number(1)]) }
+        #expect(throws: JSError.self) { try first.evaluate("1") }
+
+        let deferred = JSContext()
+        deferred.setHostFunction("dispose") { _ in
+            deferred.invalidate()
+            return .undefined
+        }
+        let disposer = try deferred.callback(
+            from: deferred.evaluate("function listener() { dispose(); return 'finished'; } listener"))
+        #expect(try deferred.invoke(disposer).description == "finished")
+        #expect(throws: JSError.self) { try deferred.evaluate("1") }
+    }
+
+    @Test("nested callback delivery shares the active execution budget")
+    func callbackReentrancyIsBounded() throws {
+        let context = JSContext(limits: .init(maximumSteps: 16, maximumCallDepth: 8))
+        var callback: JSCallback?
+        context.setHostFunction("deliver") { _ in
+            try context.invoke(try #require(callback))
+        }
+        callback = try context.callback(from: context.evaluate("function listener() { return deliver(); } listener"))
+
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try context.invoke(try #require(callback))
+        }
+    }
 }

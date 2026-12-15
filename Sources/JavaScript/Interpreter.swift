@@ -62,6 +62,7 @@ final class JSInterpreter {
     static let maximumStringLength = 1 << 28
 
     let limits: JSExecutionLimits
+    let realm: JSRealmIdentity
     var stepsRemaining = 0
     var activations = 0
     var callDepth = 0
@@ -104,8 +105,9 @@ final class JSInterpreter {
     private var objectCompactionThreshold = 4096
     private var scopeCompactionThreshold = 4096
 
-    init(limits: JSExecutionLimits) {
+    init(limits: JSExecutionLimits, realm: JSRealmIdentity) {
         self.limits = limits
+        self.realm = realm
         objectPrototype = JSObject(prototype: nil)
         functionPrototype = JSObject(prototype: objectPrototype, kind: .function)
         arrayPrototype = JSObject(prototype: objectPrototype, kind: .array)
@@ -126,8 +128,9 @@ final class JSInterpreter {
         globalObjectScope.thisValue = .object(globalObject)
         for object in [
             objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
-            booleanPrototype, symbolPrototype, errorPrototype, globalObject,
+            booleanPrototype, symbolPrototype, errorPrototype, globalObject, arrayIteratorPrototypeObject,
         ] {
+            object.realm = realm
             trackedObjects.append(WeakObject(object: object))
         }
         trackedScopes = [WeakScope(scope: globalObjectScope), WeakScope(scope: globalScope)]
@@ -138,6 +141,7 @@ final class JSInterpreter {
 
     func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
         let object = JSObject(prototype: prototype, kind: kind)
+        object.realm = realm
         trackedObjects.append(WeakObject(object: object))
         if trackedObjects.count > objectCompactionThreshold {
             trackedObjects.removeAll { $0.object == nil }
@@ -163,6 +167,25 @@ final class JSInterpreter {
         array.elements = values
         array.arrayLength = values.count
         return array
+    }
+
+    /// Assigns this realm to host-created objects before they are published.
+    /// Objects already owned by another realm stay foreign and cannot become callbacks here.
+    func adopt(_ value: JSValue) {
+        var visited: Set<ObjectIdentifier> = []
+        func visit(_ value: JSValue) {
+            guard case .object(let object) = value, visited.insert(ObjectIdentifier(object)).inserted else { return }
+            guard object.realm == nil || object.realm === realm else { return }
+            object.realm = realm
+            object.elements.forEach { visit($0) }
+            for property in object.storage.values {
+                if case .data(let value) = property.slot { visit(value) }
+            }
+            for property in object.symbolStorage.values {
+                if case .data(let value) = property.slot { visit(value) }
+            }
+        }
+        visit(value)
     }
 
     func makeError(_ type: String, _ message: String) -> JSObject {
@@ -218,6 +241,15 @@ final class JSInterpreter {
             return value ?? .undefined
         }
         return .undefined
+    }
+
+    /// Calls a host-retained callback. The outermost invocation starts an execution
+    /// budget while nested invocations deliberately retain the existing one.
+    func invoke(_ function: JSObject, this receiver: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+        if activations == 0 { stepsRemaining = limits.maximumSteps }
+        activations += 1
+        defer { activations -= 1 }
+        return try call(.object(function), this: receiver, arguments)
     }
 
     /// Converts an internal failure into the public error type.

@@ -140,6 +140,7 @@ public final class JSObject: CustomStringConvertible {
     }
 
     var kind: Kind
+    var realm: JSRealmIdentity?
     var prototype: JSObject?
     /// Objects created by the host inherit from the intrinsic prototype of the context that reads them.
     var usesIntrinsicPrototype = false
@@ -224,7 +225,9 @@ public final class JSObject: CustomStringConvertible {
         _ property: String,
         body: @escaping ([JSValue]) throws -> JSValue
     ) {
-        defineOwn(property, JSProperty(slot: .data(.object(JSObject(hostFunction: body)))))
+        let function = JSObject(hostFunction: body)
+        function.realm = realm
+        defineOwn(property, JSProperty(slot: .data(.object(function))))
     }
 
     public var description: String {
