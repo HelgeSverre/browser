@@ -1,92 +1,64 @@
 import CoreText
+import DOM
 import Foundation
+import Graphics
+import HTML
+import Layout
 import Testing
-@testable import CSS
-@testable import DOM
-@testable import Graphics
-@testable import Layout
 
-@Suite("inline layout")
+@Suite("Inline layout")
 struct InlineTests {
-    @Test("text uses shaped Core Text width")
-    func shapesText() {
-        let text = Node(tag: "#text", data: "hello")
-        let engine = makeEngine()
-        let box = Box(node: text, style: [:], parent: nil, engine: engine)
-        #expect(engine.textWidth("hello", box: box) > 20)
+    @Test func shapedTextAdvancesByItsMeasuredWidth() throws {
+        let line = render("<span>Wide</span><span>next</span>")
+        let first = try #require(line.runs.first)
+        let next = try #require(line.runs.last)
+        let text = NSAttributedString(
+            string: "Wide", attributes: [.init(kCTFontAttributeName as String): first.font])
+        let width = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil)
+        #expect(abs(next.origin.x - first.origin.x - width) < 0.01)
+        let spaced = render("<span>Wide</span><span>next</span>", style: "letter-spacing:1px")
+        let tracked = try #require(spaced.runs.last)
+        #expect(abs(tracked.origin.x - next.origin.x - 4) < 0.01)
     }
 
-    @Test("inline flow returns at least one line height")
-    func laysOutText() {
-        let parent = Node(tag: "p")
-        let text = Node(tag: "#text", data: "one two")
-        parent.append(text)
-        let engine = makeEngine()
-        let parentBox = Box(node: parent, style: ["text-align": "left"], parent: nil, engine: engine)
-        let textBox = Box(node: text, style: [:], parent: parentBox, engine: engine)
-        parentBox.children = [textBox]
-        #expect(engine.inline(parentBox.children, in: parentBox, y: 0, width: 100) >= 16)
-        #expect(!parentBox.lines.isEmpty)
+    @Test func emergencyWrappingPreservesWholeGraphemes() {
+        let word = "e\u{301}👩‍💻z"
+        let line = render(word, style: "overflow-wrap:anywhere", width: 1)
+        #expect(line.runs.map(\.text) == word.map(String.init))
     }
 
-    @Test("overflow-wrap anywhere preserves grapheme clusters while wrapping")
-    func wrapsLongWord() {
-        let parent = Node(tag: "p")
-        let text = Node(tag: "#text", data: "abcdefghij")
-        parent.append(text)
-        let engine = makeEngine()
-        let parentBox = Box(node: parent, style: [:], parent: nil, engine: engine)
-        let textBox = Box(node: text, style: ["overflow-wrap": "anywhere"], parent: parentBox, engine: engine)
-        parentBox.children = [textBox]
-
-        #expect(engine.inline(parentBox.children, in: parentBox, y: 0, width: 12) > parentBox.lineHeight)
-        #expect(parentBox.lines.count > 1)
+    @Test func lineHeightControlsBaselineSpacingAndHalfLeading() throws {
+        let tall = render("A<br>B", style: "line-height:40px")
+        let fractional = render("A<br>B", style: "line-height:19.2px")
+        let first = try #require(tall.runs.first?.origin.y)
+        let second = try #require(fractional.runs.first?.origin.y)
+        #expect(try #require(tall.runs.last?.origin.y) - first == 40)
+        #expect(try #require(fractional.runs.last?.origin.y) - second == 19.203125)
+        #expect(abs((first - second) - (40 - 19.203125) / 2) <= 0.5)
     }
 
-    @Test("specified line height distributes half-leading around the baseline")
-    func respectsSpecifiedLineHeight() {
-        let parent = Node(tag: "p")
-        let text = Node(tag: "#text", data: "baseline")
-        parent.append(text)
-        let engine = makeEngine()
-        let parentBox = Box(node: parent, style: [:], parent: nil, engine: engine)
-        let textBox = Box(node: text, style: ["line-height": "40px"], parent: parentBox, engine: engine)
-        parentBox.children = [textBox]
+    @Test func underlineFollowsTheTextBaseline() throws {
+        let line = render("linked", style: "text-decoration:underline")
+        let baseline = try #require(line.runs.first?.origin.y)
+        #expect(line.fills.contains { $0.minY > baseline && $0.height > 0 })
+    }
 
-        let height = engine.inline(parentBox.children, in: parentBox, y: 0, width: 200)
-        #expect(abs(height - 40) < 0.01)
-        guard let command = parentBox.lines.first,
-              case let .text(_, _, _, origin, _) = command else {
-            Issue.record("expected text command")
-            return
+    private typealias Run = (text: String, font: CTFont, origin: CGPoint)
+
+    private func render(_ input: String, style: String = "", width: Int = 200) -> (runs: [Run], fills: [CGRect]) {
+        let document = HTMLParser.parse("<!doctype html><body>\(input)</body>")
+        let result = LayoutEngine.render(
+            document, css: "body { margin:0; font:16px Times; \(style) }",
+            viewport: CGSize(width: width, height: 240))
+        var runs: [Run] = []
+        var fills: [CGRect] = []
+        for command in result.displayList.commands {
+            switch command {
+            case let .text(text, font, _, origin, _): runs.append((text, font, origin))
+            case let .fill(rect, _, _): fills.append(rect)
+            default: break
+            }
         }
-        #expect(origin.y > 10)
-        #expect(origin.y < 30)
-    }
-
-    @Test("underlines are emitted with text commands")
-    func emitsTextDecoration() {
-        let parent = Node(tag: "p")
-        let text = Node(tag: "#text", data: "linked")
-        parent.append(text)
-        let engine = makeEngine()
-        let parentBox = Box(node: parent, style: [:], parent: nil, engine: engine)
-        let textBox = Box(node: text, style: ["text-decoration": "underline"], parent: parentBox, engine: engine)
-        parentBox.children = [textBox]
-
-        _ = engine.inline(parentBox.children, in: parentBox, y: 0, width: 200)
-        #expect(parentBox.lines.contains { command in
-            if case .fill = command { return true }
-            return false
-        })
-    }
-
-    private func makeEngine() -> Engine {
-        Engine(
-            viewport: CGSize(width: 100, height: 100),
-            sheet: StyleSheet("", viewportWidth: 100),
-            images: [:],
-            fonts: FontBook(fonts: [:])
-        )
+        return (runs, fills)
     }
 }

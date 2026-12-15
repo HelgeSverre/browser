@@ -7,7 +7,9 @@ import Graphics
 // Keep geometry on a 1/64 CSS pixel grid. Preserve fractional font metrics
 // until a CSS length becomes a layout distance.
 extension Double {
-    var layoutUnit: Double { (self * 64).rounded(.towardZero) / 64 }
+    func layoutUnit(_ rounding: FloatingPointRoundingRule = .towardZero) -> Double {
+        (self * 64).rounded(rounding) / 64
+    }
 }
 
 public struct LayoutResult {
@@ -103,7 +105,7 @@ final class Box {
     subscript(_ key: String) -> String { style[key] ?? "" }
     func length(_ value: String, _ basis: Double) -> Double? {
         CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize, zeroAdvance: zeroAdvance)
-            .resolve(value, basis: basis)?.layoutUnit
+            .resolve(value, basis: basis)?.layoutUnit()
     }
     func value(_ key: String, _ basis: Double) -> Double? { length(self[key], basis) }
     func dimension(_ axis: String, _ basis: Double) -> Double? {
@@ -142,7 +144,9 @@ final class Box {
         let normal = ceil(CTFontGetAscent(font)) + ceil(CTFontGetDescent(font)) + round(CTFontGetLeading(font))
         let currentSize = fontSize
         let candidate = Double(line).map { $0 * currentSize } ?? lengths.resolve(line, basis: currentSize)
-        lineHeight = (candidate.flatMap { (0...33_554_431).contains($0) ? $0 : nil } ?? normal).layoutUnit
+        // Round each line advance to the nearest unit. Ordinary box lengths truncate.
+        let advance = candidate.flatMap { (0...33_554_431).contains($0) ? $0 : nil } ?? normal
+        lineHeight = advance.layoutUnit(.toNearestOrAwayFromZero)
         spacing = lengths.resolve(style["letter-spacing"] ?? "", basis: size) ?? 0
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0,0,0,1)
         if let src = node["src"] { image = engine.images[src] }

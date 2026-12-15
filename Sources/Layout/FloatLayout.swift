@@ -84,7 +84,7 @@ extension Engine {
             // once the block's used width (including min/max constraints) is known.
             let remaining = max(0, width - child.frame.width - child.margin.horizontal)
             if child["margin-left"] == "auto" {
-                child.margin.left = child["margin-right"] == "auto" ? (remaining / 2).layoutUnit : remaining
+                child.margin.left = child["margin-right"] == "auto" ? (remaining / 2).layoutUnit() : remaining
             }
             if child["margin-right"] == "auto" {
                 child.margin.right = remaining - (child["margin-left"] == "auto" ? child.margin.left : 0)

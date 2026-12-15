@@ -16,11 +16,8 @@ extension Engine {
     /// attributed string so glyph shaping and the display command agree.
     func textWidth(_ text: String, box: Box) -> Double {
         guard !text.isEmpty else { return 0 }
-        let attributes: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): box.font,
-            NSAttributedString.Key(kCTKernAttributeName as String): box.spacing,
-        ]
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        let attributed = attributedText(text, font: box.font, spacing: box.spacing)
+        let line = CTLineCreateWithAttributedString(attributed)
         return CTLineGetTypographicBounds(line, nil, nil, nil)
     }
 
@@ -84,7 +81,7 @@ extension Engine {
         return box.isReplaced || display == "inline-block" || display == "inline-flex" || display == "inline-grid"
     }
 
-    private func whitespaceMode(of box: Box) -> InlineWhitespace {
+    fileprivate func whitespaceMode(of box: Box) -> InlineWhitespace {
         switch box["white-space"].lowercased() {
         case "pre": return .pre
         case "pre-wrap", "break-spaces": return .preWrap
@@ -196,7 +193,7 @@ private struct InlineLineAccumulator {
             engine.layout(box, width: width)
         }
         let itemWidth = measure(item)
-        let doesWrap = whitespace(of: item.box).wraps
+        let doesWrap = engine.whitespaceMode(of: item.box).wraps
         if doesWrap, items.isEmpty, itemWidth > width, width > 0, canBreakLongWords(item.box),
            case let .text(text, box, _) = item {
             let fragments = breakText(text, box: box, width: width)
@@ -319,13 +316,7 @@ private struct InlineLineAccumulator {
     private func measure(_ item: InlineItem) -> Double {
         switch item {
         case let .text(string, box, _):
-            guard !string.isEmpty else { return 0 }
-            let attributes: [NSAttributedString.Key: Any] = [
-                NSAttributedString.Key(kCTFontAttributeName as String): box.font,
-                NSAttributedString.Key(kCTKernAttributeName as String): box.spacing,
-            ]
-            let line = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attributes))
-            return CTLineGetTypographicBounds(line, nil, nil, nil)
+            return engine.textWidth(string, box: box)
         case let .atomic(box, _):
             let content: Double
             if box.frame.width > 0 { content = box.frame.width }
@@ -339,16 +330,6 @@ private struct InlineLineAccumulator {
         if box.frame.height > 0 { return box.frame.height }
         if let explicit = box.value("height", 0) { return explicit }
         return box.image.map { Double($0.height) } ?? box.lineHeight
-    }
-
-    private func whitespace(of box: Box) -> InlineWhitespace {
-        switch box["white-space"].lowercased() {
-        case "pre": return .pre
-        case "pre-wrap", "break-spaces": return .preWrap
-        case "pre-line": return .preLine
-        case "nowrap": return .noWrap
-        default: return .normal
-        }
     }
 
     private func canBreakLongWords(_ box: Box) -> Bool {
@@ -401,11 +382,7 @@ private struct InlineLineAccumulator {
 
     private func breakText(_ text: String, box: Box, width: Double) -> [String] {
         guard !text.isEmpty else { return [] }
-        let attributes: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): box.font,
-            NSAttributedString.Key(kCTKernAttributeName as String): box.spacing,
-        ]
-        let attributed = NSAttributedString(string: text, attributes: attributes)
+        let attributed = attributedText(text, font: box.font, spacing: box.spacing)
         let typesetter = CTTypesetterCreateWithAttributedString(attributed)
         let length = attributed.length
         var start = 0

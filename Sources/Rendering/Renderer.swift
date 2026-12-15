@@ -401,12 +401,8 @@ private func roundedPath(_ rect: CGRect, radius: Double) -> CGPath {
 }
 
 func makeTextLine(_ string: String, font: CTFont, color: Color, spacing: Double) -> CTLine {
-  let attributes: [NSAttributedString.Key: Any] = [
-    kCTFontAttributeName as NSAttributedString.Key: font,
-    kCTForegroundColorAttributeName as NSAttributedString.Key: cgColor(color),
-    kCTKernAttributeName as NSAttributedString.Key: CGFloat(spacing),
-  ]
-  return CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attributes))
+  let text = attributedText(string, font: font, spacing: spacing, color: cgColor(color))
+  return CTLineCreateWithAttributedString(text)
 }
 
 func shadowExtent(blur: Double, offset: CGSize, minimum: Double) -> Double {
