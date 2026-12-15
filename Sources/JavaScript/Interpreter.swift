@@ -93,6 +93,8 @@ final class JSInterpreter {
     var throwTypeError: JSObject?
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
+    /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
+    var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
 
     private struct WeakObject { weak var object: JSObject? }

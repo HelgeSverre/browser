@@ -14,6 +14,10 @@ final class JSIterationState {
     var units: [UInt16]?
     var index = 0
     let kind: Kind
+    /// The iterated Map or Set. Cleared once the iterator is exhausted.
+    var collection: JSCollection?
+    var isCollection = false
+    var isSetIteration = false
 
     init(target: JSObject?, units: [UInt16]? = nil, kind: Kind) {
         self.target = target
@@ -41,8 +45,11 @@ extension JSInterpreter {
         )
 
         let arrayIteratorPrototype = makeObject(prototype: iteratorPrototype)
+        arrayIteratorPrototypeObject = arrayIteratorPrototype
         method(arrayIteratorPrototype, "next", 0) { interpreter, this, _, _ in
-            guard case .object(let object) = this, let state = object.iteration, state.units == nil else {
+            guard case .object(let object) = this, let state = object.iteration, state.units == nil,
+                !state.isCollection
+            else {
                 throw JSError.type("next requires an Array Iterator")
             }
             guard let target = state.target else { return interpreter.iteratorResult(.undefined, done: true) }

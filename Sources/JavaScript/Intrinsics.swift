@@ -157,6 +157,7 @@ extension JSInterpreter {
         installIteration()
         installReflect()
         installJSON()
+        installKeyedCollections()
     }
 
     private func installGlobals() {

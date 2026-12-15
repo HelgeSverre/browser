@@ -30,7 +30,7 @@ struct Test262Runner {
         "Symbol.isConcatSpreadable",
         "Symbol.iterator", "destructuring-binding", "destructuring-assignment", "default-parameters",
         "rest-parameters", "object-rest", "object-spread", "class", "new.target", "super", "Reflect",
-        "Reflect.construct",
+        "Reflect.construct", "Map", "Set", "WeakMap", "WeakSet", "symbols-as-weakmap-keys",
     ]
 
     /// Flags that require host behaviour the engine does not have: module loading, an event loop

@@ -361,10 +361,6 @@ language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-sub
 language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	strict	unsupported-syntax
 language/statements/class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js	sloppy	unsupported-syntax
 language/statements/class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js	strict	unsupported-syntax
-language/statements/class/subclass/builtin-objects/Map/regular-subclassing.js	sloppy	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Map/regular-subclassing.js	strict	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Map/super-must-be-called.js	sloppy	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Map/super-must-be-called.js	strict	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/Number/regular-subclassing.js	sloppy	exception: TypeError
 language/statements/class/subclass/builtin-objects/Number/regular-subclassing.js	strict	exception: TypeError
 language/statements/class/subclass/builtin-objects/Promise/regular-subclassing.js	sloppy	exception: ReferenceError
@@ -379,10 +375,6 @@ language/statements/class/subclass/builtin-objects/RegExp/regular-subclassing.js
 language/statements/class/subclass/builtin-objects/RegExp/regular-subclassing.js	strict	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/RegExp/super-must-be-called.js	sloppy	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/RegExp/super-must-be-called.js	strict	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Set/regular-subclassing.js	sloppy	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Set/regular-subclassing.js	strict	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Set/super-must-be-called.js	sloppy	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Set/super-must-be-called.js	strict	exception: ReferenceError
 language/statements/class/subclass/builtins.js	sloppy	exception: ReferenceError
 language/statements/class/subclass/builtins.js	strict	exception: ReferenceError
 language/statements/class/syntax/class-declaration-computed-method-generator-definition.js	sloppy	unsupported-syntax

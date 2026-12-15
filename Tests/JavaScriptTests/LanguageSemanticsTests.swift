@@ -313,6 +313,30 @@ struct LanguageSemanticsTests {
             try value("var o = {}; o.o = o; try { JSON.stringify(o); } catch (e) { e.name; }") == "TypeError")
     }
 
+    @Test("Map, Set and their weak counterparts keep insertion order and SameValueZero keys")
+    func keyedCollections() throws {
+        #expect(
+            try value(
+                """
+                var m = new Map([['a', 1], [NaN, 2]]); m.set(-0, 3).set('a', 4); m.delete(NaN);
+                var s = new Set([1, 1, '1', 2]);
+                var seen = []; for (var [k, v] of m) seen.push(k + '=' + v);
+                [m.size, m.get(0), seen.join(';'), s.size, [...s].join(''), s.has('1')].join()
+                """) == "2,3,a=4;0=3,3,112,true")
+        #expect(
+            try value(
+                "var s = new Set([1, 2]), out = []; for (var v of s) { out.push(v); if (v === 1) s.add(3); } out.join()"
+            )
+                == "1,2,3")
+        #expect(
+            try value(
+                "var k = {}, w = new WeakMap([[k, 1]]), ws = new WeakSet([k]); [w.get(k), w.has({}), ws.has(k)].join()"
+            )
+                == "1,false,true")
+        #expect(try value("try { new WeakMap().set(1, 1); } catch (e) { e.name; }") == "TypeError")
+        #expect(try value("try { Map(); } catch (e) { e.name; }") == "TypeError")
+    }
+
     @Test("eval and the Function constructor")
     func dynamicCode() throws {
         #expect(try value("var x = 1; function f() { var x = 2; return eval('x'); } f()") == "2")

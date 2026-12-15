@@ -10,6 +10,25 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/JSON/parse` | 77 | 124 | 30 | 0 |
 | `built-ins/JSON/rawJSON` | 10 | 0 | 20 | 0 |
 | `built-ins/JSON/stringify` | 67 | 96 | 36 | 2 |
+| `built-ins/Map` | 30 | 54 | 6 | 0 |
+| `built-ins/Map/Symbol.species` | 4 | 8 | 0 | 0 |
+| `built-ins/Map/groupBy` | 14 | 0 | 28 | 0 |
+| `built-ins/Map/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/Map/prototype/Symbol.iterator` | 1 | 2 | 0 | 0 |
+| `built-ins/Map/prototype/clear` | 11 | 22 | 0 | 0 |
+| `built-ins/Map/prototype/delete` | 11 | 22 | 0 | 0 |
+| `built-ins/Map/prototype/entries` | 10 | 20 | 0 | 0 |
+| `built-ins/Map/prototype/forEach` | 19 | 36 | 0 | 0 |
+| `built-ins/Map/prototype/get` | 11 | 22 | 0 | 0 |
+| `built-ins/Map/prototype/getOrInsert` | 14 | 0 | 28 | 0 |
+| `built-ins/Map/prototype/getOrInsertComputed` | 19 | 0 | 37 | 0 |
+| `built-ins/Map/prototype/has` | 11 | 22 | 0 | 0 |
+| `built-ins/Map/prototype/keys` | 10 | 20 | 0 | 0 |
+| `built-ins/Map/prototype/set` | 14 | 28 | 0 | 0 |
+| `built-ins/Map/prototype/size` | 11 | 22 | 0 | 0 |
+| `built-ins/Map/prototype/values` | 10 | 20 | 0 | 0 |
+| `built-ins/MapIteratorPrototype` | 1 | 2 | 0 | 0 |
+| `built-ins/MapIteratorPrototype/next` | 10 | 20 | 0 | 0 |
 | `built-ins/Reflect` | 3 | 6 | 0 | 0 |
 | `built-ins/Reflect/apply` | 9 | 18 | 0 | 0 |
 | `built-ins/Reflect/construct` | 10 | 16 | 0 | 4 |
@@ -25,6 +44,30 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Reflect/preventExtensions` | 10 | 16 | 4 | 0 |
 | `built-ins/Reflect/set` | 18 | 2 | 34 | 0 |
 | `built-ins/Reflect/setPrototypeOf` | 14 | 2 | 26 | 0 |
+| `built-ins/Set` | 22 | 38 | 6 | 0 |
+| `built-ins/Set/Symbol.species` | 4 | 8 | 0 | 0 |
+| `built-ins/Set/prototype` | 2 | 4 | 0 | 0 |
+| `built-ins/Set/prototype/Symbol.iterator` | 1 | 2 | 0 | 0 |
+| `built-ins/Set/prototype/Symbol.toStringTag` | 1 | 2 | 0 | 0 |
+| `built-ins/Set/prototype/add` | 21 | 42 | 0 | 0 |
+| `built-ins/Set/prototype/clear` | 19 | 38 | 0 | 0 |
+| `built-ins/Set/prototype/constructor` | 2 | 4 | 0 | 0 |
+| `built-ins/Set/prototype/delete` | 20 | 40 | 0 | 0 |
+| `built-ins/Set/prototype/difference` | 28 | 0 | 56 | 0 |
+| `built-ins/Set/prototype/entries` | 17 | 34 | 0 | 0 |
+| `built-ins/Set/prototype/forEach` | 33 | 64 | 0 | 0 |
+| `built-ins/Set/prototype/has` | 30 | 60 | 0 | 0 |
+| `built-ins/Set/prototype/intersection` | 28 | 0 | 56 | 0 |
+| `built-ins/Set/prototype/isDisjointFrom` | 25 | 0 | 50 | 0 |
+| `built-ins/Set/prototype/isSubsetOf` | 23 | 0 | 46 | 0 |
+| `built-ins/Set/prototype/isSupersetOf` | 25 | 0 | 50 | 0 |
+| `built-ins/Set/prototype/keys` | 1 | 2 | 0 | 0 |
+| `built-ins/Set/prototype/size` | 6 | 12 | 0 | 0 |
+| `built-ins/Set/prototype/symmetricDifference` | 28 | 0 | 56 | 0 |
+| `built-ins/Set/prototype/union` | 29 | 0 | 58 | 0 |
+| `built-ins/Set/prototype/values` | 18 | 36 | 0 | 0 |
+| `built-ins/SetIteratorPrototype` | 1 | 2 | 0 | 0 |
+| `built-ins/SetIteratorPrototype/next` | 10 | 20 | 0 | 0 |
 | `built-ins/Symbol` | 12 | 22 | 0 | 0 |
 | `built-ins/Symbol/asyncDispose` | 3 | 0 | 6 | 0 |
 | `built-ins/Symbol/asyncIterator` | 2 | 2 | 2 | 0 |
@@ -48,6 +91,20 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Symbol/toPrimitive` | 2 | 2 | 2 | 0 |
 | `built-ins/Symbol/toStringTag` | 2 | 2 | 2 | 0 |
 | `built-ins/Symbol/unscopables` | 2 | 0 | 4 | 0 |
+| `built-ins/WeakMap` | 24 | 46 | 2 | 0 |
+| `built-ins/WeakMap/prototype` | 3 | 6 | 0 | 0 |
+| `built-ins/WeakMap/prototype/delete` | 22 | 44 | 0 | 0 |
+| `built-ins/WeakMap/prototype/get` | 13 | 26 | 0 | 0 |
+| `built-ins/WeakMap/prototype/getOrInsert` | 17 | 0 | 34 | 0 |
+| `built-ins/WeakMap/prototype/getOrInsertComputed` | 22 | 0 | 43 | 0 |
+| `built-ins/WeakMap/prototype/has` | 20 | 40 | 0 | 0 |
+| `built-ins/WeakMap/prototype/set` | 20 | 40 | 0 | 0 |
+| `built-ins/WeakSet` | 19 | 36 | 2 | 0 |
+| `built-ins/WeakSet/prototype` | 2 | 4 | 0 | 0 |
+| `built-ins/WeakSet/prototype/add` | 22 | 44 | 0 | 0 |
+| `built-ins/WeakSet/prototype/constructor` | 2 | 4 | 0 | 0 |
+| `built-ins/WeakSet/prototype/delete` | 20 | 40 | 0 | 0 |
+| `built-ins/WeakSet/prototype/has` | 20 | 40 | 0 | 0 |
 | `language/arguments-object` | 215 | 137 | 272 | 0 |
 | `language/arguments-object/mapped` | 43 | 43 | 0 | 0 |
 | `language/arguments-object/unmapped` | 5 | 8 | 0 | 0 |
@@ -218,7 +275,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/name-binding` | 6 | 12 | 0 | 0 |
 | `language/statements/class/strict-mode` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass` | 39 | 66 | 9 | 2 |
-| `language/statements/class/subclass-builtins` | 36 | 26 | 42 | 4 |
+| `language/statements/class/subclass-builtins` | 36 | 34 | 34 | 4 |
 | `language/statements/class/subclass/builtin-objects/Array` | 5 | 10 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/ArrayBuffer` | 2 | 0 | 0 | 4 |
 | `language/statements/class/subclass/builtin-objects/Boolean` | 2 | 4 | 0 | 0 |
@@ -227,19 +284,19 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/subclass/builtin-objects/Error` | 3 | 6 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Function` | 4 | 8 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/GeneratorFunction` | 5 | 0 | 0 | 10 |
-| `language/statements/class/subclass/builtin-objects/Map` | 2 | 0 | 0 | 4 |
+| `language/statements/class/subclass/builtin-objects/Map` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/NativeError` | 18 | 36 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Number` | 2 | 2 | 0 | 2 |
 | `language/statements/class/subclass/builtin-objects/Object` | 4 | 8 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Promise` | 2 | 0 | 0 | 4 |
 | `language/statements/class/subclass/builtin-objects/Proxy` | 1 | 0 | 0 | 2 |
 | `language/statements/class/subclass/builtin-objects/RegExp` | 3 | 0 | 0 | 6 |
-| `language/statements/class/subclass/builtin-objects/Set` | 2 | 0 | 0 | 4 |
+| `language/statements/class/subclass/builtin-objects/Set` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/String` | 3 | 6 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Symbol` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/TypedArray` | 2 | 0 | 4 | 0 |
-| `language/statements/class/subclass/builtin-objects/WeakMap` | 2 | 0 | 4 | 0 |
-| `language/statements/class/subclass/builtin-objects/WeakSet` | 2 | 0 | 4 | 0 |
+| `language/statements/class/subclass/builtin-objects/WeakMap` | 2 | 4 | 0 | 0 |
+| `language/statements/class/subclass/builtin-objects/WeakSet` | 2 | 4 | 0 | 0 |
 | `language/statements/class/super` | 8 | 16 | 0 | 0 |
 | `language/statements/class/syntax` | 11 | 18 | 0 | 4 |
 | `language/statements/class/syntax/early-errors` | 2 | 4 | 0 | 0 |
@@ -254,7 +311,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/for` | 102 | 180 | 10 | 2 |
 | `language/statements/for-in` | 86 | 141 | 16 | 0 |
 | `language/statements/for-in/dstr` | 33 | 48 | 1 | 0 |
-| `language/statements/for-of` | 182 | 171 | 176 | 2 |
+| `language/statements/for-of` | 182 | 191 | 156 | 2 |
 | `language/statements/for-of/dstr` | 569 | 940 | 155 | 0 |
 | `language/statements/for/dstr` | 285 | 474 | 96 | 0 |
 | `language/statements/function` | 261 | 393 | 8 | 6 |
@@ -286,7 +343,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 80 | 4 | 50 |
-| **Total** | 14957 | 16588 | 11079 | 455 |
+| **Total** | 15792 | 17738 | 11601 | 447 |
 
 ## Skipped
 
@@ -299,31 +356,30 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: class-fields-public | 773 |
 | feature: class-static-methods-private | 752 |
 | feature: async-iteration | 690 |
-| feature: BigInt | 306 |
+| feature: set-methods | 372 |
+| feature: BigInt | 314 |
 | feature: class-static-fields-private | 232 |
 | feature: async-functions | 187 |
+| feature: upsert | 142 |
 | feature: class-static-block | 114 |
 | feature: Proxy | 86 |
 | feature: TypedArray | 68 |
-| feature: cross-realm | 53 |
+| feature: cross-realm | 61 |
 | feature: class-static-fields-public | 40 |
 | feature: json-parse-with-source | 40 |
 | flag: module | 35 |
 | feature: Reflect.set | 34 |
 | feature: hashbang | 34 |
 | feature: tail-call-optimization | 33 |
+| feature: array-grouping | 28 |
 | feature: decorators | 25 |
 | feature: Reflect.setPrototypeOf | 24 |
 | feature: Symbol.unscopables | 24 |
 | feature: u180e | 18 |
 | feature: explicit-resource-management | 16 |
 | feature: resizable-arraybuffer | 14 |
-| feature: Map | 12 |
-| feature: Set | 12 |
 | feature: for-in-order | 12 |
 | feature: for-of | 8 |
-| feature: WeakMap | 6 |
-| feature: WeakSet | 6 |
 | feature: AggregateError | 2 |
 | feature: Promise | 2 |
 | feature: SharedArrayBuffer | 2 |
@@ -336,7 +392,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | unsupported-syntax | 324 |
-| exception: ReferenceError | 57 |
+| exception: ReferenceError | 49 |
 | syntax-error | 30 |
 | assertion | 18 |
 | exception: SyntaxError | 16 |
