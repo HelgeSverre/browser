@@ -280,4 +280,81 @@ struct JavaScriptTests {
             try context.invoke(try #require(callback))
         }
     }
+
+    @Test("Promise reactions adopt thenables and preserve FIFO order")
+    func promiseReactions() throws {
+        let context = JSContext()
+        _ = try context.evaluate(
+            """
+            var trace = [];
+            new Promise(resolve => resolve({ then(resolve, reject) { resolve('thenable'); reject('late'); } }))
+                .then(value => { trace.push(value); return value + '!'; })
+                .finally(() => trace.push('finally'))
+                .then(value => trace.push(value));
+            Promise.reject('rejection').catch(value => trace.push(value));
+            """)
+
+        #expect(try context.evaluate("trace.join(',')").description == "")
+        let checkpoint = try context.performMicrotaskCheckpoint()
+        #expect(checkpoint.uncaughtErrors == [])
+        #expect(checkpoint.pendingJobs == 0)
+        let trace = try context.evaluate("trace.join(',')").description
+        #expect(trace == "rejection,thenable,finally,thenable!", "got \(trace)")
+    }
+
+    @Test("host microtasks report errors and continue in their shared FIFO")
+    func microtaskDelivery() throws {
+        let context = JSContext()
+        _ = try context.evaluate("var trace = []")
+        let failing = try context.callback(
+            from: context.evaluate("function failing() { throw new TypeError('job'); } failing"))
+        let succeeding = try context.callback(
+            from: context.evaluate("function succeeding() { trace.push('after'); } succeeding"))
+
+        try context.enqueueMicrotask(failing)
+        try context.enqueueMicrotask(succeeding)
+        let checkpoint = try context.performMicrotaskCheckpoint()
+
+        #expect(checkpoint.jobsRun == 2)
+        #expect(checkpoint.pendingJobs == 0)
+        #expect(checkpoint.uncaughtErrors == [.type("job")])
+        #expect(try context.evaluate("trace.join(',')").description == "after")
+    }
+
+    @Test("microtask checkpoints retain later work at their execution boundaries")
+    func microtaskLimitsAndReentrancy() throws {
+        let context = JSContext(
+            limits: .init(maximumSteps: 12, maximumQueuedJobs: 2, maximumJobsPerCheckpoint: 2))
+        _ = try context.evaluate("var trace = []")
+        let busy = try context.callback(from: context.evaluate("function busy() { while (true) {} } busy"))
+        let succeeding = try context.callback(
+            from: context.evaluate("function succeeding() { trace.push('after'); } succeeding"))
+        try context.enqueueMicrotask(busy)
+        try context.enqueueMicrotask(succeeding)
+        let limited = try context.performMicrotaskCheckpoint()
+        #expect(limited.jobsRun == 1)
+        #expect(limited.pendingJobs == 1)
+        #expect(limited.uncaughtErrors == [.budgetExceeded("maximumSteps reached")])
+        #expect(try context.performMicrotaskCheckpoint().pendingJobs == 0)
+        #expect(try context.evaluate("trace.join(',')").description == "after")
+
+        try context.enqueueMicrotask(succeeding)
+        try context.enqueueMicrotask(succeeding)
+        #expect(throws: JSError.budgetExceeded("maximumQueuedJobs reached")) {
+            try context.enqueueMicrotask(succeeding)
+        }
+
+        _ = try context.performMicrotaskCheckpoint()
+        var nested: JSJobCheckpoint?
+        context.setHostFunction("reenter") { _ in
+            nested = try context.performMicrotaskCheckpoint()
+            return .undefined
+        }
+        let reentering = try context.callback(
+            from: context.evaluate("function reentering() { reenter(); } reentering"))
+        try context.enqueueMicrotask(reentering)
+        try context.enqueueMicrotask(succeeding)
+        #expect(try context.performMicrotaskCheckpoint().jobsRun == 2)
+        #expect(nested == JSJobCheckpoint(jobsRun: 0, pendingJobs: 1, uncaughtErrors: [], reachedJobLimit: false))
+    }
 }

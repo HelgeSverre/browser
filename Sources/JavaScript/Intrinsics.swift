@@ -160,6 +160,7 @@ extension JSInterpreter {
         installKeyedCollections()
         installDate()
         installURIFunctions()
+        installPromise()
     }
 
     private func installGlobals() {
@@ -532,6 +533,7 @@ extension JSInterpreter {
         if object.callable != nil { return "[object Function]" }
         switch object.kind {
         case .array: return "[object Array]"
+        case .promise: return "[object Promise]"
         case .error: return "[object Error]"
         case .boolean: return "[object Boolean]"
         case .number: return "[object Number]"
