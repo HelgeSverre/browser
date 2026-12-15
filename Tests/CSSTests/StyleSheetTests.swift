@@ -167,7 +167,7 @@ struct StyleSheetTests {
       .surface {
         --layers: url(a.svg) left top / 20px 30px no-repeat fixed content-box,
                   linear-gradient(red, blue) center / cover repeat-y local padding-box border-box;
-        background: var(--layers) #123;
+        background: var(--layers) gold;
         background: url(invalid.svg) sideways / 1px;
       }
       """,
@@ -180,7 +180,7 @@ struct StyleSheetTests {
     #expect(layered["background-attachment"] == "fixed, local")
     #expect(layered["background-origin"] == "content-box, padding-box")
     #expect(layered["background-clip"] == "content-box, border-box")
-    #expect(layered["background-color"] == "#123")
+    #expect(layered["background-color"] == "gold")
   }
 
   @Test("logical geometry resolves to physical horizontal LTR properties")

@@ -1,6 +1,5 @@
 import Foundation
 
-@main
 enum SpecGen {
     static func main() {
         do {
@@ -77,6 +76,7 @@ private struct Generator {
     private let repositoryRoot: URL
 
     private static let expectedChecksums = [
+        NamedColorsGenerator.inputPath: "8811abbb84708bf3e66ef97270c50d7a36517ff1cd5fbaecad75cde087580873",
         "agent/specs/html/entities.json": "d741d877ac77c4194c4ad526b5b4a19aef8dfe411ab840a466891cdbb9f362e6",
         "agent/specs/webref/css.json": "4d384be936c37bc8e6cfa5f64f56ca2bf6069eae3c20d559ec91103a31eac859",
         "agent/specs/webref/dom.idl": "9301a216367ddeb88d8503886a1ab9d6082128c1b24b2f0056bdb7ecc4d15ac2",
@@ -100,13 +100,14 @@ private struct Generator {
 
     func render() throws -> [String: Data] {
         let entities = try decodeEntities(at: "agent/specs/html/entities.json")
-        let properties = try decodeCSSProperties(at: "agent/specs/webref/css.json")
+        let css = try decodeCSSDefinitions(at: "agent/specs/webref/css.json")
         let tags = try decodeHTMLTags(at: "agent/specs/webref/html-elements.json")
         let interfaces = try decodeInterfaces(at: ["agent/specs/webref/dom.idl", "agent/specs/webref/html.idl"])
 
         return [
+            "Sources/CSS/NamedColors.swift": try NamedColorsGenerator.render(in: repositoryRoot, names: css.colorNames),
             "Sources/HTML/NamedEntities.swift": try renderNamedEntities(entities).utf8Data(),
-            "Sources/CSS/CSSProperty.swift": try renderCSSProperties(properties).utf8Data(),
+            "Sources/CSS/CSSProperty.swift": try renderCSSProperties(css.properties).utf8Data(),
             "Sources/DOM/HTMLTag.swift": try renderHTMLTags(tags, interfaces: interfaces).utf8Data(),
             "Sources/DOM/WebInterface.swift": try renderInterfaces(interfaces).utf8Data(),
         ]
@@ -161,20 +162,28 @@ private struct Generator {
         return entities
     }
 
-    private func decodeCSSProperties(at path: String) throws -> [String] {
+    private func decodeCSSDefinitions(at path: String) throws -> (properties: [String], colorNames: Set<String>) {
         struct CSSDefinitions: Decodable {
             let properties: [CSSPropertyDefinition]
+            let types: [TypeDefinition]
+        }
+        struct TypeDefinition: Decodable {
+            let name: String
+            let syntax: String?
         }
         struct CSSPropertyDefinition: Decodable {
             let name: String
         }
 
         let input = try Data(contentsOf: repositoryRoot.appending(path: path))
-        let names = try JSONDecoder().decode(CSSDefinitions.self, from: input).properties.map(\.name)
+        let css = try JSONDecoder().decode(CSSDefinitions.self, from: input)
+        let names = css.properties.map(\.name)
         guard Set(names).count == names.count else {
             throw SpecGenError.duplicateCSSPropertyName
         }
-        return names.sorted()
+        let syntax = css.types.first { $0.name == "named-color" }?.syntax ?? ""
+        let colors = Set(syntax.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) })
+        return (names.sorted(), colors.subtracting(["transparent"]))
     }
 
     private func decodeHTMLTags(at path: String) throws -> [HTMLTagDefinition] {
@@ -522,3 +531,5 @@ private extension UInt32 {
         (self >> amount) | (self << (32 - amount))
     }
 }
+
+SpecGen.main()

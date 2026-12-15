@@ -1,0 +1,3 @@
+# Preserve upstream bytes, including the whitespace covered by the recorded digests.
+css-color-4.bs -text -whitespace
+LICENSE.md -text -whitespace

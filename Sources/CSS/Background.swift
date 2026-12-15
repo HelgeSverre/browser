@@ -136,11 +136,5 @@ private func isColorToken(_ token: String) -> Bool {
             return false
         }
     }
-    return namedColors.contains(token)
+    return token == "transparent" || token == "currentcolor" || CSSNamedColors.rgb[token] != nil
 }
-
-private let namedColors: Set<String> = [
-    "aqua", "black", "blue", "fuchsia", "gray", "green", "lime", "maroon", "navy", "olive",
-    "orange", "purple", "red", "silver", "teal", "white", "yellow", "pink", "transparent",
-    "currentcolor",
-]

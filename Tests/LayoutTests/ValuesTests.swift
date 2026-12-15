@@ -28,6 +28,8 @@ import Testing
         #expect(parseColor("#102030") == Color(Float(16) / 255, Float(32) / 255, Float(48) / 255, 1))
         #expect(parseColor("rgb(255 128 0 / 25%)") == Color(1, Float(128) / 255, 0, 0.25))
         #expect(parseColor("hsl(120deg 100% 25%)") == Color(0, 0.5, 0, 1))
+        #expect(parseColor("darkslategray") == Color(Float(47) / 255, Float(79) / 255, Float(79) / 255, 1))
+        #expect(parseColor("DarkSlateGrey") == parseColor("darkslategray"))
         #expect(parseColor("rebeccapurple") == Color(0.4, 0.2, 0.6, 1))
         #expect(parseColor("currentColor") == nil)
     }

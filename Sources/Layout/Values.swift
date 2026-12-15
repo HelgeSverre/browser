@@ -1,4 +1,5 @@
 import CoreGraphics
+import CSS
 import Foundation
 import Graphics
 
@@ -34,7 +35,7 @@ func parseColor(_ source: String) -> Color? {
     guard !input.isEmpty, input != "currentcolor" else { return nil }
     if input == "transparent" { return Color(0, 0, 0, 0) }
     if input.first == "#" { return parseHexColor(String(input.dropFirst())) }
-    if let name = namedColors[input] { return name }
+    if let rgb = CSSNamedColors.rgb[input] { return color(rgb) }
 
     guard let open = input.firstIndex(of: "("), input.last == ")" else { return nil }
     let function = String(input[..<open])
@@ -75,6 +76,15 @@ private func parseHexColor(_ text: String) -> Color? {
     }
     return Color(Float(values[0]) / 255, Float(values[1]) / 255, Float(values[2]) / 255,
                  values.count == 4 ? Float(values[3]) / 255 : 1)
+}
+
+private func color(_ rgb: UInt32) -> Color {
+    Color(
+        Float((rgb >> 16) & 0xFF) / 255,
+        Float((rgb >> 8) & 0xFF) / 255,
+        Float(rgb & 0xFF) / 255,
+        1
+    )
 }
 
 private func parseRGB(_ body: String) -> Color? {
@@ -170,20 +180,6 @@ private func angle(_ text: String) -> Double? {
     return result < 0 ? result + 360 : result
 }
 private func clamp(_ value: Double) -> Double { min(1, max(0, value)) }
-
-private let namedColors: [String: Color] = [
-    "black": Color(0, 0, 0, 1), "silver": Color(0.75, 0.75, 0.75, 1),
-    "gray": Color(0.5, 0.5, 0.5, 1), "white": Color(1, 1, 1, 1),
-    "maroon": Color(0.5, 0, 0, 1), "red": Color(1, 0, 0, 1),
-    "purple": Color(0.5, 0, 0.5, 1), "fuchsia": Color(1, 0, 1, 1),
-    "magenta": Color(1, 0, 1, 1), "green": Color(0, 0.5, 0, 1),
-    "lime": Color(0, 1, 0, 1), "olive": Color(0.5, 0.5, 0, 1),
-    "yellow": Color(1, 1, 0, 1), "navy": Color(0, 0, 0.5, 1),
-    "blue": Color(0, 0, 1, 1), "teal": Color(0, 0.5, 0.5, 1),
-    "aqua": Color(0, 1, 1, 1), "cyan": Color(0, 1, 1, 1),
-    "orange": Color(1, 0.6470588, 0, 1), "rebeccapurple": Color(0.4, 0.2, 0.6, 1),
-    "transparent": Color(0, 0, 0, 0)
-]
 
 private struct LengthExpressionParser {
     private var depth = 0
