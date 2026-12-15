@@ -28,9 +28,10 @@ public final class LayoutEngine {
     }
     public func resize(to size: CGSize) {
         guard size != engine.viewport else { return }
-        engine = Engine(viewport: size, sheet: engine.sheet.resized(to: size.width),
-                        images: engine.images, fonts: engine.fonts)
-        root = engine.build(root.node)
+        let recascade = engine.sheet.mediaChanges(at: size.width)
+        engine.viewport = size
+        engine.sheet = engine.sheet.resized(to: size.width)
+        root = recascade ? engine.build(root.node) : engine.reflow(root)
         engine.layout(root, width: size.width, height: size.height)
     }
     public func paint(scroll: Double) -> LayoutResult { engine.paint(root, scroll: scroll) }
@@ -66,7 +67,8 @@ final class Box {
     var margin = Edges(), padding = Edges(), border = Edges()
     var lines: [DrawCommand] = []
     var linkFragments: [(CGRect, String)] = []
-    let viewport: CGSize
+    var viewport: CGSize
+    var hasViewportTypography = false
     var outOfFlow: Bool { ["absolute", "fixed"].contains(self["position"]) }
     var flow: [Box] {
         children.filter { !$0.outOfFlow && ($0.node.tag != "#text" || !$0.node.data.allSatisfy(\.isWhitespace)) }
@@ -125,11 +127,12 @@ final class Box {
 }
 
 final class Engine {
-    let viewport: CGSize
-    let sheet: StyleSheet
+    var viewport: CGSize
+    var sheet: StyleSheet
     let images: [String: CGImage]
     let fonts: FontBook
     var patterns: [String: CGImage] = [:]
+    private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
 
     init(viewport: CGSize, sheet: StyleSheet, images: [String: CGImage], fonts: FontBook) {
         self.viewport = viewport
@@ -138,13 +141,31 @@ final class Engine {
         self.fonts = fonts
     }
 
+    func reflow(_ box: Box, parent: Box? = nil) -> Box {
+        if box.hasViewportTypography { return build(box.node, parent: parent) }
+        box.viewport = viewport
+        box.frame = .zero
+        box.lines.removeAll(keepingCapacity: true)
+        box.linkFragments.removeAll(keepingCapacity: true)
+        for index in box.children.indices {
+            box.children[index] = reflow(box.children[index], parent: box)
+        }
+        return box
+    }
+
     func build(_ node: Node, parent: Box? = nil) -> Box {
         let inherited = parent?.style ?? [:]
         var style: [String:String]
         if node.tag == "#text" {
-            style = inherited.filter { ["font-family","font-size","font-weight","font-style","color","letter-spacing","line-height","white-space","text-transform","text-decoration","text-decoration-line","overflow-wrap","word-break","text-wrap"].contains($0.key) }
+            style = [:]
+            for property in ["font-family","font-size","font-weight","font-style","color","letter-spacing","line-height","white-space","text-transform","text-decoration","text-decoration-line","overflow-wrap","word-break","text-wrap"] {
+                style[property] = inherited[property]
+            }
         } else {
-            style = sheet.style(for: node, inheriting: inherited)
+            let id = ObjectIdentifier(node)
+            let rules = matched[id] ?? sheet.match(node)
+            matched[id] = rules
+            style = sheet.style(for: rules, inheriting: inherited)
         }
         if ["td","th"].contains(node.tag) {
             var ancestor = node.parent
@@ -158,11 +179,16 @@ final class Engine {
             style["margin-left"] = style["margin-left"] ?? "auto"
             style["margin-right"] = style["margin-right"] ?? "auto"
         }
+        let responsiveFont = ["font-size", "line-height", "letter-spacing"].contains { key in
+            guard let value = style[key]?.lowercased() else { return false }
+            return value.contains("vw") || value.contains("vh") || value.contains("vmin") || value.contains("vmax")
+        }
         if let size = style["font-size"], let pixels = CSSLength(fontSize: parent?.fontSize ?? 16, viewport: viewport, rootFontSize:parent?.rootFontSize ?? 16)
             .resolve(size, basis: parent?.fontSize ?? 16) {
             style["font-size"] = "\(pixels)px"
         }
         let box = Box(node: node, style: style, parent: parent, engine: self)
+        box.hasViewportTypography = responsiveFont
         if node.tag == "select" {
             if let option = node.children.first(where: { $0["selected"] != nil }) ?? node.children.first {
                 box.children = [build(Node(tag:"#text", data:option.textContent), parent: box)]

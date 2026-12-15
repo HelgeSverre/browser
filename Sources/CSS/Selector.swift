@@ -1,0 +1,332 @@
+import DOM
+import Foundation
+
+/// A selector list shared by stylesheet matching and the DOM query API.
+public struct ElementSelector: Sendable {
+    private let selectors: [Selector]
+
+    public init(_ source: String) {
+        selectors = splitTopLevel(source, separator: ",").map(Selector.init)
+    }
+
+    public func matches(_ node: Node) -> Bool {
+        !node.tag.hasPrefix("#") && selectors.contains { $0.matches(node) }
+    }
+}
+
+/// Compile selectors once. A restyle only checks the predicates and relationships
+/// against tree nodes, without reparsing pseudo-classes or attribute expressions.
+struct Selector: Sendable {
+    private let components: [Compound]
+    let specificity: Int
+    let indexKey: String
+
+    init(_ source: String) { self.init(source, depth: 0) }
+
+    fileprivate init(_ source: String, depth: Int) {
+        var parser = SelectorParser(input: Array(source), depth: depth)
+        let parts = parser.parse()
+        components = parts
+        indexKey = parts.last?.key ?? "*"
+        specificity = parts.reduce(0) { $0 + $1.specificity }
+    }
+
+    func matches(_ node: Node) -> Bool {
+        guard !components.isEmpty else { return false }
+        var remaining = 8_192
+        return matches(node, index: components.count - 1, remaining: &remaining)
+    }
+
+    private func matches(_ node: Node, index: Int, remaining: inout Int) -> Bool {
+        guard remaining > 0 else { return false }
+        remaining -= 1
+        let component = components[index]
+        guard component.matches(node, remaining: &remaining) else { return false }
+        if index == 0 { return true }
+        guard let parent = node.parent else { return false }
+        switch component.relation {
+        case ">":
+            return matches(parent, index: index - 1, remaining: &remaining)
+        case "+", "~":
+            guard let i = parent.children.firstIndex(where: { $0 === node }) else { return false }
+            for sibling in parent.children[..<i].reversed() where !sibling.tag.hasPrefix("#") {
+                if matches(sibling, index: index - 1, remaining: &remaining) { return true }
+                if component.relation == "+" || remaining == 0 { return false }
+            }
+        default:
+            var ancestor: Node? = parent
+            while let current = ancestor, remaining > 0 {
+                if matches(current, index: index - 1, remaining: &remaining) { return true }
+                ancestor = current.parent
+            }
+        }
+        return false
+    }
+
+    fileprivate func matches(_ node: Node, remaining: inout Int) -> Bool {
+        !components.isEmpty && matches(node, index: components.count - 1, remaining: &remaining)
+    }
+}
+
+private struct Compound: Sendable {
+    let relation: Character
+    var type: String?
+    var id: String?
+    var classes = [String]()
+    var conditions = [Condition]()
+    var specificity = 0
+
+    var key: String {
+        if let id { return "i:\(id)" }
+        if let name = classes.first { return "c:\(name)" }
+        if let type { return "t:\(type)" }
+        return "*"
+    }
+
+    func matches(_ node: Node, remaining: inout Int) -> Bool {
+        if let type, type != node.tag { return false }
+        if let id, id != node["id"] { return false }
+        if !classes.isEmpty {
+            guard let list = node["class"] else { return false }
+            let names = list.split(whereSeparator: \.isWhitespace)
+            for name in classes where !names.contains(Substring(name)) { return false }
+        }
+        for condition in conditions {
+            if !condition.matches(node, remaining: &remaining) { return false }
+        }
+        return true
+    }
+}
+
+private enum Condition: Sendable {
+    case attribute(String, String, String, insensitive: Bool)
+    case alternatives([Selector], negated: Bool)
+    case nth(Int, Int, reversed: Bool, sameType: Bool)
+    case pseudo(String)
+    case never
+
+    func matches(_ node: Node, remaining: inout Int) -> Bool {
+        switch self {
+        case let .attribute(name, operation, expected, insensitive):
+            guard let raw = node[name] else { return false }
+            let actual = insensitive ? raw.lowercased() : raw
+            switch operation {
+            case "": return true
+            case "=": return actual == expected
+            case "~=": return actual.split(whereSeparator: \.isWhitespace).contains(Substring(expected))
+            case "|=": return actual == expected || actual.hasPrefix(expected + "-")
+            case "^=": return !expected.isEmpty && actual.hasPrefix(expected)
+            case "$=": return !expected.isEmpty && actual.hasSuffix(expected)
+            case "*=": return !expected.isEmpty && actual.contains(expected)
+            default: return false
+            }
+        case let .alternatives(selectors, negated):
+            for selector in selectors where selector.matches(node, remaining: &remaining) { return !negated }
+            return negated && remaining > 0
+        case let .nth(a, b, reversed, sameType):
+            guard let parent = node.parent else { return false }
+            var count = 0
+            var position = 0
+            for child in parent.children where !child.tag.hasPrefix("#") && (!sameType || child.tag == node.tag) {
+                count += 1
+                if child === node { position = count }
+            }
+            guard position > 0 else { return false }
+            let n = reversed ? count - position + 1 : position
+            if a == 0 { return n == b }
+            return (n - b).isMultiple(of: a) && (n - b) / a >= 0
+        case .pseudo(let name):
+            switch name {
+            case "root": return node.parent?.tag == "#document"
+            case "link", "any-link": return (node.tag == "a" || node.tag == "area") && node["href"] != nil
+            case "empty": return !node.children.contains { $0.tag != "#comment" }
+            case "only-child":
+                return node.parent?.children.allSatisfy { $0 === node || $0.tag.hasPrefix("#") } == true
+            case "only-of-type":
+                return node.parent?.children.allSatisfy { $0 === node || $0.tag != node.tag } == true
+            case "checked": return node["checked"] != nil || (node.tag == "option" && node["selected"] != nil)
+            case "disabled", "enabled":
+                return ["button","input","select","textarea","option","optgroup","fieldset"].contains(node.tag)
+                    && (node["disabled"] != nil) == (name == "disabled")
+            default: return false
+            }
+        case .never: return false
+        }
+    }
+}
+
+/// Cursor over a single complex selector. Invalid predicates fail closed.
+private struct SelectorParser {
+    let input: [Character]
+    let depth: Int
+    var index = 0
+    var next: Character? { index < input.count ? input[index] : nil }
+
+    mutating func parse() -> [Compound] {
+        guard depth < 12, input.count < 32_768 else { return [] }
+        var parts = [Compound]()
+        var relation: Character = " "
+        skipWhitespace()
+        while next != nil {
+            guard parts.count < 64 else { return [] }
+            let start = index
+            var part = Compound(relation: relation)
+            if !take("*"), let name = identifier() {
+                part.type = name.lowercased()
+                part.specificity += 1
+            }
+            while let char = next, ".#[:".contains(char) {
+                index += 1
+                switch char {
+                case ".":
+                    guard let name = identifier() else { return [] }
+                    part.classes.append(name)
+                    part.specificity += 100
+                case "#":
+                    guard let name = identifier(), part.id == nil || part.id == name else { return [] }
+                    part.id = name
+                    part.specificity += 10_000
+                case "[":
+                    guard let attribute = attribute() else { return [] }
+                    part.conditions.append(attribute)
+                    part.specificity += 100
+                default:
+                    guard let name = identifier()?.lowercased() else { return [] }
+                    if take("(") {
+                        guard let argument = argument() else { return [] }
+                        if ["not", "is", "where"].contains(name) {
+                            let list = splitTopLevel(argument, separator: ",").map { Selector($0, depth: depth + 1) }
+                            guard !list.isEmpty else { return [] }
+                            part.conditions.append(.alternatives(list, negated: name == "not"))
+                            if name != "where" { part.specificity += list.map(\.specificity).max() ?? 0 }
+                        } else {
+                            part.conditions.append(nth(name, expression: argument))
+                            part.specificity += 100
+                        }
+                    } else {
+                        switch name {
+                        case "first-child", "last-child", "first-of-type", "last-of-type":
+                            part.conditions.append(.nth(0, 1, reversed: name.hasPrefix("last"), sameType: name.hasSuffix("type")))
+                        default: part.conditions.append(.pseudo(name))
+                        }
+                        part.specificity += 100
+                    }
+                }
+            }
+            guard index > start else { return [] }
+            parts.append(part)
+            let end = index
+            skipWhitespace()
+            if let combinator = next, ">+~".contains(combinator) {
+                relation = combinator
+                index += 1
+                skipWhitespace()
+                guard next != nil else { return [] }
+            } else {
+                if next != nil, end == index { return [] }
+                relation = " "
+            }
+        }
+        return parts
+    }
+
+    private mutating func take(_ char: Character) -> Bool {
+        guard next == char else { return false }
+        index += 1
+        return true
+    }
+
+    private mutating func skipWhitespace() {
+        while next?.isWhitespace == true { index += 1 }
+    }
+
+    private mutating func identifier() -> String? {
+        var name = ""
+        while let c = next {
+            if c == "\\", index + 1 < input.count {
+                index += 1
+                var value: UInt32 = 0
+                let start = index
+                while let digit = next?.hexDigitValue, index - start < 6 {
+                    value = value * 16 + UInt32(digit)
+                    index += 1
+                }
+                if index > start {
+                    if next?.isWhitespace == true { index += 1 }
+                    name.unicodeScalars.append(Unicode.Scalar(value) ?? "\u{fffd}")
+                } else {
+                    name.append(input[index])
+                    index += 1
+                }
+            } else if c.isLetter || c.isNumber || c == "-" || c == "_" || !c.isASCII {
+                name.append(c)
+                index += 1
+            } else { break }
+        }
+        return name.isEmpty ? nil : name
+    }
+
+    private mutating func attribute() -> Condition? {
+        skipWhitespace()
+        guard let name = identifier()?.lowercased() else { return nil }
+        skipWhitespace()
+        if take("]") { return .attribute(name, "", "", insensitive: false) }
+        var operation = ""
+        if let op = next, "~|^$*".contains(op) { operation.append(op); index += 1 }
+        guard take("=") else { return nil }
+        operation.append("=")
+        skipWhitespace()
+        var value = ""
+        if let quote = next, quote == "'" || quote == "\"" {
+            index += 1
+            while let char = next, char != quote {
+                if take("\\"), next == nil { return nil }
+                value.append(input[index])
+                index += 1
+            }
+            guard take(quote) else { return nil }
+        } else {
+            guard let text = identifier() else { return nil }
+            value = text
+        }
+        skipWhitespace()
+        let insensitive = take("i") || take("I")
+        if !insensitive { _ = take("s") || take("S") }
+        skipWhitespace()
+        guard take("]") else { return nil }
+        return .attribute(name, operation, insensitive ? value.lowercased() : value, insensitive: insensitive)
+    }
+
+    private mutating func argument() -> String? {
+        let start = index
+        var parens = 1
+        var quote: Character?
+        while let char = next {
+            index += 1
+            if char == "\\" { if next != nil { index += 1 }; continue }
+            if let active = quote { if active == char { quote = nil }; continue }
+            if char == "\"" || char == "'" { quote = char }
+            if char == "(" { parens += 1 }
+            if char == ")" { parens -= 1 }
+            if parens == 0 { return String(input[start..<(index - 1)]) }
+        }
+        return nil
+    }
+
+    private func nth(_ name: String, expression: String) -> Condition {
+        guard ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"].contains(name) else { return .never }
+        let input = expression.lowercased().filter { !$0.isWhitespace }
+        func term(_ a: Int, _ b: Int) -> Condition {
+            .nth(a, b, reversed: name.contains("last"), sameType: name.hasSuffix("type"))
+        }
+        if input == "odd" { return term(2, 1) }
+        if input == "even" { return term(2, 0) }
+        if let number = Int32(input) { return term(0, Int(number)) }
+        guard let n = input.firstIndex(of: "n") else { return .never }
+        let coefficient = input[..<n]
+        let offset = input[input.index(after: n)...]
+        let a: Int32? = coefficient == "-" ? -1 : ["", "+"].contains(coefficient) ? 1 : Int32(coefficient)
+        guard let a, let b = offset.isEmpty ? 0 : Int32(offset) else { return .never }
+        return term(Int(a), Int(b))
+    }
+}

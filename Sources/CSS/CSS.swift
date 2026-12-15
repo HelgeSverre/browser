@@ -15,6 +15,18 @@ public struct StyleSheet: Sendable {
     return updated
   }
 
+  /// Crossing a media boundary may add or remove boxes, including currently
+  /// hidden elements. Between boundaries reflow can reuse the cascaded styles.
+  public func mediaChanges(at width: Double) -> Bool {
+    guard width != viewportWidth else { return false }
+    return rulesByKey.values.contains { rules in
+      rules.contains { rule in
+        guard let media = rule.media else { return false }
+        return media.matches(viewportWidth) != media.matches(width)
+      }
+    }
+  }
+
   public init(_ css: String, viewportWidth: Double) {
     self.viewportWidth = viewportWidth
     self.rulesByKey = Self.index(CSSParser(css, viewportWidth: viewportWidth).parse())
@@ -32,10 +44,25 @@ public struct StyleSheet: Sendable {
 
   /// Returns computed textual values. Custom properties are included so a caller can inherit them.
   public func style(for node: Node, inheriting parent: [String: String] = [:]) -> [String: String] {
+    style(for: match(node), inheriting: parent)
+  }
+
+  /// Selector matches depend on the DOM. Keep them separate from media
+  /// conditions, which change as the same document is resized.
+  public struct MatchedRules: Sendable {
+    fileprivate let rules: [SelectorRule]
+    fileprivate let inline: [Declaration]
+  }
+
+  public func match(_ node: Node) -> MatchedRules {
+    MatchedRules(rules: matchingRules(for: node).filter { $0.selector.matches(node) },
+                 inline: node["style"].map(CSSParser.declarations) ?? [])
+  }
+
+  public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
     var candidates: [String: [Candidate]] = [:]
     var sourceOrder = 0
-    for rule in matchingRules(for: node)
-    where rule.mediaMatches(viewportWidth) && rule.selector.matches(node) {
+    for rule in matched.rules where rule.mediaMatches(viewportWidth) {
       let specificity = rule.selector.specificity
       for declaration in rule.declarations {
         sourceOrder += 1
@@ -47,8 +74,7 @@ public struct StyleSheet: Sendable {
       }
     }
 
-    if let inline = node["style"] {
-      for declaration in CSSParser.declarations(inline) {
+      for declaration in matched.inline {
         sourceOrder += 1
         candidates[declaration.name, default: []].append(
           Candidate(
@@ -56,8 +82,6 @@ public struct StyleSheet: Sendable {
             layer: Int.max, origin: .author, specificity: 1_000_000, order: sourceOrder
           ))
       }
-    }
-
     var result: [String: String] = [:]
     for property in inheritedProperties {
       if let value = parent[property] { result[property] = value }
@@ -527,149 +551,7 @@ private func resolveVariables(in value: String, lookup: (String, String?) -> Str
   return result
 }
 
-private struct Selector: Sendable {
-  let components: [(part: String, combinator: Character?)]
-  let specificity: Int
-  init(_ text: String) {
-    let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    components = splitSelector(normalized)
-    let weighted = normalized.replacingOccurrences(of: #":where\([^)]*\)"#, with:"",options:.regularExpression)
-    let ids = weighted.filter { $0 == "#" }.count
-    let classes =
-      weighted.filter { $0 == "." }.count + weighted.filter { $0 == "[" }.count
-      + weighted.filter { $0 == ":" }.count
-    let types = components.filter { $0.part.first?.isLetter == true }.count
-    specificity = ids * 10_000 + classes * 100 + types
-  }
-  var indexKey: String {
-    guard let last = components.last?.part else { return "*" }
-    let rightmost = String(last.prefix(while: { $0 != ":" && $0 != "[" }))
-    if let id = captures(#"#([\w-]+)"#, in: rightmost).first { return "i:\(id)" }
-    if let `class` = captures(#"\.([\w-]+)"#, in: rightmost).first { return "c:\(`class`)" }
-    let tag = rightmost.prefix { $0.isLetter || $0.isNumber || $0 == "-" }.lowercased()
-    return tag.isEmpty ? "*" : "t:\(tag)"
-  }
-  func matches(_ node: Node) -> Bool {
-    guard !components.isEmpty else { return false }
-    return matches(components, index: components.count - 1, node: node)
-  }
-  private func matches(
-    _ components: [(part: String, combinator: Character?)], index: Int, node: Node?
-  ) -> Bool {
-    guard let node, matchesCompound(components[index].part, node) else { return false }
-    guard index > 0 else { return true }
-    if components[index].combinator == ">" {
-      return matches(components, index: index - 1, node: node.parent)
-    }
-    var ancestor = node.parent
-    while let current = ancestor {
-      if matches(components, index: index - 1, node: current) { return true }
-      ancestor = current.parent
-    }
-    return false
-  }
-  private func matchesCompound(_ compound: String, _ node: Node) -> Bool {
-    if compound.contains("::") { return false }
-    if compound == "*" { return true }
-    if !compound.contains(":") && !compound.contains("[") {
-      let tag = compound.prefix { $0 != "." && $0 != "#" }
-      if !tag.isEmpty && tag != "*" && tag.lowercased() != node.tag { return false }
-      var rest = compound.dropFirst(tag.count)
-      while let marker = rest.first {
-        rest = rest.dropFirst()
-        let part = rest.prefix { $0 != "." && $0 != "#" }
-        if marker == "#" {
-          if node["id"] != String(part) { return false }
-        } else if !(node["class"] ?? "").split(whereSeparator:\.isWhitespace).contains(part) {
-          return false
-        }
-        rest = rest.dropFirst(part.count)
-      }
-      return true
-    }
-    for group in captures(#":(?:where|is)\(([^()]*)\)"#, in:compound) {
-      if !splitTopLevel(group, separator:",").contains(where: { Selector($0).matches(node) }) { return false }
-    }
-    // Dynamic user-interaction state has no matching node state in this first
-    // renderer, so it must not leak into the resting screenshot.
-    if compound.range(
-      of: #":(hover|active|focus|focus-visible|visited|target|checked|disabled|enabled)\b"#,
-      options: .regularExpression) != nil
-    {
-      return false
-    }
-    for negated in captures(#":not\(([^)]*)\)"#, in: compound) where Selector(negated).matches(node)
-    {
-      return false
-    }
-    if compound.contains(":first-child"), node.parent?.children.first !== node { return false }
-    if compound.contains(":last-child"), node.parent?.children.last !== node { return false }
-    if let nth = captures(#":nth-child\(-n\+([0-9]+)\)"#, in: compound).first,
-      let limit = Int(nth), let parent = node.parent,
-      let index = parent.children.firstIndex(where: { $0 === node }), index >= limit
-    {
-      return false
-    }
-    if compound.contains(":root"), node.parent?.tag != "#document" { return false }
-    let base = compound.replacingOccurrences(
-      of: #":[a-zA-Z-]+(?:\([^)]*\))?"#, with: "", options: .regularExpression)
-    if base.isEmpty || base == "*" { return true }
-    let tag = base.prefix { $0.isLetter || $0.isNumber || $0 == "-" }
-    if !tag.isEmpty && node.tag.lowercased() != tag.lowercased() { return false }
-    for id in captures(#"#([\w-]+)"#, in: base) where node["id"] != id { return false }
-    let classes = Set(
-      (node["class"] ?? "").split(whereSeparator: { $0.isWhitespace }).map(String.init))
-    for name in captures(#"\.([\w-]+)"#, in: base) where !classes.contains(name) { return false }
-    for content in captures(#"\[([^\]]+)\]"#, in: base) {
-      let pieces = content.split(separator: "=", maxSplits: 1).map {
-        String($0).trimmingCharacters(in: .whitespacesAndNewlines)
-      }
-      guard let actual = node[pieces[0]] else { return false }
-      if pieces.count == 2
-        && actual != pieces[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-      {
-        return false
-      }
-    }
-    return true
-  }
-}
-
-private func splitSelector(_ input: String) -> [(part: String, combinator: Character?)] {
-  var output: [(String, Character?)] = []
-  var token = ""
-  var pending: Character? = nil
-  var depth = 0
-  for character in input {
-    if character == "[" || character == "(" { depth += 1 }
-    if character == "]" || character == ")" { depth -= 1 }
-    if depth == 0 && (character == ">" || character.isWhitespace) {
-      if !token.isEmpty {
-        output.append((token, pending))
-        token = ""
-      }
-      if character == ">" { pending = ">" } else if pending == nil { pending = " " }
-    } else {
-      token.append(character)
-    }
-  }
-  if !token.isEmpty { output.append((token, pending)) }
-  // The relation is attached to its right hand component above.
-  return output
-}
-
-private func captures(_ pattern: String, in string: String) -> [String] {
-  guard let expression = try? NSRegularExpression(pattern: pattern) else { return [] }
-  let range = NSRange(string.startIndex..., in: string)
-  return expression.matches(in: string, range: range).compactMap { match in
-    guard match.numberOfRanges > 1, let range = Range(match.range(at: 1), in: string) else {
-      return nil
-    }
-    return String(string[range])
-  }
-}
-
-private func splitTopLevel(_ text: String, separator: Character) -> [String] {
+func splitTopLevel(_ text: String, separator: Character) -> [String] {
   var result: [String] = []
   var token = ""
   var depth = 0
