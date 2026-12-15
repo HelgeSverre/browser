@@ -18,7 +18,7 @@ public final class Page {
     public private(set) var images: [String: CGImage] = [:]
     public private(set) var fonts: [String: [Data]] = [:]
     public var title: String {
-        document.descendants.first { $0.tag == "title" }?.textContent ?? url.absoluteString
+        document.documentTitle ?? url.absoluteString
     }
 
     /// Fixed text suitable for a development window. It exposes categories only.

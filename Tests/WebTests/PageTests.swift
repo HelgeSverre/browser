@@ -12,19 +12,20 @@ import Web
         let session = BrowserSession()
         let page = Page(
             html: """
-                <title>Before</title><style>.active { height: 32px; background: #ff0000 }</style>
-                <p id="greeting">Before</p>
+                <style>.active { height: 32px; background: #ff0000 }</style>
+                <svg><title>Icon</title></svg><p id="greeting">Before</p>
                 <script>
                   let p = document.getElementById('greeting');
                   p.className = 'active';
                   p.textContent = 'Hello ' + (2 + 2);
-                  document.title = p.textContent;
+                  document.title = '  ' + p.textContent + '   test  ';
                   document.cookie = 'theme=dark; Path=/';
                 </script>
                 """, url: origin)
         try await page.prepare(session: session)
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "Hello 4")
+        #expect(page.title == "Hello 4 test")
+        #expect(page.document.descendants.first { $0.tag == "svg" }?.textContent == "Icon")
         let node = try #require(page.document.descendants.first { $0["id"] == "greeting" })
         #expect(node.textContent == "Hello 4")
         let result = page.layout(viewport: CGSize(width: 400, height: 250))
@@ -50,7 +51,6 @@ import Web
     @Test func diagnosticsUseRedactedCategoriesAndAllowLaterScripts() async throws {
         let page = Page(
             html: """
-                <title>start</title>
                 <script type='module'>document.title='module'</script>
                 <script>let malformed = ;</script>
                 <script>missingCall()</script>
