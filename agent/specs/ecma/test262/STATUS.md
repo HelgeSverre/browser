@@ -210,7 +210,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/future-reserved-words` | 55 | 85 | 0 | 0 |
 | `language/global-code` | 42 | 61 | 10 | 4 |
 | `language/identifier-resolution` | 14 | 18 | 4 | 0 |
-| `language/identifiers` | 268 | 407 | 120 | 8 |
+| `language/identifiers` | 268 | 415 | 120 | 0 |
 | `language/keywords` | 25 | 50 | 0 | 0 |
 | `language/line-terminators` | 41 | 74 | 0 | 8 |
 | `language/literals/boolean` | 4 | 8 | 0 | 0 |
@@ -343,7 +343,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 80 | 4 | 50 |
-| **Total** | 15792 | 17738 | 11601 | 447 |
+| **Total** | 15792 | 17746 | 11601 | 439 |
 
 ## Skipped
 
@@ -393,7 +393,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | --- | ---: |
 | unsupported-syntax | 324 |
 | exception: ReferenceError | 49 |
-| syntax-error | 30 |
+| syntax-error | 22 |
 | assertion | 18 |
 | exception: SyntaxError | 16 |
 | limit | 6 |
