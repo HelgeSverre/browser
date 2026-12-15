@@ -45,9 +45,22 @@ import Testing
         }
     }
 
-    @Test func functionalSpecificity() {
+    @Test func functionalListsMatchAndCarryAppropriateSpecificity() {
         let node = Node(tag: "span", attributes: ["class": "hot"])
         let sheet = StyleSheet("span.hot{color:red} :is(#id,span){color:green} :where(#id,.hot){color:blue}",viewportWidth: 800)
         #expect(sheet.style(for: node)["color"] == "green")
+        #expect(ElementSelector(":is([=], .hot)").matches(node))
+        #expect(ElementSelector(":where([=], .hot)").matches(node))
+        #expect(!ElementSelector(":not([=], .cold)").matches(node))
+        #expect(!ElementSelector(":not(:made-up)").matches(node))
+        #expect(!ElementSelector(":not(.cold,)").matches(node))
+        #expect(!ElementSelector(":not(:nth-child(bogus))").matches(node))
+        #expect(ElementSelector(":not(:hover)").matches(node))
+        #expect(!ElementSelector("span, [=]").matches(node))
+
+        let malformedList = StyleSheet("span, [=] { color: red }", viewportWidth: 800)
+        let resetList = StyleSheet("span, :before, ::after { color: green }", viewportWidth: 800)
+        #expect(malformedList.style(for: node)["color"] == nil)
+        #expect(resetList.style(for: node)["color"] == "green")
     }
 }

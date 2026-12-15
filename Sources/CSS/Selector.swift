@@ -6,7 +6,7 @@ public struct ElementSelector: Sendable {
     private let selectors: [Selector]
 
     public init(_ source: String) {
-        selectors = splitTopLevel(source, separator: ",").map(Selector.init)
+        selectors = Selector.list(source)
     }
 
     public func matches(_ node: Node) -> Bool {
@@ -18,10 +18,23 @@ public struct ElementSelector: Sendable {
 /// against tree nodes, without reparsing pseudo-classes or attribute expressions.
 struct Selector: Sendable {
     private let components: [Compound]
+    private var isValid: Bool { !components.isEmpty }
     let specificity: Int
     let indexKey: String
 
     init(_ source: String) { self.init(source, depth: 0) }
+
+    static func list(_ source: String, forgiving: Bool = false, depth: Int = 0) -> [Selector] {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        var selectors = splitTopLevel(trimmed, separator: ",").map { Selector($0, depth: depth) }
+        if !forgiving, trimmed.last == "," { return [] }
+        if forgiving {
+            selectors.removeAll { !$0.isValid }
+        } else if !selectors.allSatisfy(\.isValid) {
+            return []
+        }
+        return selectors
+    }
 
     fileprivate init(_ source: String, depth: Int) {
         var parser = SelectorParser(input: Array(source), depth: depth)
@@ -190,20 +203,32 @@ private struct SelectorParser {
                     guard let attribute = attribute() else { return [] }
                     part.conditions.append(attribute)
                     part.specificity += 100
-                default:
+                case ":":
+                    let pseudoElement = take(":")
                     guard let name = identifier()?.lowercased() else { return [] }
-                    if take("(") {
+                    if pseudoElement || ["before", "after", "first-line", "first-letter"].contains(name) {
+                        guard depth == 0, pseudoElements.contains(name), next != "(" else { return [] }
+                        part.conditions.append(.never)
+                        part.specificity += 1
+                    } else if take("(") {
                         guard let argument = argument() else { return [] }
                         if ["not", "is", "where"].contains(name) {
-                            let list = splitTopLevel(argument, separator: ",").map { Selector($0, depth: depth + 1) }
-                            guard !list.isEmpty else { return [] }
+                            let list = Selector.list(
+                                argument, forgiving: name != "not", depth: depth + 1)
+                            guard name != "not" || !list.isEmpty else { return [] }
                             part.conditions.append(.alternatives(list, negated: name == "not"))
                             if name != "where" { part.specificity += list.map(\.specificity).max() ?? 0 }
+                        } else if ["has", "lang", "dir", "state", "nth-col", "nth-last-col"].contains(name) {
+                            guard !argument.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+                            part.conditions.append(.never)
+                            part.specificity += 100
                         } else {
-                            part.conditions.append(nth(name, expression: argument))
+                            guard let condition = nth(name, expression: argument) else { return [] }
+                            part.conditions.append(condition)
                             part.specificity += 100
                         }
                     } else {
+                        guard pseudoClasses.contains(name) else { return [] }
                         switch name {
                         case "first-child", "last-child", "first-of-type", "last-of-type":
                             part.conditions.append(.nth(0, 1, reversed: name.hasPrefix("last"), sameType: name.hasSuffix("type")))
@@ -211,6 +236,8 @@ private struct SelectorParser {
                         }
                         part.specificity += 100
                     }
+                default:
+                    return []
                 }
             }
             guard index > start else { return [] }
@@ -313,8 +340,8 @@ private struct SelectorParser {
         return nil
     }
 
-    private func nth(_ name: String, expression: String) -> Condition {
-        guard ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"].contains(name) else { return .never }
+    private func nth(_ name: String, expression: String) -> Condition? {
+        guard ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"].contains(name) else { return nil }
         let input = expression.lowercased().filter { !$0.isWhitespace }
         func term(_ a: Int, _ b: Int) -> Condition {
             .nth(a, b, reversed: name.contains("last"), sameType: name.hasSuffix("type"))
@@ -322,11 +349,27 @@ private struct SelectorParser {
         if input == "odd" { return term(2, 1) }
         if input == "even" { return term(2, 0) }
         if let number = Int32(input) { return term(0, Int(number)) }
-        guard let n = input.firstIndex(of: "n") else { return .never }
+        guard let n = input.firstIndex(of: "n") else { return nil }
         let coefficient = input[..<n]
         let offset = input[input.index(after: n)...]
         let a: Int32? = coefficient == "-" ? -1 : ["", "+"].contains(coefficient) ? 1 : Int32(coefficient)
-        guard let a, let b = offset.isEmpty ? 0 : Int32(offset) else { return .never }
+        guard let a, let b = offset.isEmpty ? 0 : Int32(offset) else { return nil }
         return term(Int(a), Int(b))
     }
 }
+
+private let pseudoClasses: Set<String> = [
+    "active", "any-link", "autofill", "blank", "buffering", "checked", "default", "defined",
+    "disabled", "empty", "enabled", "first-child", "first-of-type", "focus", "focus-visible",
+    "focus-within", "fullscreen", "hover", "in-range", "indeterminate", "invalid", "last-child",
+    "last-of-type", "link", "local-link", "modal", "muted", "only-child", "only-of-type", "open",
+    "optional", "out-of-range", "paused", "picture-in-picture", "placeholder-shown", "playing",
+    "popover-open", "read-only", "read-write", "required", "root", "scope", "seeking", "stalled",
+    "target", "target-within", "user-invalid", "valid", "visited", "volume-locked",
+]
+
+private let pseudoElements: Set<String> = [
+    "-webkit-scrollbar", "-webkit-scrollbar-thumb", "-webkit-scrollbar-track", "after", "backdrop",
+    "before", "cue", "cue-region", "file-selector-button", "first-letter", "first-line", "marker",
+    "placeholder", "selection",
+]

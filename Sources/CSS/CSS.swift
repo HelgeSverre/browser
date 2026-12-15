@@ -465,7 +465,7 @@ private struct CSSParser {
                 names = nested.names
             } else if !prelude.hasPrefix("@") {
                 let declarations = Self.declarations(body)
-                let selectors = splitTopLevel(String(prelude), separator: ",").map(Selector.init)
+                let selectors = Selector.list(String(prelude))
                 if !selectors.isEmpty && !declarations.isEmpty {
                     rules.append(
                         Rule(
@@ -596,7 +596,7 @@ private struct CSSParser {
             ].map {
                 declaration($0, value)
             }
-        case "font": return font(values: values, original: value, make: declaration)
+        case "font": return font(value, make: declaration)
         default: return [declaration(name, value)]
         }
     }
@@ -754,30 +754,45 @@ private func borderQuad(component: String, values: [String], make: (String, Stri
     ]
 }
 
-private func font(values: [String], original: String, make: (String, String) -> Declaration)
-    -> [Declaration]
-{
-    guard
-        let slash = values.firstIndex(where: {
-            $0.contains("/") || $0.hasSuffix("px") || $0.hasSuffix("em") || $0.hasSuffix("rem")
-                || $0.hasSuffix("%")
-        })
-    else { return [make("font", original)] }
-    var output: [Declaration] = []
-    for token in values[..<slash] {
-        if token == "italic" || token == "oblique" || token == "normal" {
-            output.append(make("font-style", token))
-        } else if token == "bold" || Int(token) != nil {
-            output.append(make("font-weight", token))
+private func font(_ value: String, make: (String, String) -> Declaration) -> [Declaration] {
+    let sections = splitTopLevel(value, separator: "/")
+    guard let first = sections.first, sections.count <= 2 else { return [] }
+    let values = splitWhitespace(first)
+    var style = "normal"
+    var weight = "normal"
+    var variant = "normal"
+    var stretch = "normal"
+    for (index, token) in values.enumerated() {
+        switch token.lowercased() {
+        case "normal": continue
+        case "italic", "oblique": style = token
+        case "small-caps": variant = token
+        case "bold", "bolder", "lighter": weight = token
+        case "ultra-condensed", "extra-condensed", "condensed", "semi-condensed",
+            "semi-expanded", "expanded", "extra-expanded", "ultra-expanded":
+            stretch = token
+        default:
+            if let number = Double(token), (1...1000).contains(number) {
+                weight = token
+                continue
+            }
+            var lineHeight = "normal"
+            var family = values[(index + 1)...]
+            if sections.count == 2 {
+                let tail = splitWhitespace(sections[1])
+                guard index == values.count - 1, let height = tail.first else { return [] }
+                lineHeight = height
+                family = tail.dropFirst()
+            }
+            guard !family.isEmpty else { return [] }
+            return [
+                make("font-style", style), make("font-variant", variant), make("font-weight", weight),
+                make("font-stretch", stretch), make("font-size", token), make("line-height", lineHeight),
+                make("font-family", family.joined(separator: " ")),
+            ]
         }
     }
-    let sizeLine = values[slash].split(separator: "/", maxSplits: 1).map(String.init)
-    output.append(make("font-size", sizeLine[0]))
-    if sizeLine.count > 1 { output.append(make("line-height", sizeLine[1])) }
-    if slash + 1 < values.count {
-        output.append(make("font-family", values[(slash + 1)...].joined(separator: " ")))
-    }
-    return output
+    return []
 }
 
 private func lastColor(in value: String) -> String? {
@@ -868,8 +883,7 @@ private func splitWhitespace(_ value: String) -> [String] {
         if quote == nil {
             if character == "(" || character == "[" { depth += 1 }
             if character == ")" || character == "]" { depth -= 1 }
-            // The input site has a few aggressively minified adjacent functional
-            // values. Treat a new function after a complete function as a separator.
+            // A closing parenthesis separates adjacent function tokens even without whitespace.
             if depth == 0 && endedFunction && character.isLetter {
                 output.append(token)
                 token = ""

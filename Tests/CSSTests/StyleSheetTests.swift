@@ -181,6 +181,12 @@ struct StyleSheetTests {
     #expect(style["font-size"] == "clamp(1rem,2vw,3rem)")
     #expect(style["line-height"] == ".95")
     #expect(style["font-family"] == "Variable Test Face")
+
+    let reset = StyleSheet("p { font: 17px system-ui }", viewportWidth: 320)
+      .style(for: Node(tag: "p"), inheriting: ["line-height": "1", "font-style": "italic", "font-weight": "700"])
+    #expect(reset["line-height"] == "normal")
+    #expect(reset["font-weight"] == "normal")
+    #expect(reset["font-style"] == "normal")
   }
   @Test("Only evaluated references participate in custom property cycles")
   func variableCyclesTerminateAndUseFallback() {
