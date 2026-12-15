@@ -1,0 +1,37 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "Browser",
+    platforms: [.macOS(.v15)],
+    products: [
+        .executable(name: "Browser", targets: ["Browser"]),
+        .executable(name: "Snapshot", targets: ["Snapshot"]),
+        .executable(name: "SpecGen", targets: ["SpecGen"]),
+    ],
+    targets: [
+        .target(name: "DOM"),
+        .target(name: "HTML", dependencies: ["DOM"]),
+        .target(name: "CSS", dependencies: ["DOM"]),
+        .target(name: "JavaScript"),
+        .target(name: "Networking"),
+        .target(name: "Graphics"),
+        .target(name: "Layout", dependencies: ["CSS", "DOM", "Graphics"]),
+        .target(name: "Rendering", dependencies: ["Graphics"]),
+        .target(name: "PixelTest"),
+        .target(name: "Web", dependencies: [
+            "DOM", "HTML", "CSS", "JavaScript", "Networking", "Layout", "Graphics",
+        ]),
+        .executableTarget(name: "Browser", dependencies: ["Web", "Rendering", "Networking", "Layout"]),
+        .executableTarget(name: "Snapshot", dependencies: ["Web", "Rendering", "PixelTest"]),
+        .executableTarget(name: "SpecGen"),
+        .testTarget(name: "HTMLTests", dependencies: ["HTML", "DOM"]),
+        .testTarget(name: "CSSTests", dependencies: ["CSS", "DOM"]),
+        .testTarget(name: "JavaScriptTests", dependencies: ["JavaScript"]),
+        .testTarget(name: "NetworkingTests", dependencies: ["Networking"]),
+        .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics"]),
+        .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
+        .testTarget(name: "WebTests", dependencies: ["Web", "Graphics", "HTML", "DOM", "Networking"]),
+        .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
+    ]
+)
