@@ -9,7 +9,8 @@ import Networking
 /// Page-local resources and DOM. No device state or global browsing history.
 public final class Page {
     public let document: Node
-    public let url: URL
+    public private(set) var url: URL
+    private var navigation: DocumentLocation.Request?
     public private(set) var diagnostics: [String] = []
     public private(set) var styles = ""
     public private(set) var images: [String: CGImage] = [:]
@@ -40,6 +41,32 @@ public final class Page {
     public static func load(
         _ url: URL, session: BrowserSession = BrowserSession(),
         scripting: Bool = true
+    ) async throws -> sending Page {
+        var target = url
+        let maximumScriptNavigations = 8
+        for _ in 0...maximumScriptNavigations {
+            try Task.checkCancellation()
+            let page = try await loadDocument(target, session: session, scripting: scripting)
+            try Task.checkCancellation()
+            switch page.navigation {
+            case .none:
+                return page
+            case .reload:
+                target = page.url
+            case .navigate(let next):
+                if next.fragment != nil, next.hasSameDocumentURL(as: page.url) {
+                    page.url = next
+                    page.navigation = nil
+                    return page
+                }
+                target = next
+            }
+        }
+        throw BrowserSessionError.tooManyRedirects
+    }
+
+    private static func loadDocument(
+        _ url: URL, session: BrowserSession, scripting: Bool
     ) async throws -> sending Page {
         let response: Response
         if url.isFileURL {
@@ -80,7 +107,7 @@ public final class Page {
             diagnostics.append("Unavailable resource \(path.prefix(200))")
         }
         var faces: [(String, String)] = []
-        let bridge = ScriptBridge(document: document)
+        let bridge = ScriptBridge(document: document, url: url)
         for node in elements {
             try Task.checkCancellation()
             var css: String?
@@ -135,6 +162,8 @@ public final class Page {
                 faces += Self.fontSources(css, base: base)
             }
         }
+        navigation = bridge.location.pending
+        if bridge.location.rejected { diagnostics.append("Unsupported document navigation") }
         let files = try await resources.fetch(Set(faces.map(\.1)))
         for (name, path) in faces {
             if let file = files[path] { fonts[name, default: []].append(file.data) }

@@ -5,6 +5,59 @@ import Web
 
 @Suite("Page navigation session")
 struct NavigationSessionTests {
+    @Test(arguments: ["href", "assign", "replace", "window", "document"])
+    func scriptsResolveRelativeAddresses(_ action: String) async throws {
+        let session = BrowserSession(configuration: configuration())
+        let url = URL(string: "https://origin.example.test/script/\(action)#start")!
+        let page = try await Page.load(url, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.url.absoluteString == "https://origin.example.test/article?mode=read#first")
+        #expect(page.title == "https://origin.example.test/article?mode=read#first")
+        #expect(await session.documentCookie(for: page.url) == "opened=yes")
+    }
+
+    @Test func navigationWithoutScripts() async throws {
+        let url = URL(string: "https://origin.example.test/script/assign")!
+        let session = BrowserSession(configuration: configuration())
+        let page = try await Page.load(url, session: session, scripting: false)
+        #expect(page.url == url)
+        #expect(page.title == "Waiting")
+        #expect(await session.documentCookie(for: page.url).isEmpty)
+    }
+
+    @Test func scriptReloadRetainsItsSession() async throws {
+        let url = URL(string: "https://origin.example.test/reload")!
+        let page = try await Page.load(url, session: BrowserSession(configuration: configuration()))
+        #expect(page.url == url)
+        #expect(page.title == "Reloaded")
+    }
+
+    @Test func scriptFragmentNavigationRetainsTheDocument() async throws {
+        let url = URL(string: "https://origin.example.test/hash")!
+        let page = try await Page.load(url, session: BrowserSession(configuration: configuration()))
+        #expect(page.url.fragment == "second")
+        #expect(page.title == "#second")
+        #expect(page.diagnostics.isEmpty)
+        let target = try #require(page.document.descendants.first { $0["id"] == "second" })
+        let result = page.layout(viewport: CGSize(width: 120, height: 50))
+        #expect(result.frames[ObjectIdentifier(target)]?.minY == 0)
+    }
+
+    @Test func invalidScriptTargetsAreRejected() async throws {
+        let url = URL(string: "https://origin.example.test/blocked")!
+        let page = try await Page.load(url, session: BrowserSession(configuration: configuration()))
+        #expect(page.url == url)
+        #expect(page.title == "Stayed")
+        #expect(page.diagnostics == ["Unsupported document navigation"])
+    }
+
+    @Test func redirectLoopsAreBounded() async throws {
+        let session = BrowserSession(configuration: configuration())
+        await #expect(throws: BrowserSessionError.tooManyRedirects) {
+            _ = try await Page.load(URL(string: "https://origin.example.test/loop")!, session: session)
+        }
+    }
+
     @Test func redirectedPageKeepsTheSessionAndFinalURL() async throws {
         let session = BrowserSession(configuration: configuration())
         let first = try await Page.load(
@@ -42,7 +95,51 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         let result: (HTTPURLResponse, Data)
+        func page(_ source: String) -> (HTTPURLResponse, Data) {
+            response(url, 200, ["Content-Type": "text/html"], Data(source.utf8))
+        }
         switch (url.host, url.path) {
+        case ("origin.example.test", let path) where path.hasPrefix("/script/"):
+            let destination = "'../article?mode=read#first'"
+            let command =
+                switch url.lastPathComponent {
+                case "href": "location.href = \(destination)"
+                case "assign": "location.assign(\(destination))"
+                case "replace": "window.location.replace(\(destination))"
+                case "window": "window.location = \(destination)"
+                default: "document.location.href = \(destination)"
+                }
+            result = page(
+                """
+                <title>Waiting</title><script>
+                document.cookie = "opened=yes; Path=/";
+                \(command);
+                </script>
+                """)
+        case ("origin.example.test", "/article"):
+            result = page(
+                """
+                <title>Start</title><script>
+                document.title = location.origin + location.pathname + location.search + location.hash;
+                </script>
+                """)
+        case ("origin.example.test", "/hash"):
+            result = page(
+                """
+                <title>Start</title><div style="height:80px"></div>
+                <div id="second" style="height:120px"></div>
+                <script>location.hash = 'second'; document.title = location.hash;</script>
+                """)
+        case ("origin.example.test", "/reload"):
+            if request.value(forHTTPHeaderField: "Cookie") == "seen=1" {
+                result = page("<title>Reloaded</title>")
+            } else {
+                result = page("<script>document.cookie = 'seen=1'; location.reload();</script>")
+            }
+        case ("origin.example.test", "/blocked"):
+            result = page("<title>Stayed</title><script>window.location.href = 'file:///missing';</script>")
+        case ("origin.example.test", "/loop"):
+            result = page("<script>location.replace('/loop');</script>")
         case ("origin.example.test", "/start"):
             result = response(url, 302, ["Location": "https://destination.example.test/next"])
         case ("origin.example.test", "/rewrite"):

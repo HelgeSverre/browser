@@ -1,4 +1,5 @@
 import AppKit
+import Web
 
 @main
 @MainActor
@@ -8,10 +9,9 @@ final class Browser: NSObject, NSApplicationDelegate {
         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     private let address = NSTextField()
     private let viewport = Viewport()
-    private var current: URL?
+    private var current: URL? { history.current?.url }
     private var loading: Task<Void, Never>?
-    private var history: [URL] = []
-    private var index = -1
+    private var history = NavigationHistory()
     private let back = NSButton()
     private let forward = NSButton()
 
@@ -118,14 +118,18 @@ final class Browser: NSObject, NSApplicationDelegate {
         guard let url = URL(string: input.contains("://") ? input : "https://" + input) else { return }
         navigate(url)
     }
-    @objc private func previous() { if index > 0 { navigate(history[index - 1], position: index - 1) } }
-    @objc private func next() {
-        if index + 1 < history.count { navigate(history[index + 1], position: index + 1) }
+    @objc private func previous() {
+        if let entry = history.previous { navigate(entry.url, replacing: entry) }
     }
-    @objc private func reload() { if let current { navigate(current, position: index, reload: true) } }
+    @objc private func next() {
+        if let entry = history.next { navigate(entry.url, replacing: entry) }
+    }
+    @objc private func reload() {
+        if let entry = history.current { navigate(entry.url, replacing: entry, reload: true) }
+    }
 
-    private func navigate(_ url: URL, position: Int? = nil, reload: Bool = false) {
-        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
+    private func navigate(_ url: URL, replacing entry: NavigationHistory.Entry? = nil, reload: Bool = false) {
+        guard url.isWebAddress else {
             NSSound.beep()
             return
         }
@@ -137,17 +141,9 @@ final class Browser: NSObject, NSApplicationDelegate {
             do {
                 let (final, title) = try await viewport.content.navigate(to: url, reload: reload)
                 try Task.checkCancellation()
-                if let position {
-                    index = position
-                    history[position] = final
-                } else {
-                    history.removeSubrange((index + 1)...)
-                    history.append(final)
-                    index += 1
-                }
-                current = final
-                back.isEnabled = index > 0
-                forward.isEnabled = index + 1 < history.count
+                history.commit(final, replacing: entry)
+                back.isEnabled = history.previous != nil
+                forward.isEnabled = history.next != nil
                 window.title = title
                 address.stringValue = final.absoluteString
                 viewport.startPage()

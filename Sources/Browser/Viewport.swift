@@ -30,8 +30,7 @@ actor Content {
     func navigate(to url: URL, reload: Bool = false) async throws -> (URL, String) {
         if !reload, let page, let activeURL,
             (activeURL.fragment != nil || url.fragment != nil),
-            activeURL.absoluteString.split(separator: "#", maxSplits: 1).first ==
-                url.absoluteString.split(separator: "#", maxSplits: 1).first {
+            activeURL.hasSameDocumentURL(as: url) {
             pendingFragment = url.fragment
             self.activeURL = url
             return (url, page.title)
@@ -40,12 +39,9 @@ actor Content {
         try Task.checkCancellation()
         page = loaded
         layout = nil
-        pendingFragment = loaded.url.fragment ?? url.fragment
-        var final = URLComponents(url: loaded.url, resolvingAgainstBaseURL: true)
-        if final?.fragment == nil, let fragment = url.fragment(percentEncoded: false) { final?.fragment = fragment }
-        let resolved = final?.url ?? loaded.url
-        activeURL = resolved
-        return (resolved, loaded.title)
+        pendingFragment = loaded.url.fragment
+        activeURL = loaded.url
+        return (loaded.url, loaded.title)
     }
 
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {

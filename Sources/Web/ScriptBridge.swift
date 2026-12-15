@@ -1,4 +1,5 @@
 import DOM
+import Foundation
 import JavaScript
 import Networking
 
@@ -6,12 +7,15 @@ import Networking
 final class ScriptBridge {
     private let context = JSContext()
     private var objects: [ObjectIdentifier: JSObject] = [:]
+    let location: DocumentLocation
     var cookies: CookieView?
     var writes: [String] = []
 
-    init(document: Node) {
+    init(document: Node, url: URL) {
+        location = DocumentLocation(url: url)
         let host = JSObject()
         context.setGlobal("document", value: .object(host))
+        location.install(in: context, document: host)
         let title = document.descendants.first { $0.tag == "title" }
         host.defineAccessor(
             "title", getter: { .string(title?.textContent ?? "") },
