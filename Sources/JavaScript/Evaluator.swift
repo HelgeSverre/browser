@@ -83,8 +83,8 @@ extension JSInterpreter {
             return .normal(value)
         case .for(let initializer, let test, let update, let body, let perIteration):
             return try executeFor(initializer, test, update, body, perIteration, in: scope, labels: labels)
-        case .forIn(let kind, let target, let object, let body):
-            return try executeForIn(kind, target, object, body, in: scope, labels: labels)
+        case .forIn(let kind, let target, let object, let body, let isOf):
+            return try executeForIn(kind, target, object, body, isOf: isOf, in: scope, labels: labels)
         case .break(let label): return .breakTo(label, nil)
         case .continue(let label): return .continueTo(label, nil)
         case .throw(let expression): throw JSThrow(value: try evaluate(expression, in: scope))
@@ -158,6 +158,13 @@ extension JSInterpreter {
         throws
     {
         for declarator in declarators {
+            if let pattern = declarator.pattern {
+                let value = try declarator.initializer.map { try evaluate($0, in: scope) } ?? .undefined
+                try bind(
+                    pattern, to: value, mode: kind == .var ? .variable : .lexical(mutable: kind == .let),
+                    in: scope)
+                continue
+            }
             switch kind {
             case .var:
                 guard let initializer = declarator.initializer else { continue }
@@ -208,21 +215,62 @@ extension JSInterpreter {
 
     private func executeForIn(
         _ kind: JSVariableKind?,
-        _ target: JSExpression,
+        _ target: JSPattern,
         _ objectExpression: JSExpression,
         _ body: JSStatement,
+        isOf: Bool,
         in scope: JSScope,
         labels: [String]
     ) throws -> JSCompletion {
+        let isLexical = kind == .let || kind == .const
+        let names = isLexical ? target.boundNames : []
         var headScope = scope
-        if kind == .let || kind == .const, case .identifier(let name) = target {
-            // The object expression sees the loop binding in its temporal dead zone.
+        if isLexical {
+            // The object expression sees the loop bindings in their temporal dead zone.
             headScope = makeScope(parent: scope)
-            headScope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false, lexical: true)
+            for name in names {
+                headScope.bindings[name] = JSScope.Binding(
+                    value: .undefined, initialized: false, lexical: true)
+            }
         }
         let subject = try evaluate(objectExpression, in: headScope)
-        if JSInterpreter.isNullish(subject) { return .normal(.undefined) }
         var value: JSValue = .undefined
+
+        /// Binds the loop variable for one iteration and runs the body.
+        func iteration(_ item: JSValue) throws -> JSLoopStep {
+            var bodyScope = scope
+            if isLexical {
+                bodyScope = makeScope(parent: scope)
+                for name in names {
+                    bodyScope.bindings[name] = JSScope.Binding(
+                        value: .undefined, initialized: false, lexical: true)
+                }
+                try bind(target, to: item, mode: .lexical(mutable: kind == .let), in: bodyScope)
+            } else {
+                try bind(target, to: item, mode: kind == .var ? .variable : .assign, in: scope)
+            }
+            return loopStep(try execute(body, in: bodyScope), labels, &value)
+        }
+
+        if isOf {
+            let record = try getIterator(subject)
+            while let item = try iteratorStep(record) {
+                let step: JSLoopStep
+                do {
+                    step = try iteration(item)
+                } catch {
+                    if catchValue(for: error) != nil { try iteratorClose(record, afterThrow: true) }
+                    throw error
+                }
+                if case .exit(let completion) = step {
+                    try iteratorClose(record)
+                    return completion
+                }
+            }
+            return .normal(value)
+        }
+
+        if JSInterpreter.isNullish(subject) { return .normal(.undefined) }
         var visited: Set<String> = []
         var current: JSObject? = try toObject(subject)
         while let holder = current {
@@ -232,19 +280,7 @@ extension JSInterpreter {
                 guard visited.insert(key).inserted, let property = holder.ownProperty(key),
                     property.enumerable
                 else { continue }
-                var bodyScope = scope
-                switch kind {
-                case .let, .const:
-                    bodyScope = makeScope(parent: scope)
-                    if case .identifier(let name) = target {
-                        bodyScope.bindings[name] = JSScope.Binding(
-                            value: .string(key), mutable: kind == .let, lexical: true)
-                    }
-                case .var, nil: try assign(.string(key), to: target, in: scope)
-                }
-                if case .exit(let completion) = loopStep(try execute(body, in: bodyScope), labels, &value) {
-                    return completion
-                }
+                if case .exit(let completion) = try iteration(.string(key)) { return completion }
             }
             current = prototype(of: holder)
         }
@@ -253,7 +289,7 @@ extension JSInterpreter {
 
     private func executeTry(
         _ block: JSBlockNode,
-        _ parameter: String?,
+        _ parameter: JSPattern?,
         _ handler: JSBlockNode?,
         _ finalizer: JSBlockNode?,
         in scope: JSScope
@@ -267,9 +303,17 @@ extension JSInterpreter {
             guard let thrown = catchValue(for: error) else { throw error }
             if let handler {
                 let handlerScope = makeScope(parent: scope)
-                handlerScope.isCatchParameter = true
-                if let parameter { handlerScope.declare(parameter, thrown) }
-                do { completion = try executeBlock(handler, in: handlerScope) } catch { pending = error }
+                do {
+                    if let parameter {
+                        handlerScope.isCatchParameter = parameter.isIdentifier
+                        for name in parameter.boundNames {
+                            handlerScope.bindings[name] = JSScope.Binding(
+                                value: .undefined, initialized: false)
+                        }
+                        try bind(parameter, to: thrown, mode: .parameter, in: handlerScope)
+                    }
+                    completion = try executeBlock(handler, in: handlerScope)
+                } catch { pending = error }
             } else {
                 pending = error
             }
@@ -377,10 +421,10 @@ extension JSInterpreter {
         case .optionalCall(let callee, let arguments):
             let (function, receiver) = try evaluateCallee(callee, in: scope)
             if JSInterpreter.isNullish(function) { throw JSOptionalChainExit() }
-            return try call(function, this: receiver, try arguments.map { try evaluate($0, in: scope) })
+            return try call(function, this: receiver, try evaluateList(arguments, in: scope))
         case .call(let callee, let arguments):
             let (function, receiver) = try evaluateCallee(callee, in: scope)
-            let values = try arguments.map { try evaluate($0, in: scope) }
+            let values = try evaluateList(arguments, in: scope)
             if case .identifier("eval") = callee, case .object(let object) = function, object === evalFunction
             {
                 return try performEval(values.at(0), callerScope: scope)
@@ -391,11 +435,16 @@ extension JSInterpreter {
             return try call(function, this: receiver, values)
         case .new(let callee, let arguments):
             let constructor = try evaluate(callee, in: scope)
-            let values = try arguments.map { try evaluate($0, in: scope) }
+            let values = try evaluateList(arguments, in: scope)
             guard case .object(let object) = constructor, JSInterpreter.isConstructor(object) else {
                 throw JSError.type("\(JSInterpreter.describe(callee)) is not a constructor")
             }
             return try construct(object, values)
+        case .spread: throw JSError.syntax("unexpected spread element")
+        case .destructure(let pattern, let source):
+            let value = try evaluate(source, in: scope)
+            try bind(pattern, to: value, mode: .assign, in: scope)
+            return value
         }
     }
 
@@ -452,17 +501,33 @@ extension JSInterpreter {
 
     private func evaluateArray(_ elements: [JSExpression?], in scope: JSScope) throws -> JSValue {
         let array = makeArray()
-        for (index, element) in elements.enumerated() {
-            guard let element else { continue }
-            array.defineOwn(String(index), JSProperty(slot: .data(try evaluate(element, in: scope))))
+        var index = 0
+        for element in elements {
+            guard let element else {
+                index += 1
+                continue
+            }
+            if case .spread(let iterable) = element {
+                for value in try iterate(try evaluate(iterable, in: scope)) {
+                    array.defineOwn(String(index), JSProperty(slot: .data(value)))
+                    index += 1
+                }
+            } else {
+                array.defineOwn(String(index), JSProperty(slot: .data(try evaluate(element, in: scope))))
+                index += 1
+            }
         }
-        array.arrayLength = elements.count
+        array.arrayLength = index
         return .object(array)
     }
 
     private func evaluateObject(_ properties: [JSPropertyNode], in scope: JSScope) throws -> JSValue {
         let object = makeObject()
         for property in properties {
+            if property.kind == .spread {
+                try copyDataProperties(from: try evaluate(property.value, in: scope), to: object)
+                continue
+            }
             let key: JSPropertyKey
             var isComputed = false
             switch property.key {
@@ -490,6 +555,7 @@ extension JSInterpreter {
                 case .null: object.prototype = nil
                 default: break
                 }
+            case .spread: break
             case .getter, .setter:
                 guard case .object(let function) = value else { continue }
                 var getter: JSObject?

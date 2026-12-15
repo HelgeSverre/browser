@@ -130,6 +130,8 @@ public final class JSObject: CustomStringConvertible {
     var parameterScope: JSScope?
     /// Maps an index key of a non-strict arguments object to the parameter it mirrors.
     var mappedParameters: [String: String] = [:]
+    /// The internal slots of an Array Iterator or String Iterator.
+    var iteration: JSIterationState?
 
     /// Creates a plain JavaScript object for values exposed by the host.
     public init() {
@@ -380,6 +382,7 @@ public final class JSObject: CustomStringConvertible {
         callable = nil
         primitive = nil
         parameterScope = nil
+        iteration = nil
         mappedParameters = [:]
     }
 }
