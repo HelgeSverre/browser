@@ -66,6 +66,32 @@ struct NavigationSessionTests {
         #expect(await session.documentCookie(for: URL(string: "https://destination.example.test/")!).isEmpty)
     }
 
+    @Test func contentPolicyCanAuthorizeAnExternalClassicScript() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let page = try await Page.load(
+            URL(string: "https://origin.example.test/authorized-script")!, session: session)
+        #expect(page.title == "authorized")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("assets.example.test/site.js", "", "require-corp", true),
+        ("assets.example.test/allowed.js", "", "require-corp", false),
+        ("assets.other.test/site.js", "", "", false),
+        ("assets.example.test/restricted-hop", "", "", false),
+        ("assets.example.test/allowed.js", "crossorigin", "", false),
+        ("origin.example.test/raw.js", "", "", false),
+    ])
+    func scriptResponsesRespectResourceAndTypeRestrictions(
+        _ address: String, _ attributes: String, _ embedderPolicy: String, _ allowed: Bool
+    ) async throws {
+        let html = "<title>initial</title><script src='https://\(address)' \(attributes)></script>"
+        let page = Page(html: html, url: URL(string: "https://origin.example.test/")!)
+        try await page.prepare(session: BrowserSession(configuration: configuration()), embedderPolicy: embedderPolicy)
+        #expect(page.title == (allowed ? "authorized" : "initial"))
+        #expect(page.diagnostics == (allowed ? [] : [.scriptPolicyRejected]))
+    }
+
     @Test func invalidScriptTargetsAreRejected() async throws {
         let url = URL(string: "https://origin.example.test/blocked")!
         let page = try await Page.load(url, session: BrowserSession(configuration: configuration()))
@@ -180,6 +206,21 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             result = response(
                 url, 200, ["Content-Security-Policy": "default-src 'none'; script-src-elem 'self'"],
                 Data(html.utf8))
+        case ("origin.example.test", "/authorized-script"):
+            result = response(
+                url, 200,
+                ["Content-Security-Policy": "default-src 'none'; script-src-elem https://assets.example.test"],
+                Data("<title>initial</title><script src='https://assets.example.test/allowed.js'></script>".utf8))
+        case ("assets.example.test", "/restricted-hop"):
+            result = response(
+                url, 302, ["Location": "/allowed.js", "Cross-Origin-Resource-Policy": "same-origin"], Data())
+        case (_, "/site.js"), ("assets.example.test", "/allowed.js"), ("origin.example.test", "/raw.js"):
+            var headers = ["Content-Type": "text/javascript"]
+            if url.path == "/site.js" { headers["Cross-Origin-Resource-Policy"] = "same-site" }
+            if url.path == "/raw.js" {
+                headers = ["Content-Type": "text/plain", "X-Content-Type-Options": "NoSniff"]
+            }
+            result = response(url, 200, headers, Data("document.title='authorized'".utf8))
         case ("origin.example.test", "/allowed.js"):
             result = response(url, 200, ["Content-Type": "text/javascript"], Data("document.title='external'".utf8))
         case ("origin.example.test", "/moved.js"):

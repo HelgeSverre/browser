@@ -101,12 +101,13 @@ public final class Page {
             scripting: scripting, navigationContext: response.navigationContext)
         try await page.prepare(
             session: session, scripting: scripting,
-            policyHeaders: response.headerValues(for: "Content-Security-Policy"))
+            policyHeaders: response.headerValues(for: "Content-Security-Policy"),
+            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first)
         return page
     }
 
     public func prepare(
-        session: BrowserSession, scripting: Bool = true, policyHeaders: [String] = []
+        session: BrowserSession, scripting: Bool = true, policyHeaders: [String] = [], embedderPolicy: String? = nil
     ) async throws {
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
@@ -115,7 +116,7 @@ public final class Page {
         })
         let fetched = try await resources.fetch(sheets)
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
-        var policy = ScriptPolicy(documentURL: url, headerValues: policyHeaders)
+        var policy = ScriptPolicy(documentURL: url, headerValues: policyHeaders, embedderPolicy: embedderPolicy)
         let bridge = scripting && scriptingEnabled ? ScriptBridge(document: document, url: url) : nil
         for node in elements {
             try Task.checkCancellation()
@@ -199,7 +200,9 @@ public final class Page {
         let source: String
         if let path = node["src"] {
             do {
-                source = try await resources.script(path, policy: policy.externalScriptRequestPolicy)
+                let sameOriginOnly = node["crossorigin"] != nil || node["integrity"] != nil
+                let boundary = policy.externalScriptRequestPolicy(sameOriginOnly: sameOriginOnly)
+                source = try await resources.script(path, policy: boundary)
             } catch BrowserSessionError.policyRejected {
                 record(.scriptPolicyRejected)
                 return
@@ -291,11 +294,8 @@ private extension Node {
 
     var scriptKind: ScriptKind? {
         let type = self["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        switch type {
-        case "module": return .module
-        case "", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript":
-            return self["nomodule"] == nil ? .classic : nil
-        default: return nil
-        }
+        if type == "module" { return .module }
+        guard type.isEmpty || ScriptPolicy.javaScriptTypes.contains(type) else { return nil }
+        return self["nomodule"] == nil ? .classic : nil
     }
 }

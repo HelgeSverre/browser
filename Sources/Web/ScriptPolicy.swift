@@ -10,9 +10,12 @@ import Networking
 struct ScriptPolicy: Sendable {
     private let documentURL: URL
     private var sourceLists: [SourceList]
+    private let embedderPolicy: String?
 
-    init(documentURL: URL, headerValues: [String]) {
+    init(documentURL: URL, headerValues: [String], embedderPolicy: String? = nil) {
         self.documentURL = documentURL
+        self.embedderPolicy = embedderPolicy?.split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespaces)
         sourceLists = headerValues
             .flatMap(splitPolicies)
             .compactMap(SourceList.init(serialized:))
@@ -26,16 +29,63 @@ struct ScriptPolicy: Sendable {
         sourceLists.allSatisfy(\.allowsInline)
     }
 
-    /// Existing script loading only permits same-origin classic scripts. Keep
-    /// that boundary inside the policy so it applies equally to redirect hops.
-    private func allowsExternalScript(at url: URL) -> Bool {
-        sameOrigin(url, documentURL)
-            && sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+    /// Classic scripts without a CORS setting use no-cors fetching. Keep
+    /// CORS-mode, credentialless and integrity-bound loads on the same origin
+    /// until their request and verification algorithms are implemented.
+    func externalScriptRequestPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {
+        ResourceRequestPolicy(
+            checkRequest: { url in
+                guard sameOrigin(url, documentURL) || (
+                    !sameOriginOnly && embedderPolicy != "credentialless"
+                        && documentURL.isWebAddress && url.isWebAddress
+                        && url.user == nil && url.password == nil
+                ) else { return false }
+                return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+            },
+            checkResponse: { response in
+                let local = sameOrigin(response.url, documentURL)
+                guard local || allowsEmbedding(response) else { return false }
+                guard (200..<300).contains(response.status) else { return true }
+                return Self.allowsScriptType(response, opaque: !local)
+            })
     }
 
-    var externalScriptRequestPolicy: ResourceRequestPolicy {
-        ResourceRequestPolicy { url in allowsExternalScript(at: url) }
+    private func allowsEmbedding(_ response: Response) -> Bool {
+        let policy = response.headerValues(for: "Cross-Origin-Resource-Policy")
+            .joined(separator: ",").trimmingCharacters(in: .whitespaces)
+        switch policy {
+        case "same-origin": return false
+        case "same-site":
+            guard let site = documentURL.siteDomain, site == response.url.siteDomain else { return false }
+            return documentURL.scheme?.lowercased() == "https" || response.url.scheme?.lowercased() != "https"
+        case "cross-origin": return true
+        default: return embedderPolicy != "require-corp"
+        }
     }
+
+    private static func allowsScriptType(_ response: Response, opaque: Bool) -> Bool {
+        let type = response.headerValues(for: "Content-Type").last?
+            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
+            .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+        if javaScriptTypes.contains(type) { return true }
+        // Only accept an explicitly recognized script type for opaque bodies
+        // until the broader opaque response blocking algorithm is available.
+        guard !opaque, !type.hasPrefix("image/"), !type.hasPrefix("audio/"),
+            !type.hasPrefix("video/"), type != "text/csv"
+        else { return false }
+        let option = response.headerValues(for: "X-Content-Type-Options").first?
+            .split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false).first?
+            .trimmingCharacters(in: .whitespaces).lowercased()
+        return option != "nosniff"
+    }
+
+    /// Script elements and response checks use the JavaScript MIME type essences from MIME Sniffing.
+    static let javaScriptTypes: Set<String> = [
+        "application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript",
+        "text/ecmascript", "text/javascript", "text/javascript1.0", "text/javascript1.1", "text/javascript1.2",
+        "text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript",
+        "text/x-ecmascript", "text/x-javascript",
+    ]
 }
 
 private struct SourceList: Sendable {

@@ -40,7 +40,7 @@ Use Page Up, Page Down, Home, End, ↑, ↓, Space or Shift-Space to scroll. In 
 
 Browser uses system HTTP/TLS, ImageIO, CoreText, Core Graphics, AppKit and Metal. It embeds no WebKit, Chromium or system JavaScript engine. Chrome is an external reference for development only. Script support includes simple classic scripts, lexical scopes, functions and objects. Modules, the complete Web API surface, hydration, most events and WebAssembly remain open.
 
-External classic scripts are limited to the document origin across redirects. The browser checks inline and external scripts against a subset of [Content Security Policy](https://www.w3.org/TR/CSP3/) delivered through HTTP headers and HTML metadata. Nonces, hashes and `strict-dynamic` require further work. Other resource types still lack complete policy enforcement.
+Classic scripts can load from other HTTP(S) origins when the page and the response allow it. Browser checks [Content Security Policy](https://www.w3.org/TR/CSP3/) across redirects, [Cross-Origin-Resource-Policy](https://fetch.spec.whatwg.org/#cross-origin-resource-policy-header), and script MIME types. Cross-origin scripts with `crossorigin` or `integrity` remain unsupported. Nonces, hashes, `strict-dynamic`, full CORS and policies for other resource types remain open.
 
 ## Roadmap
 

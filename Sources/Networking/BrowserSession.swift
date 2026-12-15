@@ -43,16 +43,26 @@ public struct Response: Sendable {
     }
 }
 
-/// An embedder-provided boundary applied before every resource request and
-/// redirect target. Networking does not interpret the policy's meaning.
+/// The embedder decides which requests may leave and which responses may
+/// continue through the redirect chain, independently of cookie processing.
 public struct ResourceRequestPolicy: Sendable {
     private let allowsURL: @Sendable (URL) -> Bool
+    private let allowsResponse: @Sendable (Response) -> Bool
 
     public init(_ allowsURL: @escaping @Sendable (URL) -> Bool) {
-        self.allowsURL = allowsURL
+        self.init(checkRequest: allowsURL, checkResponse: { _ in true })
+    }
+
+    public init(
+        checkRequest: @escaping @Sendable (URL) -> Bool,
+        checkResponse: @escaping @Sendable (Response) -> Bool
+    ) {
+        allowsURL = checkRequest
+        allowsResponse = checkResponse
     }
 
     public func allows(_ url: URL) -> Bool { allowsURL(url) }
+    public func allows(_ response: Response) -> Bool { allowsResponse(response) }
 }
 
 public enum BrowserSessionError: Error, Sendable, Equatable {
@@ -172,11 +182,11 @@ public actor BrowserSession {
             var fields = responseHeaders(http)
             let cookies = fields.removeValue(forKey: "set-cookie") ?? []
             cookieStore.receive(cookies, for: current, context: cookieContext)
-            guard let redirected = redirectURL(from: http, relativeTo: current) else {
-                return Response(
-                    data: data, url: current, status: http.statusCode, mimeType: http.mimeType, headers: fields,
-                    navigationContext: cookieContext.navigationContext)
-            }
+            let response = Response(
+                data: data, url: current, status: http.statusCode, mimeType: http.mimeType, headers: fields,
+                navigationContext: cookieContext.navigationContext)
+            guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
+            guard let redirected = redirectURL(from: http, relativeTo: current) else { return response }
             redirects += 1
             guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
             current = redirected
@@ -441,9 +451,17 @@ private func defaultPath(for url: URL) -> String {
 }
 
 private func schemefulSite(_ url: URL) -> String? {
-    guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return nil }
-    let domain = PublicSuffixRules.registrableDomain(for: host) ?? host
+    guard let scheme = url.scheme?.lowercased(), let domain = url.siteDomain else { return nil }
     return scheme + "://" + domain
+}
+
+extension URL {
+    /// The schemeless site used by Fetch's cross-origin resource policy.
+    /// Cookie checks additionally require a matching scheme.
+    package var siteDomain: String? {
+        guard let host = host?.lowercased(), !host.isEmpty else { return nil }
+        return PublicSuffixRules.registrableDomain(for: host) ?? host
+    }
 }
 
 private func isIPAddress(_ host: String) -> Bool {
