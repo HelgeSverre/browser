@@ -274,6 +274,45 @@ struct LanguageSemanticsTests {
         }
     }
 
+    @Test("tagged templates, Reflect and JSON")
+    func templatesReflectAndJSON() throws {
+        #expect(
+            try value(
+                """
+                function tag(strings, a, b) { return strings.raw.join('|') + a + b + Object.isFrozen(strings); }
+                function site() { return (function (s) { return s; })`x`; }
+                tag`a\\n${1}b${2}` + (site() === site())
+                """) == "a\\n|b|12truetrue")
+        #expect(
+            try value("(function (s) { return s[0] === undefined && s.raw[0]; })`\\unicode`") == "\\unicode")
+        #expect(
+            try value(
+                """
+                var o = {};
+                [Reflect.defineProperty(o, 'a', { value: 1 }), Reflect.set(o, 'a', 2), Reflect.has(o, 'a'),
+                 Reflect.ownKeys(o).length, Reflect.apply(Math.max, null, [1, 3]),
+                 Reflect.construct(function () { this.t = new.target; }, [], Array).t === Array].join()
+                """) == "true,false,true,1,3,true")
+        #expect(
+            try value(
+                """
+                JSON.stringify({ a: [1, 'x', null, undefined, function () {}], b: { toJSON() { return 2; } },
+                  c: undefined, 'd"': NaN })
+                """) == #"{"a":[1,"x",null,null,null],"b":2,"d\"":null}"#)
+        #expect(try value("JSON.stringify([1, { a: 2 }], null, 1)") == "[\n 1,\n {\n  \"a\": 2\n }\n]")
+        #expect(
+            try value(#"var v = JSON.parse('{"a":[1,2,{"b":"\\u0041\\n"}],"c":-1.5e2}'); v.a[2].b + v.c"#)
+                == "A\n-150")
+        #expect(
+            try value(
+                #"JSON.parse('[1,2,3]', function (k, v) { return typeof v === 'number' ? v * 2 : v; }).join()"#
+            )
+                == "2,4,6")
+        #expect(try value("try { JSON.parse('{a:1}'); } catch (e) { e.name; }") == "SyntaxError")
+        #expect(
+            try value("var o = {}; o.o = o; try { JSON.stringify(o); } catch (e) { e.name; }") == "TypeError")
+    }
+
     @Test("eval and the Function constructor")
     func dynamicCode() throws {
         #expect(try value("var x = 1; function f() { var x = 2; return eval('x'); } f()") == "2")

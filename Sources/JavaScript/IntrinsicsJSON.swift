@@ -1,0 +1,339 @@
+import Foundation
+
+/// A parser for the JSON grammar of ECMA-404, which is stricter than ECMAScript literals.
+private struct JSONParser {
+    static let maximumDepth = 256
+
+    let scalars: [Unicode.Scalar]
+    var index = 0
+    let interpreter: JSInterpreter
+
+    init(_ text: String, interpreter: JSInterpreter) {
+        scalars = Array(text.unicodeScalars)
+        self.interpreter = interpreter
+    }
+
+    private func failure(_ message: String) -> JSThrow {
+        JSThrow(value: .object(interpreter.makeError("SyntaxError", "JSON: \(message) at offset \(index)")))
+    }
+
+    private mutating func skipWhitespace() {
+        while index < scalars.count, [" ", "\t", "\n", "\r"].contains(scalars[index]) { index += 1 }
+    }
+
+    mutating func parseDocument() throws -> JSValue {
+        let value = try parseValue(depth: 0)
+        skipWhitespace()
+        guard index == scalars.count else { throw failure("unexpected token") }
+        return value
+    }
+
+    private mutating func consume(_ word: String) -> Bool {
+        let fragment = Array(word.unicodeScalars)
+        guard index + fragment.count <= scalars.count,
+            Array(scalars[index..<index + fragment.count]) == fragment
+        else { return false }
+        index += fragment.count
+        return true
+    }
+
+    private mutating func parseValue(depth: Int) throws -> JSValue {
+        guard depth < JSONParser.maximumDepth else { throw JSError.range("JSON nesting is too deep") }
+        try interpreter.step()
+        skipWhitespace()
+        guard index < scalars.count else { throw failure("unexpected end of input") }
+        switch scalars[index] {
+        case "{":
+            index += 1
+            let object = interpreter.makeObject()
+            skipWhitespace()
+            if index < scalars.count, scalars[index] == "}" {
+                index += 1
+                return .object(object)
+            }
+            while true {
+                skipWhitespace()
+                guard index < scalars.count, scalars[index] == "\"" else {
+                    throw failure("expected a string key")
+                }
+                let key = try parseString()
+                skipWhitespace()
+                guard index < scalars.count, scalars[index] == ":" else { throw failure("expected ':'") }
+                index += 1
+                object.defineOwn(key, JSProperty(slot: .data(try parseValue(depth: depth + 1))))
+                skipWhitespace()
+                guard index < scalars.count else { throw failure("unexpected end of input") }
+                if scalars[index] == "," {
+                    index += 1
+                } else if scalars[index] == "}" {
+                    index += 1
+                    return .object(object)
+                } else {
+                    throw failure("expected ',' or '}'")
+                }
+            }
+        case "[":
+            index += 1
+            var values: [JSValue] = []
+            skipWhitespace()
+            if index < scalars.count, scalars[index] == "]" {
+                index += 1
+                return .object(interpreter.makeArray())
+            }
+            while true {
+                values.append(try parseValue(depth: depth + 1))
+                skipWhitespace()
+                guard index < scalars.count else { throw failure("unexpected end of input") }
+                if scalars[index] == "," {
+                    index += 1
+                } else if scalars[index] == "]" {
+                    index += 1
+                    return .object(interpreter.makeArray(values))
+                } else {
+                    throw failure("expected ',' or ']'")
+                }
+            }
+        case "\"": return .string(try parseString())
+        case "t" where consume("true"): return .boolean(true)
+        case "f" where consume("false"): return .boolean(false)
+        case "n" where consume("null"): return .null
+        default: return .number(try parseNumber())
+        }
+    }
+
+    private mutating func parseString() throws -> String {
+        index += 1
+        var units: [UInt16] = []
+        while true {
+            guard index < scalars.count else { throw failure("unterminated string") }
+            let scalar = scalars[index]
+            index += 1
+            if scalar == "\"" { break }
+            guard scalar.value >= 0x20 else { throw failure("control character in a string") }
+            guard scalar == "\\" else {
+                units.append(contentsOf: UTF16.encode(scalar).map { Array($0) } ?? [])
+                continue
+            }
+            guard index < scalars.count else { throw failure("unterminated string") }
+            let escape = scalars[index]
+            index += 1
+            switch escape {
+            case "\"": units.append(0x22)
+            case "\\": units.append(0x5C)
+            case "/": units.append(0x2F)
+            case "b": units.append(0x08)
+            case "f": units.append(0x0C)
+            case "n": units.append(0x0A)
+            case "r": units.append(0x0D)
+            case "t": units.append(0x09)
+            case "u":
+                guard index + 4 <= scalars.count,
+                    let unit = UInt16(
+                        String(String.UnicodeScalarView(scalars[index..<index + 4])), radix: 16),
+                    scalars[index..<index + 4].allSatisfy({ $0.properties.isASCIIHexDigit })
+                else { throw failure("invalid unicode escape") }
+                index += 4
+                units.append(unit)
+            default: throw failure("invalid escape")
+            }
+        }
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    private mutating func parseNumber() throws -> Double {
+        let start = index
+        func isDigit(_ position: Int) -> Bool {
+            position < scalars.count && scalars[position] >= "0" && scalars[position] <= "9"
+        }
+        if index < scalars.count, scalars[index] == "-" { index += 1 }
+        guard isDigit(index) else { throw failure("unexpected token") }
+        if scalars[index] == "0" {
+            index += 1
+        } else {
+            while isDigit(index) { index += 1 }
+        }
+        if index < scalars.count, scalars[index] == "." {
+            index += 1
+            guard isDigit(index) else { throw failure("expected a digit") }
+            while isDigit(index) { index += 1 }
+        }
+        if index < scalars.count, scalars[index] == "e" || scalars[index] == "E" {
+            index += 1
+            if index < scalars.count, scalars[index] == "+" || scalars[index] == "-" { index += 1 }
+            guard isDigit(index) else { throw failure("expected a digit") }
+            while isDigit(index) { index += 1 }
+        }
+        return Double(String(String.UnicodeScalarView(scalars[start..<index]))) ?? .nan
+    }
+}
+
+extension JSInterpreter {
+    func installJSON() {
+        let json = makeObject()
+        globalObject.defineOwn("JSON", .hidden(.object(json)))
+        defineTag(json, "JSON")
+
+        method(json, "parse", 2) { interpreter, _, arguments, _ in
+            var parser = JSONParser(try interpreter.toString(arguments.at(0)), interpreter: interpreter)
+            let value = try parser.parseDocument()
+            guard JSInterpreter.isCallable(arguments.at(1)) else { return value }
+            let root = interpreter.makeObject()
+            root.defineOwn("", JSProperty(slot: .data(value)))
+            return try interpreter.internalize(root, "", reviver: arguments.at(1), depth: 0)
+        }
+        method(json, "stringify", 3) { interpreter, _, arguments, _ in
+            var state = JSONSerialization()
+            switch arguments.at(1) {
+            case .object(let replacer) where replacer.callable != nil: state.replacer = .object(replacer)
+            case .object(let list) where list.kind == .array:
+                var keys: [String] = []
+                for index in 0..<Int(try interpreter.lengthOfArrayLike(list)) {
+                    try interpreter.step()
+                    let item = try interpreter.get(list, String(index))
+                    var key: String?
+                    switch item {
+                    case .string(let text): key = text
+                    case .number: key = try interpreter.toString(item)
+                    case .object(let wrapper) where wrapper.kind == .string || wrapper.kind == .number:
+                        key = try interpreter.toString(item)
+                    default: break
+                    }
+                    if let key, !keys.contains(key) { keys.append(key) }
+                }
+                state.allowed = keys
+            default: break
+            }
+            var space = arguments.at(2)
+            if case .object(let wrapper) = space {
+                if wrapper.kind == .number { space = .number(try interpreter.toNumber(space)) }
+                if wrapper.kind == .string { space = .string(try interpreter.toString(space)) }
+            }
+            switch space {
+            case .number(let count):
+                state.gap = String(
+                    repeating: " ", count: Int(min(10, max(0, JSNumber.toIntegerOrInfinity(count)))))
+            case .string(let text): state.gap = String(decoding: Array(text.utf16.prefix(10)), as: UTF16.self)
+            default: break
+            }
+            let wrapper = interpreter.makeObject()
+            wrapper.defineOwn("", JSProperty(slot: .data(arguments.at(0))))
+            return try interpreter.serialize("", in: wrapper, &state).map(JSValue.string) ?? .undefined
+        }
+    }
+
+    /// `InternalizeJSONProperty`.
+    fileprivate func internalize(_ holder: JSObject, _ name: String, reviver: JSValue, depth: Int) throws
+        -> JSValue
+    {
+        guard depth < JSONParser.maximumDepth else { throw JSError.range("JSON nesting is too deep") }
+        try step()
+        let value = try get(holder, name)
+        if case .object(let object) = value {
+            let keys =
+                object.kind == .array
+                ? (0..<Int(try lengthOfArrayLike(object))).map(String.init) : try enumerableKeys(of: object)
+            for key in keys {
+                let revived = try internalize(object, key, reviver: reviver, depth: depth + 1)
+                if case .undefined = revived {
+                    _ = deleteProperty(object, key)
+                } else {
+                    _ = try defineOwnProperty(object, key, .data(revived))
+                }
+            }
+        }
+        return try call(reviver, this: .object(holder), [.string(name), value])
+    }
+
+    /// `SerializeJSONProperty`. Returns nil for values that JSON omits.
+    fileprivate func serialize(_ key: String, in holder: JSObject, _ state: inout JSONSerialization) throws
+        -> String?
+    {
+        try step()
+        var value = try get(holder, key)
+        if case .object = value {
+            let toJSON = try getValue(value, "toJSON")
+            if JSInterpreter.isCallable(toJSON) { value = try call(toJSON, this: value, [.string(key)]) }
+        }
+        if let replacer = state.replacer {
+            value = try call(replacer, this: .object(holder), [.string(key), value])
+        }
+        if case .object(let wrapper) = value {
+            switch wrapper.kind {
+            case .number: value = .number(try toNumber(value))
+            case .string: value = .string(try toString(value))
+            case .boolean: value = wrapper.primitive ?? value
+            default: break
+            }
+        }
+        switch value {
+        case .null: return "null"
+        case .boolean(let flag): return flag ? "true" : "false"
+        case .string(let text): return JSInterpreter.quoteJSON(text)
+        case .number(let number): return number.isFinite ? JSNumber.string(from: number) : "null"
+        case .undefined, .symbol: return nil
+        case .object(let object):
+            if object.callable != nil { return nil }
+            guard !state.stack.contains(where: { $0 === object }) else {
+                throw JSError.type("cannot convert a cyclic structure to JSON")
+            }
+            guard state.stack.count < JSONParser.maximumDepth else {
+                throw JSError.range("JSON nesting is too deep")
+            }
+            state.stack.append(object)
+            let outer = state.indent
+            state.indent += state.gap
+            defer {
+                state.stack.removeLast()
+                state.indent = outer
+            }
+            var parts: [String] = []
+            let isArray = object.kind == .array
+            if isArray {
+                for index in 0..<Int(try lengthOfArrayLike(object)) {
+                    parts.append(try serialize(String(index), in: object, &state) ?? "null")
+                }
+            } else {
+                for name in try state.allowed ?? enumerableKeys(of: object) {
+                    guard let text = try serialize(name, in: object, &state) else { continue }
+                    parts.append(JSInterpreter.quoteJSON(name) + (state.gap.isEmpty ? ":" : ": ") + text)
+                }
+            }
+            let (open, close) = isArray ? ("[", "]") : ("{", "}")
+            if parts.isEmpty { return open + close }
+            if state.gap.isEmpty { return open + parts.joined(separator: ",") + close }
+            return open + "\n" + state.indent + parts.joined(separator: ",\n" + state.indent) + "\n" + outer
+                + close
+        }
+    }
+
+    /// `QuoteJSONString`.
+    static func quoteJSON(_ text: String) -> String {
+        var result = "\""
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\"": result += "\\\""
+            case "\\": result += "\\\\"
+            case "\u{8}": result += "\\b"
+            case "\u{C}": result += "\\f"
+            case "\n": result += "\\n"
+            case "\r": result += "\\r"
+            case "\t": result += "\\t"
+            default:
+                if scalar.value < 0x20 {
+                    result += "\\u" + String(scalar.value + 0x10000, radix: 16).dropFirst()
+                } else {
+                    result.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return result + "\""
+    }
+}
+
+private struct JSONSerialization {
+    var replacer: JSValue?
+    var allowed: [String]?
+    var gap = ""
+    var indent = ""
+    var stack: [JSObject] = []
+}

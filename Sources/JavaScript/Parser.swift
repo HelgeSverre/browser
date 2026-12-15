@@ -1321,6 +1321,11 @@ final class JSParser {
                     callee = .member(callee, key)
                 } else if isPunctuator("?.") {
                     throw JSSyntaxFailure("an optional chain cannot be the callee of 'new'")
+                } else if case .template(let raw) = current.kind {
+                    advance()
+                    let (parts, expressions) = try templateParts(raw, tagged: true)
+                    callee = .taggedTemplate(
+                        callee, JSTemplateSite(cooked: parts.strings, raw: parts.raw), expressions)
                 } else {
                     break
                 }
@@ -1358,7 +1363,11 @@ final class JSParser {
                 guard !isOptionalChain else {
                     throw JSSyntaxFailure("a template cannot follow an optional chain")
                 }
-                throw JSSyntaxFailure.unsupported("a tagged template")
+                guard case .template(let raw) = current.kind else { break }
+                advance()
+                let (parts, expressions) = try templateParts(raw, tagged: true)
+                value = .taggedTemplate(
+                    value, JSTemplateSite(cooked: parts.strings, raw: parts.raw), expressions)
             } else {
                 break
             }
@@ -1569,7 +1578,14 @@ final class JSParser {
     }
 
     private func template(_ raw: String) throws -> JSExpression {
-        let parts = try JSLexer.templateParts(of: raw)
+        let (parts, expressions) = try templateParts(raw, tagged: false)
+        return .template(parts.strings.map { $0 ?? "" }, expressions)
+    }
+
+    private func templateParts(_ raw: String, tagged: Bool) throws -> (
+        (strings: [String?], raw: [String], expressions: [String]), [JSExpression]
+    ) {
+        let parts = try JSLexer.templateParts(of: raw, tagged: tagged)
         var expressions: [JSExpression] = []
         for source in parts.expressions {
             let tokens = try JSLexer(source: source, maximumTokens: maximumTokens).lex()
@@ -1581,6 +1597,6 @@ final class JSParser {
             try parser.checkDeferredErrors()
             expressions.append(value)
         }
-        return .template(parts.strings, expressions)
+        return (parts, expressions)
     }
 }

@@ -155,6 +155,8 @@ extension JSInterpreter {
         installMath()
         installSymbol()
         installIteration()
+        installReflect()
+        installJSON()
     }
 
     private func installGlobals() {
