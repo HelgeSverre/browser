@@ -4,6 +4,14 @@ import Foundation
 import Graphics
 
 extension Engine {
+    func flexTextWidth(_ box: Box) -> Double {
+        let string = textTransform(box.node.data, style: box["text-transform"])
+        if whitespaceMode(of: box).collapses {
+            return textWidth(string.split(whereSeparator: { " \t\r\n\u{c}".contains($0) }).joined(separator: " "), box: box)
+        }
+        return textWidth(string, box: box)
+    }
+
     /// Measures shaped text in CSS pixels.  Tracking is encoded in the
     /// attributed string so glyph shaping and the display command agree.
     func textWidth(_ text: String, box: Box) -> Double {
@@ -268,13 +276,11 @@ private struct InlineLineAccumulator {
     }
 
     private var lineMetrics: InlineLineMetrics {
-        guard !items.isEmpty else {
-            return InlineLineMetrics(
-                above: container.fontSize * 0.8,
-                below: container.fontSize * 0.2
-            )
-        }
-        return items.reduce(into: InlineLineMetrics(above: 0, below: 0)) { metrics, item in
+        let ascent = CTFontGetAscent(container.font)
+        let descent = CTFontGetDescent(container.font)
+        let leading = (container.lineHeight - ascent - descent) / 2
+        let strut = InlineLineMetrics(above:ascent+leading,below:descent+leading)
+        return items.reduce(into: strut) { metrics, item in
             let box = item.box
             switch item {
             case .text:
@@ -289,8 +295,8 @@ private struct InlineLineAccumulator {
                 switch box["vertical-align"].lowercased() {
                 case "middle":
                     let xHeight = Double(CTFontGetXHeight(container.font))
-                    metrics.above = max(metrics.above, height / 2 - xHeight / 2)
-                    metrics.below = max(metrics.below, height / 2 + xHeight / 2)
+                    metrics.above = max(metrics.above, height / 2 + xHeight / 2)
+                    metrics.below = max(metrics.below, height / 2 - xHeight / 2)
                 case "text-top":
                     metrics.above = max(metrics.above, Double(CTFontGetAscent(container.font)))
                     metrics.below = max(metrics.below, height - Double(CTFontGetAscent(container.font)))
@@ -300,9 +306,11 @@ private struct InlineLineAccumulator {
                 case "top", "bottom":
                     // Their final placement uses the line edge. Their natural
                     // extent still participates in line-height calculation.
-                    metrics.above = max(metrics.above, height)
+                    metrics.above = max(metrics.above, height - metrics.below)
                 default:
-                    metrics.above = max(metrics.above, height)
+                    let baseline = inlineBaseline(box)
+                    metrics.above = max(metrics.above, baseline)
+                    metrics.below = max(metrics.below, height - baseline)
                 }
             }
         }
@@ -359,7 +367,7 @@ private struct InlineLineAccumulator {
     private func atomicOuterTop(_ box: Box, metrics: InlineLineMetrics, outerHeight: Double) -> Double {
         switch box["vertical-align"].lowercased() {
         case "middle":
-            return cursor + metrics.baseline + Double(CTFontGetXHeight(container.font)) / 2 - outerHeight / 2
+            return cursor + metrics.baseline - Double(CTFontGetXHeight(container.font)) / 2 - outerHeight / 2
         case "text-top":
             return cursor + metrics.baseline - Double(CTFontGetAscent(container.font))
         case "text-bottom":
@@ -369,10 +377,21 @@ private struct InlineLineAccumulator {
         case "bottom":
             return cursor + metrics.height - outerHeight
         default:
-            // The default inline-block/replaced-element baseline is the
-            // bottom margin edge.
-            return cursor + metrics.baseline - outerHeight
+            return cursor + metrics.baseline - inlineBaseline(box)
         }
+    }
+
+    private func inlineBaseline(_ box: Box) -> Double {
+        let height = atomicHeight(box)
+        let offset = box.length(box["vertical-align"],box.lineHeight) ?? 0
+        if box.display == "inline-block", box["overflow"].isEmpty {
+            for command in box.lines.reversed() {
+                if case let .text(_,_,_,point,_) = command {
+                    return box.margin.top + box.padding.top + box.border.top + point.y + offset
+                }
+            }
+        }
+        return height + box.margin.vertical + offset
     }
 
     private mutating func append(_ item: InlineItem, width: Double) {

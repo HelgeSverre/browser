@@ -13,6 +13,7 @@ struct CSSLength {
     var zeroAdvance: Double? = nil
 
     func resolve(_ value: String, basis: Double) -> Double? {
+        guard !value.isEmpty, value.utf8.count <= 65_536 else { return nil }
         var parser = LengthExpressionParser(
             value,
             fontSize: fontSize,
@@ -20,7 +21,8 @@ struct CSSLength {
             viewport: viewport,
             percentageBasis: basis
         )
-        return parser.parse()
+        guard let result = parser.parse(), result.isFinite else { return nil }
+        return min(33_554_431, max(-33_554_431, result))
     }
 }
 
@@ -184,6 +186,7 @@ private let namedColors: [String: Color] = [
 ]
 
 private struct LengthExpressionParser {
+    private var depth = 0
     private enum Token: Equatable { case number(Double, String), symbol(Character), identifier(String), end }
     private var tokens: [Token] = []
     private var index = 0
@@ -231,6 +234,9 @@ private struct LengthExpressionParser {
         }
     }
     private mutating func primary() -> Double? {
+        guard depth < 48 else { return nil }
+        depth += 1
+        defer { depth -= 1 }
         if accept("+") { return primary() }
         if accept("-") { return primary().map { -$0 } }
         if accept("(") { let value = expression(); return accept(")") ? value : nil }
@@ -254,16 +260,16 @@ private struct LengthExpressionParser {
             return accept(")") ? value : nil
         case "min", "max":
             var values: [Double] = []
-            while let value = expression() {
+            repeat {
+                guard let value = expression() else { return nil }
                 values.append(value)
                 if accept(")") { break }
                 guard accept(",") else { return nil }
-            }
-            guard !values.isEmpty else { return nil }
+            } while true
             return name == "min" ? values.min() : values.max()
         case "clamp":
             guard let low = expression(), accept(","), let value = expression(), accept(","), let high = expression(), accept(")") else { return nil }
-            return min(max(value, low), high)
+            return max(low, min(value, high))
         default: return nil
         }
     }

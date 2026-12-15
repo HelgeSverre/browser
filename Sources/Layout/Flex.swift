@@ -181,6 +181,7 @@ private extension Engine {
             layout(box, width: max(0, cross))
             return max(0, Double(box.frame.height))
         }
+        if box.node.tag == "#text" { return flexTextWidth(box) }
         return max(0, intrinsic(box, width: availableMain))
     }
 

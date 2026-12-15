@@ -4,6 +4,12 @@ import DOM
 import Foundation
 import Graphics
 
+// Keep geometry on a 1/64 CSS pixel grid. Preserve fractional font metrics
+// until a CSS length becomes a layout distance.
+extension Double {
+    var layoutUnit: Double { (self * 64).rounded(.towardZero) / 64 }
+}
+
 public struct LayoutResult {
     public var displayList: DisplayList
     public var frames: [ObjectIdentifier: CGRect]
@@ -12,12 +18,20 @@ public struct LayoutResult {
 }
 
 public final class LayoutEngine {
-    private let engine: Engine
-    private let root: Box
+    private var engine: Engine
+    private var root: Box
+    public var contentHeight: Double { root.frame.height }
     public init(_ document: Node, css: String, viewport: CGSize, images: [String: CGImage], fonts: [String: [Data]]) {
         engine = Engine(viewport: viewport, sheet: StyleSheet(author: css, userAgent: userAgentCSS, viewportWidth: viewport.width), images: images, fonts: FontBook(fonts: fonts))
         root = engine.build(document)
         engine.layout(root, width: viewport.width, height: viewport.height)
+    }
+    public func resize(to size: CGSize) {
+        guard size != engine.viewport else { return }
+        engine = Engine(viewport: size, sheet: engine.sheet.resized(to: size.width),
+                        images: engine.images, fonts: engine.fonts)
+        root = engine.build(root.node)
+        engine.layout(root, width: size.width, height: size.height)
     }
     public func paint(scroll: Double) -> LayoutResult { engine.paint(root, scroll: scroll) }
     public static func render(
@@ -63,7 +77,8 @@ final class Box {
 
     subscript(_ key: String) -> String { style[key] ?? "" }
     func length(_ value: String, _ basis: Double) -> Double? {
-        CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize, zeroAdvance: zeroAdvance).resolve(value, basis: basis)
+        CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize, zeroAdvance: zeroAdvance)
+            .resolve(value, basis: basis)?.layoutUnit
     }
     func value(_ key: String, _ basis: Double) -> Double? { length(self[key], basis) }
     func dimension(_ axis: String, _ basis: Double) -> Double? {
@@ -74,7 +89,8 @@ final class Box {
         guard self[axis].isEmpty, ["width","height"].contains(axis),
               let hint = node[axis], ["img","table","td","th","svg","iframe","video"].contains(node.tag)
         else { return nil }
-        return Double(hint) ?? length(hint, basis)
+        guard let hintSize = length(hint, basis), hintSize >= 0 else { return nil }
+        return hintSize
     }
 
     init(node: Node, style: [String: String], parent: Box?, engine: Engine) {
@@ -87,10 +103,11 @@ final class Box {
             .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
         fontSize = min(max(size, 0), 4096)
         rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16
-        let lengths = CSSLength(fontSize: fontSize, viewport: engine.viewport)
+        let lengths = CSSLength(fontSize: fontSize, viewport: engine.viewport, rootFontSize: rootFontSize)
         let weight = style["font-weight"] ?? ""
+        let numericWeight = Double(weight).flatMap { (1...1000).contains($0) ? $0 : nil }
         font = engine.fonts.font(family: style["font-family"] ?? "Times", size: max(0.01, fontSize),
-                                 weight: Double(weight) ?? (weight == "bold" ? 700 : 400),
+                                 weight: numericWeight ?? (weight == "bold" ? 700 : 400),
                                  italic: style["font-style"] == "italic")
         var zero: UniChar = 48
         var glyph: CGGlyph = 0
@@ -98,7 +115,9 @@ final class Box {
         zeroAdvance = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
         let line = style["line-height"] ?? ""
         let normal = ceil(CTFontGetAscent(font)) + ceil(CTFontGetDescent(font)) + round(CTFontGetLeading(font))
-        lineHeight = Double(line).map { $0 * size } ?? lengths.resolve(line, basis: size) ?? normal
+        let currentSize = fontSize
+        let candidate = Double(line).map { $0 * currentSize } ?? lengths.resolve(line, basis: currentSize)
+        lineHeight = (candidate.flatMap { (0...33_554_431).contains($0) ? $0 : nil } ?? normal).layoutUnit
         spacing = lengths.resolve(style["letter-spacing"] ?? "", basis: size) ?? 0
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0,0,0,1)
         if let src = node["src"] { image = engine.images[src] }
@@ -123,7 +142,7 @@ final class Engine {
         let inherited = parent?.style ?? [:]
         var style: [String:String]
         if node.tag == "#text" {
-            style = inherited.filter { ["font-family","font-size","font-weight","font-style","color","letter-spacing","line-height","white-space","text-transform","text-decoration","text-decoration-line"].contains($0.key) }
+            style = inherited.filter { ["font-family","font-size","font-weight","font-style","color","letter-spacing","line-height","white-space","text-transform","text-decoration","text-decoration-line","overflow-wrap","word-break","text-wrap"].contains($0.key) }
         } else {
             style = sheet.style(for: node, inheriting: inherited)
         }
@@ -146,7 +165,7 @@ final class Engine {
         let box = Box(node: node, style: style, parent: parent, engine: self)
         if node.tag == "select" {
             if let option = node.children.first(where: { $0["selected"] != nil }) ?? node.children.first {
-                box.children = [build(Node(tag:"#text", data:option.textContent + " ▾"), parent: box)]
+                box.children = [build(Node(tag:"#text", data:option.textContent), parent: box)]
             }
         } else if box.display != "none" {
             for child in node.children where !["#comment","head","meta","link","style","script","noscript","template","title","base"].contains(child.tag) && child["hidden"] == nil {
@@ -181,6 +200,10 @@ final class Engine {
         if box.node.tag == "#text" { return textWidth(box.node.data, box: box) }
         let avail = max(0, width - box.extras.width)
         var preferred = 0.0
+        if box.node.tag == "select" {
+            let longest = box.node.children.map { textWidth($0.textContent,box:box) }.max() ?? 0
+            return min(width,ceil(longest) + 22)
+        }
         if let image = box.image {
             preferred = Double(image.width)
         } else if box.display == "table" {
@@ -188,7 +211,9 @@ final class Engine {
         } else {
             var row = 0.0
             for item in box.children where !item.outOfFlow {
-                let childWidth = intrinsic(item, width: avail) + item.margin.horizontal
+                let childWidth = box.display.contains("flex") && item.node.tag == "#text"
+                    ? flexTextWidth(item)
+                    : intrinsic(item, width: avail) + item.margin.horizontal
                 if item.node.tag == "br" || (!item.display.hasPrefix("inline") && !box.display.contains("flex")) {
                     preferred = max(preferred, row, childWidth)
                     row = 0

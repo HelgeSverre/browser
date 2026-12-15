@@ -24,10 +24,15 @@ struct FontsTests {
         #expect((CTFontCopyFamilyName(font) as String) != "LastResort")
     }
 
-    @Test("system UI font always resolves")
+    @Test("system UI aliases use native macOS weights at the requested CSS size")
     func resolvesSystemUI() {
-        let font = FontBook(fonts: [:]).font(family: "system-ui", size: 15, weight: 400, italic: false)
-        #expect(CTFontGetSize(font) == 15)
+        let book = FontBook(fonts: [:])
+        let regular = book.font(family: "system-ui", size: 15, weight: 400, italic: false)
+        let bold = book.font(family: "BlinkMacSystemFont", size: 15, weight: 700, italic: false)
+        #expect(CTFontGetSize(regular) == 15)
+        #expect(CTFontGetSize(bold) == 15)
+        #expect(CTFontCopyPostScriptName(regular) as String == ".SFNS-Regular")
+        #expect(CTFontCopyPostScriptName(bold) as String == ".SFNS-Bold")
     }
 
     @Test("OpenType variable wght axis uses CSS coordinates directly")

@@ -5,7 +5,15 @@ import Foundation
 /// Values are preserved as CSS text because parsing every CSS value belongs to the layout and paint layers.
 public struct StyleSheet: Sendable {
   private let rulesByKey: [String: [SelectorRule]]
-  private let viewportWidth: Double
+  private var viewportWidth: Double
+
+  /// Media queries remain attached to the parsed rules and are evaluated when
+  /// computing style, so changing the viewport never reparses the stylesheet.
+  public func resized(to width: Double) -> StyleSheet {
+    var updated = self
+    updated.viewportWidth = width
+    return updated
+  }
 
   public init(_ css: String, viewportWidth: Double) {
     self.viewportWidth = viewportWidth

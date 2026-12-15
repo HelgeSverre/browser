@@ -25,18 +25,31 @@ extension Engine {
                 result.links.append((rect,href))
             }
             if !rect.isEmpty && rect.insetBy(dx:-100,dy:-100).intersects(canvas) {
-                box.decorations(in: rect, radius: radius, commands: &commands)
-                paintBackground(box,rect:rect,radius:radius,commands:&commands)            }
+                box.decorations(in: rect.snapped, radius: radius, commands: &commands)
+                paintBackground(box,rect:rect.snapped,radius:radius,commands:&commands)
+            }
             let origin = CGPoint(x: rect.minX + box.border.left + box.padding.left,
                                  y: rect.minY + box.border.top + box.padding.top)
             for (fragment,href) in box.linkFragments {
                 result.links.append((fragment.offsetBy(dx:origin.x,dy:origin.y), href))
             }
             let clip = ["hidden","clip","scroll","auto"].contains(box["overflow"]) || box.image != nil && radius > 0
-            if clip { commands.append(.clip(rect, radius:radius)) }
+            if clip { commands.append(.clip(rect.snapped, radius:radius)) }
             if let image = box.image, rect.intersects(canvas) {
                 let size = CGSize(width:max(0,rect.width - box.extras.width),height:max(0,rect.height - box.extras.height))
-                commands.append(.image(image,CGRect(origin:origin,size:size)))
+                let target = CGRect(origin:origin,size:size)
+                var area = target
+                if ["cover","contain"].contains(box["object-fit"]) {
+                    let sx = size.width / Double(image.width), sy = size.height / Double(image.height)
+                    let scale = box["object-fit"] == "cover" ? max(sx,sy) : min(sx,sy)
+                    area.size = CGSize(width:Double(image.width)*scale,height:Double(image.height)*scale)
+                    let position = box["object-position"]
+                    area.origin.x += (size.width - area.width) * (position.contains("left") ? 0 : position.contains("right") ? 1 : 0.5)
+                    area.origin.y += (size.height - area.height) * (position.contains("top") ? 0 : position.contains("bottom") ? 1 : 0.5)
+                }
+                commands.append(.clip(target.snapped,radius:0))
+                commands.append(.image(image,area.snapped))
+                commands.append(.restore)
             }
             for command in box.lines {
                 commands.append(command.offset(origin))
@@ -122,5 +135,11 @@ private extension DrawCommand {
         case let .text(t,f,c,o,s): return .text(t,f,c,origin:CGPoint(x:o.x+p.x,y:o.y+p.y),spacing:s)
         case .restore: return .restore
         }
+    }
+}
+
+private extension CGRect {
+    var snapped: CGRect {
+        CGRect(x:minX.rounded(),y:minY.rounded(),width:maxX.rounded()-minX.rounded(),height:maxY.rounded()-minY.rounded())
     }
 }

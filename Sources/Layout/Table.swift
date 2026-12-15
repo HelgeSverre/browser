@@ -229,7 +229,21 @@ private extension Engine {
             guard let hint else { continue }
             grow(&columns, toFit: hint, at: slot.column, span: slot.columnSpan, spacing: spacing)
         }
-        let natural = columns.reduce(0, +) + Double(max(0, columns.count - 1)) * spacing
+        let spacingWidth = Double(max(0, columns.count - 1)) * spacing
+        let budget = max(0, (requested ?? available) - spacingWidth)
+        let sum = columns.reduce(0,+)
+        if sum > budget {
+            var rigid = Set(columns.indices.filter { grid.columnHints[$0] != nil })
+            for slot in candidates where slot.columnSpan == 1 && cellWidthHint(slot.cell,basis:available) != nil {
+                rigid.insert(slot.column)
+            }
+            let fixedWidth = rigid.reduce(0.0) { $0 + columns[$1] }
+            if fixedWidth < budget && sum > fixedWidth {
+                let ratio = (budget - fixedWidth) / (sum - fixedWidth)
+                for index in columns.indices where !rigid.contains(index) { columns[index] *= ratio }
+            }
+        }
+        let natural = columns.reduce(0, +) + spacingWidth
         let target: Double
         if let requested { target = max(requested, natural) }
         else { target = max(natural, fixed ? available : 0) }

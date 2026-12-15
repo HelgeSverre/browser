@@ -32,6 +32,13 @@ import Testing
         #expect(parseColor("currentColor") == nil)
     }
 
+    @Test func rejectsInvalidAndExcessiveExpressions() {
+        for value in ["1e999px", "min(2px,", "max(3px,)", "calc(1px / 0)", String(repeating: "-", count: 4000) + "1px"] {
+            #expect(lengths.resolve(value, basis: 20) == nil)
+        }
+        #expect(lengths.resolve("clamp(80px,30px,10px)", basis: 0) == 80)
+    }
+
     @Test func clampsColors() {
         #expect(parseColor("rgb(300 -2 10)") == Color(1, 0, Float(10) / 255, 1))
         #expect(parseColor("color(srgb 100% 0 0 / .5)") == Color(1, 0, 0, 0.5))

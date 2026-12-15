@@ -10,6 +10,13 @@ import Foundation
 /// CSS's ordered family fallback: it tries every requested family before using a
 /// platform generic family.
 final class FontBook {
+    private struct FontKey: Hashable {
+        let family: String
+        let size: Double
+        let weight: Double
+        let italic: Bool
+    }
+    private var resolved: [FontKey: CTFont] = [:]
     private struct Face {
         let descriptor: CTFontDescriptor
     }
@@ -35,6 +42,15 @@ final class FontBook {
     /// Resolves CSS's comma-separated family list. `weight` is a CSS numeric
     /// weight. Variable faces receive the raw OpenType `wght` coordinate.
     func font(family: String, size: Double, weight: Double, italic: Bool) -> CTFont {
+        let key = FontKey(family: family, size: size, weight: weight, italic: italic)
+        if let font = resolved[key] { return font }
+        let font = resolve(family: family, size: size, weight: weight, italic: italic)
+        if resolved.count >= 512 { resolved.removeAll(keepingCapacity: true) }
+        resolved[key] = font
+        return font
+    }
+
+    private func resolve(family: String, size: Double, weight: Double, italic: Bool) -> CTFont {
         let pointSize = CGFloat(max(0.1, size))
         let requestedFamilies = Self.cssFamilyList(family)
 

@@ -26,5 +26,5 @@ col { display:table-column }
 colgroup { display:table-column-group }
 caption { display:table-caption }
 button,input,select,textarea { display:inline-block; box-sizing:border-box; font:13.3333px Arial; color:black; background-color:#efefef; border:2px solid #767676; padding:1px 6px; text-align:center }
-select { padding:0 2px; border-width:1px; background-color:white }
+select { padding:0 2px; border:1px solid #767676; background-color:white; line-height:17px; text-align:left }
 """
