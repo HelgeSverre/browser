@@ -16,11 +16,13 @@ swiftc Sources/PixelTest/PixelDifference.swift agent/compare.swift -o /tmp/brows
 
 The comparison has no tolerance. Any differing RGBA component makes a pixel fail. The diff PNG is transparent at matching pixels and stores the absolute component delta for every mismatching pixel.
 
-For a diagnostic capture outside the browser runtime, use the bundled CDP utility. It controls a temporary headless Chrome through the DevTools Protocol and writes both a PNG and a JSON layout and DOM frame dump.
+For a diagnostic capture outside the browser runtime, use the bundled CDP utility. It controls a temporary headless Chrome through the DevTools Protocol and writes both a PNG and a JSON layout and DOM frame dump. The utility blocks HTTP and HTTPS requests, waits for fonts and image decoding, and skips pending offscreen lazy images. Chrome uses one raster thread and completes compositing before drawing. The utility pauses animations one second into their timelines and waits two frames before capture. The protocol connection has a 25-second timeout. Chrome is used only for development comparisons.
 
 ```sh
-swiftc -parse-as-library agent/capture-chrome-cdp.swift -o /tmp/chrome-cdp
-/tmp/chrome-cdp agent/fixtures/homepage/index.html /tmp/chrome.png /tmp/chrome-frame.json
+mkdir -p agent/output
+swiftc -swift-version 6 -parse-as-library agent/capture-chrome-cdp.swift -o agent/output/chrome-cdp
+agent/output/chrome-cdp agent/fixtures/homepage/index.html agent/output/chrome.png agent/output/frames.json
+agent/output/chrome-cdp agent/fixtures/homepage/index.html agent/output/mobile.png agent/output/mobile.json 390 844
 ```
 
 When the live page changes, create a new fixture directory or an explicit revision. Do not silently refresh this baseline.
