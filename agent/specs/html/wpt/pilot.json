@@ -1,0 +1,10 @@
+[
+  {"fixture":"blocks.dat","indices":[0,1,2,3,4,5,6,7,16,17,18,19,20,21,26,27,28,29,34,35,36,37,38,39,40,41,42,43,46,47],"status":"implemented","reason":"Block-level implied p closing and scoped end tags."},
+  {"fixture":"entities01.dat","indices":[0,1,2,3,4,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49],"status":"implemented","reason":"Named and numeric character-reference handling, including Windows-1252 remapping."},
+  {"fixture":"comments01.dat","indices":[0,5,8],"status":"implemented","reason":"Well-formed comments."},
+  {"fixture":"scriptdata01.dat","indices":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14],"status":"implemented","reason":"Basic script-data and appropriate end-tag recognition."},
+  {"fixture":"tables01.dat","indices":[0,1,2,4,5,10,11,13,14,15],"status":"implemented","reason":"Implicit table body and row insertion plus colgroup insertion."},
+  {"fixture":"comments01.dat","indices":[1,9,10,11],"status":"knownUnsupported","reason":"HTML comment error recovery and bogus processing instructions are not yet implemented."},
+  {"fixture":"scriptdata01.dat","indices":[15],"status":"knownUnsupported","reason":"The script tokenizer does not yet implement the escaped and double-escaped script-data states."},
+  {"fixture":"tables01.dat","indices":[3,6,7,8,9,12,16,18],"status":"knownUnsupported","reason":"Foster parenting, select/table interaction, caption and foreign-content insertion modes are not yet implemented."}
+]

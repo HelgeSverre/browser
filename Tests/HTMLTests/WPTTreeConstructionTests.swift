@@ -1,0 +1,137 @@
+import DOM
+import Foundation
+import HTML
+import Testing
+
+@Suite("Pinned WPT tree-construction pilot")
+struct WPTTreeConstructionTests {
+    @Test("implemented corpus cases match the upstream tree")
+    func implementedCases() throws {
+        let pilot = try loadPilot()
+        let fixtures = try loadFixtures(named: Set(pilot.map(\.fixture)))
+
+        for entry in pilot where entry.status == .implemented {
+            let cases = try #require(fixtures[entry.fixture])
+            for index in entry.indices {
+                let testCase = try #require(cases[safe: index])
+                let actual = serialize(HTMLParser.parse(testCase.source))
+                #expect(actual == testCase.expected, "\(entry.fixture) case \(index)")
+            }
+        }
+    }
+
+    @Test("known unsupported corpus cases remain visible")
+    func knownUnsupportedCases() throws {
+        let pilot = try loadPilot()
+        let fixtures = try loadFixtures(named: Set(pilot.map(\.fixture)))
+
+        for entry in pilot where entry.status == .knownUnsupported {
+            let cases = try #require(fixtures[entry.fixture])
+            for index in entry.indices {
+                let testCase = try #require(cases[safe: index])
+                let actual = serialize(HTMLParser.parse(testCase.source))
+                #expect(actual != testCase.expected, "\(entry.fixture) case \(index): \(entry.reason)")
+            }
+        }
+    }
+}
+
+private struct PilotEntry: Decodable {
+    let fixture: String
+    let indices: [Int]
+    let status: Status
+    let reason: String
+
+    enum Status: String, Decodable {
+        case implemented
+        case knownUnsupported
+    }
+}
+
+private struct TreeCase {
+    let source: String
+    let expected: [String]
+}
+
+private func loadPilot() throws -> [PilotEntry] {
+    let data = try Data(contentsOf: specificationURL(named: "pilot.json"))
+    return try JSONDecoder().decode([PilotEntry].self, from: data)
+}
+
+private func loadFixtures(named names: Set<String>) throws -> [String: [TreeCase]] {
+    try Dictionary(uniqueKeysWithValues: names.map { name in
+        let contents = try String(contentsOf: specificationURL(named: name), encoding: .utf8)
+        return (name, parseCases(contents))
+    })
+}
+
+private func specificationURL(named fileName: String) -> URL {
+    let sourceDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    return sourceDirectory
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appending(path: "agent/specs/html/wpt")
+        .appending(path: fileName)
+}
+
+private func parseCases(_ contents: String) -> [TreeCase] {
+    let lines = contents.components(separatedBy: "\n")
+    var result: [TreeCase] = []
+    var index = 0
+
+    while index < lines.count {
+        guard lines[index] == "#data" else {
+            index += 1
+            continue
+        }
+        index += 1
+        var source: [String] = []
+        while index < lines.count, lines[index] != "#errors" {
+            source.append(lines[index])
+            index += 1
+        }
+        while index < lines.count, lines[index] != "#document" { index += 1 }
+        guard index < lines.count else { break }
+        index += 1
+
+        var expected: [String] = []
+        while index < lines.count, lines[index].hasPrefix("| ") {
+            let line = String(lines[index].dropFirst(2))
+            if line != "<!DOCTYPE html>" { expected.append(line) }
+            index += 1
+        }
+        result.append(TreeCase(source: source.joined(separator: "\n"), expected: expected))
+    }
+    return result
+}
+
+private func serialize(_ document: Node) -> [String] {
+    var result: [String] = []
+    for child in document.children {
+        serialize(child, indent: "", into: &result)
+    }
+    return result
+}
+
+private func serialize(_ node: Node, indent: String, into result: inout [String]) {
+    switch node.tag {
+    case "#text":
+        result.append("\(indent)\"\(node.data)\"")
+    case "#comment":
+        result.append("\(indent)<!-- \(node.data) -->")
+    default:
+        result.append("\(indent)<\(node.tag)>")
+        for key in node.attributes.keys.sorted() {
+            result.append("\(indent)  \(key)=\"\(node.attributes[key] ?? "")\"")
+        }
+        for child in node.children {
+            serialize(child, indent: indent + "  ", into: &result)
+        }
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}

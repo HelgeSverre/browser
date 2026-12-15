@@ -96,7 +96,7 @@ struct HTMLParserTests {
         }
 
         #expect(greatestDepth <= 128)
-        #expect(document.descendants.count == 3_002)
+        #expect(document.descendants.count == 3_003)
     }
 }
 

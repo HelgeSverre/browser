@@ -71,7 +71,7 @@ private struct Tokenizer {
 
         let closingPrefix = "</" + tag
         var end = position
-        while end < input.count, !hasPrefixCaseInsensitive(closingPrefix, at: end) {
+        while end < input.count, !hasAppropriateRawTextEndTag(closingPrefix, at: end) {
             end += 1
         }
         let value = String(input[position..<end])
@@ -87,8 +87,7 @@ private struct Tokenizer {
         position += 2
         skipWhitespace()
         let name = consumeName().lowercased()
-        _ = consume(upTo: ">")
-        if position < input.count { position += 1 }
+        consumeMarkupRemainder()
         if !name.isEmpty { tokens.append(.endTag(name: name)) }
     }
 
@@ -182,6 +181,22 @@ private struct Tokenizer {
         return String(input[start..<position])
     }
 
+    private mutating func consumeMarkupRemainder() {
+        var quote: Character?
+        while position < input.count {
+            let character = input[position]
+            if let activeQuote = quote {
+                if character == activeQuote { quote = nil }
+            } else if character == "\"" || character == "'" {
+                quote = character
+            } else if character == ">" {
+                position += 1
+                return
+            }
+            position += 1
+        }
+    }
+
     private mutating func skipWhitespace() {
         while position < input.count, input[position].isWhitespace { position += 1 }
     }
@@ -201,6 +216,13 @@ private struct Tokenizer {
             return false
         }
         return true
+    }
+
+    private func hasAppropriateRawTextEndTag(_ prefix: String, at offset: Int) -> Bool {
+        guard hasPrefixCaseInsensitive(prefix, at: offset) else { return false }
+        let next = offset + prefix.count
+        guard next < input.count else { return true }
+        return input[next].isWhitespace || input[next] == "/" || input[next] == ">"
     }
 
     private func isTagStart(_ character: Character) -> Bool {
@@ -267,7 +289,8 @@ private struct Tokenizer {
             index += 1
         }
         let digitsStart = index
-        while index < characters.count, characters[index].wholeNumberValue != nil || (radix == 16 && characters[index].isASCII && characters[index].isHexDigit) {
+        while index < characters.count, characters[index].isASCII,
+              (characters[index].isNumber || (radix == 16 && characters[index].isHexDigit)) {
             index += 1
         }
         guard index > digitsStart, let scalarValue = UInt32(String(characters[digitsStart..<index]), radix: radix) else { return nil }
@@ -275,6 +298,33 @@ private struct Tokenizer {
         let normalized: UInt32
         switch scalarValue {
         case 0, 0xD800...0xDFFF, 0x110000...UInt32.max: normalized = 0xFFFD
+        case 0x80: normalized = 0x20AC
+        case 0x82: normalized = 0x201A
+        case 0x83: normalized = 0x0192
+        case 0x84: normalized = 0x201E
+        case 0x85: normalized = 0x2026
+        case 0x86: normalized = 0x2020
+        case 0x87: normalized = 0x2021
+        case 0x88: normalized = 0x02C6
+        case 0x89: normalized = 0x2030
+        case 0x8A: normalized = 0x0160
+        case 0x8B: normalized = 0x2039
+        case 0x8C: normalized = 0x0152
+        case 0x8E: normalized = 0x017D
+        case 0x91: normalized = 0x2018
+        case 0x92: normalized = 0x2019
+        case 0x93: normalized = 0x201C
+        case 0x94: normalized = 0x201D
+        case 0x95: normalized = 0x2022
+        case 0x96: normalized = 0x2013
+        case 0x97: normalized = 0x2014
+        case 0x98: normalized = 0x02DC
+        case 0x99: normalized = 0x2122
+        case 0x9A: normalized = 0x0161
+        case 0x9B: normalized = 0x203A
+        case 0x9C: normalized = 0x0153
+        case 0x9E: normalized = 0x017E
+        case 0x9F: normalized = 0x0178
         default: normalized = scalarValue
         }
         guard let scalar = UnicodeScalar(normalized) else { return ("�", index) }
@@ -341,6 +391,7 @@ private final class Builder {
             return
         }
         if name == "body" {
+            _ = ensureHead()
             closeThrough("head")
             let parent = ensureHTML()
             if let body {
@@ -363,6 +414,14 @@ private final class Builder {
         }
         ensureBody()
         closeForStartTag(name)
+        if name == "col", current.tag == "table" {
+            let group = Node(tag: "colgroup")
+            current.append(group)
+            stack.append(group)
+        }
+        if name == "td" || name == "th" {
+            ensureTableRow()
+        }
         if name == "tr", current.tag == "table" {
             let section = Node(tag: "tbody")
             current.append(section)
@@ -375,6 +434,9 @@ private final class Builder {
     }
 
     private func end(_ name: String) {
+        if (name == "body" || name == "html"), stack.contains(where: { $0.tag == "table" }) {
+            return
+        }
         closeThrough(name)
     }
 
@@ -441,11 +503,25 @@ private final class Builder {
     @discardableResult
     private func ensureBody() -> Node {
         if let body { return body }
+        _ = ensureHead()
         closeThrough("head")
         let node = Node(tag: "body")
         ensureHTML().append(node)
         body = node
         stack = [document, ensureHTML(), node]
         return node
+    }
+
+    private func ensureTableRow() {
+        if current.tag == "table" {
+            let section = Node(tag: "tbody")
+            current.append(section)
+            stack.append(section)
+        }
+        if current.tag == "tbody" || current.tag == "thead" || current.tag == "tfoot" {
+            let row = Node(tag: "tr")
+            current.append(row)
+            stack.append(row)
+        }
     }
 }
