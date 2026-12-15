@@ -169,18 +169,29 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(allowed.headerValues(for: "content-security-policy"), ["default-src 'self'"])
     }
 
-    func testCancellationStopsAnOutstandingFetch() async throws {
+    func testCancellationBeforeAndDuringAFetch() async throws {
         let session = BrowserSession(configuration: configuration())
-        let task = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await session.fetch(URL(string: "https://wait.example.test/resource")!)
-        }
-
-        switch await task.result {
-        case .success:
-            XCTFail("expected cancellation")
-        case .failure(let error):
-            XCTAssertTrue(error is CancellationError || (error as? URLError)?.code == .cancelled)
+        let url = URL(string: "https://wait.example.test/resource")!
+        for cancelBeforeStart in [true, false] {
+            let started = XCTestExpectation(description: "request reached the transport")
+            StubURLProtocol.handler = { _ in
+                started.fulfill()
+                return nil
+            }
+            let task = Task {
+                if cancelBeforeStart { withUnsafeCurrentTask { $0?.cancel() } }
+                return try await session.fetch(url)
+            }
+            if !cancelBeforeStart {
+                await fulfillment(of: [started], timeout: 3)
+                task.cancel()
+            }
+            switch await task.result {
+            case .success:
+                XCTFail("expected cancellation")
+            case .failure(let error):
+                XCTAssertTrue(error is CancellationError || (error as? URLError)?.code == .cancelled)
+            }
         }
     }
 
@@ -269,16 +280,21 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(replayedValue, "initial=yes; next=yes")
     }
 
-    func testDeclaredOversizedResponseFailsBeforeBodyCollection() async throws {
-        StubURLProtocol.handler = { request in
-            response(request.url!, 200, ["Content-Length": "20971521"])
-        }
+    func testResponseSizeLimitChecksBothHeadersAndReceivedBytes() async throws {
+        let size = 20 * 1_024 * 1_024 + 1
         let session = BrowserSession(configuration: configuration())
-        do {
-            _ = try await session.fetch(URL(string: "https://size.example.test/large")!)
-            XCTFail("expected responseTooLarge")
-        } catch let error as BrowserSessionError {
-            XCTAssertEqual(error, .responseTooLarge)
+        for declared in [true, false] {
+            StubURLProtocol.handler = { request in
+                declared
+                    ? response(request.url!, 200, ["Content-Length": String(size)])
+                    : response(request.url!, 200, [:], Data(repeating: 0, count: size))
+            }
+            do {
+                _ = try await session.fetch(URL(string: "https://size.example.test/large")!)
+                XCTFail("expected responseTooLarge")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, .responseTooLarge)
+            }
         }
     }
 
@@ -290,7 +306,7 @@ final class BrowserSessionTests: XCTestCase {
 }
 
 private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) -> (HTTPURLResponse, Data))?
+    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) -> (HTTPURLResponse, Data)?)?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -300,7 +316,7 @@ private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
-        let (response, data) = handler(request)
+        guard let (response, data) = handler(request) else { return }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)

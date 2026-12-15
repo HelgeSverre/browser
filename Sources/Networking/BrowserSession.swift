@@ -107,7 +107,7 @@ public actor BrowserSession {
         copied.httpCookieStorage = nil
         copied.timeoutIntervalForRequest = min(copied.timeoutIntervalForRequest, 30)
         copied.timeoutIntervalForResource = min(copied.timeoutIntervalForResource, 120)
-        session = URLSession(configuration: copied, delegate: RedirectBlocker(), delegateQueue: nil)
+        session = URLSession(configuration: copied)
     }
 
     deinit { session.invalidateAndCancel() }
@@ -166,27 +166,9 @@ public actor BrowserSession {
             if let header = cookieStore.requestHeader(for: current, context: cookieContext) {
                 request.setValue(header, forHTTPHeaderField: "Cookie")
             }
-            let (bytes, response) = try await session.bytes(for: request)
+            let collector = ResponseCollector(limit: Self.maximumResponseBytes)
+            let (data, http) = try await collector.load(session.dataTask(with: request))
             try Task.checkCancellation()
-            guard let http = response as? HTTPURLResponse else {
-                throw BrowserSessionError.nonHTTPResponse(response.url)
-            }
-            guard
-                response.expectedContentLength < 0
-                    || response.expectedContentLength <= Int64(Self.maximumResponseBytes)
-            else {
-                throw BrowserSessionError.responseTooLarge
-            }
-            var data = Data()
-            data.reserveCapacity(
-                Int(min(max(response.expectedContentLength, 0), Int64(Self.maximumResponseBytes))))
-            for try await byte in bytes {
-                try Task.checkCancellation()
-                guard data.count < Self.maximumResponseBytes else {
-                    throw BrowserSessionError.responseTooLarge
-                }
-                data.append(byte)
-            }
             var fields = responseHeaders(http)
             let cookies = fields.removeValue(forKey: "set-cookie") ?? []
             cookieStore.receive(cookies, for: current, context: cookieContext)
@@ -226,15 +208,6 @@ public actor BrowserSession {
         var components = URLComponents(url: resolved, resolvingAgainstBaseURL: false)
         components?.fragment = fragment
         return components?.url ?? resolved
-    }
-}
-
-private final class RedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
     }
 }
 
