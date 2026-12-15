@@ -9,12 +9,12 @@ site-specific rendering path.
 
 ## Sources
 
-🟢 The [CSS Images Level 3 specification](https://www.w3.org/TR/css-images-3/#the-image-rendering)
+The [CSS Images Level 3 specification](https://www.w3.org/TR/css-images-3/#the-image-rendering)
 defines `image-rendering: auto` as user-agent dependent. It permits
 nearest-neighbor, bilinear, or higher-quality filtering, so it provides no
 single required browser result.
 
-🟢 [Skia's documented filter-quality mapping](https://chromium.googlesource.com/skia/%2B/681287eb67f13e12fbcca96e956dea77c2661583/site/user/api/SkImage_Reference.md)
+[Skia's documented filter-quality mapping](https://chromium.googlesource.com/skia/%2B/681287eb67f13e12fbcca96e956dea77c2661583/site/user/api/SkImage_Reference.md)
 states that medium quality uses bilinear filtering and mipmaps on reduction.
 Chromium's [sampling-options migration](https://chromium.googlesource.com/chromium/src.git/%2B/a2a7e93a214987cae2da1007c2d69806b3f76de5)
 maps medium quality to linear filtering with nearest mip levels. This makes a
@@ -23,56 +23,54 @@ approximation for the target.
 
 ## Implementation
 
-🟢 `ImageSampling.resize` decodes a source image into premultiplied sRGB RGBA,
-creates successive 2× box-filtered levels while both next dimensions remain no
-smaller than the destination, then applies bilinear sampling from the final
-level. Interpolation remains premultiplied to avoid transparent-edge fringes.
+`ImageSampling` decodes an image into premultiplied sRGB bytes. It uses
+successive half-size levels while both next dimensions are still at least
+the requested size. An odd axis includes both outer edges with a 1:2:1
+kernel. The final bilinear filter samples pixel centers using four fractional
+bits on each axis. It discards rather than rounds low channel bits at each
+stage. A four-lane UInt16 vector safely holds the maximum sum of 65,280.
 
-The algorithm bounds source and destination images at 16,777,216 pixels. It
-holds only the current and next mip level plus the destination, and has no
-global cache. Callers should cache a resized image resource by source identity
-and target dimensions, instead of invoking it per frame.
+The horizontal coordinate steps across each scanline using a single
+inverse scale. Each row maps its center independently. This reflects
+[scanline sampling](https://github.com/google/skia/blob/main/src/core/SkBitmapProcState_matrixProcs.cpp)
+and is one implementation choice for CSS auto filtering. See the earlier
+[precision experiment](image-filter-precision.md) for comparisons using
+fractional placement.
 
-## Measurement
+Source and destination reductions are limited to 16,777,216 pixels. A
+32 MiB per-renderer cache holds at most 32 recently used resources keyed by
+the retained image identity and reduced dimensions. The software painter
+uses a per-paint cache. Metal uploads normalized RGBA bytes directly and
+reuses textures across frames. Software constructs a CGImage only when
+necessary. Equal-size draws and enlargements keep native sampling.
 
-Inputs used the pinned fixture and reference:
+## Measurements
 
-* Source `assets/media/my-terminal/cover-640.webp`, 640 × 640
-* Reference `reference/chrome-159.0.8154.59-macos15-arm64.png`
-* Chrome crop 269 × 269 at `(38, 70)`
-* The `HLG-TTY-001` label at the crop's upper-left remains in the reference and
-  is excluded in the image-only column because it is not part of the WebP.
+Chrome 159, sRGB, 1×. The image-only region excludes the small overlay and
+covers 69,225 pixels. Channel error is mean absolute error on a 0–255
+RGBA scale. All comparisons use exact channel equality.
 
-| Candidate | Differing pixels, full crop | MAE, full RGBA | Differing pixels, image-only | MAE, image-only RGBA |
-| --- | ---: | ---: | ---: | ---: |
-| Core Graphics high interpolation | 68,079 | 15.6712 | 65,694 | 16.1438 |
-| Pure Swift mipmap plus bilinear | 40,236 | 0.5556 | 39,494 | 0.4132 |
-
-The exact-difference count cannot reach zero from sampling alone because the
-reference includes the overlaid label and compositing edges. The 97.4 percent
-reduction in image-only mean absolute error shows that the generic sampler is a
-meaningful improvement.
-
-## Synthetic verification
-
-🟢 Focused XCTest coverage verifies top-left row order, exact 2× averaged
-premultiplied pixels, transparent-edge handling, deterministic 640 → 269
-reduction, and oversized-destination rejection. The 2 × 2 synthetic source
-reduces to the expected `[128, 128, 128, 255]` opaque average, and a single
-opaque red texel plus three transparent texels reduces to `[64, 0, 0, 64]`.
-
-| Synthetic reference | Exact differing pixels | Mean absolute RGBA error |
+| Candidate | Different pixels in image-only region | Mean channel error |
 | --- | ---: | ---: |
-| Four opaque primary/white texels, 2 × 2 → 1 × 1 | 0 | 0 |
-| One opaque red plus three transparent texels, 2 × 2 → 1 × 1 | 0 | 0 |
+| Core Graphics high interpolation | 38,093 | 0.84214 |
+| Initial floating-point mip filter | 39,494 | 0.41318 |
+| Truncated levels and four-bit weights | 106 | 0.00125 |
+| Scanline sampling, software and Metal | 0 | 0 |
 
-These are analytic references for a premultiplied 2× box mip level. They
-exercise both colour averaging and alpha correctness without relying on a
-platform-specific renderer.
+The complete desktop comparison still differed at 146,784 software and
+148,343 Metal pixels out of 1,152,000 at this checkpoint. Matching one
+image region does not establish whole-page parity.
 
-## Integration recommendation
+## Independent checks
 
-Adopt this utility when an image is substantially downscaled and cache the
-result in the renderer's image-resource layer. Keep direct native texture
-sampling for equal-size and enlarged images. The utility intentionally has no
-homepage coordinates, fixture data, or Chrome-specific branch.
+A separate generated gallery used eight opaque PNGs with alternating
+bands and channel ramps, each at nine integral destination sizes. The four-bit
+filter with independent double coordinates differed in 31,703 of 284,205
+image pixels, with mean channel error 1.741. Scanline sampling reduced this
+to 30,370 and 1.728. For the seven even sources, differing pixels fell from
+4,752 to 3,419. The remaining 26,951 differences come from the odd source.
+Odd-size mip filtering and fractional destination coverage remain open.
+
+The regression suite uses tiny synthetic inputs for even and odd
+premultiplied samples, between-texel interpolation, memory-bounded reuse
+and dimension overflow. Whole-page and gallery data stay outside unit tests.

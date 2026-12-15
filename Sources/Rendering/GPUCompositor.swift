@@ -83,6 +83,7 @@ private struct EncodeContext {
 }
 
 final class GPUCompositor {
+  private let images = ImageResourceCache<any MTLTexture>()
   private let device: any MTLDevice
   private let commandQueue: any MTLCommandQueue
   private let pipeline: any MTLRenderPipelineState
@@ -229,16 +230,17 @@ final class GPUCompositor {
           clips: clips, context: context)
       case .tile(let image, let rect, let size):
         guard size.width > 0, size.height > 0 else { continue }
-        let texture = try makeTexture(from: rasterizeImage(image))
+        let texture = try imageTexture(image, size: CGSize(width: image.width, height: image.height))
         try encodeItem(
           pixelRect(rect, scale: scale), color: .zero, kind: .tile,
           radius: Float(size.width * scale), lineWidth: Float(size.height * scale),
           texture: texture, clips: clips, context: context)
       case .image(let image, let rect):
         guard rect.width > 0, rect.height > 0 else { continue }
-        let texture = try makeTexture(from: rasterizeImage(image))
+        let bounds = pixelRect(rect, scale: scale)
+        let texture = try imageTexture(image, size: bounds.size)
         try encodeItem(
-          pixelRect(rect, scale: scale), color: SIMD4(1, 1, 1, 1), kind: .imageTexture,
+          bounds, color: SIMD4(1, 1, 1, 1), kind: .imageTexture,
           texture: texture, clips: clips, context: context)
       case .text(let string, let font, let color, let origin, let spacing):
         let text = try rasterizeText(
@@ -284,6 +286,12 @@ final class GPUCompositor {
       type: .triangle, vertexStart: 0, vertexCount: CompositorConstants.quadVertexCount)
   }
 
+  private func imageTexture(_ image: CGImage, size: CGSize) throws -> any MTLTexture {
+    try images.resource(for: image, size: size) { reduction in
+      try makeTexture(from: reduction ?? ImageSampling.raster(of: image))
+    }
+  }
+
   private func makeTexture(from raster: Raster) throws -> any MTLTexture {
     try raster.pixels.withUnsafeBytes { bytes in
       try Self.makeSharedTexture(
@@ -315,14 +323,6 @@ private func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {
     x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale,
     height: rect.height * scale
   ).standardized
-}
-
-private func rasterizeImage(_ source: CGImage) throws -> Raster {
-  try SoftwareRenderer.rasterize(
-    DisplayList(
-      size: CGSize(width: source.width, height: source.height),
-      commands: [.image(source, CGRect(x: 0, y: 0, width: source.width, height: source.height))]),
-    scale: 1)
 }
 
 private func rasterizeText(

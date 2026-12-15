@@ -1,165 +1,175 @@
 import CoreGraphics
 import Foundation
 
-/// Deterministic sRGB premultiplied-alpha image reduction.
-///
-/// Downscaling first creates a bounded 2× box-filtered mip chain, then applies
-/// bilinear filtering from the nearest retained level. This mirrors the common
-/// linear-plus-mipmap sampling shape used by GPU rasterizers while avoiding a
-/// full-resolution CPU upload for every destination pixel.
+/// Premultiplied sRGB resampling. Use 2x mip levels for large reductions and
+/// bilinear interpolation at the final pixel centers.
 enum ImageSampling {
+    private typealias Pixel = SIMD4<UInt8>
+    private typealias Sum = SIMD4<UInt16>
     private static let maximumPixels = 16_777_216
 
-    static func resize(_ image: CGImage, width: Int, height: Int) -> CGImage? {
-        guard width > 0, height > 0,
-            pixelCount(width: width, height: height) != nil,
-            image.width > 0, image.height > 0,
-            pixelCount(width: image.width, height: image.height) != nil
-        else {
-            return nil
+    static func reductionSize(for source: CGImage, to size: CGSize) -> CGSize? {
+        let width = size.width.rounded()
+        let height = size.height.rounded()
+        guard width > 0, height > 0, width * 2 <= CGFloat(source.width), height * 2 <= CGFloat(source.height)
+        else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    /// Normalize unscaled texture uploads to the same premultiplied RGBA format.
+    static func raster(of source: CGImage) throws -> Raster {
+        let size = CGSize(width: source.width, height: source.height)
+        _ = try rasterDimensions(size: size, scale: 1)
+        guard let bitmap = Bitmap(source) else { throw RenderingError.bitmapContextCreationFailed }
+        return bitmap.raster
+    }
+
+    static func resize(_ source: CGImage, width: Int, height: Int) -> Raster? {
+        guard width > 0, height > 0, width <= maximumPixels / height,
+            source.width > 0, source.height > 0, source.width <= maximumPixels / source.height,
+            var bitmap = Bitmap(source)
+        else { return nil }
+        while bitmap.width / 2 >= width, bitmap.height / 2 >= height {
+            bitmap = bitmap.halfSize()
         }
-
-        guard var current = decode(image) else { return nil }
-        while current.width / 2 >= width, current.height / 2 >= height {
-            guard let next = downsampleHalf(current) else { return nil }
-            current = next
+        if width != bitmap.width || height != bitmap.height {
+            bitmap = bitmap.interpolated(width: width, height: height)
         }
-        guard let resized = bilinear(current, width: width, height: height) else { return nil }
-        return makeImage(resized)
-    }
-
-    private static func decode(_ image: CGImage) -> Bitmap? {
-        let width = image.width
-        let height = image.height
-        guard let byteCount = byteCount(width: width, height: height) else { return nil }
-        var bytes = [UInt8](repeating: 0, count: byteCount)
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-        let success = bytes.withUnsafeMutableBytes { storage in
-            guard
-                let context = CGContext(
-                    data: storage.baseAddress,
-                    width: width,
-                    height: height,
-                    bitsPerComponent: 8,
-                    bytesPerRow: width * 4,
-                    space: colorSpace,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                        | CGBitmapInfo.byteOrder32Big.rawValue
-                )
-            else {
-                return false
-            }
-            // CGImage bitmap rows are retained in top-left order in this destination.
-            context.interpolationQuality = .none
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        return success ? Bitmap(width: width, height: height, bytes: bytes) : nil
-    }
-
-    private static func downsampleHalf(_ source: Bitmap) -> Bitmap? {
-        let width = max(1, source.width / 2)
-        let height = max(1, source.height / 2)
-        guard let count = byteCount(width: width, height: height) else { return nil }
-        var destination = [UInt8](repeating: 0, count: count)
-
-        for y in 0..<height {
-            let sourceY = y * 2
-            for x in 0..<width {
-                let sourceX = x * 2
-                let destinationOffset = (y * width + x) * 4
-                let samples = [
-                    source.offset(x: sourceX, y: sourceY),
-                    source.offset(x: min(sourceX + 1, source.width - 1), y: sourceY),
-                    source.offset(x: sourceX, y: min(sourceY + 1, source.height - 1)),
-                    source.offset(
-                        x: min(sourceX + 1, source.width - 1), y: min(sourceY + 1, source.height - 1)),
-                ]
-                for channel in 0..<4 {
-                    let total = samples.reduce(0) { $0 + Int(source.bytes[$1 + channel]) }
-                    destination[destinationOffset + channel] = UInt8((total + 2) / 4)
-                }
-            }
-        }
-        return Bitmap(width: width, height: height, bytes: destination)
-    }
-
-    private static func bilinear(_ source: Bitmap, width: Int, height: Int) -> Bitmap? {
-        guard let count = byteCount(width: width, height: height) else { return nil }
-        if source.width == width, source.height == height { return source }
-        var destination = [UInt8](repeating: 0, count: count)
-        let scaleX = Double(source.width) / Double(width)
-        let scaleY = Double(source.height) / Double(height)
-
-        for y in 0..<height {
-            let sourceY = (Double(y) + 0.5) * scaleY - 0.5
-            let y0 = max(0, min(source.height - 1, Int(floor(sourceY))))
-            let y1 = min(source.height - 1, y0 + 1)
-            let fractionY = Float(max(0, min(1, sourceY - Double(y0))))
-            for x in 0..<width {
-                let sourceX = (Double(x) + 0.5) * scaleX - 0.5
-                let x0 = max(0, min(source.width - 1, Int(floor(sourceX))))
-                let x1 = min(source.width - 1, x0 + 1)
-                let fractionX = Float(max(0, min(1, sourceX - Double(x0))))
-                let topLeft = source.offset(x: x0, y: y0)
-                let topRight = source.offset(x: x1, y: y0)
-                let bottomLeft = source.offset(x: x0, y: y1)
-                let bottomRight = source.offset(x: x1, y: y1)
-                let destinationOffset = (y * width + x) * 4
-
-                for channel in 0..<4 {
-                    let top =
-                        Float(source.bytes[topLeft + channel]) * (1 - fractionX)
-                        + Float(source.bytes[topRight + channel]) * fractionX
-                    let bottom =
-                        Float(source.bytes[bottomLeft + channel]) * (1 - fractionX)
-                        + Float(source.bytes[bottomRight + channel]) * fractionX
-                    destination[destinationOffset + channel] = UInt8(
-                        (top * (1 - fractionY) + bottom * fractionY).rounded())
-                }
-            }
-        }
-        return Bitmap(width: width, height: height, bytes: destination)
-    }
-
-    private static func makeImage(_ bitmap: Bitmap) -> CGImage? {
-        let data = Data(bitmap.bytes)
-        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-        return CGImage(
-            width: bitmap.width,
-            height: bitmap.height,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: bitmap.width * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGBitmapInfo(
-                rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: false,
-            intent: .defaultIntent
-        )
-    }
-
-    private static func pixelCount(width: Int, height: Int) -> Int? {
-        guard width > 0, height > 0 else { return nil }
-        let (count, overflow) = width.multipliedReportingOverflow(by: height)
-        return !overflow && count <= maximumPixels ? count : nil
-    }
-
-    private static func byteCount(width: Int, height: Int) -> Int? {
-        guard let pixels = pixelCount(width: width, height: height) else { return nil }
-        let (bytes, overflow) = pixels.multipliedReportingOverflow(by: 4)
-        return overflow ? nil : bytes
+        return bitmap.raster
     }
 
     private struct Bitmap {
         let width: Int
         let height: Int
-        let bytes: [UInt8]
+        var pixels: [Pixel]
 
-        func offset(x: Int, y: Int) -> Int {
-            (y * width + x) * 4
+        var raster: Raster {
+            Raster(width: width, height: height, pixels: pixels.withUnsafeBytes { Data($0) })
         }
+
+        init(width: Int, height: Int) {
+            self.width = width
+            self.height = height
+            pixels = Array(repeating: .zero, count: width * height)
+        }
+
+        init?(_ source: CGImage) {
+            self.init(width: source.width, height: source.height)
+            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            let success = pixels.withUnsafeMutableBytes { storage in
+                guard let context = CGContext(
+                    data: storage.baseAddress, width: width, height: height,
+                    bitsPerComponent: RenderLimits.bitsPerComponent,
+                    bytesPerRow: width * RenderLimits.bytesPerPixel,
+                    space: RenderLimits.colorSpace, bitmapInfo: RenderLimits.bitmapInfo.rawValue
+                ) else { return false }
+                context.interpolationQuality = .none
+                context.draw(source, in: bounds)
+                return true
+            }
+            if !success { return nil }
+        }
+
+        func halfSize() -> Bitmap {
+            var result = Bitmap(width: width / 2, height: height / 2)
+            let oddWidth = width % 2 != 0
+            let oddHeight = height % 2 != 0
+            // With an odd source dimension the middle texel has double weight.
+            // Both exterior edges therefore contribute to the next mip level.
+            let shift: UInt16 = 2 + (oddWidth ? 1 : 0) + (oddHeight ? 1 : 0)
+            func row(_ start: Int) -> Sum {
+                let first = Sum(truncatingIfNeeded: pixels[start])
+                let second = Sum(truncatingIfNeeded: pixels[start + 1])
+                guard oddWidth else { return first &+ second }
+                return first &+ second &+ second &+ Sum(truncatingIfNeeded: pixels[start + 2])
+            }
+            for y in 0..<result.height {
+                for x in 0..<result.width {
+                    let offset = 2 * (y * width + x)
+                    let next = row(offset + width)
+                    var sum = row(offset) &+ next
+                    if oddHeight { sum = sum &+ next &+ row(offset + 2 * width) }
+                    result.pixels[y * result.width + x] = Pixel(truncatingIfNeeded: sum &>> shift)
+                }
+            }
+            return result
+        }
+
+        func interpolated(width: Int, height: Int) -> Bitmap {
+            var result = Bitmap(width: width, height: height)
+            // Step across each scanline in high precision from a single inverse
+            // scale. Map row centers independently in the texture's Float space.
+            let dx = Double(1 / (Float(width) / Float(self.width)))
+            let scaleY = Float(height) / Float(self.height)
+            let horizontal = (0..<width).map { sample((Double($0) + 0.5) * dx, limit: self.width) }
+            let vertical = (0..<height).map { sample(Double((Float($0) + 0.5) / scaleY), limit: self.height) }
+            for (y, v) in vertical.enumerated() {
+                let top = v.lower * self.width
+                let bottom = v.upper * self.width
+                for (x, u) in horizontal.enumerated() {
+                    let a = Sum(truncatingIfNeeded: pixels[top + u.lower])
+                    let b = Sum(truncatingIfNeeded: pixels[top + u.upper])
+                    let c = Sum(truncatingIfNeeded: pixels[bottom + u.lower])
+                    let d = Sum(truncatingIfNeeded: pixels[bottom + u.upper])
+                    // Four fractional bits per axis keep the largest sum at 255 × 256.
+                    let upper = a &* (16 - u.fraction) &+ b &* u.fraction
+                    let lower = c &* (16 - u.fraction) &+ d &* u.fraction
+                    let sum = upper &* (16 - v.fraction) &+ lower &* v.fraction
+                    result.pixels[y * width + x] = Pixel(truncatingIfNeeded: sum &>> 8)
+                }
+            }
+            return result
+        }
+
+        private func sample(_ center: Double, limit: Int) -> (lower: Int, upper: Int, fraction: UInt16) {
+            let position = min(Double(limit - 1), max(0, center - 0.5))
+            let start = Int(position)
+            return (start, min(start + 1, limit - 1), UInt16((position - Double(start)) * 16))
+        }
+    }
+}
+
+/// Per-renderer cache. Retaining the immutable source prevents identity collisions
+/// if the host releases it while old resources are still in use.
+final class ImageResourceCache<Resource> {
+    private struct Entry {
+        let source: CGImage
+        let size: CGSize
+        let cost: Int
+        let resource: Resource
+    }
+
+    private var entries: [Entry] = []
+    private var cost = 0
+    private let byteLimit: Int
+
+    init(byteLimit: Int = 32 * 1024 * 1024) {
+        self.byteLimit = max(0, byteLimit)
+    }
+
+    /// A nil reduction lets the software renderer reuse the original image directly.
+    func resource(for source: CGImage, size: CGSize, make: (Raster?) throws -> Resource) rethrows -> Resource {
+        let reduced = ImageSampling.reductionSize(for: source, to: size)
+        let key = reduced ?? CGSize(width: source.width, height: source.height)
+        if let index = entries.lastIndex(where: { $0.source === source && $0.size == key }) {
+            let hit = entries.remove(at: index)
+            entries.append(hit)
+            return hit.resource
+        }
+        let reduction = reduced.flatMap { ImageSampling.resize(source, width: Int($0.width), height: Int($0.height)) }
+        let resource = try make(reduction)
+        let (sourceBytes, overflow) = source.bytesPerRow.multipliedReportingOverflow(by: source.height)
+        guard !overflow, sourceBytes <= byteLimit,
+            let resourceBytes = try? checkedByteCount(
+                width: reduction?.width ?? source.width, height: reduction?.height ?? source.height),
+            resourceBytes <= byteLimit - sourceBytes
+        else { return resource }
+        let added = sourceBytes + resourceBytes
+        while entries.count >= 32 || cost > byteLimit - added {
+            cost -= entries.removeFirst().cost
+        }
+        entries.append(Entry(source: source, size: key, cost: added, resource: resource))
+        cost += added
+        return resource
     }
 }

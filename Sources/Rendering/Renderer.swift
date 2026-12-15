@@ -48,7 +48,7 @@ public enum RenderingError: Error, LocalizedError, Sendable {
 public enum SoftwareRenderer {
   /// Renders a display list into a standard sRGB, premultiplied-RGBA image.
   public static func render(_ list: DisplayList, scale: Double = 1) throws -> CGImage {
-    try rasterize(list, scale: scale).image
+    try rasterize(list, scale: scale).makeImage()
   }
 
   static func rasterize(_ list: DisplayList, scale: Double) throws -> Raster {
@@ -76,15 +76,14 @@ public enum SoftwareRenderer {
       context.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
       context.setShouldAntialias(true)
       context.setAllowsAntialiasing(true)
-      try paint(list.commands, in: context)
+      try paint(list.commands, in: context, scale: scale)
     }
 
-    let data = Data(pixels)
-    let cgImage = try image(width: width, height: height, pixels: data)
-    return Raster(width: width, height: height, pixels: data, image: cgImage)
+    return Raster(width: width, height: height, pixels: Data(pixels))
   }
 
-  private static func paint(_ commands: [DrawCommand], in context: CGContext) throws {
+  private static func paint(_ commands: [DrawCommand], in context: CGContext, scale: Double) throws {
+    let images = ImageResourceCache<CGImage>()
     var savedClipCount = 0
     defer {
       while savedClipCount > 0 {
@@ -154,10 +153,12 @@ public enum SoftwareRenderer {
         try paintGradient(gradient, rect: rect, in: context)
 
       case .image(let image, let rect):
+        let size = CGSize(width: rect.width * scale, height: rect.height * scale)
+        let sampled = try images.resource(for: image, size: size) { try $0?.makeImage() ?? image }
         // CGImage coordinates are y-up. Isolate their transform from browser coordinates.
         withFlippedRect(rect, in: context) {
           context.interpolationQuality = .high
-          context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+          context.draw(sampled, in: CGRect(origin: .zero, size: rect.size))
         }
 
       case .clip(let rect, let radius):
@@ -388,7 +389,9 @@ struct Raster {
   let width: Int
   let height: Int
   let pixels: Data
-  let image: CGImage
+  func makeImage() throws -> CGImage {
+    try image(width: width, height: height, pixels: pixels)
+  }
 }
 
 private func roundedPath(_ rect: CGRect, radius: Double) -> CGPath {

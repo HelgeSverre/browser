@@ -1,103 +1,49 @@
 import CoreGraphics
-import Foundation
-import XCTest
-
+import Testing
 @testable import Rendering
 
-final class ImageSamplingTests: XCTestCase {
-    func testIdentityPreservesTopLeftRGBAOrder() throws {
-        let source = try makeImage(
-            width: 2, height: 2,
-            bytes: [
-                255, 0, 0, 255, 0, 255, 0, 255,
-                0, 0, 255, 255, 255, 255, 255, 255,
-            ])
-        let result = try XCTUnwrap(ImageSampling.resize(source, width: 2, height: 2))
+@Suite("Premultiplied image sampling")
+struct ImageSamplingTests {
+    @Test func mipLevelsPreserveOpacityAndIncludeOddEdges() throws {
+        let red: [UInt8] = [255, 0, 0, 255]
+        let green: [UInt8] = [0, 255, 0, 255]
+        let clear: [UInt8] = [0, 0, 0, 0]
+        let even = try rgbaImage(width: 2, height: 2, pixels: red + green + clear + clear)
+        let half = try #require(ImageSampling.resize(even, width: 1, height: 1))
+        #expect(Array(half.pixels) == [63, 63, 0, 127])
 
-        XCTAssertEqual(bytes(of: result), bytes(of: source))
+        // A 1:2:1 filter in each direction gives the center four times the corner's weight.
+        let odd = try rgbaImage(width: 3, height: 3, pixels: [
+            clear, clear, clear, clear, red, clear, clear, clear, green,
+        ].flatMap { $0 })
+        let reduced = try #require(ImageSampling.resize(odd, width: 1, height: 1))
+        #expect(Array(reduced.pixels) == [63, 15, 0, 79])
     }
 
-    func testHalfMipmapAveragesPremultipliedPixels() throws {
-        let source = try makeImage(
-            width: 2, height: 2,
-            bytes: [
-                255, 0, 0, 255, 0, 255, 0, 255,
-                0, 0, 255, 255, 255, 255, 255, 255,
-            ])
-        let result = try XCTUnwrap(ImageSampling.resize(source, width: 1, height: 1))
-
-        XCTAssertEqual(bytes(of: result), [128, 128, 128, 255])
+    @Test func interpolationBetweenMipSamplesUsesDestinationPixelCenters() throws {
+        let intensities: [UInt8] = [0, 64, 128, 192]
+        let row: [UInt8] = intensities.flatMap { [$0, 0, 0, 255, $0, 0, 0, 255] }
+        let source = try rgbaImage(width: 8, height: 2, pixels: row + row)
+        let result = try #require(ImageSampling.resize(source, width: 3, height: 1))
+        #expect(Array(result.pixels) == [8, 0, 0, 255, 96, 0, 0, 255, 180, 0, 0, 255])
     }
 
-    func testTransparentPixelsStayPremultipliedDuringReduction() throws {
-        let source = try makeImage(
-            width: 2, height: 2,
-            bytes: [
-                255, 0, 0, 255, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, 0,
-            ])
-        let result = try XCTUnwrap(ImageSampling.resize(source, width: 1, height: 1))
-
-        XCTAssertEqual(bytes(of: result), [64, 0, 0, 64])
-    }
-
-    func testMipmapAndBilinearReductionIsDeterministic() throws {
-        let source = try makeImage(width: 640, height: 640, bytes: checkerboard(width: 640, height: 640))
-        let first = try XCTUnwrap(ImageSampling.resize(source, width: 269, height: 269))
-        let second = try XCTUnwrap(ImageSampling.resize(source, width: 269, height: 269))
-
-        XCTAssertEqual(first.width, 269)
-        XCTAssertEqual(first.height, 269)
-        XCTAssertEqual(bytes(of: first), bytes(of: second))
-    }
-
-    func testRejectsUnboundedDestination() throws {
-        let source = try makeImage(width: 1, height: 1, bytes: [0, 0, 0, 0])
-
-        XCTAssertNil(ImageSampling.resize(source, width: 20_000, height: 20_000))
-    }
-
-    private func makeImage(width: Int, height: Int, bytes: [UInt8]) throws -> CGImage {
-        let data = Data(bytes)
-        guard let provider = CGDataProvider(data: data as CFData),
-            let image = CGImage(
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bitsPerPixel: 32,
-                bytesPerRow: width * 4,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGBitmapInfo(
-                    rawValue: CGImageAlphaInfo.premultipliedLast.rawValue
-                        | CGBitmapInfo.byteOrder32Big.rawValue),
-                provider: provider,
-                decode: nil,
-                shouldInterpolate: false,
-                intent: .defaultIntent
-            )
-        else {
-            throw RenderingError.imageCreationFailed
-        }
-        return image
-    }
-
-    private func bytes(of image: CGImage) -> [UInt8] {
-        let data = image.dataProvider!.data!
-        return Array(UnsafeBufferPointer(start: CFDataGetBytePtr(data), count: CFDataGetLength(data)))
-    }
-
-    private func checkerboard(width: Int, height: Int) -> [UInt8] {
-        var output = [UInt8](repeating: 0, count: width * height * 4)
-        for y in 0..<height {
-            for x in 0..<width {
-                let offset = (y * width + x) * 4
-                let value: UInt8 = ((x / 8 + y / 8) & 1) == 0 ? 24 : 232
-                output[offset] = value
-                output[offset + 1] = UInt8((Int(value) + x) & 255)
-                output[offset + 2] = UInt8((Int(value) + y) & 255)
-                output[offset + 3] = 255
+    @Test func reuseRequiresMatchingSizeAndRespectsMemoryBudget() throws {
+        let source = try rgbaImage(width: 4, height: 4, pixels: Array(repeating: 255, count: 64))
+        let cache = ImageResourceCache<Int>(byteLimit: 80)
+        var creations = 0
+        func sample(_ side: Int) -> Int {
+            cache.resource(for: source, size: CGSize(width: side, height: side)) { sampled in
+                creations += 1
+                return sampled?.width ?? source.width
             }
         }
-        return output
+        #expect([2, 2, 1, 2].map(sample) == [2, 2, 1, 2])
+        #expect(creations == 3)
+    }
+
+    @Test func rejectsUnboundedDestination() throws {
+        let source = try rgbaImage(width: 1, height: 1, pixels: [0, 0, 0, 0])
+        #expect(ImageSampling.resize(source, width: .max, height: 2) == nil)
     }
 }
