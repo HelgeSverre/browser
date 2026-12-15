@@ -1,0 +1,400 @@
+import CoreGraphics
+import CoreText
+import Foundation
+import Graphics
+import Metal
+
+/// Errors raised while rasterizing a display list or moving pixels through Metal.
+public enum RenderingError: Error, LocalizedError, Sendable {
+  case invalidScale(Double)
+  case invalidCanvasSize(CGSize)
+  case bitmapContextCreationFailed
+  case imageCreationFailed
+  case metalUnavailable
+  case commandQueueCreationFailed
+  case shaderCompilationFailed(String)
+  case pipelineCreationFailed(String)
+  case textureCreationFailed
+  case bufferCreationFailed
+  case commandBufferCreationFailed
+  case renderPassCreationFailed
+  case commandFailed(String)
+
+  public var errorDescription: String? {
+    switch self {
+    case .invalidScale(let scale):
+      "The rendering scale must be finite and greater than zero. Got \(scale)."
+    case .invalidCanvasSize(let size):
+      "The canvas size must be finite and non-negative. Got \(size)."
+    case .bitmapContextCreationFailed: "Unable to create an RGBA bitmap context."
+    case .imageCreationFailed: "Unable to create a CGImage from the rendered pixels."
+    case .metalUnavailable: "No Metal device is available on this Mac."
+    case .commandQueueCreationFailed: "Unable to create a Metal command queue."
+    case .shaderCompilationFailed(let message): "Metal shader compilation failed. \(message)"
+    case .pipelineCreationFailed(let message): "Metal pipeline creation failed. \(message)"
+    case .textureCreationFailed: "Unable to allocate a Metal texture."
+    case .bufferCreationFailed: "Unable to allocate a Metal readback buffer."
+    case .commandBufferCreationFailed: "Unable to create a Metal command buffer."
+    case .renderPassCreationFailed: "Unable to configure a Metal render pass."
+    case .commandFailed(let message): "Metal command execution failed. \(message)"
+    }
+  }
+}
+
+/// A deterministic CPU renderer used by unit tests and as the correctness oracle
+/// for the Metal compositor. Coordinates are CSS pixels with a top-left origin.
+public enum SoftwareRenderer {
+  /// Renders a display list into a standard sRGB, premultiplied-RGBA image.
+  public static func render(_ list: DisplayList, scale: Double = 1) throws -> CGImage {
+    try rasterize(list, scale: scale).image
+  }
+
+  static func rasterize(_ list: DisplayList, scale: Double) throws -> Raster {
+    guard scale.isFinite, scale > 0 else {
+      throw RenderingError.invalidScale(scale)
+    }
+    guard list.size.width.isFinite, list.size.height.isFinite,
+      list.size.width >= 0, list.size.height >= 0
+    else {
+      throw RenderingError.invalidCanvasSize(list.size)
+    }
+
+    let width = Int((list.size.width * scale).rounded(.up))
+    let height = Int((list.size.height * scale).rounded(.up))
+    guard width > 0, height > 0 else {
+      throw RenderingError.invalidCanvasSize(list.size)
+    }
+    let byteCount = try checkedByteCount(width: width, height: height)
+    var pixels = [UInt8](repeating: 0, count: byteCount)
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    try pixels.withUnsafeMutableBytes { bytes in
+      guard
+        let context = CGContext(
+          data: bytes.baseAddress,
+          width: width,
+          height: height,
+          bitsPerComponent: 8,
+          bytesPerRow: width * 4,
+          space: colorSpace,
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            | CGBitmapInfo.byteOrder32Big.rawValue
+        )
+      else {
+        throw RenderingError.bitmapContextCreationFailed
+      }
+
+      // Core Graphics bitmaps use a bottom-left origin. Browser geometry does not.
+      context.translateBy(x: 0, y: CGFloat(height))
+      context.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+      context.setShouldAntialias(true)
+      context.setAllowsAntialiasing(true)
+      try paint(list.commands, in: context)
+    }
+
+    let data = Data(pixels)
+    guard let provider = CGDataProvider(data: data as CFData),
+      let image = CGImage(
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        bytesPerRow: width * 4,
+        space: colorSpace,
+        bitmapInfo: CGBitmapInfo(
+          rawValue:
+            CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+        provider: provider,
+        decode: nil,
+        shouldInterpolate: true,
+        intent: .defaultIntent
+      )
+    else {
+      throw RenderingError.imageCreationFailed
+    }
+    return Raster(width: width, height: height, pixels: data, image: image)
+  }
+
+  private static func paint(_ commands: [DrawCommand], in context: CGContext) throws {
+    var savedClipCount = 0
+    defer {
+      while savedClipCount > 0 {
+        context.restoreGState()
+        savedClipCount -= 1
+      }
+    }
+
+    for command in commands {
+      switch command {
+      case .fill(let rect, let color, let radius):
+        context.saveGState()
+        context.setFillColor(cgColor(color))
+        context.addPath(roundedPath(rect, radius: radius))
+        context.fillPath()
+        context.restoreGState()
+
+      case .stroke(let rect, let color, let width, let radius):
+        guard width > 0 else { continue }
+        context.saveGState()
+        // CSS borders are inside their border box. Clipping preserves that edge.
+        context.addPath(roundedPath(rect, radius: radius))
+        context.clip()
+        context.setStrokeColor(cgColor(color))
+        context.setLineWidth(CGFloat(width))
+        context.addPath(roundedPath(rect, radius: radius))
+        context.strokePath()
+        context.restoreGState()
+
+      case .shadow(let rect, let color, let radius, let blur, let offset):
+        context.saveGState()
+        // Render only the shadow exterior. The opaque source is clipped away.
+        // Four blur radii contain the visible contribution without creating an
+        // unbounded clipping path for a small shadow.
+        let extent = max(1, max(abs(offset.width), abs(offset.height)) + max(0, blur) * 4)
+        let exterior = CGRect(
+          x: rect.minX - extent,
+          y: rect.minY - extent,
+          width: rect.width + extent * 2,
+          height: rect.height + extent * 2
+        )
+        let mask = CGMutablePath()
+        mask.addRect(exterior)
+        mask.addPath(roundedPath(rect, radius: radius))
+        context.addPath(mask)
+        context.clip(using: .evenOdd)
+        context.setShadow(offset: offset, blur: CGFloat(max(0, blur)), color: cgColor(color))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.addPath(roundedPath(rect, radius: radius))
+        context.fillPath()
+        context.restoreGState()
+
+      case .text(let string, let font, let color, let origin, let spacing):
+        context.saveGState()
+        let attributes: [NSAttributedString.Key: Any] = [
+          kCTFontAttributeName as NSAttributedString.Key: font,
+          kCTForegroundColorAttributeName as NSAttributedString.Key: cgColor(color),
+          kCTKernAttributeName as NSAttributedString.Key: CGFloat(spacing),
+        ]
+        let attributed = NSAttributedString(string: string, attributes: attributes)
+        let line = CTLineCreateWithAttributedString(attributed)
+        // Core Text glyph outlines are y-up. The browser canvas is y-down.
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        context.textPosition = origin
+        CTLineDraw(line, context)
+        context.restoreGState()
+
+      case .image(let image, let rect):
+        context.saveGState()
+        context.interpolationQuality = .high
+        // CGImage coordinates are y-up. Isolate their transform from browser coordinates.
+        context.translateBy(x: rect.minX, y: rect.minY + rect.height)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+        context.restoreGState()
+
+      case .clip(let rect, let radius):
+        context.saveGState()
+        context.addPath(roundedPath(rect, radius: radius))
+        context.clip()
+        savedClipCount += 1
+
+      case .restore:
+        if savedClipCount > 0 {
+          context.restoreGState()
+          savedClipCount -= 1
+        }
+      }
+    }
+  }
+}
+
+/// A Metal compositor which accepts the same display list as `SoftwareRenderer`.
+/// Geometry is drawn by Metal. Text, shadows and images are uploaded as compact
+/// item textures, so a normal display list never uploads a CPU-rendered frame.
+public final class MetalRenderer {
+  private let device: any MTLDevice
+  private let commandQueue: any MTLCommandQueue
+  private let pipeline: any MTLRenderPipelineState
+
+  public init() throws {
+    guard let device = MTLCreateSystemDefaultDevice() else {
+      throw RenderingError.metalUnavailable
+    }
+    guard let commandQueue = device.makeCommandQueue() else {
+      throw RenderingError.commandQueueCreationFailed
+    }
+    let library: any MTLLibrary
+    do {
+      library = try device.makeLibrary(source: Self.shaderSource, options: nil)
+    } catch {
+      throw RenderingError.shaderCompilationFailed(error.localizedDescription)
+    }
+    guard let vertex = library.makeFunction(name: "itemVertex"),
+      let fragment = library.makeFunction(name: "itemFragment")
+    else {
+      throw RenderingError.shaderCompilationFailed("The embedded shader entry points are missing.")
+    }
+    let descriptor = MTLRenderPipelineDescriptor()
+    descriptor.vertexFunction = vertex
+    descriptor.fragmentFunction = fragment
+    descriptor.colorAttachments[0].pixelFormat = .rgba8Unorm
+    descriptor.colorAttachments[0].isBlendingEnabled = true
+    descriptor.colorAttachments[0].rgbBlendOperation = .add
+    descriptor.colorAttachments[0].alphaBlendOperation = .add
+    descriptor.colorAttachments[0].sourceRGBBlendFactor = .one
+    descriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
+    descriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+    descriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+    do {
+      pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+    } catch {
+      throw RenderingError.pipelineCreationFailed(error.localizedDescription)
+    }
+    self.device = device
+    self.commandQueue = commandQueue
+  }
+
+  /// Renders into an off-screen RGBA8 Metal texture and synchronously reads it back.
+  public func render(_ list: DisplayList, scale: Double = 1) throws -> CGImage {
+    try GPUCompositor(device: device, commandQueue: commandQueue, pipeline: pipeline).render(
+      list, scale: scale)
+  }
+
+  private static let shaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct DrawUniforms {
+        float4 rect;
+        float4 color;
+        float4 style;
+        float4 canvas;
+        float4 clip0;
+        float4 clip1;
+        float4 clip2;
+        float4 clip3;
+        float4 clipRadii;
+    };
+
+    struct VertexOutput {
+        float4 position [[position]];
+        float2 local;
+    };
+
+    float roundedCoverage(float2 point, float4 rect, float radius) {
+        float cappedRadius = max(0.0, min(radius, min(rect.z, rect.w) * 0.5));
+        float2 local = point - rect.xy - rect.zw * 0.5;
+        float2 q = abs(local) - (rect.zw * 0.5 - cappedRadius);
+        float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - cappedRadius;
+        return 1.0 - smoothstep(-0.5, 0.5, distance);
+    }
+
+    float clipCoverage(float2 point, DrawUniforms uniforms) {
+        float result = 1.0;
+        if (uniforms.clipRadii.x >= 0.0) result *= roundedCoverage(point, uniforms.clip0, uniforms.clipRadii.x);
+        if (uniforms.clipRadii.y >= 0.0) result *= roundedCoverage(point, uniforms.clip1, uniforms.clipRadii.y);
+        if (uniforms.clipRadii.z >= 0.0) result *= roundedCoverage(point, uniforms.clip2, uniforms.clipRadii.z);
+        if (uniforms.clipRadii.w >= 0.0) result *= roundedCoverage(point, uniforms.clip3, uniforms.clipRadii.w);
+        return result;
+    }
+
+    vertex VertexOutput itemVertex(uint vertexID [[vertex_id]], constant DrawUniforms& uniforms [[buffer(0)]]) {
+        constexpr float2 corners[] = {
+            float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
+            float2(0.0, 1.0), float2(1.0, 0.0), float2(1.0, 1.0)
+        };
+        float2 point = uniforms.rect.xy + corners[vertexID] * uniforms.rect.zw;
+        VertexOutput result;
+        result.position = float4(point.x / uniforms.canvas.x * 2.0 - 1.0, 1.0 - point.y / uniforms.canvas.y * 2.0, 0.0, 1.0);
+        result.local = corners[vertexID];
+        return result;
+    }
+
+    fragment float4 itemFragment(
+        VertexOutput input [[stage_in]],
+        constant DrawUniforms& uniforms [[buffer(0)]],
+        texture2d<float> source [[texture(0)]]
+    ) {
+        float coverage = clipCoverage(input.position.xy, uniforms);
+        if (coverage <= 0.0) discard_fragment();
+        if (uniforms.style.z == 0.0) {
+            coverage *= roundedCoverage(input.position.xy, uniforms.rect, uniforms.style.x);
+            return float4(uniforms.color.rgb * uniforms.color.a, uniforms.color.a) * coverage;
+        }
+        if (uniforms.style.z == 1.0) {
+            float outer = roundedCoverage(input.position.xy, uniforms.rect, uniforms.style.x);
+            float4 inner = uniforms.rect + float4(uniforms.style.y, uniforms.style.y, -2.0 * uniforms.style.y, -2.0 * uniforms.style.y);
+            float innerRadius = max(0.0, uniforms.style.x - uniforms.style.y);
+            coverage *= outer * (1.0 - roundedCoverage(input.position.xy, inner, innerRadius));
+            return float4(uniforms.color.rgb * uniforms.color.a, uniforms.color.a) * coverage;
+        }
+        constexpr sampler textureSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+        return source.sample(textureSampler, input.local) * coverage;
+    }
+    """
+}
+
+struct Raster {
+  let width: Int
+  let height: Int
+  let pixels: Data
+  let image: CGImage
+}
+
+private func roundedPath(_ rect: CGRect, radius: Double) -> CGPath {
+  let normalized = rect.standardized
+  let capped = max(0, min(CGFloat(radius), min(normalized.width, normalized.height) / 2))
+  return CGPath(roundedRect: normalized, cornerWidth: capped, cornerHeight: capped, transform: nil)
+}
+
+func cgColor(_ color: Color) -> CGColor {
+  CGColor(
+    srgbRed: CGFloat(color.x.clamped(to: 0...1)),
+    green: CGFloat(color.y.clamped(to: 0...1)),
+    blue: CGFloat(color.z.clamped(to: 0...1)),
+    alpha: CGFloat(color.w.clamped(to: 0...1))
+  )
+}
+
+func checkedByteCount(width: Int, height: Int) throws -> Int {
+  let (area, overflowArea) = width.multipliedReportingOverflow(by: height)
+  let (byteCount, overflowBytes) = area.multipliedReportingOverflow(by: 4)
+  guard !overflowArea, !overflowBytes else {
+    throw RenderingError.invalidCanvasSize(CGSize(width: width, height: height))
+  }
+  return byteCount
+}
+
+func alignedBytesPerRow(for width: Int) -> Int {
+  let raw = width * 4
+  return (raw + 255) & ~255
+}
+
+func image(width: Int, height: Int, pixels: Data) throws -> CGImage {
+  guard let provider = CGDataProvider(data: pixels as CFData),
+    let result = CGImage(
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bitsPerPixel: 32,
+      bytesPerRow: width * 4,
+      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+      bitmapInfo: CGBitmapInfo(
+        rawValue:
+          CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+      provider: provider,
+      decode: nil,
+      shouldInterpolate: true,
+      intent: .defaultIntent
+    )
+  else {
+    throw RenderingError.imageCreationFailed
+  }
+  return result
+}
+
+extension Float {
+  fileprivate func clamped(to range: ClosedRange<Float>) -> Float {
+    min(max(self, range.lowerBound), range.upperBound)
+  }
+}
