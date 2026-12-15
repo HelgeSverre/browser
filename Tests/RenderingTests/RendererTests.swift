@@ -82,11 +82,19 @@ final class RendererTests: XCTestCase {
 
   func testFractionalTextOriginsPreserveGlyphCoverage() throws {
     let font = CTFontCreateWithName("Helvetica" as CFString, 17, nil)
-    let list = DisplayList(
-      size: CGSize(width: 88, height: 32),
-      commands: [.text("Leaf gy", font, color(1, 0, 0), origin: CGPoint(x: 8.5, y: 19.25), spacing: 0.25)])
+    func sample(x: Double = 8.25, y: Double) -> DisplayList {
+      DisplayList(
+        size: CGSize(width: 88, height: 32),
+        commands: [.text("Leaf gy", font, color(1, 0, 0), origin: CGPoint(x: x, y: y), spacing: 0.25)])
+    }
+    let list = sample(y: 19.25)
     for scale in [1.0, 2.0] {
       let image = try SoftwareRenderer.render(list, scale: scale)
+      let baseline = (19.25 * scale).rounded() / scale
+      let aligned = try SoftwareRenderer.render(sample(y: baseline), scale: scale)
+      let shifted = try SoftwareRenderer.render(sample(x: 8, y: baseline), scale: scale)
+      XCTAssertTrue(rgbaBytes(image) == rgbaBytes(aligned), "Vertical baselines snap to device pixels")
+      XCTAssertFalse(rgbaBytes(image) == rgbaBytes(shifted), "Horizontal positions retain subpixel precision")
       XCTAssertGreaterThan(numberOfOpaquePixels(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)), 0)
       if MTLCreateSystemDefaultDevice() != nil {
         let gpu = try MetalRenderer().render(list, scale: scale)

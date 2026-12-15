@@ -4,11 +4,11 @@ import DOM
 import Foundation
 import Graphics
 
-// Keep geometry on a 1/64 CSS pixel grid. Preserve fractional font metrics
-// until a CSS length becomes a layout distance.
+// Preserve fractional values until a CSS length becomes a layout distance.
 extension Double {
-    func layoutUnit(_ rounding: FloatingPointRoundingRule = .towardZero) -> Double {
-        (self * 64).rounded(rounding) / 64
+    func layoutUnit(_ rounding: FloatingPointRoundingRule = .towardZero, scale: Double = 1) -> Double {
+        let units = 64 * scale
+        return (self * units).rounded(rounding) / units
     }
 }
 
@@ -27,25 +27,27 @@ public final class LayoutEngine {
     public var contentHeight: Double { root.frame.height }
     public init(
         _ document: Node, css: String, viewport: CGSize, images: [String: CGImage], fonts: [String: [Data]],
-        scriptingEnabled: Bool = true
+        scriptingEnabled: Bool = true, scale: Double = 1
     ) {
         let defaults = scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
-        engine = Engine(viewport: viewport, sheet: StyleSheet(author: css, userAgent: defaults, viewportWidth: viewport.width), images: images, fonts: FontBook(fonts: fonts))
+        engine = Engine(viewport: viewport, sheet: StyleSheet(author: css, userAgent: defaults, viewportWidth: viewport.width), images: images, fonts: FontBook(fonts: fonts), scale: scale)
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
         root = engine.build(document)
         engine.layout(root, width: viewport.width, height: viewport.height)
     }
-    public func resize(to size: CGSize) {
-        guard size != engine.viewport else { return }
-        let recascade = engine.sheet.mediaChanges(at: size.width)
+    public func resize(to size: CGSize, scale: Double? = nil) {
+        let newScale = scale.map(Engine.validScale) ?? engine.scale
+        guard size != engine.viewport || newScale != engine.scale else { return }
+        let recascade = newScale != engine.scale || engine.sheet.mediaChanges(at: size.width)
+        engine.scale = newScale
         engine.viewport = size
         engine.sheet = engine.sheet.resized(to: size.width)
         root = recascade ? engine.build(root.node) : engine.reflow(root)
         engine.layout(root, width: size.width, height: size.height)
     }
-    public func paint(scroll: Double, scale: Double = 1) -> LayoutResult {
-        engine.paint(root, scroll: scroll, scale: scale, candidates: interactionCandidates)
+    public func paint(scroll: Double) -> LayoutResult {
+        engine.paint(root, scroll: scroll, scale: engine.scale, candidates: interactionCandidates)
     }
 
     public func scrollOffset(forFragment fragment: String) -> Double {
@@ -61,9 +63,10 @@ public final class LayoutEngine {
     public static func render(
         _ document: Node, css: String, viewport: CGSize,
         images: [String: CGImage] = [:], fonts: [String: [Data]] = [:],
-        scroll: Double = 0
+        scroll: Double = 0, scale: Double = 1
     ) -> LayoutResult {
-        LayoutEngine(document, css: css, viewport: viewport, images: images, fonts: fonts).paint(scroll: scroll)
+        LayoutEngine(document, css: css, viewport: viewport, images: images, fonts: fonts, scale: scale)
+            .paint(scroll: scroll)
     }
 }
 
@@ -152,13 +155,13 @@ final class Box {
         CTFontGetGlyphsForCharacters(font, &zero, &glyph, 1)
         zeroAdvance = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
         let line = style["line-height"] ?? ""
-        fontMetrics = FontMetrics(font)
+        fontMetrics = FontMetrics(font, scale: engine.scale)
         var computed = style
         if let factor = Double(line), factor >= 0, factor * fontSize <= 33_554_431 {
             // A unitless multiplier is inherited and applied to each element's own font.
-            lineHeight = (factor * fontSize).layoutUnit()
+            lineHeight = (factor * fontSize).layoutUnit(scale: engine.scale)
         } else if let pixels = lengths.resolve(line, basis: fontSize), (0...33_554_431).contains(pixels) {
-            lineHeight = pixels.layoutUnit(.toNearestOrAwayFromZero)
+            lineHeight = pixels.layoutUnit(.toNearestOrAwayFromZero, scale: engine.scale)
             computed["line-height"] = "\(lineHeight)px"
         } else {
             lineHeight = fontMetrics.normalHeight
@@ -172,16 +175,22 @@ final class Box {
 
 final class Engine {
     var viewport: CGSize
+    var scale: Double
     var sheet: StyleSheet
     let images: [String: CGImage]
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
 
-    init(viewport: CGSize, sheet: StyleSheet, images: [String: CGImage], fonts: FontBook) {
+    init(viewport: CGSize, sheet: StyleSheet, images: [String: CGImage], fonts: FontBook, scale: Double = 1) {
         self.viewport = viewport
+        self.scale = Self.validScale(scale)
         self.sheet = sheet
         self.images = images
         self.fonts = fonts
+    }
+
+    static func validScale(_ value: Double) -> Double {
+        value.isFinite && value > 0 ? value : 1
     }
 
     func reflow(_ box: Box, parent: Box? = nil) -> Box {

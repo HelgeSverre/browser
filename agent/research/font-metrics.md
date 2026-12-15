@@ -43,12 +43,12 @@ the visible placement gap.
 
 The first four samples had vertical errors of one or two pixels. The [CSS Fonts shorthand](https://drafts.csswg.org/css-fonts-4/#font-prop) resets omitted properties, including line height. Applying that rule exposed independent differences in rounding and in metrics supplied by legacy macOS fonts.
 
-To isolate the inline baseline, place a one-pixel-wide, zero-height inline block directly after a letter. Compare its top edge relative to the containing block and measure the block height. The initial matrix covered nine families, 19 sizes and four line heights. A second matrix added Courier and expanded the heights to `normal`, `1.2`, `120%`, `19.2px`, `22.4px`, `1.4`, `140%` and `40px`. The measured advances and baselines agreed with the following calculations in all 684 and 1,520 cases respectively.
+To isolate the inline baseline, place a one-pixel-wide, zero-height inline block directly after a letter. Compare its top edge relative to the containing block and measure the block height. The initial matrix covered nine families, 19 sizes and four line heights. A second matrix added Courier and expanded the heights to `normal`, `1.2`, `120%`, `19.2px`, `22.4px`, `1.4`, `140%` and `40px`. The expanded matrix reproduced the measured heights and baselines in all 1,520 cases at each of 1× and 2×. Calculate in device pixels and return the result in CSS pixels.
 
-- Round the ascent, descent and line gap separately at CSS scale.
+- Round the ascent, descent and line gap separately at the backing scale.
 - For the original macOS Times, Helvetica and Courier families, add 15% of rounded ascent plus descent, rounded to the nearest pixel, to the ascent. This [documented platform compatibility adjustment](https://chromium.googlesource.com/chromium/src/+/0aee4434a4dba42a42abaea9bfbc0cd196a63bc1/third_party/blink/renderer/platform/fonts/font_metrics.cc) compensates for different Mac and Windows metrics. The newer Times New Roman and Courier New faces use their own metrics.
-- Round specified lengths and percentages to the nearest 1/64 CSS pixel. Truncate a unitless multiplier applied to the computed font size to the same grid. At 16px, `120%` gives 19.203125 and `1.2` gives 19.1875.
-- For the [distribution of leading](https://drafts.csswg.org/css-inline-3/#inline-height), round the half above the text down to a whole CSS pixel. Leave the rest below. The inline block can extend the line when the requested height is particularly small.
+- Round specified lengths and percentages to the nearest 1/64 device pixel. Truncate a unitless multiplier applied to the computed font size to the same grid. At 16px and 1×, `120%` gives 19.203125 and `1.2` gives 19.1875.
+- For the [distribution of leading](https://drafts.csswg.org/css-inline-3/#inline-height), round the half above the text down to a whole device pixel. Leave the rest below. The inline block can extend the line when the requested height is particularly small.
 
 The four initial samples now have their best alignment at zero displacement. Additional neutral lines containing inline flex children measure 16, 17.5 and 33px in both engines, including an empty child.
 
@@ -58,4 +58,23 @@ The original software and Metal samples differed in 421 pixels toward the ends o
 
 Repeated full tests also exposed parallel cold descriptor queries stalled in the macOS font service. Serializing the system descriptor call left page fonts and cached matches independent. Ten consecutive complete suite runs passed after this change.
 
-Chrome still differs in 1,546 pixels across the four samples. The baseline comparison does not establish equivalent shaping, hinting or antialiasing in other fonts.
+Before the coverage sweep, Chrome still differed in 1,546 pixels across the four samples. The baseline comparison does not establish equivalent shaping, hinting or antialiasing in other fonts.
+
+## Glyph coverage sweep
+
+A separate 220 × 112 CSS pixel probe draws `Hpxq0` in 17px regular system UI at integral and fractional origins, with light text on a dark background and under a clip. Capture it as above, setting both the emulated and forced device scale factors to the requested scale. Compare the sum of the absolute differences in each RGB channel. At 1× the original error was 133,533. Enabling subpixel positioning and disabling subpixel quantization and smoothing reduced it to 65,298.
+
+### Distinguishing layout and paint
+
+Use four independent lines with the same foreground and background, a 20px line height and the tops below. Sweep the text origin vertically in quarter-pixel increments, keeping x fractional. For this face, the inline baseline above is 16 CSS pixels from the top at 1× and 16.5 at 2×. The best raster origins are the nearest device pixel to that baseline, with ties rounded toward increasing y.
+
+| CSS top | Best y at 1× in CSS pixels | Best y at 2× in CSS pixels |
+| ---: | ---: | ---: |
+| 7.25 | 23 | 24 |
+| 32.50 | 49 | 49 |
+| 58.75 | 75 | 75.5 |
+| 84.00 | 100 | 100.5 |
+
+Every uncropped line in the sweep had the same residual error at its best origin, 5,274 at 1× and 20,430 at 2×. The half-pixel shift from the layout calculation matters even before painting. A change in display scale can therefore require fresh layout even if the CSS viewport stays the same.
+
+For the original mixed probe, software and Metal now produce identical pixels. Against Chrome the 1× image differs in 867 of 24,640 pixels with a total RGB error of 19,689. The 2× image differs in 1,900 of 98,560 pixels with a total error of 75,213. The residual coverage differences need separate investigation.

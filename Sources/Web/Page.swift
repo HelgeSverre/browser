@@ -34,18 +34,18 @@ public final class Page {
         self.url = url
     }
 
-    public func makeLayout(viewport: CGSize) -> LayoutEngine {
+    public func makeLayout(viewport: CGSize, scale: Double = 1) -> LayoutEngine {
         LayoutEngine(
             document, css: styles, viewport: viewport, images: images, fonts: fonts,
-            scriptingEnabled: scriptingEnabled)
+            scriptingEnabled: scriptingEnabled, scale: scale)
     }
 
     public func scrollOffset(forFragment fragment: String, viewport: CGSize) -> Double {
         makeLayout(viewport: viewport).scrollOffset(forFragment: fragment)
     }
 
-    public func layout(viewport: CGSize, scroll: Double? = nil) -> LayoutResult {
-        let layout = makeLayout(viewport: viewport)
+    public func layout(viewport: CGSize, scroll: Double? = nil, scale: Double = 1) -> LayoutResult {
+        let layout = makeLayout(viewport: viewport, scale: scale)
         let offset = scroll ?? url.fragment.map { layout.scrollOffset(forFragment: $0) } ?? 0
         return layout.paint(scroll: offset)
     }

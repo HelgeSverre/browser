@@ -251,28 +251,32 @@ final class FontBook {
     }
 }
 
-/// Logical line metrics are independent of backing scale and glyph ink bounds.
+/// Round each font metric in device pixels before returning it in CSS pixels.
 struct FontMetrics {
     let ascent: Double
     let descent: Double
     let normalHeight: Double
 
-    init(_ font: CTFont) {
-        var above = CTFontGetAscent(font).rounded()
-        descent = CTFontGetDescent(font).rounded()
+    private let scale: Double
+
+    init(_ font: CTFont, scale: Double) {
+        self.scale = scale
+        var above = (CTFontGetAscent(font) * scale).rounded()
+        let below = (CTFontGetDescent(font) * scale).rounded()
         // The original Mac core fonts have a shorter ascent than their web
         // equivalents. Follow the macOS compatibility rule in agent/research/font-metrics.md.
         switch CTFontCopyFamilyName(font) as String {
         case "Times", "Helvetica", "Courier":
-            above += ((above + descent) * 0.15).rounded()
+            above += ((above + below) * 0.15).rounded()
         default: break
         }
-        ascent = above
-        normalHeight = above + descent + CTFontGetLeading(font).rounded()
+        ascent = above / scale
+        descent = below / scale
+        normalHeight = (above + below + (CTFontGetLeading(font) * scale).rounded()) / scale
     }
 
     func baseline(lineHeight: Double) -> Double {
         // Put any remaining fraction of the leading below the baseline.
-        ascent + floor((lineHeight - ascent - descent) / 2)
+        ascent + floor((lineHeight - ascent - descent) * scale / 2) / scale
     }
 }

@@ -39,6 +39,12 @@ struct InlineTests {
         #expect(try #require(unitless.runs.last?.origin.y) - unitlessBaseline == 19.1875)
         #expect(first - second == 11)
         #expect(unitlessBaseline == second)
+
+        let retina = render("Text", style: "font:17px/20px system-ui", scale: 2)
+        let run = try #require(retina.runs.first)
+        let ascent = (CTFontGetAscent(run.font) * 2).rounded()
+        let descent = (CTFontGetDescent(run.font) * 2).rounded()
+        #expect(run.origin.y * 2 == ascent + floor((40 - ascent - descent) / 2))
     }
 
     @Test func inlineFlexSharesItsFirstBaselineWithSurroundingText() throws {
@@ -85,11 +91,13 @@ struct InlineTests {
 
     private typealias Run = (text: String, font: CTFont, origin: CGPoint)
 
-    private func render(_ input: String, style: String = "", width: Int = 200) -> (runs: [Run], fills: [CGRect]) {
+    private func render(
+        _ input: String, style: String = "", width: Int = 200, scale: Double = 1
+    ) -> (runs: [Run], fills: [CGRect]) {
         let document = HTMLParser.parse("<!doctype html><body>\(input)</body>")
         let result = LayoutEngine.render(
             document, css: "body { margin:0; font:16px Times; \(style) }",
-            viewport: CGSize(width: width, height: 240))
+            viewport: CGSize(width: width, height: 240), scale: scale)
         var runs: [Run] = []
         var fills: [CGRect] = []
         for command in result.displayList.commands {

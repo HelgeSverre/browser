@@ -76,6 +76,10 @@ public enum SoftwareRenderer {
       context.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
       context.setShouldAntialias(true)
       context.setAllowsAntialiasing(true)
+      context.setShouldSubpixelPositionFonts(true)
+      context.setShouldSubpixelQuantizeFonts(false)
+      context.setShouldSmoothFonts(false)
+      context.setAllowsFontSmoothing(false)
       try paint(list.commands, in: context, scale: scale)
     }
 
@@ -125,7 +129,7 @@ public enum SoftwareRenderer {
         let line = makeTextLine(string, font: font, color: color, spacing: spacing)
         // Core Text glyph outlines are y-up. The browser canvas is y-down.
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        context.textPosition = origin
+        context.textPosition = CGPoint(x: origin.x, y: floor(origin.y * scale + 0.5) / scale)
         CTLineDraw(line, context)
         context.restoreGState()
 

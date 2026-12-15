@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Graphics
 import HTML
 import Layout
 import Testing
@@ -26,15 +27,21 @@ import Testing
         }
         """
         let engine = LayoutEngine(document, css: css, viewport: CGSize(width: 800, height: 600), images: [:], fonts: [:])
-        for width in [720, 640, 600, 480, 360, 720, 1024] {
+        func baselines(_ result: LayoutResult) -> [CGPoint] {
+            result.displayList.commands.compactMap { command in
+                if case .text(_, _, _, let origin, _) = command { return origin }
+                return nil
+            }
+        }
+        for (width, scale) in [(720, 1.0), (640, 1), (600, 1), (480, 1), (480, 2), (360, 2), (720, 2), (720, 1)] {
             let size = CGSize(width: width, height: width - 80)
-            engine.resize(to: size)
+            engine.resize(to: size, scale: scale)
             let resized = engine.paint(scroll: 0)
-            let fresh = LayoutEngine.render(document, css: css, viewport: size)
+            let fresh = LayoutEngine.render(document, css: css, viewport: size, scale: scale)
             #expect(resized.frames == fresh.frames)
             #expect(resized.contentHeight == fresh.contentHeight)
             #expect(resized.links.map(\.rect) == fresh.links.map(\.rect))
-            #expect(resized.displayList.commands.count == fresh.displayList.commands.count)
+            #expect(baselines(resized) == baselines(fresh))
         }
     }
 }

@@ -52,9 +52,9 @@ actor Content {
         try Task.checkCancellation()
         guard let page else { return nil }
         if let layout {
-            layout.resize(to: request.size)
+            layout.resize(to: request.size, scale: request.scale)
         } else {
-            layout = page.makeLayout(viewport: request.size)
+            layout = page.makeLayout(viewport: request.size, scale: request.scale)
         }
         guard let layout else { return nil }
         try Task.checkCancellation()
@@ -62,7 +62,7 @@ actor Content {
         let desired = pendingFragment.map { layout.scrollOffset(forFragment: $0) } ?? request.scroll
         let offset = range.clamped(desired)
         pendingFragment = nil
-        let result = layout.paint(scroll: offset, scale: request.scale)
+        let result = layout.paint(scroll: offset)
         let image: CGImage?
         if let target {
             let gpu = try renderer ?? MetalRenderer(displaying: target)
