@@ -274,6 +274,28 @@ struct LanguageSemanticsTests {
         }
     }
 
+    @Test("Date keeps a clipped time value and converts it to calendar fields and strings")
+    func dates() throws {
+        #expect(
+            try value(
+                """
+                var leap = new Date(Date.UTC(2020, 1, 29, 12, 30, 45, 123));
+                var rolled = new Date(2001, 0, 31);
+                rolled.setMonth(1);
+                [leap.toISOString(), leap.getUTCDay(), Date.parse('1970-01-02T00:00:00Z'),
+                 new Date(0).toUTCString(), rolled.getMonth() + ':' + rolled.getDate(),
+                 Date.parse(new Date(1e12).toString()), Date.parse(new Date(-1e12).toUTCString()),
+                 new Date(8.64e15 + 1).getTime(), new Date(1999, 11).getFullYear(), new Date(99, 0).getFullYear(),
+                 JSON.stringify({ at: new Date(0) }), typeof (new Date(0) + 1), new Date(5) - 2,
+                 Object.prototype.toString.call(new Date(0)), String(new Date(NaN))].join('|')
+                """)
+                == "2020-02-29T12:30:45.123Z|6|86400000|Thu, 01 Jan 1970 00:00:00 GMT|2:3|1000000000000"
+                + "|-1000000000000|NaN|1999|1999|{\"at\":\"1970-01-01T00:00:00.000Z\"}|string|3"
+                + "|[object Date]|Invalid Date")
+        #expect(try value("try { new Date(NaN).toISOString(); } catch (e) { e.name; }") == "RangeError")
+        #expect(try value("try { Date.prototype.getTime.call({}); } catch (e) { e.name; }") == "TypeError")
+    }
+
     @Test("class fields, private names and static blocks")
     func classElements() throws {
         #expect(

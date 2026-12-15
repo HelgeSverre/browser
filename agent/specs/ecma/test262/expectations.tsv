@@ -1,13 +1,15 @@
 # Test262 scenarios that fail in this engine: path, mode, failure category.
 # Generated. Regenerate with TEST262_RECORD=1 swift test --filter Test262ConformanceTests
+built-ins/Date/prototype/toDateString/format.js	sloppy	unsupported-syntax
+built-ins/Date/prototype/toDateString/format.js	strict	unsupported-syntax
+built-ins/Date/prototype/toString/format.js	sloppy	unsupported-syntax
+built-ins/Date/prototype/toString/format.js	strict	unsupported-syntax
+built-ins/Date/prototype/toTimeString/format.js	sloppy	unsupported-syntax
+built-ins/Date/prototype/toTimeString/format.js	strict	unsupported-syntax
+built-ins/Date/prototype/toUTCString/format.js	sloppy	unsupported-syntax
+built-ins/Date/prototype/toUTCString/format.js	strict	unsupported-syntax
 built-ins/JSON/stringify/value-tojson-not-function.js	sloppy	unsupported-syntax
 built-ins/JSON/stringify/value-tojson-not-function.js	strict	unsupported-syntax
-built-ins/Reflect/construct/newtarget-is-not-constructor-throws.js	sloppy	assertion
-built-ins/Reflect/construct/newtarget-is-not-constructor-throws.js	strict	assertion
-built-ins/Reflect/construct/target-is-not-constructor-throws.js	sloppy	assertion
-built-ins/Reflect/construct/target-is-not-constructor-throws.js	strict	assertion
-built-ins/Symbol/prototype/Symbol.toPrimitive/removed-symbol-wrapper-ordinary-toprimitive.js	sloppy	exception: ReferenceError
-built-ins/Symbol/prototype/Symbol.toPrimitive/removed-symbol-wrapper-ordinary-toprimitive.js	strict	exception: ReferenceError
 built-ins/Symbol/prototype/description/this-val-non-symbol.js	sloppy	assertion
 built-ins/Symbol/prototype/description/this-val-non-symbol.js	strict	assertion
 built-ins/Symbol/species/builtin-getter-name.js	sloppy	exception: TypeError
@@ -137,8 +139,6 @@ language/eval-code/direct/gen-meth-fn-body-cntns-arguments-var-bind-declare-argu
 language/eval-code/direct/gen-meth-fn-body-cntns-arguments-var-bind-declare-arguments.js	sloppy	unsupported-syntax
 language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js	sloppy	unsupported-syntax
 language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments.js	sloppy	unsupported-syntax
-language/expressions/addition/S11.6.1_A2.2_T2.js	sloppy	exception: ReferenceError
-language/expressions/addition/S11.6.1_A2.2_T2.js	strict	exception: ReferenceError
 language/expressions/arrow-function/dflt-params-template-literal-division.js	sloppy	unsupported-syntax
 language/expressions/arrow-function/dflt-params-template-literal-division.js	strict	unsupported-syntax
 language/expressions/arrow-function/static-init-await-reference.js	sloppy	missing-early-error
@@ -293,8 +293,6 @@ language/expressions/class/elements/wrapped-in-sc-rs-static-generator-method-pri
 language/expressions/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
 language/expressions/class/heritage-async-arrow-function.js	sloppy	syntax-error
 language/expressions/class/heritage-async-arrow-function.js	strict	syntax-error
-language/expressions/class/subclass-builtins/subclass-Date.js	sloppy	exception: ReferenceError
-language/expressions/class/subclass-builtins/subclass-Date.js	strict	exception: ReferenceError
 language/expressions/class/subclass-builtins/subclass-RegExp.js	sloppy	exception: ReferenceError
 language/expressions/class/subclass-builtins/subclass-RegExp.js	strict	exception: ReferenceError
 language/expressions/delete/11.4.1-5-a-28-s.js	sloppy	exception: ReferenceError
@@ -310,8 +308,6 @@ language/expressions/in/rhs-yield-present.js	sloppy	unsupported-syntax
 language/expressions/in/rhs-yield-present.js	strict	unsupported-syntax
 language/expressions/less-than/S11.8.1_A4.12_T1.js	sloppy	assertion
 language/expressions/less-than/S11.8.1_A4.12_T1.js	strict	assertion
-language/expressions/logical-not/S9.2_A6_T2.js	sloppy	exception: ReferenceError
-language/expressions/logical-not/S9.2_A6_T2.js	strict	exception: ReferenceError
 language/expressions/object/cpn-obj-lit-computed-property-name-from-async-arrow-function-expression.js	sloppy	syntax-error
 language/expressions/object/cpn-obj-lit-computed-property-name-from-async-arrow-function-expression.js	strict	syntax-error
 language/expressions/object/cpn-obj-lit-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
@@ -336,10 +332,6 @@ language/expressions/object/prop-def-invalid-star-prefix.js	sloppy	unsupported-s
 language/expressions/object/prop-def-invalid-star-prefix.js	strict	unsupported-syntax
 language/expressions/optional-chaining/member-expression.js	sloppy	unsupported-syntax
 language/expressions/optional-chaining/member-expression.js	strict	unsupported-syntax
-language/expressions/property-accessors/S11.2.1_A4_T1.js	sloppy	assertion
-language/expressions/property-accessors/S11.2.1_A4_T1.js	strict	assertion
-language/expressions/property-accessors/S11.2.1_A4_T9.js	sloppy	exception: ReferenceError
-language/expressions/property-accessors/S11.2.1_A4_T9.js	strict	exception: ReferenceError
 language/expressions/template-literal/division-after-template-tail.js	sloppy	unsupported-syntax
 language/expressions/template-literal/division-after-template-tail.js	strict	unsupported-syntax
 language/expressions/typeof/built-in-exotic-objects-no-call.js	sloppy	exception: ReferenceError
@@ -348,8 +340,6 @@ language/expressions/typeof/native-call.js	sloppy	assertion
 language/expressions/typeof/native-call.js	strict	assertion
 language/expressions/typeof/null.js	sloppy	exception: ReferenceError
 language/expressions/typeof/null.js	strict	exception: ReferenceError
-language/expressions/typeof/string.js	sloppy	exception: ReferenceError
-language/expressions/typeof/string.js	strict	exception: ReferenceError
 language/global-code/export.js	sloppy	unsupported-syntax
 language/global-code/export.js	strict	unsupported-syntax
 language/global-code/import.js	sloppy	unsupported-syntax
@@ -556,8 +546,6 @@ language/statements/class/static-init-invalid-await.js	sloppy	unsupported-syntax
 language/statements/class/static-init-invalid-await.js	strict	unsupported-syntax
 language/statements/class/static-init-invalid-yield.js	sloppy	unsupported-syntax
 language/statements/class/static-init-invalid-yield.js	strict	unsupported-syntax
-language/statements/class/subclass-builtins/subclass-Date.js	sloppy	exception: ReferenceError
-language/statements/class/subclass-builtins/subclass-Date.js	strict	exception: ReferenceError
 language/statements/class/subclass-builtins/subclass-RegExp.js	sloppy	exception: ReferenceError
 language/statements/class/subclass-builtins/subclass-RegExp.js	strict	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/ArrayBuffer/regular-subclassing.js	sloppy	exception: ReferenceError
@@ -568,10 +556,6 @@ language/statements/class/subclass/builtin-objects/DataView/regular-subclassing.
 language/statements/class/subclass/builtin-objects/DataView/regular-subclassing.js	strict	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/DataView/super-must-be-called.js	sloppy	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/DataView/super-must-be-called.js	strict	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Date/regular-subclassing.js	sloppy	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Date/regular-subclassing.js	strict	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Date/super-must-be-called.js	sloppy	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Date/super-must-be-called.js	strict	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-length.js	sloppy	unsupported-syntax
 language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-length.js	strict	unsupported-syntax
 language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-name.js	sloppy	unsupported-syntax

@@ -5,6 +5,57 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Group | Files | Pass | Skip | Fail |
 | --- | ---: | ---: | ---: | ---: |
+| `built-ins/Date` | 79 | 152 | 6 | 0 |
+| `built-ins/Date/UTC` | 17 | 34 | 0 | 0 |
+| `built-ins/Date/now` | 6 | 12 | 0 | 0 |
+| `built-ins/Date/parse` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype` | 44 | 88 | 0 | 0 |
+| `built-ins/Date/prototype/Symbol.toPrimitive` | 18 | 36 | 0 | 0 |
+| `built-ins/Date/prototype/constructor` | 1 | 2 | 0 | 0 |
+| `built-ins/Date/prototype/getDate` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getDay` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getFullYear` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getHours` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getMilliseconds` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getMinutes` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getMonth` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getSeconds` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getTime` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getTimezoneOffset` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getUTCDate` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getUTCDay` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getUTCFullYear` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getUTCHours` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getUTCMilliseconds` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getUTCMinutes` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getUTCMonth` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/getUTCSeconds` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/setDate` | 15 | 30 | 0 | 0 |
+| `built-ins/Date/prototype/setFullYear` | 21 | 42 | 0 | 0 |
+| `built-ins/Date/prototype/setHours` | 24 | 48 | 0 | 0 |
+| `built-ins/Date/prototype/setMilliseconds` | 15 | 30 | 0 | 0 |
+| `built-ins/Date/prototype/setMinutes` | 19 | 38 | 0 | 0 |
+| `built-ins/Date/prototype/setMonth` | 18 | 36 | 0 | 0 |
+| `built-ins/Date/prototype/setSeconds` | 18 | 36 | 0 | 0 |
+| `built-ins/Date/prototype/setTime` | 12 | 24 | 0 | 0 |
+| `built-ins/Date/prototype/setUTCDate` | 8 | 16 | 0 | 0 |
+| `built-ins/Date/prototype/setUTCFullYear` | 7 | 14 | 0 | 0 |
+| `built-ins/Date/prototype/setUTCHours` | 12 | 24 | 0 | 0 |
+| `built-ins/Date/prototype/setUTCMilliseconds` | 9 | 18 | 0 | 0 |
+| `built-ins/Date/prototype/setUTCMinutes` | 9 | 18 | 0 | 0 |
+| `built-ins/Date/prototype/setUTCMonth` | 10 | 20 | 0 | 0 |
+| `built-ins/Date/prototype/setUTCSeconds` | 10 | 20 | 0 | 0 |
+| `built-ins/Date/prototype/toDateString` | 7 | 12 | 0 | 2 |
+| `built-ins/Date/prototype/toISOString` | 17 | 34 | 0 | 0 |
+| `built-ins/Date/prototype/toJSON` | 13 | 26 | 0 | 0 |
+| `built-ins/Date/prototype/toLocaleDateString` | 4 | 8 | 0 | 0 |
+| `built-ins/Date/prototype/toLocaleString` | 4 | 8 | 0 | 0 |
+| `built-ins/Date/prototype/toLocaleTimeString` | 4 | 8 | 0 | 0 |
+| `built-ins/Date/prototype/toString` | 8 | 14 | 0 | 2 |
+| `built-ins/Date/prototype/toTemporalInstant` | 8 | 0 | 16 | 0 |
+| `built-ins/Date/prototype/toTimeString` | 6 | 10 | 0 | 2 |
+| `built-ins/Date/prototype/toUTCString` | 9 | 16 | 0 | 2 |
+| `built-ins/Date/prototype/valueOf` | 6 | 12 | 0 | 0 |
 | `built-ins/JSON` | 6 | 12 | 0 | 0 |
 | `built-ins/JSON/isRawJSON` | 6 | 0 | 12 | 0 |
 | `built-ins/JSON/parse` | 77 | 124 | 30 | 0 |
@@ -31,7 +82,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/MapIteratorPrototype/next` | 10 | 20 | 0 | 0 |
 | `built-ins/Reflect` | 3 | 6 | 0 | 0 |
 | `built-ins/Reflect/apply` | 9 | 18 | 0 | 0 |
-| `built-ins/Reflect/construct` | 10 | 16 | 0 | 4 |
+| `built-ins/Reflect/construct` | 10 | 20 | 0 | 0 |
 | `built-ins/Reflect/defineProperty` | 12 | 22 | 2 | 0 |
 | `built-ins/Reflect/deleteProperty` | 11 | 20 | 2 | 0 |
 | `built-ins/Reflect/enumerate` | 1 | 2 | 0 | 0 |
@@ -80,7 +131,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Symbol/match` | 2 | 2 | 2 | 0 |
 | `built-ins/Symbol/matchAll` | 2 | 2 | 2 | 0 |
 | `built-ins/Symbol/prototype` | 3 | 6 | 0 | 0 |
-| `built-ins/Symbol/prototype/Symbol.toPrimitive` | 9 | 16 | 0 | 2 |
+| `built-ins/Symbol/prototype/Symbol.toPrimitive` | 9 | 18 | 0 | 0 |
 | `built-ins/Symbol/prototype/description` | 7 | 12 | 0 | 2 |
 | `built-ins/Symbol/prototype/toString` | 8 | 14 | 0 | 0 |
 | `built-ins/Symbol/prototype/valueOf` | 8 | 16 | 0 | 0 |
@@ -131,7 +182,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/directive-prologue` | 62 | 62 | 0 | 0 |
 | `language/eval-code/direct` | 286 | 189 | 53 | 96 |
 | `language/eval-code/indirect` | 61 | 112 | 8 | 0 |
-| `language/expressions/addition` | 48 | 81 | 12 | 2 |
+| `language/expressions/addition` | 48 | 83 | 12 | 0 |
 | `language/expressions/array` | 52 | 100 | 4 | 0 |
 | `language/expressions/arrow-function` | 60 | 99 | 4 | 4 |
 | `language/expressions/arrow-function/arrow` | 7 | 10 | 0 | 0 |
@@ -193,7 +244,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/class/method-static/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/expressions/class/method/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/expressions/class/method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
-| `language/expressions/class/subclass-builtins` | 36 | 34 | 34 | 4 |
+| `language/expressions/class/subclass-builtins` | 36 | 36 | 34 | 2 |
 | `language/expressions/coalesce` | 24 | 44 | 2 | 0 |
 | `language/expressions/comma` | 6 | 10 | 1 | 0 |
 | `language/expressions/compound-assignment` | 455 | 788 | 0 | 0 |
@@ -219,7 +270,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/less-than-or-equal` | 47 | 81 | 12 | 0 |
 | `language/expressions/logical-and` | 18 | 33 | 1 | 0 |
 | `language/expressions/logical-assignment` | 81 | 132 | 6 | 0 |
-| `language/expressions/logical-not` | 19 | 34 | 2 | 2 |
+| `language/expressions/logical-not` | 19 | 36 | 2 | 0 |
 | `language/expressions/logical-or` | 18 | 33 | 1 | 0 |
 | `language/expressions/member-expression` | 1 | 2 | 0 | 0 |
 | `language/expressions/modulus` | 40 | 67 | 12 | 0 |
@@ -236,7 +287,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/postfix-increment` | 38 | 62 | 4 | 0 |
 | `language/expressions/prefix-decrement` | 34 | 54 | 4 | 0 |
 | `language/expressions/prefix-increment` | 33 | 53 | 4 | 0 |
-| `language/expressions/property-accessors` | 21 | 38 | 0 | 4 |
+| `language/expressions/property-accessors` | 21 | 42 | 0 | 0 |
 | `language/expressions/relational` | 1 | 2 | 0 | 0 |
 | `language/expressions/right-shift` | 37 | 61 | 12 | 0 |
 | `language/expressions/strict-does-not-equals` | 30 | 43 | 16 | 0 |
@@ -246,7 +297,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/tagged-template` | 27 | 44 | 4 | 0 |
 | `language/expressions/template-literal` | 59 | 112 | 4 | 2 |
 | `language/expressions/this` | 6 | 11 | 0 | 0 |
-| `language/expressions/typeof` | 16 | 20 | 4 | 8 |
+| `language/expressions/typeof` | 16 | 22 | 4 | 6 |
 | `language/expressions/unary-minus` | 14 | 24 | 4 | 0 |
 | `language/expressions/unary-plus` | 17 | 32 | 2 | 0 |
 | `language/expressions/unsigned-right-shift` | 45 | 77 | 12 | 0 |
@@ -320,12 +371,12 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/name-binding` | 6 | 12 | 0 | 0 |
 | `language/statements/class/strict-mode` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass` | 39 | 66 | 9 | 2 |
-| `language/statements/class/subclass-builtins` | 36 | 34 | 34 | 4 |
+| `language/statements/class/subclass-builtins` | 36 | 36 | 34 | 2 |
 | `language/statements/class/subclass/builtin-objects/Array` | 5 | 10 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/ArrayBuffer` | 2 | 0 | 0 | 4 |
 | `language/statements/class/subclass/builtin-objects/Boolean` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/DataView` | 2 | 0 | 0 | 4 |
-| `language/statements/class/subclass/builtin-objects/Date` | 2 | 0 | 0 | 4 |
+| `language/statements/class/subclass/builtin-objects/Date` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Error` | 3 | 6 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Function` | 4 | 8 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/GeneratorFunction` | 5 | 0 | 0 | 10 |
@@ -388,7 +439,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 80 | 4 | 50 |
-| **Total** | 19933 | 23864 | 13456 | 664 |
+| **Total** | 20543 | 25078 | 13478 | 648 |
 
 ## Skipped
 
@@ -403,7 +454,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: upsert | 142 |
 | feature: Proxy | 94 |
 | feature: TypedArray | 94 |
-| feature: cross-realm | 74 |
+| feature: cross-realm | 80 |
 | feature: decorators | 42 |
 | flag: module | 41 |
 | feature: json-parse-with-source | 40 |
@@ -413,6 +464,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: Reflect.setPrototypeOf | 24 |
 | feature: Symbol.unscopables | 24 |
 | feature: u180e | 18 |
+| feature: Temporal | 16 |
 | feature: explicit-resource-management | 16 |
 | feature: resizable-arraybuffer | 14 |
 | feature: for-in-order | 12 |
@@ -430,11 +482,11 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| unsupported-syntax | 497 |
-| exception: ReferenceError | 63 |
+| unsupported-syntax | 505 |
 | syntax-error | 56 |
-| assertion | 20 |
+| exception: ReferenceError | 45 |
 | exception: SyntaxError | 16 |
+| assertion | 14 |
 | limit | 6 |
 | exception: TypeError | 4 |
 | missing-early-error | 2 |

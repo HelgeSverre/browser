@@ -158,6 +158,7 @@ extension JSInterpreter {
         installReflect()
         installJSON()
         installKeyedCollections()
+        installDate()
     }
 
     private func installGlobals() {
@@ -535,6 +536,7 @@ extension JSInterpreter {
         case .number: return "[object Number]"
         case .string: return "[object String]"
         case .arguments: return "[object Arguments]"
+        case .date: return "[object Date]"
         case .function, .ordinary, .symbol: return "[object Object]"
         }
     }
