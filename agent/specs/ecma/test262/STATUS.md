@@ -5,8 +5,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Group | Files | Pass | Skip | Fail |
 | --- | ---: | ---: | ---: | ---: |
-| `language/arguments-object` | 215 | 82 | 272 | 55 |
-| `language/arguments-object/mapped` | 43 | 21 | 1 | 21 |
+| `language/arguments-object` | 215 | 91 | 272 | 46 |
+| `language/arguments-object/mapped` | 43 | 42 | 1 | 0 |
 | `language/arguments-object/unmapped` | 5 | 1 | 1 | 6 |
 | `language/asi` | 102 | 204 | 0 | 0 |
 | `language/block-scope/leave` | 15 | 30 | 0 | 0 |
@@ -107,7 +107,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/for-in` | 86 | 110 | 16 | 31 |
 | `language/statements/for-in/dstr` | 33 | 0 | 49 | 0 |
 | `language/statements/for/dstr` | 285 | 0 | 570 | 0 |
-| `language/statements/function` | 261 | 309 | 45 | 53 |
+| `language/statements/function` | 261 | 331 | 45 | 31 |
 | `language/statements/function/dstr` | 186 | 0 | 372 | 0 |
 | `language/statements/function/early-errors` | 4 | 0 | 8 | 0 |
 | `language/statements/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
@@ -136,7 +136,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 80 | 4 | 50 |
-| **Total** | 7079 | 7390 | 4579 | 681 |
+| **Total** | 7079 | 7442 | 4579 | 629 |
 
 ## Skipped
 
@@ -181,9 +181,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | unsupported-syntax | 516 |
-| assertion | 99 |
+| assertion | 48 |
 | exception: ReferenceError | 48 |
 | syntax-error | 10 |
 | limit | 6 |
-| exception: TypeError | 1 |
 | missing-runtime-error | 1 |

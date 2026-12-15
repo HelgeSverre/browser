@@ -68,6 +68,8 @@ final class JSInterpreter {
     /// The declarative environment record for global `let` and `const` bindings.
     let globalScope: JSScope
     var evalFunction: JSObject?
+    /// `%ThrowTypeError%`.
+    var throwTypeError: JSObject?
     var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
 
     private struct WeakObject { weak var object: JSObject? }
@@ -818,7 +820,24 @@ final class JSInterpreter {
                 object.defineOwn(String(index), JSProperty(slot: .data(value)))
             }
             object.defineOwn("length", .hidden(.number(Double(arguments.count))))
-            if !node.strict { object.defineOwn("callee", .hidden(.object(function))) }
+            if node.strict {
+                object.defineOwn(
+                    "callee",
+                    JSProperty(
+                        slot: .accessor(getter: throwTypeError, setter: throwTypeError), writable: false,
+                        enumerable: false, configurable: false))
+            } else {
+                object.defineOwn("callee", .hidden(.object(function)))
+                object.parameterScope = scope
+                for (index, parameter) in node.parameters.enumerated() where index < arguments.count {
+                    object.mappedParameters[String(index)] = parameter
+                }
+                // A repeated name mirrors only its last parameter.
+                for (index, parameter) in node.parameters.enumerated()
+                where node.parameters[(index + 1)...].contains(parameter) {
+                    object.mappedParameters[String(index)] = nil
+                }
+            }
             scope.declare("arguments", .object(object))
         }
         for name in node.varNames where scope.bindings[name] == nil { scope.declare(name, .undefined) }

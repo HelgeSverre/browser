@@ -79,6 +79,10 @@ public final class JSObject: CustomStringConvertible {
     /// The `[[BooleanData]]`, `[[NumberData]]` or `[[StringData]]` of a wrapper object.
     var primitive: JSValue?
     var callable: JSCallable?
+    /// The function environment whose parameters a non-strict arguments object mirrors.
+    var parameterScope: JSScope?
+    /// Maps an index key of a non-strict arguments object to the parameter it mirrors.
+    var mappedParameters: [String: String] = [:]
 
     /// Creates a plain JavaScript object for values exposed by the host.
     public init() {
@@ -178,6 +182,12 @@ public final class JSObject: CustomStringConvertible {
             if let index = JSObject.arrayIndex(key), let unit = JSText.unit(text, at: index) {
                 return JSProperty(slot: .data(.string(unit)), writable: false, configurable: false)
             }
+        case .arguments:
+            guard let name = mappedParameters[key], let binding = parameterScope?.bindings[name],
+                var property = storage[key]
+            else { break }
+            property.slot = .data(binding.value)
+            return property
         default: break
         }
         return storage[key]
@@ -209,6 +219,10 @@ public final class JSObject: CustomStringConvertible {
             nextSequence += 1
         }
         storage[key] = stored
+        if let name = mappedParameters[key] {
+            if case .data(let value) = property.slot { parameterScope?.bindings[name]?.value = value }
+            if property.isAccessor || !property.writable { mappedParameters[key] = nil }
+        }
     }
 
     func removeOwn(_ key: String) {
@@ -218,6 +232,7 @@ public final class JSObject: CustomStringConvertible {
             return
         }
         storage[key] = nil
+        mappedParameters[key] = nil
     }
 
     /// Moves dense elements from `index` onwards into keyed storage.
@@ -277,6 +292,8 @@ public final class JSObject: CustomStringConvertible {
         prototype = nil
         callable = nil
         primitive = nil
+        parameterScope = nil
+        mappedParameters = [:]
     }
 }
 
