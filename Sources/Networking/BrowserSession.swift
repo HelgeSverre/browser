@@ -21,6 +21,29 @@ public enum BrowserSessionError: Error, Sendable, Equatable {
     case responseTooLarge
 }
 
+/// A value snapshot for a document's synchronous `document.cookie` bridge.
+///
+/// `set(_:)` applies the exact parser and policy used by `BrowserSession` to
+/// the snapshot. The JavaScript host can replay each raw assignment to its
+/// session after script execution commits.
+public struct CookieView: Sendable {
+    public private(set) var value: String
+    private let url: URL
+    private var store: CookieStore
+
+    fileprivate init(store: CookieStore, url: URL) {
+        var snapshot = store
+        self.url = url
+        value = snapshot.documentCookie(for: url)
+        self.store = snapshot
+    }
+
+    public mutating func set(_ value: String) {
+        store.set(value, for: url, from: .script)
+        self.value = store.documentCookie(for: url)
+    }
+}
+
 /// One isolated browsing context. System networking provides DNS, HTTP and TLS.
 /// Cookie policy remains local to this context, rather than using Foundation's
 /// shared cookie store.
@@ -58,10 +81,18 @@ public actor BrowserSession {
             if let header = cookieStore.requestHeader(for: current, topLevel: topLevel) {
                 request.setValue(header, forHTTPHeaderField: "Cookie")
             }
-            let (data, response) = try await session.data(for: request)
-            guard data.count <= Self.maximumResponseBytes else { throw BrowserSessionError.responseTooLarge }
+            let (bytes, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw BrowserSessionError.nonHTTPResponse(response.url)
+            }
+            guard response.expectedContentLength < 0 || response.expectedContentLength <= Int64(Self.maximumResponseBytes) else {
+                throw BrowserSessionError.responseTooLarge
+            }
+            var data = Data()
+            data.reserveCapacity(Int(min(max(response.expectedContentLength, 0), Int64(Self.maximumResponseBytes))))
+            for try await byte in bytes {
+                guard data.count < Self.maximumResponseBytes else { throw BrowserSessionError.responseTooLarge }
+                data.append(byte)
             }
             cookieStore.receive(http, for: current)
             guard let redirected = redirectURL(from: http, relativeTo: current) else {
@@ -76,6 +107,11 @@ public actor BrowserSession {
 
     public func documentCookie(for url: URL) -> String {
         cookieStore.documentCookie(for: url)
+    }
+
+    /// Produces a copy suitable for synchronous JavaScript host access.
+    public func cookieView(for url: URL) -> CookieView {
+        CookieView(store: cookieStore, url: url)
     }
 
     /// Applies a `document.cookie` assignment. `HttpOnly` assignments are ignored.
@@ -148,8 +184,16 @@ private struct CookieStore: Sendable {
         let hostOnly: Bool
         if let requested = parsed.domain?.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(), !requested.isEmpty {
             guard domainMatches(host, requested) else { return }
-            domain = requested
-            hostOnly = false
+            if PublicSuffixRules.isPublicSuffix(requested) {
+                // RFC 6265bis turns a public-suffix domain equal to the host
+                // into a host-only cookie, and rejects it for child hosts.
+                guard host == requested else { return }
+                domain = host
+                hostOnly = true
+            } else {
+                domain = requested
+                hostOnly = false
+            }
         } else {
             domain = host
             hostOnly = true
@@ -248,7 +292,7 @@ private struct ParsedCookie {
 }
 
 private func domainMatches(_ host: String, _ domain: String) -> Bool {
-    host == domain || host.hasSuffix("." + domain)
+    host == domain || (!isIPAddress(host) && host.hasSuffix("." + domain))
 }
 
 private func pathMatches(_ requested: String, _ cookie: String) -> Bool {
@@ -272,13 +316,54 @@ private func sameSiteAllows(_ cookie: Cookie, _ url: URL, _ topLevel: URL?) -> B
     }
 }
 
-/// A conservative site key until the URL layer owns a pinned PSL snapshot.
-/// Unknown suffixes are withheld across sites rather than widened.
 private func schemefulSite(_ url: URL) -> String? {
     guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return nil }
-    let labels = host.split(separator: ".")
-    let domain = labels.count >= 2 ? labels.suffix(2).joined(separator: ".") : host
+    let domain = PublicSuffixRules.registrableDomain(for: host) ?? host
     return scheme + "://" + domain
+}
+
+private func isIPAddress(_ host: String) -> Bool {
+    if host.contains(":") { return true }
+    let components = host.split(separator: ".", omittingEmptySubsequences: false)
+    return components.count == 4 && components.allSatisfy { UInt8($0) != nil }
+}
+
+private extension PublicSuffixRules {
+    static func isPublicSuffix(_ domain: String) -> Bool {
+        publicSuffix(for: domain) == domain.lowercased()
+    }
+
+    static func registrableDomain(for host: String) -> String? {
+        guard !isIPAddress(host), let suffix = publicSuffix(for: host) else { return nil }
+        let labels = host.split(separator: ".")
+        let suffixLabels = suffix.split(separator: ".").count
+        guard labels.count > suffixLabels else { return nil }
+        return labels.suffix(suffixLabels + 1).joined(separator: ".")
+    }
+
+    static func publicSuffix(for host: String) -> String? {
+        let labels = host.lowercased().split(separator: ".")
+        guard !labels.isEmpty, !isIPAddress(host) else { return nil }
+
+        for index in labels.indices {
+            let candidate = labels[index...].joined(separator: ".")
+            if exception.contains(candidate) {
+                return labels[(index + 1)...].joined(separator: ".")
+            }
+        }
+
+        var ruleLength = 1 // The prevailing rule is '*'.
+        for index in labels.indices {
+            let candidate = labels[index...].joined(separator: ".")
+            if exact.contains(candidate) {
+                ruleLength = max(ruleLength, labels.distance(from: index, to: labels.endIndex))
+            }
+            if index != labels.startIndex, wildcard.contains(candidate) {
+                ruleLength = max(ruleLength, labels.distance(from: index, to: labels.endIndex) + 1)
+            }
+        }
+        return labels.suffix(ruleLength).joined(separator: ".")
+    }
 }
 
 private func parseHTTPDate(_ text: String) -> Date? {

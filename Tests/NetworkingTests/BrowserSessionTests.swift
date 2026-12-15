@@ -81,6 +81,68 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(String(decoding: crossSite.data, as: UTF8.self), "none=1")
     }
 
+    func testPublicSuffixPreventsCookiesCrossingHostedSites() async throws {
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            if url.path == "/set" {
+                return response(url, 200, ["Set-Cookie": "escaped=1; Domain=github.io; Path=/; SameSite=None; Secure"])
+            }
+            return response(url, 200, [:], Data((request.value(forHTTPHeaderField: "Cookie") ?? "").utf8))
+        }
+        let session = BrowserSession(configuration: configuration())
+        _ = try await session.fetch(URL(string: "https://project.github.io/set")!)
+        let otherSite = try await session.fetch(URL(string: "https://unrelated.github.io/check")!)
+        XCTAssertEqual(String(decoding: otherSite.data, as: UTF8.self), "")
+    }
+
+    func testSchemefulSameSiteUsesTheRegistrableDomainFromPSL() async throws {
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            if url.path == "/set" {
+                return response(url, 200, ["Set-Cookie": "strict=1; Domain=example.co.uk; Path=/; SameSite=Strict"])
+            }
+            return response(url, 200, [:], Data((request.value(forHTTPHeaderField: "Cookie") ?? "").utf8))
+        }
+        let session = BrowserSession(configuration: configuration())
+        _ = try await session.fetch(URL(string: "https://api.example.co.uk/set")!)
+
+        let related = try await session.fetch(URL(string: "https://www.example.co.uk/check")!, topLevel: URL(string: "https://portal.example.co.uk/")!)
+        XCTAssertEqual(String(decoding: related.data, as: UTF8.self), "strict=1")
+
+        let unrelated = try await session.fetch(URL(string: "https://www.example.co.uk/check")!, topLevel: URL(string: "https://different.co.uk/")!)
+        XCTAssertEqual(String(decoding: unrelated.data, as: UTF8.self), "")
+    }
+
+    func testCookieViewAppliesTheSessionCookiePolicyToAValueSnapshot() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let url = URL(string: "https://app.example.co.uk/account/profile")!
+        await session.setDocumentCookie("initial=yes", for: url)
+
+        var view = await session.cookieView(for: url)
+        view.set("next=yes; Path=/account")
+        view.set("hidden=yes; HttpOnly")
+
+        XCTAssertEqual(view.value, "initial=yes; next=yes")
+        let sessionValue = await session.documentCookie(for: url)
+        XCTAssertEqual(sessionValue, "initial=yes")
+        await session.setDocumentCookie("next=yes; Path=/account", for: url)
+        let replayedValue = await session.documentCookie(for: url)
+        XCTAssertEqual(replayedValue, "initial=yes; next=yes")
+    }
+
+    func testDeclaredOversizedResponseFailsBeforeBodyCollection() async throws {
+        StubURLProtocol.handler = { request in
+            response(request.url!, 200, ["Content-Length": "20971521"])
+        }
+        let session = BrowserSession(configuration: configuration())
+        do {
+            _ = try await session.fetch(URL(string: "https://size.example.test/large")!)
+            XCTFail("expected responseTooLarge")
+        } catch let error as BrowserSessionError {
+            XCTAssertEqual(error, .responseTooLarge)
+        }
+    }
+
     private func configuration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubURLProtocol.self]
