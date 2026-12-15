@@ -12,6 +12,7 @@ import Networking
 public final class Page {
     public let document: Node
     public private(set) var url: URL
+    public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
     private var navigation: DocumentLocation.Request?
     public private(set) var diagnostics: [PageDiagnostic] = []
@@ -28,10 +29,13 @@ public final class Page {
         return diagnostics.map(\.summary).joined(separator: ", ")
     }
 
-    public init(html: String, url: URL, scripting: Bool = true) {
+    public init(
+        html: String, url: URL, scripting: Bool = true, navigationContext: NavigationContext = .sameSite
+    ) {
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
         self.scriptingEnabled = scripting
         self.url = url
+        self.navigationContext = navigationContext
     }
 
     public func makeLayout(viewport: CGSize, scale: Double = 1) -> LayoutEngine {
@@ -51,23 +55,23 @@ public final class Page {
     }
 
     public static func load(
-        _ url: URL, initiatedBy initiator: URL? = nil, session: BrowserSession = BrowserSession(),
+        _ url: URL, source: NavigationSource = .direct, session: BrowserSession = BrowserSession(),
         scripting: Bool = true
     ) async throws -> sending Page {
         var target = url
-        var navigationInitiator = initiator
+        var navigationSource = source
         let maximumScriptNavigations = 8
         for _ in 0...maximumScriptNavigations {
             try Task.checkCancellation()
             let page = try await loadDocument(
-                target, initiatedBy: navigationInitiator, session: session, scripting: scripting)
+                target, source: navigationSource, session: session, scripting: scripting)
             try Task.checkCancellation()
             switch page.navigation {
             case .none:
                 return page
             case .reload:
                 target = page.url
-                navigationInitiator = nil
+                navigationSource = .scriptReload
             case .navigate(let next):
                 if next.fragment != nil, next.hasSameDocumentURL(as: page.url) {
                     page.url = next
@@ -75,26 +79,26 @@ public final class Page {
                     return page
                 }
                 target = next
-                navigationInitiator = page.url
+                navigationSource = .initiatedBy(page.url)
             }
         }
         throw BrowserSessionError.tooManyRedirects
     }
 
     private static func loadDocument(
-        _ url: URL, initiatedBy initiator: URL?, session: BrowserSession, scripting: Bool
+        _ url: URL, source: NavigationSource, session: BrowserSession, scripting: Bool
     ) async throws -> sending Page {
         let response: Response
         if url.isFileURL {
             response = Response(data: try Data(contentsOf: url), url: url, status: 200, mimeType: "text/html")
         } else {
-            response = try await session.navigate(to: url, from: initiator)
+            response = try await session.navigate(to: url, source: source)
         }
         try Task.checkCancellation()
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
         let page = Page(
             html: String(decoding: response.data, as: UTF8.self), url: response.url,
-            scripting: scripting)
+            scripting: scripting, navigationContext: response.navigationContext)
         try await page.prepare(
             session: session, scripting: scripting,
             policyHeaders: response.headerValues(for: "Content-Security-Policy"))

@@ -19,6 +19,12 @@ struct Frame: Sendable {
     let request: FrameRequest
 }
 
+enum NavigationAction: Sendable, Equatable {
+    case direct
+    case initiatedBy(URL)
+    case userReload
+}
+
 /// Keep the mutable DOM, layout tree and device queue off the window's event loop.
 actor Content {
     private let session = BrowserSession()
@@ -28,10 +34,10 @@ actor Content {
     private var activeURL: URL?
     private var renderer: MetalRenderer?
 
-    func navigate(to url: URL, initiatedBy initiator: URL? = nil, reload: Bool = false) async throws
+    func navigate(to url: URL, action: NavigationAction = .direct) async throws
         -> (url: URL, title: String, diagnostics: String?)
     {
-        if !reload, let page, let activeURL,
+        if action != .userReload, let page, let activeURL,
             activeURL.fragment != nil || url.fragment != nil,
             activeURL.hasSameDocumentURL(as: url)
         {
@@ -39,7 +45,12 @@ actor Content {
             self.activeURL = url
             return (url, page.title, page.diagnosticSummary)
         }
-        let loaded = try await Page.load(url, initiatedBy: reload ? nil : initiator, session: session)
+        let source: NavigationSource = switch action {
+        case .direct: .direct
+        case .initiatedBy(let document): .initiatedBy(document)
+        case .userReload: .userReload(page?.navigationContext ?? .sameSite)
+        }
+        let loaded = try await Page.load(url, source: source, session: session)
         try Task.checkCancellation()
         page = loaded
         layout = nil

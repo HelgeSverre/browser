@@ -26,7 +26,7 @@ struct NavigationSessionTests {
         #expect(await session.documentCookie(for: page.url).isEmpty)
     }
 
-    @Test func scriptReloadRetainsItsSession() async throws {
+    @Test func scriptReloadRemainsSameSite() async throws {
         let url = URL(string: "https://origin.example.test/reload")!
         let page = try await Page.load(url, session: BrowserSession(configuration: configuration()))
         #expect(page.url == url)
@@ -87,10 +87,21 @@ struct NavigationSessionTests {
             URL(string: "https://origin.example.test/start#saved")!, session: session, scripting: false)
         let second = try await Page.load(
             URL(string: "https://destination.example.test/again")!, session: session, scripting: false)
+        let protected = URL(string: "https://destination.example.test/again")!
+        await session.setDocumentCookie("strict=1; Path=/; SameSite=Strict", for: protected)
+        let direct = try await Page.load(protected, session: session, scripting: false)
+        let redirected = try await Page.load(
+            URL(string: "https://origin.unrelated.test/cross-reload")!, session: session, scripting: false)
+        let reloaded = try await Page.load(
+            redirected.url, source: .userReload(redirected.navigationContext), session: session, scripting: false)
 
         #expect(first.url.absoluteString == "https://destination.example.test/next#saved")
         #expect(first.title == "Reached")
         #expect(second.title == "visit=accepted")
+        #expect(direct.title == "visit=accepted; strict=1")
+        #expect(redirected.navigationContext == .crossSite)
+        #expect(redirected.title == "visit=accepted")
+        #expect(reloaded.title == "visit=accepted")
     }
 
     @Test func locationFragmentReplacesTheOriginalFragment() async throws {
@@ -159,7 +170,7 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             if request.value(forHTTPHeaderField: "Cookie") == "seen=1" {
                 result = page("<title>Reloaded</title>")
             } else {
-                result = page("<script>document.cookie = 'seen=1'; location.reload();</script>")
+                result = page("<script>document.cookie = 'seen=1; SameSite=Strict'; location.reload();</script>")
             }
         case ("origin.example.test", "/policy"):
             let html = """
@@ -181,6 +192,8 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             result = page("<script>location.replace('/loop');</script>")
         case ("origin.example.test", "/start"):
             result = response(url, 302, ["Location": "https://destination.example.test/next"])
+        case ("origin.unrelated.test", "/cross-reload"):
+            result = response(url, 302, ["Location": "https://destination.example.test/again"])
         case ("origin.example.test", "/rewrite"):
             result = response(url, 302, ["Location": "https://destination.example.test/next#new"])
         case ("destination.example.test", "/next"):

@@ -72,7 +72,7 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(documentVisible, "")
     }
 
-    func testCrossSiteTopLevelNavigationsAndRedirectsSendOnlyLaxCookies() async throws {
+    func testCrossSiteTopLevelNavigationRedirectAndUserReloadSendOnlyLaxCookies() async throws {
         StubURLProtocol.handler = { request in
             let url = request.url!
             switch (url.host, url.path) {
@@ -93,15 +93,20 @@ final class BrowserSessionTests: XCTestCase {
 
         let session = BrowserSession(configuration: configuration())
         _ = try await session.fetch(URL(string: "https://destination.example.test/set")!)
+        let typed = try await session.navigate(to: URL(string: "https://destination.example.test/finished")!)
+        XCTAssertEqual(String(decoding: typed.data, as: UTF8.self), "strict=1; lax=1")
         let initiated = try await session.navigate(
             to: URL(string: "https://destination.example.test/finished")!,
-            from: URL(string: "https://origin.unrelated.test/link-source")!)
+            source: .initiatedBy(URL(string: "https://origin.unrelated.test/link-source")!))
         XCTAssertEqual(String(decoding: initiated.data, as: UTF8.self), "lax=1")
-        for start in ["origin.unrelated.test/start", "destination.example.test/via"] {
-            let result = try await session.fetch(URL(string: "https://\(start)#section")!)
-            XCTAssertEqual(result.url.absoluteString, "https://destination.example.test/finished#section")
-            XCTAssertEqual(String(decoding: result.data, as: UTF8.self), "lax=1")
-        }
+        let redirected = try await session.navigate(
+            to: URL(string: "https://destination.example.test/via#section")!)
+        XCTAssertEqual(redirected.url.absoluteString, "https://destination.example.test/finished#section")
+        XCTAssertEqual(redirected.navigationContext, .crossSite)
+        XCTAssertEqual(String(decoding: redirected.data, as: UTF8.self), "lax=1")
+        let reloaded = try await session.navigate(
+            to: redirected.url, source: .userReload(redirected.navigationContext))
+        XCTAssertEqual(String(decoding: reloaded.data, as: UTF8.self), "lax=1")
     }
 
     func testRedirectFragmentOverridesTheRequestedFragment() async throws {

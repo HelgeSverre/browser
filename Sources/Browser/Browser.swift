@@ -98,7 +98,8 @@ final class Browser: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         viewport.onError = { [weak self] error in self?.window.title = error.localizedDescription }
         viewport.onLink = { [weak self] href in
             if let self, let url = URL(string: href, relativeTo: self.current)?.absoluteURL {
-                self.navigate(url, initiatedBy: self.current)
+                let action = self.current.map(NavigationAction.initiatedBy) ?? .direct
+                self.navigate(url, action: action)
             }
         }
         viewport.onBack = { [weak self] in self?.previous() }
@@ -149,12 +150,11 @@ final class Browser: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         if let entry = history.next { navigate(entry.url, replacing: entry) }
     }
     @objc private func reload() {
-        if let entry = history.current { navigate(entry.url, replacing: entry, reload: true) }
+        if let entry = history.current { navigate(entry.url, action: .userReload, replacing: entry) }
     }
 
     private func navigate(
-        _ url: URL, initiatedBy initiator: URL? = nil, replacing entry: NavigationHistory.Entry? = nil,
-        reload: Bool = false
+        _ url: URL, action: NavigationAction = .direct, replacing entry: NavigationHistory.Entry? = nil
     ) {
         guard url.isWebAddress else {
             NSSound.beep()
@@ -167,7 +167,7 @@ final class Browser: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         loading = Task {
             do {
                 let page = try await viewport.content.navigate(
-                    to: url, initiatedBy: initiator, reload: reload)
+                    to: url, action: action)
                 try Task.checkCancellation()
                 history.commit(page.url, replacing: entry)
                 back.isEnabled = history.previous != nil

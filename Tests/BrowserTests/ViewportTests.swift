@@ -86,7 +86,7 @@ struct ViewportTests {
         #expect(back.title == "Initial")
         let top = try await content.frame(for: request, target: nil)
         #expect(top?.request.scroll == 0)
-        let reloaded = try await content.navigate(to: fragment, reload: true)
+        let reloaded = try await content.navigate(to: fragment, action: .userReload)
         #expect(reloaded.title == "Reloaded")
     }
 

@@ -1,20 +1,39 @@
 import Foundation
 
+/// The SameSite result of the request that committed the active document.
+/// It can be carried into a user-interface reload without retaining an
+/// initiating URL that no longer describes the request chain.
+public enum NavigationContext: Sendable, Equatable {
+    case sameSite
+    case crossSite
+}
+
+/// Why a document navigation is being loaded.
+public enum NavigationSource: Sendable, Equatable {
+    case direct
+    case initiatedBy(URL)
+    case userReload(NavigationContext)
+    case scriptReload
+}
+
 public struct Response: Sendable {
     public let data: Data
     public let url: URL
     public let status: Int
     public let mimeType: String?
+    public let navigationContext: NavigationContext
     private let headers: [String: [String]]
 
     public init(
-        data: Data, url: URL, status: Int, mimeType: String?, headers: [String: [String]] = [:]
+        data: Data, url: URL, status: Int, mimeType: String?, headers: [String: [String]] = [:],
+        navigationContext: NavigationContext = .sameSite
     ) {
         self.data = data
         self.url = url
         self.status = status
         self.mimeType = mimeType
         self.headers = headers
+        self.navigationContext = navigationContext
     }
 
     /// HTTP field names are case-insensitive.
@@ -102,31 +121,33 @@ public actor BrowserSession {
         _ url: URL, topLevel: URL? = nil, requestPolicy: ResourceRequestPolicy? = nil
     ) async throws -> Response {
         try await request(
-            url,
-            site: topLevel ?? url,
-            isNavigation: topLevel == nil,
+            url, site: topLevel ?? url, initialContext: .sameSite,
+            kind: topLevel == nil ? .navigation : .subresource,
             requestPolicy: requestPolicy)
     }
 
-    /// Loads a top-level document, preserving the previous document as the
-    /// site-for-cookies when a link or script initiated the navigation.
+    /// Loads a top-level document with the request context established by its source.
     public func navigate(
-        to url: URL, from initiator: URL? = nil, requestPolicy: ResourceRequestPolicy? = nil
+        to url: URL, source: NavigationSource = .direct, requestPolicy: ResourceRequestPolicy? = nil
     ) async throws -> Response {
-        try await request(
-            url,
-            site: initiator ?? url,
-            isNavigation: true,
+        let provenance: (site: URL?, context: CookieContext) = switch source {
+        case .direct, .scriptReload, .userReload(.sameSite): (url, .sameSite)
+        case .initiatedBy(let initiator): (initiator, .sameSite)
+        case .userReload(.crossSite): (nil, .crossSiteNavigation)
+        }
+        return try await request(
+            url, site: provenance.site, initialContext: provenance.context, kind: .navigation,
             requestPolicy: requestPolicy)
     }
 
     private func request(
-        _ url: URL, site: URL, isNavigation: Bool, requestPolicy: ResourceRequestPolicy?
+        _ url: URL, site: URL?, initialContext: CookieContext, kind: RequestKind,
+        requestPolicy: ResourceRequestPolicy?
     ) async throws -> Response {
-        let cookieSite = schemefulSite(site)
-        let requiresHTTPS = !isNavigation && site.scheme?.lowercased() == "https"
+        let cookieSite = site.flatMap(schemefulSite)
+        let requiresHTTPS = kind == .subresource && site?.scheme?.lowercased() == "https"
         var current = url
-        var cookieContext = CookieContext.sameSite
+        var cookieContext = initialContext
         var redirects = 0
         while true {
             try Task.checkCancellation()
@@ -137,7 +158,7 @@ public actor BrowserSession {
             // Once a hop crosses sites, returning to the original site cannot
             // restore stricter cookies for the remainder of this chain.
             if cookieContext == .sameSite, cookieSite == nil || schemefulSite(current) != cookieSite {
-                cookieContext = isNavigation ? .crossSiteNavigation : .crossSiteSubresource
+                cookieContext = kind.crossSiteContext
             }
             guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
             var request = URLRequest(url: current)
@@ -171,7 +192,8 @@ public actor BrowserSession {
             cookieStore.receive(cookies, for: current, context: cookieContext)
             guard let redirected = redirectURL(from: http, relativeTo: current) else {
                 return Response(
-                    data: data, url: current, status: http.statusCode, mimeType: http.mimeType, headers: fields)
+                    data: data, url: current, status: http.statusCode, mimeType: http.mimeType, headers: fields,
+                    navigationContext: cookieContext.navigationContext)
             }
             redirects += 1
             guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
@@ -220,6 +242,15 @@ extension URL {
     fileprivate var isHTTP: Bool { ["http", "https"].contains(scheme?.lowercased() ?? "") }
 }
 
+private enum RequestKind {
+    case navigation
+    case subresource
+
+    var crossSiteContext: CookieContext {
+        self == .navigation ? .crossSiteNavigation : .crossSiteSubresource
+    }
+}
+
 private enum CookieSource { case network(CookieContext), script }
 private enum SameSite: Sendable, Equatable { case strict, lax, none }
 
@@ -227,6 +258,10 @@ private enum CookieContext {
     case sameSite
     case crossSiteNavigation
     case crossSiteSubresource
+
+    var navigationContext: NavigationContext {
+        self == .sameSite ? .sameSite : .crossSite
+    }
 
     func allows(_ attribute: SameSite) -> Bool {
         switch attribute {
