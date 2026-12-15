@@ -37,6 +37,28 @@ public final class Node {
         attributes[attribute.lowercased()]
     }
 
+    /// The image used as the replaced content of an HTML element.
+    package var imageSource: String? {
+        guard namespace == .html else { return nil }
+        let source: String? = switch tag {
+        case "img": self["src"]
+        case "input" where self["type"]?.lowercased() == "image": self["src"]
+        case "object": objectImageSource
+        case "video": self["poster"]
+        default: nil
+        }
+        return source?.isEmpty == false ? source : nil
+    }
+
+    // Non-image object handlers are unavailable. Use the object's fallback subtree.
+    private var objectImageSource: String? {
+        guard let data = self["data"] else { return nil }
+        if let type = self["type"], !type.isEmpty, !type.lowercased().hasPrefix("image/") { return nil }
+        let header = data.prefix(11).lowercased()
+        if header.hasPrefix("data:"), !header.hasPrefix("data:image/") { return nil }
+        return data
+    }
+
     public func append(_ child: Node) {
         // A node cannot become its own descendant. Rejecting the mutation keeps
         // traversal, layout and lifetime management finite even for callers

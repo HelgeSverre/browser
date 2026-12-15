@@ -872,13 +872,11 @@ private let namedColors: Set<String> = [
     "currentcolor",
 ]
 private func image(in value: String) -> String? {
-    guard let start = value.range(of: "url("),
-        let end = value[start.lowerBound...].firstIndex(of: ")")
-    else { return value.contains("gradient(") ? value : nil }
-    return String(value[start.lowerBound...end])
+    if let source = cssResourceURLs(in: value).first { return String(value[source.range]) }
+    return value.contains("gradient(") ? value : nil
 }
 
-func splitTopLevel(_ text: String, separator: Character) -> [String] {
+package func splitTopLevel(_ text: String, separator: Character) -> [String] {
     var result: [String] = []
     var token = ""
     var depth = 0
@@ -914,7 +912,7 @@ func splitTopLevel(_ text: String, separator: Character) -> [String] {
     }
     return result
 }
-private func splitWhitespace(_ value: String) -> [String] {
+package func splitWhitespace(_ value: String) -> [String] {
     var output: [String] = []
     var token = ""
     var depth = 0

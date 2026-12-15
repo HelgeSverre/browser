@@ -1,6 +1,6 @@
+import CSS
 import Foundation
 import Graphics
-import ImageIO
 import simd
 
 extension Engine {
@@ -12,10 +12,9 @@ extension Engine {
         guard !area.isEmpty else { return }
         commands.append(.clip(rect,radius:radius))
         defer { commands.append(.restore) }
-        for layer in value.cssParts(separator:",").reversed() {
-            if layer.hasPrefix("url(") {
-                let src = String(layer.dropFirst(4).dropLast()).trimmingCharacters(in:CharacterSet(charactersIn:"\"' "))
-                guard let tile = images[src] ?? dataImage(src) else { continue }
+        for layer in splitTopLevel(value, separator: ",").reversed() {
+            if layer.lowercased().hasPrefix("url(") {
+                guard let source = cssResourceURLs(in: layer).first, let tile = images[source.value] else { continue }
                 let w = Double(tile.width), h = Double(tile.height)
                 let start = CGPoint(x: rect.minX + floor((area.minX - rect.minX)/w)*w,
                                     y: rect.minY + floor((area.minY - rect.minY)/h)*h)
@@ -30,23 +29,12 @@ extension Engine {
             }
         }
     }
-
-    private func dataImage(_ src: String) -> CGImage? {
-        if let image = patterns[src] { return image }
-        guard src.hasPrefix("data:image/"), let comma = src.firstIndex(of:","),src[..<comma].hasSuffix(";base64"),
-              let data = Data(base64Encoded:String(src[src.index(after:comma)...])),
-              let source = CGImageSourceCreateWithData(data as CFData,nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source,0,[
-                kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:2048
-              ] as CFDictionary) else { return nil }
-        if patterns.count < 32 { patterns[src] = image }
-        return image
-    }
 }
+
 private extension Gradient {
     init?(_ layer: String, box: Box, size: CGSize) {
         guard let open = layer.firstIndex(of: "("), layer.last == ")", size.width > 0, size.height > 0 else { return nil }
-        var parts = String(layer[layer.index(after: open)...].dropLast()).cssParts(separator: ",")
+        var parts = splitTopLevel(String(layer[layer.index(after: open)...].dropLast()), separator: ",")
         var origin = SIMD2<Double>(size.width / 2, size.height / 2)
         var direction: SIMD2<Double>?
         let extent: Double
@@ -80,7 +68,7 @@ private extension Gradient {
 
         var raw: [(Double?, Color)] = []
         for part in parts {
-            let tokens = part.cssParts(separator: " ")
+            let tokens = splitWhitespace(part)
             guard let name = tokens.first, var color = name.lowercased() == "currentcolor" ? box.color : parseColor(name) else { return nil }
             color *= SIMD4(color.w, color.w, color.w, 1)
             let positions = tokens.dropFirst().compactMap { box.length($0, extent) }

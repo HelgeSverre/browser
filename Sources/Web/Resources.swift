@@ -13,21 +13,30 @@ struct Resources: Sendable {
         self.session = session
     }
 
-    mutating func fetch(_ paths: Set<String>) async throws -> [String: Response] {
-        let ordered = paths.sorted().prefix(remainingRequests)
-        remainingRequests -= ordered.count
+    /// Resolve and group aliases before charging the per-document request budget.
+    mutating func fetch(_ references: Set<String>) async throws -> [String: Response] {
+        var pending: [URL: [String]] = [:]
+        for reference in references.sorted() {
+            guard let target = URL(string: reference, relativeTo: base)?.absoluteURL else { continue }
+            if pending.count < remainingRequests || pending[target] != nil {
+                pending[target, default: []].append(reference)
+            }
+        }
+
+        let urls = Array(pending.keys)
+        remainingRequests -= urls.count
         var result: [String: Response] = [:]
-        for start in stride(from: 0, to: ordered.count, by: 6) {
+        for start in stride(from: 0, to: urls.count, by: 6) {
             try Task.checkCancellation()
-            let batch = ordered.dropFirst(start).prefix(6)
-            await withTaskGroup(of: (String, Response?).self) { group in
-                for path in batch {
-                    group.addTask { [self] in (path, try? await load(path)) }
+            let batch = urls.dropFirst(start).prefix(6)
+            await withTaskGroup(of: (URL, Response?).self) { group in
+                for url in batch {
+                    group.addTask { [self] in (url, try? await load(url)) }
                 }
-                for await (path, response) in group {
+                for await (url, response) in group {
                     guard let response else { continue }
                     remainingBytes -= response.data.count
-                    result[path] = response
+                    for reference in pending[url] ?? [] { result[reference] = response }
                 }
             }
             guard remainingBytes >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
@@ -39,14 +48,14 @@ struct Resources: Sendable {
     mutating func script(_ path: String, policy: ResourceRequestPolicy) async throws -> String {
         guard remainingRequests > 0, remainingBytes > 0 else { throw URLError(.dataLengthExceedsMaximum) }
         remainingRequests -= 1
-        let response = try await load(path, policy: policy)
+        guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { throw URLError(.badURL) }
+        let response = try await load(url, policy: policy)
         remainingBytes -= response.data.count
         guard remainingBytes >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
         return String(decoding: response.data, as: UTF8.self)
     }
 
-    private func load(_ path: String, policy: ResourceRequestPolicy? = nil) async throws -> Response {
-        guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { throw URLError(.badURL) }
+    private func load(_ url: URL, policy: ResourceRequestPolicy? = nil) async throws -> Response {
         guard policy?.allows(url) ?? true else { throw BrowserSessionError.policyRejected }
         let response = try await request(url, policy: policy)
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
@@ -55,9 +64,7 @@ struct Resources: Sendable {
     }
 
     private func request(_ url: URL, policy: ResourceRequestPolicy?) async throws -> Response {
-        if url.scheme?.lowercased() == "data" {
-            return try dataResponse(url)
-        }
+        if url.scheme?.lowercased() == "data" { return try dataResponse(url) }
         if base.isFileURL {
             let root = base.deletingLastPathComponent().resolvingSymlinksInPath()
             let file = url.standardizedFileURL.resolvingSymlinksInPath()
@@ -76,21 +83,59 @@ struct Resources: Sendable {
         let input = url.absoluteString.dropFirst(5).prefix { $0 != "#" }
         guard let comma = input.firstIndex(of: ",") else { throw URLError(.badURL) }
         let metadata = input[..<comma].lowercased().split(separator: ";")
-        guard let type = metadata.first, type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/") else {
+        guard let type = metadata.first,
+            type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
+        else {
             throw URLError(.unsupportedURL)
         }
         let encoded = input[input.index(after: comma)...]
         guard encoded.utf8.count <= 12_582_912 else { throw URLError(.dataLengthExceedsMaximum) }
-        let text = String(encoded).removingPercentEncoding ?? String(encoded)
+        guard let decoded = percentDecodedData(encoded) else { throw URLError(.cannotDecodeContentData) }
         let data: Data
         if metadata.last == "base64" {
-            guard let decoded = Data(base64Encoded: text.filter { !$0.isWhitespace }) else {
+            let compact = Data(decoded.filter { !isASCIIWhitespace($0) })
+            guard let binary = Data(base64Encoded: compact) else {
                 throw URLError(.cannotDecodeContentData)
             }
-            data = decoded
+            data = binary
         } else {
-            data = Data(text.utf8)
+            data = decoded
         }
         return Response(data: data, url: url, status: 200, mimeType: String(type))
     }
+}
+
+private func percentDecodedData(_ text: Substring) -> Data? {
+    let bytes = Array(text.utf8)
+    var decoded = Data()
+    decoded.reserveCapacity(bytes.count)
+    var index = 0
+    while index < bytes.count {
+        if bytes[index] == 37 {
+            guard index + 2 < bytes.count, let high = hexadecimal(bytes[index + 1]),
+                let low = hexadecimal(bytes[index + 2])
+            else {
+                return nil
+            }
+            decoded.append(high << 4 | low)
+            index += 3
+        } else {
+            decoded.append(bytes[index])
+            index += 1
+        }
+    }
+    return decoded
+}
+
+private func hexadecimal(_ byte: UInt8) -> UInt8? {
+    switch byte {
+    case 48...57: return byte - 48
+    case 65...70: return byte - 65 + 10
+    case 97...102: return byte - 97 + 10
+    default: return nil
+    }
+}
+
+private func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+    [9, 10, 12, 13, 32].contains(byte)
 }

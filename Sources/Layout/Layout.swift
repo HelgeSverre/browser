@@ -166,7 +166,7 @@ final class Box {
         self.style = computed
         spacing = lengths.resolve(style["letter-spacing"] ?? "", basis: size) ?? 0
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0,0,0,1)
-        if let src = node["src"] { image = engine.images[src] }
+        if let source = node.imageSource { image = engine.images[source] }
     }
 }
 
@@ -175,7 +175,6 @@ final class Engine {
     var sheet: StyleSheet
     let images: [String: CGImage]
     let fonts: FontBook
-    var patterns: [String: CGImage] = [:]
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
 
     init(viewport: CGSize, sheet: StyleSheet, images: [String: CGImage], fonts: FontBook) {
@@ -237,7 +236,7 @@ final class Engine {
             if let option = node.children.first(where: { $0["selected"] != nil }) ?? node.children.first {
                 box.children = [build(Node(tag:"#text", data:option.textContent), parent: box)]
             }
-        } else if box.display != "none", node.tag != "svg" {
+        } else if box.display != "none", !box.isReplaced {
             for child in node.children where !["#comment","head","meta","link","style","script","template","title","base"].contains(child.tag) && child["hidden"] == nil {
                 let item = build(child, parent: box)
                 if item.display != "none" { box.children.append(item) }

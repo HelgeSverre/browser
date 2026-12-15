@@ -182,6 +182,74 @@ import Web
         #expect(page.diagnostics == [.resourceLoadFailure])
     }
 
+    private var pixel: Data {
+        get throws {
+            try #require(Data(base64Encoded:
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLq9wAAAABJRU5ErkJggg=="))
+        }
+    }
+
+    @Test func stylesheetAndDocumentResolveTheSameRelativeURLIndependently() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let styles = root.appending(path: "styles")
+        try FileManager.default.createDirectory(at: styles, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let wide = try #require(Data(base64Encoded: "R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwKADs="))
+        try wide.write(to: root.appending(path: "icon).png"))
+        try pixel.write(to: styles.appending(path: "icon).png"))
+        let font = Data([0, 1, 2, 3])
+        try font.write(to: styles.appending(path: "face font.woff2"))
+        try """
+            div { height: 8px; background: url("icon).png") }
+            @font-face { font-family: 'Test Data'; src: url('face font.woff2') }
+            """.write(to: styles.appending(path: "style.css"), atomically: true, encoding: .utf8)
+        let page = Page(
+            html: """
+                <link rel="stylesheet" href="styles/style.css">
+                <img src="icon).png"><div></div>
+                """, url: root.appending(path: "index.html"))
+        try await page.prepare(session: BrowserSession())
+        let result = page.layout(viewport: CGSize(width: 200, height: 100))
+        let image = try #require(page.document.descendants.first { $0.tag == "img" })
+        #expect(result.frames[ObjectIdentifier(image)]?.width == 2)
+        #expect(result.displayList.commands.contains { command in
+            if case .tile(let tile, _, _) = command { return tile.width == 1 }
+            return false
+        })
+        #expect(page.fonts["Test Data"] == [font])
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func binaryDataImagesReplaceFallbackContentAndPreserveTheStyleAttribute() async throws {
+        let encoded = try pixel.map { String(format: "%%%02X", $0) }.joined()
+        let source = "data:image/png,\(encoded)"
+        let inline = "height:6px;background-image:url(\(source))"
+        let page = Page(
+            html: """
+                <style>object, video { display:block; width:8px; height:8px }</style>
+                <object type="application/unknown" data="unsupported.bin">
+                  <object data="\(source)"><a href="/fallback">Fallback</a></object>
+                </object>
+                <video poster="\(source)"></video>
+                <div style="\(inline)"></div>
+                """, url: origin)
+        try await page.prepare(session: BrowserSession())
+        let result = page.layout(viewport: CGSize(width: 200, height: 100))
+        #expect(page.diagnostics.isEmpty)
+        #expect(result.links.isEmpty)
+        for tag in ["object", "video", "div"] {
+            let node = try #require(page.document.descendants.last { $0.tag == tag })
+            let frame = try #require(result.frames[ObjectIdentifier(node)])
+            #expect(result.displayList.commands.contains { command in
+                switch command {
+                case .image(_, let rect), .tile(_, let rect, _): return rect.origin == frame.origin
+                default: return false
+                }
+            })
+        }
+        #expect(page.document.descendants.first { $0.tag == "div" }?["style"] == inline)
+    }
+
     @Test func resourceBoundaries() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(

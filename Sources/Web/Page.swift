@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 import Graphics
@@ -34,8 +35,9 @@ public final class Page {
     }
 
     public func makeLayout(viewport: CGSize) -> LayoutEngine {
-        LayoutEngine(document, css: styles, viewport: viewport, images: images, fonts: fonts,
-                     scriptingEnabled: scriptingEnabled)
+        LayoutEngine(
+            document, css: styles, viewport: viewport, images: images, fonts: fonts,
+            scriptingEnabled: scriptingEnabled)
     }
 
     public func scrollOffset(forFragment fragment: String, viewport: CGSize) -> Double {
@@ -86,10 +88,12 @@ public final class Page {
         }
         try Task.checkCancellation()
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
-        let page = Page(html: String(decoding: response.data, as: UTF8.self), url: response.url,
-                        scripting: scripting)
+        let page = Page(
+            html: String(decoding: response.data, as: UTF8.self), url: response.url,
+            scripting: scripting)
         try await page.prepare(
-            session: session, scripting: scripting, policyHeaders: response.headerValues(for: "Content-Security-Policy"))
+            session: session, scripting: scripting,
+            policyHeaders: response.headerValues(for: "Content-Security-Policy"))
         return page
     }
 
@@ -98,25 +102,16 @@ public final class Page {
     ) async throws {
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
-        var names = Set<String>()
+        let sheets = Set(elements.compactMap { node in
+            node.tag == "link" && Self.isStyleSheet(node) ? node["href"] : nil
+        })
+        let fetched = try await resources.fetch(sheets)
+        if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(documentURL: url, headerValues: policyHeaders)
         let bridge = scripting && scriptingEnabled ? ScriptBridge(document: document, url: url) : nil
         for node in elements {
-            switch node.tag {
-            case "link" where Self.isStyleSheet(node):
-                if let path = node["href"] { names.insert(path) }
-            case "img":
-                if let path = node["src"] { names.insert(path) }
-            default: break
-            }
-        }
-        let fetched = try await resources.fetch(names)
-        if names.contains(where: { fetched[$0] == nil }) { record(.resourceLoadFailure) }
-        var faces: [(String, String)] = []
-        for node in elements {
             try Task.checkCancellation()
             var css: String?
-            var base = url
             switch node.tag {
             case "style":
                 let text = node.textContent.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -129,17 +124,12 @@ public final class Page {
                 }
             case "link" where Self.isStyleSheet(node):
                 if let path = node["href"], let response = fetched[path] {
-                    css = String(decoding: response.data, as: UTF8.self)
-                    base = response.url
-                }
-            case "img":
-                if let path = node["src"], let response = fetched[path],
-                    let image = Self.decode(response.data)
-                {
-                    images[path] = image
+                    css = try Self.rebaseStyleSheet(String(decoding: response.data, as: UTF8.self), at: response.url)
                 }
             case "meta" where node.parent?.tag == "head":
-                if node["http-equiv"]?.lowercased() == "content-security-policy", let content = node["content"] {
+                if node["http-equiv"]?.lowercased() == "content-security-policy",
+                    let content = node["content"]
+                {
                     policy.enforce(meta: content)
                 }
             case "script":
@@ -159,14 +149,39 @@ public final class Page {
                 } else {
                     styles += "@media \(media) {\n\(css)\n}\n"
                 }
-                faces += Self.fontSources(css, base: base)
+                guard styles.utf8.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
             }
         }
         navigation = bridge?.location.pending
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
-        let files = try await resources.fetch(Set(faces.map(\.1)))
+        try await loadAssets(using: &resources)
+    }
+
+    private func loadAssets(using resources: inout Resources) async throws {
+        let faces = Self.fontSources(styles)
+        let fontURLs = Set(faces.map(\.source))
+        var sources = Set(cssResourceURLs(in: styles).map(\.value))
+        sources.subtract(fontURLs)
+        for element in document.descendants {
+            if let image = element.imageSource { sources.insert(image) }
+            if let inline = element["style"] {
+                sources.formUnion(cssResourceURLs(in: inline).map(\.value))
+            }
+        }
+        let requested = sources.union(fontURLs)
+        let files = try await resources.fetch(requested)
+        if files.count != requested.count { record(.resourceLoadFailure) }
         for (name, path) in faces {
             if let file = files[path] { fonts[name, default: []].append(file.data) }
+        }
+        var decoded: [URL: CGImage] = [:]
+        for source in sources.sorted() {
+            try Task.checkCancellation()
+            guard let file = files[source] else { continue }
+            if decoded[file.url] == nil, decoded.count < 64 {
+                decoded[file.url] = Self.decode(file.data)
+            }
+            images[source] = decoded[file.url]
         }
     }
 
@@ -233,17 +248,33 @@ public final class Page {
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
-    private static func fontSources(_ css: String, base: URL) -> [(String, String)] {
-        var result: [(String, String)] = []
-        for face in css.matches(of: /@font-face\s*\{([^}]+)\}/) {
-            let content = face.output.1
-            guard let name = content.firstMatch(of: /font-family:\s*['"]?([^;'"\}]+)/)?.output.1,
-                let src = content.firstMatch(of: /url\(\s*['"]?([^'")]+)/)?.output.1,
-                let url = URL(string: String(src), relativeTo: base)?.absoluteURL
+    /// External styles resolve relative references against the sheet's final response URL.
+    /// Inline declarations keep their original spelling in the DOM.
+    private static func rebaseStyleSheet(_ css: String, at base: URL) throws -> String {
+        var result = ""
+        var cursor = css.startIndex
+        for reference in cssResourceURLs(in: css) {
+            guard let target = URL(string: reference.value, relativeTo: base)?.absoluteURL,
+                target.absoluteString != reference.value
             else { continue }
-            result.append((String(name), url.absoluteString))
+            result += css[cursor..<reference.range.lowerBound]
+            result += "url(\"\(target.absoluteString)\")"
+            guard result.utf8.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
+            cursor = reference.range.upperBound
         }
+        if cursor == css.startIndex { return css }
+        result += css[cursor...]
         return result
+    }
+
+    private static func fontSources(_ css: String) -> [(name: String, source: String)] {
+        css.matches(of: /@font-face\s*\{([^}]+)\}/.ignoresCase()).compactMap { face in
+            let content = face.output.1
+            guard let name = content.firstMatch(of: /font-family\s*:\s*['"]?([^;'"\}]+)/.ignoresCase())?.output.1,
+                let source = cssResourceURLs(in: String(content)).first
+            else { return nil }
+            return (name.trimmingCharacters(in: .whitespacesAndNewlines), source.value)
+        }
     }
 }
 

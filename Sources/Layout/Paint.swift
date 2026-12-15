@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import CoreText
 import Foundation
@@ -103,8 +104,8 @@ private extension Box {
     }
 
     func decorations(in rect: CGRect, radius: Double, commands: inout [DrawCommand]) {
-        for entry in self["box-shadow"].cssParts(separator: ",").reversed() {
-            let tokens = entry.cssParts(separator: " ")
+        for entry in splitTopLevel(self["box-shadow"], separator: ",").reversed() {
+            let tokens = splitWhitespace(entry)
             if tokens.contains("inset") { continue }
             let sizes = tokens.compactMap { length($0,rect.width) }
             guard sizes.count >= 2 else { continue }
@@ -133,17 +134,6 @@ private extension Box {
         for (name,edge) in edges where !edge.isEmpty {
             commands.append(.fill(edge,ink(name),radius:0))
         }
-    }
-}
-
-extension String {
-    func cssParts(separator: Character) -> [String] {
-        var depth = 0
-        return split { char in
-            if char == "(" { depth += 1 }
-            if char == ")" { depth -= 1 }
-            return depth == 0 && char == separator
-        }.map { $0.trimmingCharacters(in:.whitespaces) }
     }
 }
 
