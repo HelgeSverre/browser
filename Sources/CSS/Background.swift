@@ -1,0 +1,146 @@
+import Foundation
+
+let backgroundLonghands = [
+    "background-image", "background-position", "background-size", "background-repeat",
+    "background-attachment", "background-origin", "background-clip", "background-color",
+]
+
+func background(_ value: String, make: (String, String) -> Declaration) -> [Declaration] {
+    let keyword = value.lowercased()
+    if ["inherit", "initial", "unset"].contains(keyword) {
+        return backgroundLonghands.map { make($0, value) }
+    }
+    let sources = splitTopLevel(value, separator: ",")
+    guard !sources.isEmpty, !keyword.hasSuffix(",") else { return [] }
+    var layers: [BackgroundLayer] = []
+    for (index, source) in sources.enumerated() {
+        guard let layer = BackgroundLayer(source, permitsColor: index == sources.count - 1) else { return [] }
+        layers.append(layer)
+    }
+    func values(_ keyPath: KeyPath<BackgroundLayer, String>) -> String {
+        layers.map { $0[keyPath: keyPath] }.joined(separator: ", ")
+    }
+    return [
+        make("background-image", values(\.image)),
+        make("background-position", values(\.position)),
+        make("background-size", values(\.size)),
+        make("background-repeat", values(\.repeatStyle)),
+        make("background-attachment", values(\.attachment)),
+        make("background-origin", values(\.origin)),
+        make("background-clip", values(\.clip)),
+        make("background-color", layers.last?.color ?? "transparent"),
+    ]
+}
+
+private struct BackgroundLayer {
+    var image = "none"
+    var position = "0% 0%"
+    var size = "auto"
+    var repeatStyle = "repeat"
+    var attachment = "scroll"
+    var origin = "padding-box"
+    var clip = "border-box"
+    var color: String?
+
+    init?(_ source: String, permitsColor: Bool) {
+        let sections = splitTopLevel(source, separator: "/")
+        guard !source.isEmpty, !source.hasSuffix("/"), (1...2).contains(sections.count) else { return nil }
+        var sawImage = false
+        var sawAttachment = false
+        var repeatParts: [String] = []
+        var boxes: [String] = []
+        var positionParts: [String] = []
+        var sizeParts: [String] = []
+
+        for (section, text) in sections.enumerated() {
+            for token in splitWhitespace(text) {
+                let lower = token.lowercased()
+                switch lower {
+                case "scroll", "fixed", "local":
+                    guard !sawAttachment else { return nil }
+                    attachment = lower
+                    sawAttachment = true
+                case "repeat", "no-repeat", "space", "round", "repeat-x", "repeat-y":
+                    let directional = ["repeat-x", "repeat-y"]
+                    guard repeatParts.isEmpty || (repeatParts.count == 1
+                        && !directional.contains(lower) && !directional.contains(repeatParts[0]))
+                    else { return nil }
+                    repeatParts.append(lower)
+                case "border-box", "padding-box", "content-box":
+                    guard boxes.count < 2 else { return nil }
+                    boxes.append(lower)
+                case _ where isBackgroundImage(lower):
+                    guard !sawImage else { return nil }
+                    image = token
+                    sawImage = true
+                case _ where isColorToken(lower):
+                    guard permitsColor, color == nil else { return nil }
+                    color = token
+                case _ where section == 0:
+                    guard positionParts.count < 4,
+                        ["left", "right", "top", "bottom", "center"].contains(lower) || isLengthOrPercentage(lower)
+                    else { return nil }
+                    positionParts.append(lower)
+                default:
+                    guard sizeParts.count < 2, isBackgroundSizeToken(lower) else { return nil }
+                    sizeParts.append(lower)
+                }
+            }
+        }
+        if sections.count == 2 {
+            guard !positionParts.isEmpty, !sizeParts.isEmpty,
+                  sizeParts.count == 1 || !sizeParts.contains(where: { $0 == "cover" || $0 == "contain" })
+            else { return nil }
+        }
+        if !positionParts.isEmpty { position = positionParts.joined(separator: " ") }
+        if !sizeParts.isEmpty { size = sizeParts.joined(separator: " ") }
+        if !repeatParts.isEmpty { repeatStyle = repeatParts.joined(separator: " ") }
+        if let first = boxes.first {
+            origin = first
+            clip = boxes.count == 2 ? boxes[1] : first
+        }
+    }
+}
+
+private func isBackgroundImage(_ token: String) -> Bool {
+    if token == "none" { return true }
+    guard let start = token.firstIndex(of: "("), token.last == ")" else { return false }
+    switch token[..<start] {
+    case "url", "image", "image-set", "cross-fade", "element", "paint",
+        "linear-gradient", "radial-gradient", "conic-gradient",
+        "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient":
+        return true
+    default:
+        return false
+    }
+}
+
+private func isBackgroundSizeToken(_ token: String) -> Bool {
+    ["auto", "cover", "contain"].contains(token) || (!token.hasPrefix("-") && isLengthOrPercentage(token))
+}
+
+private func isLengthOrPercentage(_ token: String) -> Bool {
+    if ["calc(", "min(", "max(", "clamp("].contains(where: token.hasPrefix) { return true }
+    return lengthComponent(token) != nil
+}
+
+private func isColorToken(_ token: String) -> Bool {
+    if token.hasPrefix("#") {
+        return [4, 5, 7, 9].contains(token.count) && token.dropFirst().allSatisfy(\.isHexDigit)
+    }
+    if let start = token.firstIndex(of: "("), token.last == ")" {
+        switch token[..<start] {
+        case "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix":
+            return true
+        default:
+            return false
+        }
+    }
+    return namedColors.contains(token)
+}
+
+private let namedColors: Set<String> = [
+    "aqua", "black", "blue", "fuchsia", "gray", "green", "lime", "maroon", "navy", "olive",
+    "orange", "purple", "red", "silver", "teal", "white", "yellow", "pink", "transparent",
+    "currentcolor",
+]

@@ -36,16 +36,22 @@ struct DeclarationTests {
         #expect(style["background-color"] == "yellow")
     }
 
-    @Test("background none resets prior color and image")
+    @Test("background none resets the prior layers")
     func backgroundNoneResetsPriorBackground() {
         let node = Node(tag: "div", attributes: ["class": "picture"])
         let sheet = StyleSheet(
-            ".picture { background: red url(example.png); background: none; }",
+            ".picture { background: red url(example.png) right bottom / cover no-repeat fixed content-box; background: none; }",
             viewportWidth: 800)
         let style = sheet.style(for: node)
 
         #expect(style["background-color"] == "transparent")
         #expect(style["background-image"] == "none")
+        #expect(style["background-position"] == "0% 0%")
+        #expect(style["background-size"] == "auto")
+        #expect(style["background-repeat"] == "repeat")
+        #expect(style["background-attachment"] == "scroll")
+        #expect(style["background-origin"] == "padding-box")
+        #expect(style["background-clip"] == "border-box")
     }
 
     @Test("border shorthands supply defaults and reset every side")

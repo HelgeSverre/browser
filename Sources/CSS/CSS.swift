@@ -69,7 +69,7 @@ public struct StyleSheet: Sendable {
                 sourceOrder += 1
                 candidates[declaration.name, default: []].append(
                     Candidate(
-                        value: declaration.value, important: declaration.important,
+                        declaration: declaration,
                         layer: rule.layer, inline: false, origin: rule.origin, specificity: specificity,
                         order: sourceOrder
                     ))
@@ -80,13 +80,13 @@ public struct StyleSheet: Sendable {
             sourceOrder += 1
             candidates[declaration.name, default: []].append(
                 Candidate(
-                    value: declaration.value, important: declaration.important,
+                    declaration: declaration,
                     layer: .unlayered, inline: true, origin: .author, specificity: 1_000_000,
                     order: sourceOrder
                 ))
         }
         var result: [String: String] = [:]
-        var deferred: [String] = []
+        var deferred: [Declaration] = []
         for property in inheritedProperties {
             if let value = parent[property] { result[property] = value }
         }
@@ -96,7 +96,7 @@ public struct StyleSheet: Sendable {
         }
         for (name, choices) in candidates {
             guard let winner = choices.max(by: { $0.precedes($1) }) else { continue }
-            let keyword = winner.value.lowercased()
+            let keyword = winner.declaration.value.lowercased()
             switch keyword {
             case "inherit":
                 if let inherited = parent[name] {
@@ -113,15 +113,28 @@ public struct StyleSheet: Sendable {
                     result.removeValue(forKey: name)
                 }
             default:
-                result[name] = winner.value
-                if keyword.contains("var(") { deferred.append(name) }
+                result[name] = winner.declaration.value
+                if keyword.contains("var(") { deferred.append(winner.declaration) }
             }
         }
         guard !deferred.isEmpty else { return result }
         var resolver = CustomPropertyResolver(values: result)
-        for name in deferred {
+        // A shorthand with var() participates in the cascade as individual
+        // longhands, but its token stream can only be parsed after substitution.
+        var expansions: [String: [Declaration]] = [:]
+        for declaration in deferred {
+            let name = declaration.name
             let inherited = inheritedProperties.contains(name) ? parent[name] : nil
-            result[name] = resolver.resolve(name) ?? inherited
+            guard let shorthand = declaration.pendingShorthand else {
+                result[name] = resolver.resolve(name) ?? inherited
+                continue
+            }
+            if expansions[shorthand] == nil {
+                expansions[shorthand] = resolver.resolve(name).map {
+                    CSSParser.expand(name: shorthand, value: $0, important: declaration.important)
+                } ?? []
+            }
+            result[name] = expansions[shorthand]?.first { $0.name == name }?.value ?? inherited
         }
         return result
     }
@@ -160,10 +173,11 @@ private let inheritedProperties: Set<String> = [
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
 ]
 
-private struct Declaration: Sendable {
+struct Declaration: Sendable {
     let name: String
     let value: String
     let important: Bool
+    var pendingShorthand: String?
 }
 /// In normal order the unlayered declarations in each scope follow its
 /// children. Reversing this comparison also reverses nested important layers.
@@ -233,8 +247,8 @@ private struct SelectorRule: Sendable {
 
 private enum Origin: Int, Sendable { case userAgent, author }
 private struct Candidate {
-    let value: String
-    let important: Bool
+    let declaration: Declaration
+    var important: Bool { declaration.important }
     let layer: Layer
     let inline: Bool
     let origin: Origin
@@ -548,7 +562,7 @@ private struct CSSParser {
         return output
     }
 
-    private static func expand(name: String, value: String, important: Bool) -> [Declaration] {
+    static func expand(name: String, value: String, important: Bool) -> [Declaration] {
         guard !rejectsNonzeroUnitlessLength(property: name, value: value) else { return [] }
         func declaration(_ name: String, _ value: String) -> Declaration {
             Declaration(name: name, value: value, important: important)
@@ -638,15 +652,12 @@ private struct CSSParser {
             return borderQuad(
                 component: String(name.dropFirst("border-".count)), values: values, make: declaration)
         case "background":
-            guard backgroundIsValid(value) else { return [] }
-            let backgroundColor =
-                lastColor(in: value) ?? splitWhitespace(value).first(where: {
-                    $0.hasPrefix("var(") || $0 == "currentcolor"
-                }) ?? "transparent"
-            return [
-                declaration("background-color", backgroundColor),
-                declaration("background-image", image(in: value) ?? "none"),
-            ]
+            if value.lowercased().contains("var(") {
+                return backgroundLonghands.map {
+                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
+                }
+            }
+            return background(value, make: declaration)
         case "font" where ["inherit", "initial", "unset"].contains(value.lowercased()):
             return [
                 "font-style", "font-variant", "font-weight", "font-stretch", "font-size", "line-height",
@@ -803,8 +814,8 @@ private func border(prefix: String, values: [String], make: (String, String) -> 
         if styles.contains(value.lowercased()) {
             output.append(make("\(prefix)-style", value))
             hasStyle = true
-        } else if value.hasSuffix("px") || value.hasSuffix("em") || value.hasSuffix("rem")
-            || value == "thin" || value == "medium" || value == "thick" || isZero(value)
+        } else if ["thin", "medium", "thick"].contains(value)
+            || lengthComponent(value).map({ $0.number >= 0 && $0.unit != "%" }) == true
         {
             output.append(make("\(prefix)-width", value))
             hasWidth = true
@@ -826,31 +837,23 @@ private func logicalBorder(sides: [String], values: [String], make: (String, Str
     sides.flatMap { border(prefix: "border-\($0)", values: values, make: make) }
 }
 
-private func isZero(_ value: String) -> Bool {
-    if Double(value) == 0 { return true }
-    var index = value.startIndex
-    if index < value.endIndex, value[index] == "+" || value[index] == "-" {
-        index = value.index(after: index)
-    }
-    var sawZero = false
-    while index < value.endIndex, value[index] == "0" {
-        sawZero = true
-        index = value.index(after: index)
-    }
-    if index < value.endIndex, value[index] == "." {
-        index = value.index(after: index)
-        while index < value.endIndex, value[index] == "0" {
-            sawZero = true
-            index = value.index(after: index)
-        }
-    }
-    guard sawZero else { return false }
-    let unit = value[index...].lowercased()
-    return unit.isEmpty
-        || [
-            "px", "em", "rem", "ex", "ch", "ic", "lh", "rlh", "vw", "vh", "vmin", "vmax", "%",
-            "cm", "mm", "q", "in", "pt", "pc",
-        ].contains(unit)
+private let lengthUnits: Set<String> = [
+    "px", "em", "rem", "ex", "rex", "cap", "rcap", "ch", "rch", "ic", "ric", "lh", "rlh",
+    "cm", "mm", "q", "in", "pt", "pc", "%", "vw", "vh", "vi", "vb", "vmin", "vmax",
+    "svw", "svh", "svi", "svb", "svmin", "svmax", "lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax",
+    "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
+]
+
+/// Validate a plain length or percentage before the cascade. Resolution of
+/// relative units and math expressions requires a layout context.
+func lengthComponent(_ token: String) -> (number: Double, unit: String)? {
+    let count = token.reversed().prefix { $0.isLetter || $0 == "%" }.count
+    let unit = token.suffix(count).lowercased()
+    let number = token.dropLast(count)
+    guard number.last?.isNumber == true, let value = Double(number), value.isFinite,
+          unit.isEmpty ? value == 0 : lengthUnits.contains(unit)
+    else { return nil }
+    return (value, unit)
 }
 
 private func borderQuad(component: String, values: [String], make: (String, String) -> Declaration)
@@ -906,32 +909,6 @@ private func font(_ value: String, make: (String, String) -> Declaration) -> [De
         }
     }
     return []
-}
-
-private func lastColor(in value: String) -> String? {
-    splitWhitespace(value).last(where: isColorToken)
-}
-
-private func backgroundIsValid(_ value: String) -> Bool {
-    splitWhitespace(value).filter(isColorToken).count <= 1
-}
-
-private func isColorToken(_ token: String) -> Bool {
-    let lower = token.lowercased()
-    return lower.hasPrefix("#") || lower.hasPrefix("rgb(") || lower.hasPrefix("hsl(")
-        || lower.hasPrefix("hwb(") || lower.hasPrefix("lab(") || lower.hasPrefix("lch(")
-        || lower.hasPrefix("oklab(") || lower.hasPrefix("oklch(") || lower.hasPrefix("color(")
-        || lower.hasPrefix("color-mix(") || namedColors.contains(lower)
-}
-
-private let namedColors: Set<String> = [
-    "aqua", "black", "blue", "fuchsia", "gray", "green", "lime", "maroon", "navy", "olive",
-    "orange", "purple", "red", "silver", "teal", "white", "yellow", "pink", "transparent",
-    "currentcolor",
-]
-private func image(in value: String) -> String? {
-    if let source = cssResourceURLs(in: value).first { return String(value[source.range]) }
-    return value.contains("gradient(") ? value : nil
 }
 
 package func splitTopLevel(_ text: String, separator: Character) -> [String] {
@@ -1194,25 +1171,8 @@ private func mediaComparisonTokens(_ source: String) -> [String] {
 }
 
 private func mediaLength(_ source: String) -> Double? {
-    let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty else { return nil }
-    var index = text.startIndex
-    if text[index] == "+" || text[index] == "-" { index = text.index(after: index) }
-    let numberStart = text.startIndex
-    var sawDigit = false
-    while index < text.endIndex, text[index].isNumber {
-        sawDigit = true
-        index = text.index(after: index)
-    }
-    if index < text.endIndex, text[index] == "." {
-        index = text.index(after: index)
-        while index < text.endIndex, text[index].isNumber {
-            sawDigit = true
-            index = text.index(after: index)
-        }
-    }
-    guard sawDigit, let value = Double(text[numberStart..<index]), value >= 0 else { return nil }
-    let unit = text[index...].lowercased()
+    guard let (value, unit) = lengthComponent(source.trimmingCharacters(in: .whitespacesAndNewlines)),
+          value >= 0 else { return nil }
     switch unit {
     case "px": return value
     case "em", "rem": return value * 16

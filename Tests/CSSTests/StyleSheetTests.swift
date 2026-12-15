@@ -160,6 +160,29 @@ struct StyleSheetTests {
     #expect(style["background-color"] == "#123")
   }
 
+  @Test("layered background substitution respects longhands and invalid overrides")
+  func layeredBackgrounds() {
+    let layered = StyleSheet(
+      """
+      .surface {
+        --layers: url(a.svg) left top / 20px 30px no-repeat fixed content-box,
+                  linear-gradient(red, blue) center / cover repeat-y local padding-box border-box;
+        background: var(--layers) #123;
+        background: url(invalid.svg) sideways / 1px;
+      }
+      """,
+      viewportWidth: 900)
+      .style(for: Node(tag: "div", attributes: ["class": "surface"]))
+    #expect(layered["background-image"] == "url(a.svg), linear-gradient(red, blue)")
+    #expect(layered["background-position"] == "left top, center")
+    #expect(layered["background-size"] == "20px 30px, cover")
+    #expect(layered["background-repeat"] == "no-repeat, repeat-y")
+    #expect(layered["background-attachment"] == "fixed, local")
+    #expect(layered["background-origin"] == "content-box, padding-box")
+    #expect(layered["background-clip"] == "content-box, border-box")
+    #expect(layered["background-color"] == "#123")
+  }
+
   @Test("logical geometry resolves to physical horizontal LTR properties")
   func logicalGeometry() {
     let node = Node(tag: "div", attributes: ["class": "panel"])
