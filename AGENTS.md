@@ -10,6 +10,14 @@ Keep the [Browser project board](https://github.com/users/HelgeSverre/projects/3
 4. Before handing off, link the commit or PR and record the tests run, outcomes and remaining gaps. Move work awaiting integration to **In review**. Close the issue and verify **Done** only after its acceptance checks pass on the default branch. A partial implementation stays open.
 5. Verify the board after each transition. If GitHub access fails, tell the integrator which update is pending and include it in the handoff. The integrator must reconcile all delegated work and verify the board before finishing.
 
+### Keep active work moving
+
+At the start of a session, after a merge or agent handoff and before stopping, review **In progress** and **In review**. Finish or unblock existing work before opening more tasks in the same area. Check the actual branch, latest commit, CI and owner. A status alone is insufficient evidence of activity.
+
+- Keep **In progress** only for work with an active owner and a concrete next action. For an umbrella issue, link the sub-issue being worked on. Update the evidence and next step at meaningful checkpoints.
+- The integrator owns the review queue. Review handoffs, resolve conflicts, test the combined work and reconcile the issue with the default branch. If the checks fail, record the failure and follow through.
+- When stopping unfinished work, record what changed, how to reproduce the remaining gap, dependencies and the next action. Release an idle claim to **Ready**, or put blocked work in **Backlog** with a link to its blocker. Preserve another active contributor's claim. Never leave an issue assigned to an agent that has stopped.
+
 See the [board commands](agent/board.md) and [engineering notes](agent/README.md) before starting.
 
 ## Keep the engine independent of test sites

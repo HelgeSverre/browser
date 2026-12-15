@@ -4,6 +4,14 @@ Follow [AGENTS.md](../AGENTS.md) in every worktree. The [project](https://github
 
 ## Check ownership
 
+Review the active queue before claiming new work and again at handoff. Check that every active card has a current owner, a next step and evidence in the issue. Review queued work even if the original agent has stopped. Follow the [active work rules](../AGENTS.md#keep-active-work-moving).
+
+```sh
+gh project item-list 3 --owner HelgeSverre --limit 1000 --format json \
+  --jq '.items[] | select(.status == "In progress" or .status == "In review") | [.content.number, .status, (.agent // "unclaimed"), .title] | @tsv'
+gh run list --repo HelgeSverre/browser --branch main --limit 5
+```
+
 Use `gh issue view` and `gh project item-list` before starting. Substitute your issue number. Check the existing Agent value. If the issue belongs to someone else, coordinate scope before taking it.
 
 ```sh
