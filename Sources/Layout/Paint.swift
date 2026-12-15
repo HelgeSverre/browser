@@ -9,6 +9,7 @@ extension Engine {
         var result = LayoutResult(displayList: DisplayList(size: viewport), frames: [:],
                                   contentHeight: root.frame.height, links: [])
         var commands: [DrawCommand] = []
+        var interactions = InteractionGeometry()
         let html = root.children.first { $0.node.tag == "html" }
         let canvasSource = html?.background == nil && (html?["background-image"] ?? "").isEmpty
             ? html?.children.first { $0.node.tag == "body" } : html
@@ -23,20 +24,23 @@ extension Engine {
             }
             let rect = box.frame.offsetBy(dx: point.x + dx, dy: point.y + dy)
             result.frames[ObjectIdentifier(box.node)] = rect
-            if box["visibility"] == "hidden" || Double(box["opacity"]) == 0 { return }
+            if ["hidden", "collapse"].contains(box["visibility"]) { return }
+            interactions.record(box.node, bounds: rect)
+            let start = commands.count
+            // Transparent boxes retain their hit regions and focusability.
+            defer {
+                if Double(box["opacity"]) == 0 { commands.removeSubrange(start...) }
+            }
             let radius = min(min(rect.width,rect.height)/2,
                              box.value("border-radius", rect.width) ?? 0)
-            if let href = box.node["href"], box.node.tag == "a", !rect.isEmpty {
-                result.links.append((rect,href))
-            }
             if !rect.isEmpty && rect.insetBy(dx:-100,dy:-100).intersects(canvas) {
                 box.decorations(in: rect.snapped, radius: radius, commands: &commands)
                 paintBackground(box,rect:rect.snapped,radius:radius,commands:&commands)
             }
             let origin = CGPoint(x: rect.minX + box.border.left + box.padding.left,
                                  y: rect.minY + box.border.top + box.padding.top)
-            for (fragment,href) in box.linkFragments {
-                result.links.append((fragment.offsetBy(dx:origin.x,dy:origin.y), href))
+            for (fragment, target) in box.interactionFragments {
+                interactions.record(target, fragment: fragment.offsetBy(dx: origin.x, dy: origin.y))
             }
             let clip = ["hidden","clip","scroll","auto"].contains(box["overflow"]) || box.isReplaced && radius > 0
             if clip { commands.append(.clip(rect.snapped, radius:radius)) }
@@ -83,6 +87,7 @@ extension Engine {
             commands.append(.fill(canvas, color, radius: 0))
         }
         visit(root, at: CGPoint(x:0, y: -scroll))
+        interactions.apply(to: &result, document: root.node)
         result.displayList.commands = commands
         return result
     }

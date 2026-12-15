@@ -23,7 +23,7 @@ let package = Package(
             "DOM", "HTML", "CSS", "JavaScript", "Networking", "Layout", "Graphics",
         ]),
         .executableTarget(name: "Browser", dependencies: ["Web", "Rendering", "Networking", "Layout"]),
-        .executableTarget(name: "Snapshot", dependencies: ["Web", "Rendering", "PixelTest"]),
+        .executableTarget(name: "Snapshot", dependencies: ["Web", "Layout", "Rendering", "PixelTest"]),
         .executableTarget(name: "SpecGen"),
         .testTarget(name: "HTMLTests", dependencies: ["HTML", "DOM"]),
         .testTarget(name: "CSSTests", dependencies: ["CSS", "DOM"]),
@@ -31,7 +31,7 @@ let package = Package(
         .testTarget(name: "NetworkingTests", dependencies: ["Networking"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
-        .testTarget(name: "WebTests", dependencies: ["Web", "Graphics", "HTML", "DOM", "Networking"]),
+        .testTarget(name: "WebTests", dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking"]),
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
         .testTarget(name: "BrowserTests", dependencies: ["Browser"]),
         .testTarget(name: "AcidTests", dependencies: [

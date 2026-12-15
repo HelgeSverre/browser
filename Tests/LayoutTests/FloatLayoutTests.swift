@@ -43,8 +43,8 @@ struct FloatLayoutTests {
         #expect(clear.minY - container.minY == 45)
     }
 
-    @Test("a normal block is constrained to the open span beside a left float")
-    func blockBesideLeftFloat() {
+    @Test("a normal block retains its border box and can paint behind a left float")
+    func blockBehindLeftFloat() {
         let fixture = fixture([
             ("float", "float:left; width:60px; height:40px"),
             ("content", "height:12px"),
@@ -54,9 +54,85 @@ struct FloatLayoutTests {
         let floated = frame(fixture.nodes["float"]!, result)
         let content = frame(fixture.nodes["content"]!, result)
 
-        #expect(content.minX - container.minX == 60)
-        #expect(content.width == 140)
+        #expect(content.minX == container.minX)
+        #expect(content.width == container.width)
         #expect(content.minY == floated.minY)
+    }
+
+    @Test("a preceding block end margin positions a negative-margin float without shifting a cleared sibling")
+    func precedingMarginAndNegativeFloatMargin() {
+        let fixture = fixture([
+            ("before", "height:20px; margin-bottom:24px"),
+            ("float", "float:left; width:80px; height:30px; margin-top:-10px"),
+            ("after", "clear:both; height:12px"),
+        ])
+        let result = render(fixture)
+        let container = frame(fixture.container, result)
+        let before = frame(fixture.nodes["before"]!, result)
+        let floated = frame(fixture.nodes["float"]!, result)
+        let after = frame(fixture.nodes["after"]!, result)
+        #expect(floated.minY - container.minY == before.maxY - container.minY + 24 - 10)
+        #expect(after.minY == floated.maxY)
+    }
+
+    @Test("adjoining positive and negative vertical margins collapse to their signed extremes")
+    func signedVerticalMarginCollapse() {
+        let fixture = fixture([
+            ("first", "height:20px; margin-bottom:20px"),
+            ("second", "height:11px; margin-top:-5px"),
+        ])
+        let result = render(fixture)
+        let first = frame(fixture.nodes["first"]!, result)
+        let second = frame(fixture.nodes["second"]!, result)
+        #expect(second.minY - first.minY == 35)
+    }
+
+    @Test("floats share pending margins without consuming them", arguments: [0, 14, 24])
+    func consecutiveFloats(pending: Int) {
+        let fixture = fixture([
+            ("before", "height:20px; margin-bottom:\(pending)px"),
+            ("first", "float:left; width:40px; height:30px; margin-top:-10px"),
+            ("second", "float:left; width:50px; height:22px; margin-top:-10px"),
+            ("after", "height:20px; margin-top:8px"),
+        ], containerStyle: "width:300px; display:flow-root")
+        let result = render(fixture)
+        let before = frame(fixture.nodes["before"]!, result)
+        let first = frame(fixture.nodes["first"]!, result)
+        let second = frame(fixture.nodes["second"]!, result)
+        let after = frame(fixture.nodes["after"]!, result)
+        #expect(first.minY == before.maxY + Double(pending) - 10)
+        #expect(second.minY == first.minY)
+        #expect(second.minX == first.maxX)
+        #expect(after.minY == before.maxY + Double(max(8, pending)))
+    }
+
+    @Test("zero-height siblings collapse positive and negative extrema together")
+    func adjacentEmptyBlocks() {
+        let fixture = fixture([
+            ("before", "height:20px; margin-bottom:24px"),
+            ("empty", "margin:10px 0 -5px; height:25%"),
+            ("blank", "margin:-3px 0 9px"),
+            ("after", "margin-top:17px; height:20px"),
+        ])
+        let result = render(fixture)
+        let before = frame(fixture.nodes["before"]!, result)
+        #expect(frame(fixture.nodes["after"]!, result).minY == before.maxY + 24 - 5)
+    }
+
+    @Test("an auto-height percentage empty block stays empty and clearance uses the float edge")
+    func emptyPercentageHeightAndClearance() {
+        let fixture = fixture([
+            ("float", "float:left; width:80px; height:30px"),
+            ("empty", "height:25%; margin:18px 0"),
+            ("after", "clear:both; height:8px"),
+        ])
+        let result = render(fixture)
+        let container = frame(fixture.container, result)
+        let floated = frame(fixture.nodes["float"]!, result)
+        let empty = frame(fixture.nodes["empty"]!, result)
+        let after = frame(fixture.nodes["after"]!, result)
+        #expect(empty.height == 0)
+        #expect(after.minY - container.minY == floated.maxY - container.minY)
     }
 
     @Test("automatic-width floats use the shrink-to-fit width of their contents")
@@ -69,7 +145,7 @@ struct FloatLayoutTests {
         #expect(frame(fixture.nodes["float"]!, result).width == 70)
     }
 
-    @Test("an inline-level floated element is blockified and removed from inline flow")
+    @Test("an inline-level floated element is blockified while a following block retains its containing width")
     func inlineFloatBlockification() {
         let document = Node(tag: "#document")
         let body = Node(tag: "body")
@@ -90,7 +166,8 @@ struct FloatLayoutTests {
         let floatFrame = frame(floated, result)
         let followingFrame = frame(following, result)
         #expect(floatFrame.width == 30)
-        #expect(followingFrame.minX - containerFrame.minX == 30)
+        #expect(followingFrame.minX == containerFrame.minX)
+        #expect(followingFrame.width == containerFrame.width)
     }
 
     @Test("clear applies to the selected side only")

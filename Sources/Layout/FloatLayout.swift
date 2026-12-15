@@ -9,15 +9,17 @@ extension Engine {
     func blockWithFloats(_ box: Box, width: Double, height: Double?) -> Double {
         var context = FloatContext(width: width)
         var y = 0.0
-        var previousMarginBottom = 0.0
+        var adjoining = AdjoiningMargins()
         var inlineRun: [Box] = []
+        var hasInFlowBox = false
 
         func flushInlineRun() {
             guard !inlineRun.isEmpty else { return }
-            let span = context.span(at: y + previousMarginBottom, lineHeight: box.lineHeight)
+            let top = y + adjoining.value
+            let span = context.span(at: top, lineHeight: box.lineHeight)
             let beforeCommand = box.lines.count
-            let beforeLink = box.linkFragments.count
-            let lineHeight = inline(inlineRun, in: box, y: y + previousMarginBottom, width: span.width)
+            let beforeLink = box.interactionFragments.count
+            let lineHeight = inline(inlineRun, in: box, y: top, width: span.width)
             shiftInlineOutput(
                 box,
                 commandsFrom: beforeCommand,
@@ -26,8 +28,9 @@ extension Engine {
             )
             shiftAtomicInlineFrames(inlineRun, by: span.left)
             if lineHeight > 0 {
-                y += previousMarginBottom + lineHeight
-                previousMarginBottom = 0
+                hasInFlowBox = true
+                y = top + lineHeight
+                adjoining = AdjoiningMargins()
             }
             inlineRun.removeAll(keepingCapacity: true)
         }
@@ -40,10 +43,10 @@ extension Engine {
             if floatSide(of: child) != nil {
                 flushInlineRun()
                 blockifyFloat(child)
-                let placed = placeFloat(child, in: &context, at: y, height: height)
-                // Floats are not in normal flow. A following block's collapsed
-                // top margin still begins at the current in-flow y coordinate.
-                y = max(y, placed.flowY)
+                // A preceding in-flow end margin moves a following float's
+                // margin box. The float remains out of flow, so retain the
+                // pending margin for a later ordinary sibling.
+                placeFloat(child, in: &context, at: y + adjoining.value, height: height)
                 continue
             }
             if child.display.hasPrefix("inline") || child.node.tag == "#text" {
@@ -52,59 +55,65 @@ extension Engine {
             }
             flushInlineRun()
 
-            y = context.cleared(y, by: clearMode(of: child))
             let margin = preparedMargin(of: child, available: width)
-            y += collapsedMargin(previousMarginBottom, margin.top)
-            previousMarginBottom = 0
+            adjoining.include(margin.top)
+            let hypothetical = y + adjoining.value
+            let top = context.cleared(hypothetical, by: clearMode(of: child))
 
             if isTransparentFloatCarrier(child) {
                 // Floats in a block that shares its parent's formatting context
                 // can occupy the same row as subsequent sibling floats.
-                let origin = CGPoint(x: margin.left, y: y)
+                let origin = CGPoint(x: margin.left, y: top)
                 child.frame = CGRect(x: origin.x, y: origin.y, width: width - margin.horizontal, height: 0)
                 for grandchild in child.flow where floatSide(of: grandchild) != nil {
                     blockifyFloat(grandchild)
-                    _ = placeFloat(grandchild, in: &context, at: y, height: height)
+                    placeFloat(grandchild, in: &context, at: top, height: height)
                     grandchild.frame.origin.x -= origin.x
                     grandchild.frame.origin.y -= origin.y
                 }
-                previousMarginBottom = margin.bottom
+                adjoining.include(margin.bottom)
                 continue
             }
 
-            var placementY = y
-            var span = context.span(at: placementY, lineHeight: max(child.lineHeight, 1))
-            // A block cannot obtain a usable line between opposing floats. Move
-            // below the earliest obstruction and retry.
-            while span.width <= margin.horizontal, let next = context.nextBottom(after: placementY) {
-                placementY = next
-                span = context.span(at: placementY, lineHeight: max(child.lineHeight, 1))
-            }
-            y = placementY
-
-            // `layout` accounts for the child's horizontal margins itself.
-            // Passing the full float-constrained span prevents subtracting
-            // margins twice from an automatic block width.
-            layout(child, width: span.width, height: height)
+            // A normal-flow block box keeps its containing block's width and
+            // can paint behind floats. Its inline descendants are handled by
+            // their own formatting context. Restricting this border box to the
+            // open float span would incorrectly shrink its background/border.
+            layout(child, width: width, height: height)
             // CSS 2 §10.3.3 distributes positive space to automatic margins
             // once the block's used width (including min/max constraints) is known.
-            let remaining = max(0, span.width - child.frame.width - child.margin.horizontal)
+            let remaining = max(0, width - child.frame.width - child.margin.horizontal)
             if child["margin-left"] == "auto" {
                 child.margin.left = child["margin-right"] == "auto" ? (remaining / 2).layoutUnit : remaining
             }
             if child["margin-right"] == "auto" {
                 child.margin.right = remaining - (child["margin-left"] == "auto" ? child.margin.left : 0)
             }
-            child.frame.origin = CGPoint(x: span.left + child.margin.left, y: y)
-            y += child.frame.height
-            previousMarginBottom = margin.bottom
+            child.frame.origin = CGPoint(x: child.margin.left, y: top)
+            if top == hypothetical, child.frame.height == 0, child.display == "block",
+                child.lines.isEmpty, !child.isReplaced {
+                // No border, padding, line or clearance separates the margins.
+                // Preserve both signed extrema until a real box ends the chain.
+                adjoining.include(child.emptyMargins)
+            } else {
+                hasInFlowBox = true
+                y = top + child.frame.height
+                adjoining = AdjoiningMargins()
+            }
+            adjoining.include(margin.bottom)
         }
         flushInlineRun()
 
-        // The context's descendants establish the visual bottom for this
-        // lightweight engine. Transparent float-carrier blocks above preserve
-        // cross-sibling placement without losing an enclosing float's bounds.
-        return max(y + previousMarginBottom, context.bottom)
+        let containsFloats = box.display == "flow-root" || box.display == "inline-block"
+            || box.display == "table-cell" || box.outOfFlow || floatSide(of: box) != nil
+            || ["hidden", "scroll", "auto"].contains(box["overflow"]) || box.node.tag == "html"
+        if !hasInFlowBox, !containsFloats, box.extras.height == 0, box.display == "block",
+           context.records.isEmpty, height == nil || height == 0 {
+            box.emptyMargins = adjoining
+            return 0
+        }
+        let normalFlowBottom = y + adjoining.value
+        return containsFloats || !hasInFlowBox ? max(normalFlowBottom, context.bottom) : normalFlowBottom
     }
 }
 
@@ -157,10 +166,8 @@ private extension Engine {
         mutating func add(_ record: FloatRecord) { records.append(record) }
     }
 
-    struct FloatPlacement { let flowY: Double }
-
-    func placeFloat(_ child: Box, in context: inout FloatContext, at initialY: Double, height: Double?) -> FloatPlacement {
-        let side = floatSide(of: child)!
+    func placeFloat(_ child: Box, in context: inout FloatContext, at initialY: Double, height: Double?) {
+        guard let side = floatSide(of: child) else { return }
         let margin = preparedMargin(of: child, available: context.width)
         var y = context.cleared(initialY, by: clearMode(of: child))
 
@@ -168,7 +175,9 @@ private extension Engine {
             let span = context.span(at: y, lineHeight: max(1, child.lineHeight))
             let availableContent = max(0, span.width - margin.horizontal)
             let preferred = floatOuterWidth(child, available: span.width, containingWidth: context.width)
-            if preferred <= span.width || span.width >= context.width {
+            if preferred > span.width, span.width < context.width, let next = context.nextBottom(after: y) {
+                y = next
+            } else {
                 layout(child, width: availableContent, height: height, forcedWidth: max(0, preferred - margin.horizontal))
                 let outerWidth = Double(child.frame.width) + margin.horizontal
                 let x: Double
@@ -184,19 +193,8 @@ private extension Engine {
                     height: child.frame.height + margin.vertical
                 )
                 context.add(FloatRecord(side: side, marginBox: marginBox))
-                return FloatPlacement(flowY: initialY)
+                return
             }
-            guard let next = context.nextBottom(after: y) else {
-                // The containing block itself is the final constraint. CSS
-                // permits an over-wide float to overflow instead of looping.
-                layout(child, width: availableContent, height: height, forcedWidth: max(0, preferred - margin.horizontal))
-                child.frame.origin = CGPoint(x: side == .left ? span.left + margin.left : span.right - child.frame.width - margin.right, y: y + margin.top)
-                let rect = CGRect(x: child.frame.minX - margin.left, y: child.frame.minY - margin.top,
-                                  width: child.frame.width + margin.horizontal, height: child.frame.height + margin.vertical)
-                context.add(FloatRecord(side: side, marginBox: rect))
-                return FloatPlacement(flowY: initialY)
-            }
-            y = next
         }
     }
 
@@ -259,17 +257,13 @@ private extension Engine {
         }
     }
 
-    func collapsedMargin(_ previous: Double, _ next: Double) -> Double {
-        max(0, previous, next) + min(0, previous, next)
-    }
-
     func shiftInlineOutput(_ box: Box, commandsFrom commandIndex: Int, linksFrom linkIndex: Int, by x: Double) {
         guard x != 0 else { return }
         for index in commandIndex..<box.lines.count {
             box.lines[index] = box.lines[index].offset(CGPoint(x: x, y: 0))
         }
-        for index in linkIndex..<box.linkFragments.count {
-            box.linkFragments[index].0 = box.linkFragments[index].0.offsetBy(dx: x, dy: 0)
+        for index in linkIndex..<box.interactionFragments.count {
+            box.interactionFragments[index].0 = box.interactionFragments[index].0.offsetBy(dx: x, dy: 0)
         }
     }
 
@@ -278,5 +272,23 @@ private extension Engine {
         for box in run where box.display.hasPrefix("inline") && box.node.tag != "#text" {
             box.frame.origin.x += x
         }
+    }
+}
+
+/// A chain of adjoining margins collapses to the largest positive plus the
+/// most negative. Combining successive pairs would lose one of those extrema.
+struct AdjoiningMargins {
+    private var positive = 0.0
+    private var negative = 0.0
+    var value: Double { positive + negative }
+
+    mutating func include(_ margin: Double) {
+        positive = max(positive, margin)
+        negative = min(negative, margin)
+    }
+
+    mutating func include(_ margins: Self) {
+        include(margins.positive)
+        include(margins.negative)
     }
 }

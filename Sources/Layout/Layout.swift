@@ -15,6 +15,7 @@ public struct LayoutResult {
     public var frames: [ObjectIdentifier: CGRect]
     public var contentHeight: Double
     public var links: [(rect: CGRect, href: String)]
+    public internal(set) var focusTargets: [FocusTarget] = []
 }
 
 public final class LayoutEngine {
@@ -84,7 +85,8 @@ final class Box {
     var frame = CGRect.zero
     var margin = Edges(), padding = Edges(), border = Edges()
     var lines: [DrawCommand] = []
-    var linkFragments: [(CGRect, String)] = []
+    var interactionFragments: [(CGRect, Node)] = []
+    var emptyMargins = AdjoiningMargins()
     var viewport: CGSize
     var hasViewportTypography = false
     var outOfFlow: Bool { ["absolute", "fixed"].contains(self["position"]) }
@@ -164,7 +166,7 @@ final class Engine {
         box.viewport = viewport
         box.frame = .zero
         box.lines.removeAll(keepingCapacity: true)
-        box.linkFragments.removeAll(keepingCapacity: true)
+        box.interactionFragments.removeAll(keepingCapacity: true)
         for index in box.children.indices {
             box.children[index] = reflow(box.children[index], parent: box)
         }
@@ -279,8 +281,9 @@ final class Engine {
     func layout(_ box: Box, width: Double, height: Double? = nil,
                 forcedWidth: Double? = nil, forcedHeight: Double? = nil) {
         prepare(box, width: width)
+        box.emptyMargins = AdjoiningMargins()
         box.lines.removeAll(keepingCapacity: true)
-        box.linkFragments.removeAll(keepingCapacity: true)
+        box.interactionFragments.removeAll(keepingCapacity: true)
         let extra = box.extras
         let available = max(0,width - box.margin.horizontal)
         let preferred = box["width"] == "max-content" ? intrinsic(box,width:1_000_000) : nil

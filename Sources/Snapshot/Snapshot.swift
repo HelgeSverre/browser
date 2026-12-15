@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import Layout
 import PixelTest
 import Rendering
 import Web

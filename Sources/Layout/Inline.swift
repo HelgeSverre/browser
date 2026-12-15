@@ -253,8 +253,8 @@ private struct InlineLineAccumulator {
                     baseline: baseline,
                     width: itemWidth
                 )
-                if let href = href(for: box.node) {
-                    container.linkFragments.append((CGRect(x: x, y: cursor, width: itemWidth, height: metrics.height), href))
+                if let target = interactionTarget(for: box.node) {
+                    container.interactionFragments.append((CGRect(x: x, y: cursor, width: itemWidth, height: metrics.height), target))
                 }
                 x += itemWidth
             case let .atomic(box, _):
@@ -264,8 +264,8 @@ private struct InlineLineAccumulator {
                 let outerTop = atomicOuterTop(box, metrics: metrics, outerHeight: outerHeight)
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
                 box.frame.size = CGSize(width: max(0, itemWidth - box.margin.horizontal), height: itemHeight)
-                if let href = href(for: box.node) {
-                    container.linkFragments.append((box.frame, href))
+                if let target = interactionTarget(for: box.node) {
+                    container.interactionFragments.append((box.frame, target))
                 }
                 x += itemWidth
             }
@@ -438,10 +438,10 @@ private struct InlineLineAccumulator {
         }
     }
 
-    private func href(for node: DOM.Node) -> String? {
+    private func interactionTarget(for node: DOM.Node) -> DOM.Node? {
         var current: DOM.Node? = node
         while let candidate = current {
-            if candidate.tag == "a", let href = candidate["href"], !href.isEmpty { return href }
+            if candidate.canReceiveInteraction { return candidate }
             current = candidate.parent
         }
         return nil

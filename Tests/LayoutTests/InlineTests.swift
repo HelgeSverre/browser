@@ -58,7 +58,7 @@ struct InlineTests {
         parentBox.children = [anchorBox]
 
         _ = engine.inline(parentBox.children, in: parentBox, y: 0, width: 100)
-        #expect(parentBox.linkFragments.map(\.1) == ["/about"])
+        #expect(parentBox.interactionFragments.first?.1 === anchor)
     }
 
     @Test("specified line height distributes half-leading around the baseline")
