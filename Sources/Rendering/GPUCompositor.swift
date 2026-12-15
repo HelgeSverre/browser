@@ -69,6 +69,22 @@ private struct ClipRegion {
   }
 }
 
+private struct TextTextureKey: Hashable {
+  let text: String
+  let font: ObjectIdentifier
+  let color: Color
+  let spacing: Double
+  let scale: Double
+  let phase: SIMD2<Double>
+}
+
+private struct TextTexture {
+  // Keep the key's font identity alive for the lifetime of the texture.
+  let font: CTFont
+  let texture: any MTLTexture
+  let bounds: CGRect
+}
+
 private struct PositionedRaster {
   let raster: Raster
   let bounds: CGRect
@@ -93,6 +109,7 @@ private struct EncodeContext {
 
 final class GPUCompositor {
   private let images = ImageResourceCache<any MTLTexture>()
+  private let text = ResourceCache<TextTextureKey, TextTexture>(countLimit: 512)
   private let device: any MTLDevice
   private let commandQueue: any MTLCommandQueue
   private let pipeline: any MTLRenderPipelineState
@@ -252,11 +269,25 @@ final class GPUCompositor {
           bounds, color: SIMD4(1, 1, 1, 1), kind: .imageTexture,
           texture: texture, clips: clips, context: context)
       case .text(let string, let font, let color, let origin, let spacing):
-        let text = try rasterizeText(
-          string, font: font, color: color, origin: origin, spacing: spacing, scale: scale)
+        let position = SIMD2(origin.x, origin.y) * scale
+        guard position.x.isFinite, position.y.isFinite, spacing.isFinite,
+          color.x.isFinite, color.y.isFinite, color.z.isFinite, color.w.isFinite
+        else { continue }
+        let pixels = position.rounded(.down)
+        let key = TextTextureKey(
+          text: string, font: ObjectIdentifier(font), color: color, spacing: spacing, scale: scale,
+          phase: position - pixels)
+        let run = try text.value(for: key) {
+          let placed = try rasterizeText(
+            string, font: font, color: color, origin: origin, spacing: spacing, scale: scale)
+          let texture = try makeTexture(from: placed.raster)
+          let bounds = placed.bounds.offsetBy(dx: -pixels.x, dy: -pixels.y)
+          let run = TextTexture(font: font, texture: texture, bounds: bounds)
+          return (run, texture.allocatedSize + string.utf8.count)
+        }
         try encodeItem(
-          text.bounds, color: SIMD4(1, 1, 1, 1), kind: .pixelAlignedTexture,
-          texture: try makeTexture(from: text.raster), clips: clips, context: context)
+          run.bounds.offsetBy(dx: pixels.x, dy: pixels.y), color: SIMD4(1, 1, 1, 1), kind: .pixelAlignedTexture,
+          texture: run.texture, clips: clips, context: context)
       case .shadow(let value):
         let viewport = CGRect(x: 0, y: 0, width: width, height: height)
         let clip = clips.reduce(viewport) { $0.intersection($1.bounds) }

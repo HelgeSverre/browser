@@ -149,25 +149,34 @@ final class RendererTests: XCTestCase {
     XCTAssertEqual(pixel(image, x: 5, y: 3), [255, 255, 255, 255])
   }
 
-  func testFractionalTextOriginsPreserveGlyphCoverage() throws {
+  func testFractionalTextOriginsPreserveGlyphCoverageAcrossFrames() throws {
     let font = CTFontCreateWithName("Helvetica" as CFString, 17, nil)
-    func sample(x: Double = 8.25, y: Double) -> DisplayList {
+    let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+    func sample(
+      _ text: String = "Leaf gy", x: Double = 8.25, y: Double = 19.25,
+      ink: Color = SIMD4(1, 0, 0, 1), spacing: Double = 0.25
+    ) -> DisplayList {
       DisplayList(
         size: CGSize(width: 88, height: 32),
-        commands: [.text("Leaf gy", font, color(1, 0, 0), origin: CGPoint(x: x, y: y), spacing: 0.25)])
+        commands: [.text(text, font, ink, origin: CGPoint(x: x, y: y), spacing: spacing)])
     }
-    let list = sample(y: 19.25)
     for scale in [1.0, 2.0] {
-      let image = try SoftwareRenderer.render(list, scale: scale)
+      let image = try SoftwareRenderer.render(sample(), scale: scale)
       let baseline = (19.25 * scale).rounded() / scale
       let aligned = try SoftwareRenderer.render(sample(y: baseline), scale: scale)
       let shifted = try SoftwareRenderer.render(sample(x: 8, y: baseline), scale: scale)
       XCTAssertTrue(rgbaBytes(image) == rgbaBytes(aligned), "Vertical baselines snap to device pixels")
       XCTAssertFalse(rgbaBytes(image) == rgbaBytes(shifted), "Horizontal positions retain subpixel precision")
       XCTAssertGreaterThan(numberOfOpaquePixels(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)), 0)
-      if MTLCreateSystemDefaultDevice() != nil {
-        let gpu = try MetalRenderer().render(list, scale: scale)
-        XCTAssertTrue(rgbaBytes(gpu) == rgbaBytes(image), "Text coverage differs at scale \(scale)")
+      guard let renderer else { continue }
+      let frames = [
+        sample(), sample(x: 11.25, y: 22.25), sample(x: 8), sample(y: 19.75),
+        sample("Wind"), sample(ink: color(0, 0, 1)), sample(spacing: 1),
+      ]
+      for (index, frame) in frames.enumerated() {
+        let gpu = try renderer.render(frame, scale: scale)
+        let cpu = try SoftwareRenderer.render(frame, scale: scale)
+        XCTAssertTrue(rgbaBytes(gpu) == rgbaBytes(cpu), "Text coverage changed in frame \(index) at scale \(scale)")
       }
     }
   }

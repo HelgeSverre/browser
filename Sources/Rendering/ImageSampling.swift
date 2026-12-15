@@ -132,44 +132,32 @@ enum ImageSampling {
 /// Per-renderer cache. Retaining the immutable source prevents identity collisions
 /// if the host releases it while old resources are still in use.
 final class ImageResourceCache<Resource> {
-    private struct Entry {
-        let source: CGImage
-        let size: CGSize
-        let cost: Int
-        let resource: Resource
+    private struct Key: Hashable {
+        let identity: ObjectIdentifier
+        let width: Int
+        let height: Int
     }
 
-    private var entries: [Entry] = []
-    private var cost = 0
-    private let byteLimit: Int
+    private let cache: ResourceCache<Key, (source: CGImage, resource: Resource)>
 
     init(byteLimit: Int = 32 * 1024 * 1024) {
-        self.byteLimit = max(0, byteLimit)
+        cache = ResourceCache(countLimit: 32, byteLimit: byteLimit)
     }
 
     /// A nil reduction lets the software renderer reuse the original image directly.
     func resource(for source: CGImage, size: CGSize, make: (Raster?) throws -> Resource) rethrows -> Resource {
         let reduced = ImageSampling.reductionSize(for: source, to: size)
-        let key = reduced ?? CGSize(width: source.width, height: source.height)
-        if let index = entries.lastIndex(where: { $0.source === source && $0.size == key }) {
-            let hit = entries.remove(at: index)
-            entries.append(hit)
-            return hit.resource
-        }
-        let reduction = reduced.flatMap { ImageSampling.resize(source, width: Int($0.width), height: Int($0.height)) }
-        let resource = try make(reduction)
-        let (sourceBytes, overflow) = source.bytesPerRow.multipliedReportingOverflow(by: source.height)
-        guard !overflow, sourceBytes <= byteLimit,
-            let resourceBytes = try? checkedByteCount(
+        let pixels = reduced ?? CGSize(width: source.width, height: source.height)
+        let key = Key(identity: ObjectIdentifier(source), width: Int(pixels.width), height: Int(pixels.height))
+        return try cache.value(for: key) {
+            let reduction = reduced == nil ? nil : ImageSampling.resize(source, width: key.width, height: key.height)
+            let resource = try make(reduction)
+            let (sourceBytes, overflow) = source.bytesPerRow.multipliedReportingOverflow(by: source.height)
+            guard !overflow, let resourceBytes = try? checkedByteCount(
                 width: reduction?.width ?? source.width, height: reduction?.height ?? source.height),
-            resourceBytes <= byteLimit - sourceBytes
-        else { return resource }
-        let added = sourceBytes + resourceBytes
-        while entries.count >= 32 || cost > byteLimit - added {
-            cost -= entries.removeFirst().cost
-        }
-        entries.append(Entry(source: source, size: key, cost: added, resource: resource))
-        cost += added
-        return resource
+                resourceBytes <= Int.max - sourceBytes
+            else { return ((source, resource), 0) }
+            return ((source, resource), sourceBytes + resourceBytes)
+        }.resource
     }
 }
