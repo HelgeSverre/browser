@@ -72,7 +72,7 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(documentVisible, "")
     }
 
-    func testTopLevelRedirectRetainsAFragmentAndSendsOnlyLaxCookiesCrossSite() async throws {
+    func testCrossSiteTopLevelNavigationsAndRedirectsSendOnlyLaxCookies() async throws {
         StubURLProtocol.handler = { request in
             let url = request.url!
             switch (url.host, url.path) {
@@ -93,6 +93,10 @@ final class BrowserSessionTests: XCTestCase {
 
         let session = BrowserSession(configuration: configuration())
         _ = try await session.fetch(URL(string: "https://destination.example.test/set")!)
+        let initiated = try await session.navigate(
+            to: URL(string: "https://destination.example.test/finished")!,
+            from: URL(string: "https://origin.unrelated.test/link-source")!)
+        XCTAssertEqual(String(decoding: initiated.data, as: UTF8.self), "lax=1")
         for start in ["origin.unrelated.test/start", "destination.example.test/via"] {
             let result = try await session.fetch(URL(string: "https://\(start)#section")!)
             XCTAssertEqual(result.url.absoluteString, "https://destination.example.test/finished#section")

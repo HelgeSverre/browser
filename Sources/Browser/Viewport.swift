@@ -28,7 +28,7 @@ actor Content {
     private var activeURL: URL?
     private var renderer: MetalRenderer?
 
-    func navigate(to url: URL, reload: Bool = false) async throws
+    func navigate(to url: URL, initiatedBy initiator: URL? = nil, reload: Bool = false) async throws
         -> (url: URL, title: String, diagnostics: String?)
     {
         if !reload, let page, let activeURL,
@@ -39,7 +39,7 @@ actor Content {
             self.activeURL = url
             return (url, page.title, page.diagnosticSummary)
         }
-        let loaded = try await Page.load(url, session: session)
+        let loaded = try await Page.load(url, initiatedBy: reload ? nil : initiator, session: session)
         try Task.checkCancellation()
         page = loaded
         layout = nil

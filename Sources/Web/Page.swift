@@ -51,20 +51,23 @@ public final class Page {
     }
 
     public static func load(
-        _ url: URL, session: BrowserSession = BrowserSession(),
+        _ url: URL, initiatedBy initiator: URL? = nil, session: BrowserSession = BrowserSession(),
         scripting: Bool = true
     ) async throws -> sending Page {
         var target = url
+        var navigationInitiator = initiator
         let maximumScriptNavigations = 8
         for _ in 0...maximumScriptNavigations {
             try Task.checkCancellation()
-            let page = try await loadDocument(target, session: session, scripting: scripting)
+            let page = try await loadDocument(
+                target, initiatedBy: navigationInitiator, session: session, scripting: scripting)
             try Task.checkCancellation()
             switch page.navigation {
             case .none:
                 return page
             case .reload:
                 target = page.url
+                navigationInitiator = nil
             case .navigate(let next):
                 if next.fragment != nil, next.hasSameDocumentURL(as: page.url) {
                     page.url = next
@@ -72,19 +75,20 @@ public final class Page {
                     return page
                 }
                 target = next
+                navigationInitiator = page.url
             }
         }
         throw BrowserSessionError.tooManyRedirects
     }
 
     private static func loadDocument(
-        _ url: URL, session: BrowserSession, scripting: Bool
+        _ url: URL, initiatedBy initiator: URL?, session: BrowserSession, scripting: Bool
     ) async throws -> sending Page {
         let response: Response
         if url.isFileURL {
             response = Response(data: try Data(contentsOf: url), url: url, status: 200, mimeType: "text/html")
         } else {
-            response = try await session.fetch(url)
+            response = try await session.navigate(to: url, from: initiator)
         }
         try Task.checkCancellation()
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }

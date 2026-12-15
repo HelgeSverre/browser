@@ -101,8 +101,30 @@ public actor BrowserSession {
     public func fetch(
         _ url: URL, topLevel: URL? = nil, requestPolicy: ResourceRequestPolicy? = nil
     ) async throws -> Response {
-        let site = schemefulSite(topLevel ?? url)
-        let requiresHTTPS = topLevel?.scheme?.lowercased() == "https"
+        try await request(
+            url,
+            site: topLevel ?? url,
+            isNavigation: topLevel == nil,
+            requestPolicy: requestPolicy)
+    }
+
+    /// Loads a top-level document, preserving the previous document as the
+    /// site-for-cookies when a link or script initiated the navigation.
+    public func navigate(
+        to url: URL, from initiator: URL? = nil, requestPolicy: ResourceRequestPolicy? = nil
+    ) async throws -> Response {
+        try await request(
+            url,
+            site: initiator ?? url,
+            isNavigation: true,
+            requestPolicy: requestPolicy)
+    }
+
+    private func request(
+        _ url: URL, site: URL, isNavigation: Bool, requestPolicy: ResourceRequestPolicy?
+    ) async throws -> Response {
+        let cookieSite = schemefulSite(site)
+        let requiresHTTPS = !isNavigation && site.scheme?.lowercased() == "https"
         var current = url
         var cookieContext = CookieContext.sameSite
         var redirects = 0
@@ -114,8 +136,8 @@ public actor BrowserSession {
             }
             // Once a hop crosses sites, returning to the original site cannot
             // restore stricter cookies for the remainder of this chain.
-            if cookieContext == .sameSite, site == nil || schemefulSite(current) != site {
-                cookieContext = topLevel == nil ? .crossSiteNavigation : .crossSiteSubresource
+            if cookieContext == .sameSite, cookieSite == nil || schemefulSite(current) != cookieSite {
+                cookieContext = isNavigation ? .crossSiteNavigation : .crossSiteSubresource
             }
             guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
             var request = URLRequest(url: current)

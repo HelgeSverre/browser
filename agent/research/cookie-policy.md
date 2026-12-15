@@ -4,7 +4,7 @@ The loader checks each URL before opening a connection. An HTTPS document cannot
 
 ## SameSite across redirects
 
-A request starts with the scheme and registrable domain of its initiating site. For a direct navigation the initial URL supplies that site. For a subresource the top-level document supplies it. The pinned public suffix list handles multi-part and private suffixes. Crossing sites at any hop affects all later hops, even if the final URL returns to the original host.
+A request starts with the scheme and registrable domain of its initiating site. For a direct navigation the initial URL supplies that site. Browser link activation and script navigation pass their current document as the initiator. For a subresource the top-level document supplies it. The pinned public suffix list handles multi-part and private suffixes. Crossing sites at any hop affects all later hops, even if the final URL returns to the original host.
 
 | Context for a GET | Sent on matching paths and domains | Accepted from the response |
 | --- | --- | --- |
@@ -18,6 +18,6 @@ Compare [Fetch's same-site mode](https://fetch.spec.whatwg.org/#determine-the-sa
 
 ## Limits
 
-This loader currently assumes GET. Following a link or a script navigation will need an explicit initiator. Nested frames will need ancestor-derived cookie sites. Other open work includes cookie prefixes, partitioning, storage and eviction policy, internationalized host names, date parsing and method-dependent Lax rules.
+This loader currently assumes GET. Reload and history traversal retain their existing direct-navigation behavior. Nested frames will need ancestor-derived cookie sites. Other open work includes cookie prefixes, partitioning, storage and eviction policy, internationalized host names, date parsing and method-dependent Lax rules.
 
 Before exposing script-visible requests, Web needs a request model that carries origin, destination, method, credentials mode, redirect mode and CORS policy. Enforce preflight, origin and response filtering there. Keep transport response headers private until then.

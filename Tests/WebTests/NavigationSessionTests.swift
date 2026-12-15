@@ -44,6 +44,20 @@ struct NavigationSessionTests {
         #expect(result.frames[ObjectIdentifier(target)]?.minY == 0)
     }
 
+    @Test func scriptNavigationPreservesItsInitiatorForStrictCookies() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let destination = URL(string: "https://target.other.test/strict")!
+        await session.setDocumentCookie("strict=1; Path=/; SameSite=Strict", for: destination)
+
+        let typed = try await Page.load(destination, session: session, scripting: false)
+        #expect(typed.title == "strict=1")
+
+        let page = try await Page.load(
+            URL(string: "https://source.example.test/script-cross-site")!, session: session)
+        #expect(page.url == destination)
+        #expect(page.title.isEmpty)
+    }
+
     @Test func responsePolicyRestrictsInlineScriptsAndRedirectTargets() async throws {
         let session = BrowserSession(configuration: configuration())
         let page = try await Page.load(URL(string: "https://origin.example.test/policy")!, session: session)
@@ -108,6 +122,8 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             response(url, 200, ["Content-Type": "text/html"], Data(source.utf8))
         }
         switch (url.host, url.path) {
+        case ("source.example.test", "/script-cross-site"):
+            result = page("<script>location.href = 'https://target.other.test/strict'</script>")
         case ("origin.example.test", let path) where path.hasPrefix("/script/"):
             let destination = "'../article?mode=read#first'"
             let command =
@@ -171,7 +187,7 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             result = response(
                 url, 200, ["Set-Cookie": "visit=accepted; Path=/; HttpOnly; SameSite=Lax"],
                 Data("<title>Reached</title>".utf8))
-        case ("destination.example.test", "/again"):
+        case ("destination.example.test", "/again"), ("target.other.test", "/strict"):
             let title = request.value(forHTTPHeaderField: "Cookie") ?? ""
             result = response(url, 200, [:], Data("<title>\(title)</title>".utf8))
         default:
