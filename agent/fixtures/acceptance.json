@@ -1,0 +1,12 @@
+[
+    {
+        "directory": "homepage",
+        "exact": ["desktop"],
+        "smoke": {"mobile": [390, 844], "tablet": [1024, 768]}
+    },
+    {
+        "directory": "crescat",
+        "exact": [],
+        "smoke": {}
+    }
+]

@@ -29,15 +29,22 @@ jobs:
         with:
           swift-version: '6.4.3'
       - run: swift --version | grep '6.4.3'
-      - run: swift test -c release
+      - run: BROWSER_WRITE_ACID=1 swift test -c release
       - run: swift run -c release --skip-build SpecGen --check
+      - name: Verify generated public suffix rules
+        run: |
+          swift agent/specs/public-suffix/generate.swift \
+            --input agent/specs/public-suffix/public_suffix_list.dat \
+            --output Sources/Networking/PublicSuffixRules.generated.swift --check
       - name: Run offline loading and visual tests
         run: swift Tools/Acceptance.swift
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: visual-results
-          path: agent/output/acceptance/
+          path: |
+            agent/output/acceptance/
+            agent/output/acid/
           if-no-files-found: warn
           retention-days: 14
       - name: Package tested executable
