@@ -14,7 +14,7 @@ struct WPTTreeConstructionTests {
             let cases = try #require(fixtures[entry.fixture])
             for index in entry.indices {
                 let testCase = try #require(cases[safe: index])
-                let actual = serialize(HTMLParser.parse(testCase.source))
+                let actual = serialize(HTMLParser.parse(testCase.source, scriptingEnabled: testCase.scriptingEnabled))
                 #expect(actual == testCase.expected, "\(entry.fixture) case \(index)")
             }
         }
@@ -29,7 +29,7 @@ struct WPTTreeConstructionTests {
             let cases = try #require(fixtures[entry.fixture])
             for index in entry.indices {
                 let testCase = try #require(cases[safe: index])
-                let actual = serialize(HTMLParser.parse(testCase.source))
+                let actual = serialize(HTMLParser.parse(testCase.source, scriptingEnabled: testCase.scriptingEnabled))
                 #expect(actual != testCase.expected, "\(entry.fixture) case \(index): \(entry.reason)")
             }
         }
@@ -51,6 +51,7 @@ private struct PilotEntry: Decodable {
 private struct TreeCase {
     let source: String
     let expected: [String]
+    let scriptingEnabled: Bool
 }
 
 private func loadPilot() throws -> [PilotEntry] {
@@ -90,7 +91,12 @@ private func parseCases(_ contents: String) -> [TreeCase] {
             source.append(lines[index])
             index += 1
         }
-        while index < lines.count, lines[index] != "#document" { index += 1 }
+        var scriptingEnabled = true
+        while index < lines.count, lines[index] != "#document" {
+            if lines[index] == "#script-off" { scriptingEnabled = false }
+            if lines[index] == "#script-on" { scriptingEnabled = true }
+            index += 1
+        }
         guard index < lines.count else { break }
         index += 1
 
@@ -106,7 +112,7 @@ private func parseCases(_ contents: String) -> [TreeCase] {
             }
             index += 1
         }
-        result.append(TreeCase(source: source.joined(separator: "\n"), expected: expected))
+        result.append(TreeCase(source: source.joined(separator: "\n"), expected: expected, scriptingEnabled: scriptingEnabled))
     }
     return result
 }
@@ -126,13 +132,25 @@ private func serialize(_ node: Node, indent: String, into result: inout [String]
     case "#comment":
         result.append("\(indent)<!-- \(node.data) -->")
     default:
-        result.append("\(indent)<\(node.tag)>")
+        result.append("\(indent)<\(wptName(for: node))>")
         for key in node.attributes.keys.sorted() {
             result.append("\(indent)  \(key)=\"\(node.attributes[key] ?? "")\"")
         }
         for child in node.children {
             serialize(child, indent: indent + "  ", into: &result)
         }
+    }
+}
+
+private func wptName(for node: Node) -> String {
+    switch node.namespace {
+    case .html:
+        return node.tag
+    case .svg:
+        let localName = node.tag == "foreignobject" ? "foreignObject" : node.tag
+        return "svg \(localName)"
+    case .mathML:
+        return "math \(node.tag)"
     }
 }
 

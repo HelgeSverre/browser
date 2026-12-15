@@ -2,8 +2,10 @@
   {"fixture":"blocks.dat","indices":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47],"status":"implemented","reason":"Block-level implied p closing and scoped end tags."},
   {"fixture":"entities01.dat","indices":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74],"status":"implemented","reason":"Named and numeric character-reference handling, including Windows-1252 remapping and oversized values."},
   {"fixture":"comments01.dat","indices":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],"status":"implemented","reason":"Well-formed, malformed, abrupt and bogus comments."},
-  {"fixture":"scriptdata01.dat","indices":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14],"status":"implemented","reason":"Basic script-data and appropriate end-tag recognition."},
+  {"fixture":"scriptdata01.dat","indices":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],"status":"implemented","reason":"Script data, escaped and double-escaped end-tag recognition."},
+  {"fixture":"adoption01.dat","indices":[0,1,2,3],"status":"implemented","reason":"Representative formatting-element recovery across paragraphs, buttons and nested inline formatting."},
+  {"fixture":"noscript01.dat","indices":[0,1,2,3,4],"status":"implemented","reason":"Head noscript parsing with scripting disabled."},
+  {"fixture":"tables01.dat","indices":[16,17],"status":"implemented","reason":"SVG namespace entry, HTML integration points and foreign-content breakout handling."},
   {"fixture":"tables01.dat","indices":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,18],"status":"implemented","reason":"Implicit table body and row insertion, colgroup insertion, foster parenting, captions and select/table interaction."},
-  {"fixture":"scriptdata01.dat","indices":[15],"status":"knownUnsupported","reason":"The script tokenizer does not yet implement the escaped and double-escaped script-data states."},
-  {"fixture":"tables01.dat","indices":[16,17],"status":"knownUnsupported","reason":"HTML foreign-content namespace adjustment remains unsupported."}
+  {"fixture":"adoption01.dat","indices":[4],"status":"knownUnsupported","reason":"The full adoption-agency inner loop for nested formatting and block elements remains intentionally tracked beyond the representative recovery subset."}
 ]

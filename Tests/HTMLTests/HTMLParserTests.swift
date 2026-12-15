@@ -5,12 +5,12 @@ import Testing
 @Suite("HTML parsing")
 struct HTMLParserTests {
     @Test("builds the document, head, body and lowercased attributes")
-    func buildsDocumentStructure() {
+    func buildsDocumentStructure() throws {
         let document = HTMLParser.parse("<!doctype html><HTML lang=EN><head><title>A &amp; B</title></head><body><main ID=app>Hello <strong>world</strong></main></body></HTML>")
 
         #expect(document.tag == "#document")
         #expect(document.children.count == 1)
-        let html = try! #require(document.children.first)
+        let html = try #require(document.children.first)
         #expect(html.tag == "html")
         #expect(html["LANG"] == "EN")
         #expect(html.children.map(\.tag) == ["head", "body"])
@@ -21,32 +21,32 @@ struct HTMLParserTests {
     }
 
     @Test("decodes named and numeric character references")
-    func decodesCharacterReferences() {
+    func decodesCharacterReferences() throws {
         let document = HTMLParser.parse("<p title='&quot; &copy; &#x1F642;'>A&nbsp;B &#169; &#x1f642; &NotEqualTilde;</p>")
-        let paragraph = try! #require(document.descendants.first(where: { $0.tag == "p" }))
+        let paragraph = try #require(document.descendants.first(where: { $0.tag == "p" }))
 
         #expect(paragraph["title"] == "\" © 🙂")
         #expect(paragraph.textContent == "A B © 🙂 ≂̸")
     }
 
     @Test("preserves script data and decodes RCDATA")
-    func handlesRawTextAndRCDATA() {
+    func handlesRawTextAndRCDATA() throws {
         let document = HTMLParser.parse("<title>a &amp; b</title><script>const x = '&amp;';</script><textarea>&lt;ok&gt;</textarea>")
 
-        let title = try! #require(document.descendants.first(where: { $0.tag == "title" }))
-        let script = try! #require(document.descendants.first(where: { $0.tag == "script" }))
-        let textarea = try! #require(document.descendants.first(where: { $0.tag == "textarea" }))
+        let title = try #require(document.descendants.first(where: { $0.tag == "title" }))
+        let script = try #require(document.descendants.first(where: { $0.tag == "script" }))
+        let textarea = try #require(document.descendants.first(where: { $0.tag == "textarea" }))
         #expect(title.textContent == "a & b")
         #expect(script.textContent == "const x = '&amp;';")
         #expect(textarea.textContent == "<ok>")
     }
 
     @Test("repairs common omitted closing tags and preserves void elements")
-    func repairsCommonMarkup() {
+    func repairsCommonMarkup() throws {
         let document = HTMLParser.parse("<ul><li>one<li>two</ul><p>alpha<p>beta<img src=a>tail")
         let listItems = document.descendants.filter { $0.tag == "li" }
         let paragraphs = document.descendants.filter { $0.tag == "p" }
-        let image = try! #require(document.descendants.first(where: { $0.tag == "img" }))
+        let image = try #require(document.descendants.first(where: { $0.tag == "img" }))
 
         #expect(listItems.map(\.textContent) == ["one", "two"])
         #expect(paragraphs.map(\.textContent) == ["alpha", "betatail"])
@@ -55,10 +55,10 @@ struct HTMLParserTests {
     }
 
     @Test("retains comments but excludes them from ancestor text content")
-    func excludesCommentsFromAncestorText() {
+    func excludesCommentsFromAncestorText() throws {
         let document = HTMLParser.parse("<div>before<!-- hidden -->after</div>")
-        let division = try! #require(document.descendants.first(where: { $0.tag == "div" }))
-        let comment = try! #require(division.children.first(where: { $0.tag == "#comment" }))
+        let division = try #require(document.descendants.first(where: { $0.tag == "div" }))
+        let comment = try #require(division.children.first(where: { $0.tag == "#comment" }))
 
         #expect(comment.data == " hidden ")
         #expect(comment.textContent == " hidden ")
@@ -97,6 +97,34 @@ struct HTMLParserTests {
 
         #expect(greatestDepth <= 128)
         #expect(document.descendants.count == 3_003)
+    }
+
+    @Test("noscript parsing follows the scripting flag")
+    func parsesNoScriptAccordingToScriptingFlag() throws {
+        let source = "<head><noscript><b>fallback</b></noscript>"
+        let scripting = HTMLParser.parse(source, scriptingEnabled: true)
+        let noScripting = HTMLParser.parse(source, scriptingEnabled: false)
+        let scriptingNoScript = try #require(scripting.descendants.first { $0.tag == "noscript" })
+        let noScriptingNoScript = try #require(noScripting.descendants.first { $0.tag == "noscript" })
+
+        #expect(scriptingNoScript.textContent == "<b>fallback</b>")
+        #expect(!scriptingNoScript.descendants.contains { $0.tag == "b" })
+        #expect(noScriptingNoScript.descendants.contains { $0.tag == "b" })
+        #expect(noScriptingNoScript.textContent == "fallback")
+    }
+
+    @Test("foreign content enters SVG and returns to HTML for table cells")
+    func switchesForeignContentNamespace() throws {
+        let document = HTMLParser.parse("<table><tr><td><svg><desc><td>next")
+        let svg = try #require(document.descendants.first { $0.tag == "svg" })
+        let description = try #require(svg.children.first { $0.tag == "desc" })
+        let cells = document.descendants.filter { $0.tag == "td" }
+
+        #expect(svg.namespace == .svg)
+        #expect(description.namespace == .svg)
+        #expect(cells.count == 2)
+        #expect(cells.allSatisfy { $0.namespace == .html })
+        #expect(cells[1].textContent == "next")
     }
 }
 

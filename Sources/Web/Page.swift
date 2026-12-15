@@ -10,6 +10,7 @@ import Networking
 public final class Page {
     public let document: Node
     public private(set) var url: URL
+    private let scriptingEnabled: Bool
     private var navigation: DocumentLocation.Request?
     public private(set) var diagnostics: [String] = []
     public private(set) var styles = ""
@@ -19,13 +20,15 @@ public final class Page {
         document.descendants.first { $0.tag == "title" }?.textContent ?? url.absoluteString
     }
 
-    public init(html: String, url: URL) {
-        self.document = HTMLParser.parse(html)
+    public init(html: String, url: URL, scripting: Bool = true) {
+        self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
+        self.scriptingEnabled = scripting
         self.url = url
     }
 
     public func makeLayout(viewport: CGSize) -> LayoutEngine {
-        LayoutEngine(document, css: styles, viewport: viewport, images: images, fonts: fonts)
+        LayoutEngine(document, css: styles, viewport: viewport, images: images, fonts: fonts,
+                     scriptingEnabled: scriptingEnabled)
     }
 
     public func scrollOffset(forFragment fragment: String, viewport: CGSize) -> Double {
@@ -76,7 +79,8 @@ public final class Page {
         }
         try Task.checkCancellation()
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
-        let page = Page(html: String(decoding: response.data, as: UTF8.self), url: response.url)
+        let page = Page(html: String(decoding: response.data, as: UTF8.self), url: response.url,
+                        scripting: scripting)
         try await page.prepare(session: session, scripting: scripting)
         return page
     }
@@ -86,7 +90,7 @@ public final class Page {
         let elements = document.descendants
         var names = Set<String>()
         let scriptsAllowed =
-            scripting
+            scripting && scriptingEnabled
             && !elements.contains {
                 $0["http-equiv"]?.lowercased() == "content-security-policy"
                     && ($0["content"]?.contains("script-src 'none'") == true)

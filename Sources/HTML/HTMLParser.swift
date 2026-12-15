@@ -7,9 +7,9 @@ import DOM
 /// while the token model stays private so it can be expanded without exposing
 /// parser internals to layout or JavaScript.
 public enum HTMLParser {
-    public static func parse(_ source: String) -> Node {
-        var tokenizer = Tokenizer(source)
-        return Builder(tokens: tokenizer.tokens()).build()
+    public static func parse(_ source: String, scriptingEnabled: Bool = true) -> Node {
+        var tokenizer = Tokenizer(source, scriptingEnabled: scriptingEnabled)
+        return Builder(tokens: tokenizer.tokens(), scriptingEnabled: scriptingEnabled).build()
     }
 }
 
@@ -22,11 +22,13 @@ private enum Token {
 
 private struct Tokenizer {
     private let input: [Character]
+    private let scriptingEnabled: Bool
     private var position = 0
     private var rawTextTag: String?
 
-    init(_ source: String) {
+    init(_ source: String, scriptingEnabled: Bool) {
         input = Array(source)
+        self.scriptingEnabled = scriptingEnabled
     }
 
     mutating func tokens() -> [Token] {
@@ -68,6 +70,11 @@ private struct Tokenizer {
             return
         }
 
+        if tag == "script" {
+            consumeScriptData(into: &tokens)
+            return
+        }
+
         let closingPrefix = "</" + tag
         var end = position
         while end < input.count, !hasAppropriateRawTextEndTag(closingPrefix, at: end) {
@@ -79,6 +86,52 @@ private struct Tokenizer {
             tokens.append(.text(tag == "title" || tag == "textarea" ? decodeCharacterReferences(in: value) : value))
         }
         position = end
+        rawTextTag = nil
+    }
+
+    private mutating func consumeScriptData(into tokens: inout [Token]) {
+        let closingPrefix = "</script"
+        let openingPrefix = "<script"
+        var cursor = position
+        var escaped = false
+        var doubleEscaped = false
+
+        while cursor < input.count {
+            if !doubleEscaped, hasPrefix("<!--", at: cursor) {
+                escaped = true
+                cursor += 4
+                continue
+            }
+            if !doubleEscaped, escaped, hasPrefix("-->", at: cursor) {
+                escaped = false
+                cursor += 3
+                continue
+            }
+            if escaped, !doubleEscaped, hasAppropriateRawTextEndTag(openingPrefix, at: cursor) {
+                doubleEscaped = true
+                cursor += openingPrefix.count
+                continue
+            }
+            if doubleEscaped, hasAppropriateRawTextEndTag(closingPrefix, at: cursor) {
+                // In double-escaped script data, this closes the escape rather
+                // than the element. Preserve it as character data.
+                doubleEscaped = false
+                cursor += closingPrefix.count
+                continue
+            }
+            if !doubleEscaped, hasAppropriateRawTextEndTag(closingPrefix, at: cursor) {
+                let value = String(input[position..<cursor])
+                if !value.isEmpty { tokens.append(.text(value)) }
+                position = cursor
+                rawTextTag = nil
+                return
+            }
+            cursor += 1
+        }
+
+        let value = String(input[position..<cursor])
+        if !value.isEmpty { tokens.append(.text(value)) }
+        position = cursor
         rawTextTag = nil
     }
 
@@ -164,7 +217,8 @@ private struct Tokenizer {
 
         guard !name.isEmpty else { return }
         tokens.append(.startTag(name: name, attributes: attributes, selfClosing: selfClosing))
-        if !selfClosing, ["script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext", "title", "textarea"].contains(name) {
+        if !selfClosing, ["script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext", "title", "textarea"].contains(name) ||
+            (name == "noscript" && scriptingEnabled) {
             rawTextTag = name
         }
     }
@@ -380,17 +434,21 @@ private final class Builder {
     /// this nesting depth remain siblings of the deepest accepted element.
     private static let maximumTreeDepth = 128
     private let tokens: [Token]
+    private let scriptingEnabled: Bool
     private let document = Node(tag: "#document")
     private var stack: [Node]
     private var html: Node?
     private var head: Node?
     private var body: Node?
     private let voidElements: Set<String> = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
-    private let headElements: Set<String> = ["base", "basefont", "bgsound", "link", "meta", "noframes", "script", "style", "template", "title"]
+    private let headElements: Set<String> = ["base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style", "template", "title"]
     private let blockElements: Set<String> = ["address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "section", "summary", "table", "ul"]
+    private let formattingElements: Set<String> = ["a", "b", "big", "code", "em", "font", "i", "s", "small", "strike", "strong", "tt", "u"]
+    private let fosterParentedElements: Set<String> = ["a", "b", "big", "code", "em", "font", "i", "s", "small", "span", "strike", "strong", "tt", "u"]
 
-    init(tokens: [Token]) {
+    init(tokens: [Token], scriptingEnabled: Bool) {
         self.tokens = tokens
+        self.scriptingEnabled = scriptingEnabled
         stack = [document]
     }
 
@@ -455,7 +513,19 @@ private final class Builder {
             }
             return
         }
+        if !scriptingEnabled, body == nil, current.tag == "noscript" {
+            let node = Node(tag: name, attributes: attributes)
+            current.append(node)
+            if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
+                stack.append(node)
+            }
+            return
+        }
         ensureBody()
+
+        if shouldExitForeignContent(for: name) {
+            popForeignContent()
+        }
 
         if name == "table", shouldCloseTableForNewTable {
             // A table start tag in table context closes the active table before
@@ -465,6 +535,18 @@ private final class Builder {
         }
         if name == "select", isInTableContext {
             let node = Node(tag: name, attributes: attributes)
+            fosterAppend(node)
+            if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
+            return
+        }
+        if ["math", "svg"].contains(name), isInTableContext {
+            let node = makeElement(name, attributes: attributes)
+            fosterAppend(node)
+            if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
+            return
+        }
+        if fosterParentedElements.contains(name), isInTableContext {
+            let node = makeElement(name, attributes: attributes)
             fosterAppend(node)
             if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
             return
@@ -493,7 +575,7 @@ private final class Builder {
             current.append(section)
             stack.append(section)
         }
-        let node = Node(tag: name, attributes: attributes)
+        let node = makeElement(name, attributes: attributes)
         let parent = stack.count < Self.maximumTreeDepth ? current : stack[Self.maximumTreeDepth - 2]
         parent.append(node)
         if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
@@ -501,6 +583,10 @@ private final class Builder {
 
     private func end(_ name: String) {
         if (name == "body" || name == "html"), stack.contains(where: { $0.tag == "table" }) {
+            return
+        }
+        if formattingElements.contains(name), let index = stack.lastIndex(where: { $0.tag == name }) {
+            adoptFormattingElement(at: index)
             return
         }
         closeThrough(name)
@@ -551,13 +637,63 @@ private final class Builder {
         if stack.isEmpty { stack = [document] }
     }
 
+    /// A focused subset of the adoption-agency behavior. It handles the
+    /// common malformed case where an inline formatting element crosses a
+    /// paragraph, button, or another formatting element. The implementation
+    /// deliberately keeps the tree mutation local to the HTML layer.
+    private func adoptFormattingElement(at formattingIndex: Int) {
+        let formatting = stack[formattingIndex]
+        guard let parent = formatting.parent else {
+            closeThrough(formatting.tag)
+            return
+        }
+        let afterFormatting = Array(stack[stack.index(after: formattingIndex)..<stack.endIndex])
+        guard !afterFormatting.isEmpty else {
+            stack.removeSubrange(formattingIndex..<stack.endIndex)
+            return
+        }
+
+        if let block = afterFormatting.first(where: { blockElements.contains($0.tag) || $0.tag == "button" }) {
+            move(block, after: formatting, in: parent)
+            let clone = Node(tag: formatting.tag, attributes: formatting.attributes)
+            let previousChildren = block.children
+            block.children.removeAll(keepingCapacity: true)
+            block.append(clone)
+            for child in previousChildren { clone.append(child) }
+            guard let blockIndex = stack.firstIndex(where: { $0 === block }) else { return }
+            stack.removeSubrange(formattingIndex..<blockIndex)
+            return
+        }
+
+        stack.removeSubrange(formattingIndex..<stack.endIndex)
+        var insertionParent = parent
+        var rebuiltStack: [Node] = []
+        for node in afterFormatting where formattingElements.contains(node.tag) {
+            let clone = Node(tag: node.tag, attributes: node.attributes)
+            insertionParent.append(clone)
+            insertionParent = clone
+            rebuiltStack.append(clone)
+        }
+        stack.append(contentsOf: rebuiltStack)
+    }
+
+    private func move(_ node: Node, after reference: Node, in parent: Node) {
+        node.parent?.children.removeAll { $0 === node }
+        guard let referenceIndex = parent.children.firstIndex(where: { $0 === reference }) else {
+            parent.append(node)
+            return
+        }
+        node.parent = parent
+        parent.children.insert(node, at: parent.children.index(after: referenceIndex))
+    }
+
     private var tableIndex: Int? {
         stack.lastIndex(where: { $0.tag == "table" })
     }
 
     /// The in-table insertion modes do not apply inside a cell or caption.
     private var isInTableContext: Bool {
-        guard let tableIndex else { return false }
+        guard current.namespace == .html, let tableIndex else { return false }
         let descendants = stack[stack.index(after: tableIndex)..<stack.endIndex]
         return !descendants.contains { ["caption", "select", "td", "th"].contains($0.tag) }
     }
@@ -613,6 +749,38 @@ private final class Builder {
         let node = Node(tag: "#text", data: value)
         node.parent = parent
         parent.children.insert(node, at: insertionIndex)
+    }
+
+    private func makeElement(_ tag: String, attributes: [String: String]) -> Node {
+        Node(tag: tag, namespace: namespaceForStartTag(tag), attributes: attributes)
+    }
+
+    private func namespaceForStartTag(_ tag: String) -> NodeNamespace {
+        if tag == "svg" { return .svg }
+        if tag == "math" { return .mathML }
+        switch current.namespace {
+        case .html:
+            return .html
+        case .svg:
+            return isHTMLIntegrationPoint(current) ? .html : .svg
+        case .mathML:
+            return .mathML
+        }
+    }
+
+    private func isHTMLIntegrationPoint(_ node: Node) -> Bool {
+        node.namespace == .svg && ["desc", "foreignobject", "title"].contains(node.tag)
+    }
+
+    private func shouldExitForeignContent(for tag: String) -> Bool {
+        guard current.namespace != .html else { return false }
+        return ["b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table", "td", "th", "tr", "tt", "u", "ul", "var"].contains(tag)
+    }
+
+    private func popForeignContent() {
+        while stack.count > 1, current.namespace != .html {
+            stack.removeLast()
+        }
     }
 
     @discardableResult

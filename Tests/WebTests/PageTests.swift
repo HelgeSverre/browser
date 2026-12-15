@@ -52,6 +52,20 @@ import Web
         #expect(page.title == "safe")
     }
 
+    @Test(arguments: [true, false])
+    func fallbackMarkupFollowsTheDocumentScriptingFlag(_ scripting: Bool) async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+            <title>Static</title><body><noscript><a href="/plain">Alternative</a></noscript>
+            <script>document.title = 'Dynamic';</script>
+            """.write(to: file, atomically: true, encoding: .utf8)
+        let page = try await Page.load(file, scripting: scripting)
+        #expect(page.title == (scripting ? "Dynamic" : "Static"))
+        let links = page.layout(viewport: CGSize(width: 300, height: 200)).links
+        #expect(links.contains { $0.href == "/plain" } == !scripting)
+    }
+
     @Test func cookieReadsApplyPolicyWithinOneScript() async throws {
         let session = BrowserSession()
         let page = Page(

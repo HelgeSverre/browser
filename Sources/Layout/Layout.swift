@@ -21,8 +21,12 @@ public final class LayoutEngine {
     private var engine: Engine
     private var root: Box
     public var contentHeight: Double { root.frame.height }
-    public init(_ document: Node, css: String, viewport: CGSize, images: [String: CGImage], fonts: [String: [Data]]) {
-        engine = Engine(viewport: viewport, sheet: StyleSheet(author: css, userAgent: userAgentCSS, viewportWidth: viewport.width), images: images, fonts: FontBook(fonts: fonts))
+    public init(
+        _ document: Node, css: String, viewport: CGSize, images: [String: CGImage], fonts: [String: [Data]],
+        scriptingEnabled: Bool = true
+    ) {
+        let defaults = scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
+        engine = Engine(viewport: viewport, sheet: StyleSheet(author: css, userAgent: defaults, viewportWidth: viewport.width), images: images, fonts: FontBook(fonts: fonts))
         root = engine.build(document)
         engine.layout(root, width: viewport.width, height: viewport.height)
     }
@@ -208,7 +212,7 @@ final class Engine {
                 box.children = [build(Node(tag:"#text", data:option.textContent), parent: box)]
             }
         } else if box.display != "none", node.tag != "svg" {
-            for child in node.children where !["#comment","head","meta","link","style","script","noscript","template","title","base"].contains(child.tag) && child["hidden"] == nil {
+            for child in node.children where !["#comment","head","meta","link","style","script","template","title","base"].contains(child.tag) && child["hidden"] == nil {
                 let item = build(child, parent: box)
                 if item.display != "none" { box.children.append(item) }
             }

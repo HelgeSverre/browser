@@ -18,6 +18,8 @@ case by fixture and zero-based occurrence of `#data`.
 | `entities01.dat` | `b73605caac5aed5656184ab8db3f08edff5457ac3186cb04afa28384bca955e3` |
 | `scriptdata01.dat` | `e32ea3adc3d68c90e62ea50b3a41bf80369d1491958532bf00787b3509667322` |
 | `tables01.dat` | `bfd4a53246e3acc527c8bb214cc743082e19260e72365001aad3f1d8f4bd08dc` |
+| `adoption01.dat` | `b2aba05bd1d832f73a0c6103b3c8b151b283bab7c56887274d81f3a062c4963e` |
+| `noscript01.dat` | `e82449304a6371c14ed490384b6d814b7b1eeb1022dbc5caa2045fc8400655d7` |
 | `LICENSE.md` | `5fac07febb0e2a97fb0d7b0def149ec08b642e1ba4b9c345283ab1cbd2af6570` |
 
 The tracked `knownUnsupported` cases are expected to differ today. Their test

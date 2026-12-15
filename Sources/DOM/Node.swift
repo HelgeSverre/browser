@@ -1,3 +1,10 @@
+/// The namespace associated with an element node.
+public enum NodeNamespace: Sendable {
+    case html
+    case svg
+    case mathML
+}
+
 /// A mutable node in an HTML document tree.
 ///
 /// Nodes deliberately carry only tree data. CSS, layout, paint and JavaScript
@@ -5,6 +12,7 @@
 /// APIs as those layers are introduced.
 public final class Node {
     public let tag: String
+    public let namespace: NodeNamespace
     public var attributes: [String: String]
     public var children: [Node]
     public weak var parent: Node?
@@ -12,8 +20,14 @@ public final class Node {
     /// Character data for text and comment nodes.
     public var data: String
 
-    public init(tag: String, attributes: [String: String] = [:], data: String = "") {
+    public init(
+        tag: String,
+        namespace: NodeNamespace = .html,
+        attributes: [String: String] = [:],
+        data: String = ""
+    ) {
         self.tag = tag
+        self.namespace = namespace
         self.attributes = attributes
         self.children = []
         self.data = data
