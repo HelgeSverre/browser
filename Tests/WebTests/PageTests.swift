@@ -82,13 +82,15 @@ import Web
         #expect(page.title == "safe")
     }
 
-    @Test func contentSecurityPolicyReportsOnePolicyDiagnostic() async throws {
+    @Test func metaPolicyAppliesToSubsequentScripts() async throws {
         let page = Page(
             html: """
-                <meta http-equiv='content-security-policy' content="script-src 'none'">
+                <script>document.title = 'before'</script>
+                <meta http-equiv='Content-Security-Policy' content="DEFAULT-SRC 'none'">
                 <script>document.title = 'blocked'</script><script>document.title = 'also blocked'</script>
                 """, url: origin)
         try await page.prepare(session: BrowserSession())
+        #expect(page.title == "before")
         #expect(page.diagnostics == [.scriptPolicyRejected])
     }
 

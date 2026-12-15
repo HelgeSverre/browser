@@ -44,6 +44,14 @@ struct NavigationSessionTests {
         #expect(result.frames[ObjectIdentifier(target)]?.minY == 0)
     }
 
+    @Test func responsePolicyRestrictsInlineScriptsAndRedirectTargets() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let page = try await Page.load(URL(string: "https://origin.example.test/policy")!, session: session)
+        #expect(page.title == "external")
+        #expect(page.diagnostics == [.scriptPolicyRejected])
+        #expect(await session.documentCookie(for: URL(string: "https://destination.example.test/")!).isEmpty)
+    }
+
     @Test func invalidScriptTargetsAreRejected() async throws {
         let url = URL(string: "https://origin.example.test/blocked")!
         let page = try await Page.load(url, session: BrowserSession(configuration: configuration()))
@@ -137,6 +145,20 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             } else {
                 result = page("<script>document.cookie = 'seen=1'; location.reload();</script>")
             }
+        case ("origin.example.test", "/policy"):
+            let html = """
+                <title>initial</title><script src="/allowed.js"></script>
+                <script>document.title = 'inline'</script><script src="/moved.js"></script>
+                """
+            result = response(
+                url, 200, ["Content-Security-Policy": "default-src 'none'; script-src-elem 'self'"],
+                Data(html.utf8))
+        case ("origin.example.test", "/allowed.js"):
+            result = response(url, 200, ["Content-Type": "text/javascript"], Data("document.title='external'".utf8))
+        case ("origin.example.test", "/moved.js"):
+            result = response(url, 302, ["Location": "https://destination.example.test/other.js"])
+        case ("destination.example.test", "/other.js"):
+            result = response(url, 200, ["Set-Cookie": "visited=yes; Path=/"])
         case ("origin.example.test", "/blocked"):
             result = page("<title>Stayed</title><script>window.location.href = 'file:///missing';</script>")
         case ("origin.example.test", "/loop"):

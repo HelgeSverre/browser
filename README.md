@@ -38,6 +38,8 @@ Use Page Up, Page Down, Home, End, ↑, ↓, Space or Shift-Space to scroll. In 
 
 Browser uses system HTTP/TLS, ImageIO, CoreText, Core Graphics, AppKit and Metal. It embeds no WebKit, Chromium or system JavaScript engine. Chrome is an external reference for development only. Script support includes simple classic scripts, lexical scopes, functions and objects. Modules, the complete Web API surface, hydration, most events and WebAssembly remain open.
 
+External classic scripts are limited to the document origin across redirects. The browser checks inline and external scripts against a subset of [Content Security Policy](https://www.w3.org/TR/CSP3/) delivered through HTTP headers and HTML metadata. Nonces, hashes and `strict-dynamic` require further work. Other resource types still lack complete policy enforcement.
+
 ## Roadmap
 
 Follow the [project board](https://github.com/users/HelgeSverre/projects/3) and [issues](https://github.com/HelgeSverre/browser/issues).

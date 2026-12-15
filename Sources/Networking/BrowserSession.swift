@@ -5,13 +5,35 @@ public struct Response: Sendable {
     public let url: URL
     public let status: Int
     public let mimeType: String?
+    private let headers: [String: [String]]
 
-    public init(data: Data, url: URL, status: Int, mimeType: String?) {
+    public init(
+        data: Data, url: URL, status: Int, mimeType: String?, headers: [String: [String]] = [:]
+    ) {
         self.data = data
         self.url = url
         self.status = status
         self.mimeType = mimeType
+        self.headers = headers
     }
+
+    /// HTTP field names are case-insensitive.
+    public func headerValues(for field: String) -> [String] {
+        headers.compactMap { $0.key.caseInsensitiveCompare(field) == .orderedSame ? $0.value : nil }
+            .flatMap { $0 }
+    }
+}
+
+/// An embedder-provided boundary applied before every resource request and
+/// redirect target. Networking does not interpret the policy's meaning.
+public struct ResourceRequestPolicy: Sendable {
+    private let allowsURL: @Sendable (URL) -> Bool
+
+    public init(_ allowsURL: @escaping @Sendable (URL) -> Bool) {
+        self.allowsURL = allowsURL
+    }
+
+    public func allows(_ url: URL) -> Bool { allowsURL(url) }
 }
 
 public enum BrowserSessionError: Error, Sendable, Equatable {
@@ -19,6 +41,7 @@ public enum BrowserSessionError: Error, Sendable, Equatable {
     case nonHTTPResponse(URL?)
     case tooManyRedirects
     case insecureRedirect
+    case policyRejected
     case responseTooLarge
 }
 
@@ -75,7 +98,9 @@ public actor BrowserSession {
     /// An absent `topLevel` represents a top-level navigation. A supplied
     /// top-level URL describes a subresource's site for cookies and prevents
     /// an HTTPS document from following an insecure redirect.
-    public func fetch(_ url: URL, topLevel: URL? = nil) async throws -> Response {
+    public func fetch(
+        _ url: URL, topLevel: URL? = nil, requestPolicy: ResourceRequestPolicy? = nil
+    ) async throws -> Response {
         guard url.isHTTP else { throw BrowserSessionError.unsupportedScheme(url.scheme) }
         var current = url
         let cookieContext = CookieContext(
@@ -84,6 +109,7 @@ public actor BrowserSession {
         var redirects = 0
         while true {
             try Task.checkCancellation()
+            guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
             var request = URLRequest(url: current)
             request.httpShouldHandleCookies = false
             if let header = cookieStore.requestHeader(for: current, context: cookieContext) {
@@ -110,9 +136,12 @@ public actor BrowserSession {
                 }
                 data.append(byte)
             }
-            cookieStore.receive(http, for: current)
+            var fields = responseHeaders(http)
+            let cookies = fields.removeValue(forKey: "set-cookie") ?? []
+            cookieStore.receive(cookies, for: current)
             guard let redirected = redirectURL(from: http, relativeTo: current) else {
-                return Response(data: data, url: current, status: http.statusCode, mimeType: http.mimeType)
+                return Response(
+                    data: data, url: current, status: http.statusCode, mimeType: http.mimeType, headers: fields)
             }
             redirects += 1
             guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
@@ -205,8 +234,10 @@ private struct CookieStore: Sendable {
     private var entries: [Cookie] = []
     private var nextCreationOrder: UInt64 = 0
 
-    mutating func receive(_ response: HTTPURLResponse, for url: URL) {
-        setCookieHeaders(in: response).forEach { set($0, for: url, from: .network) }
+    mutating func receive(_ fields: [String], for url: URL) {
+        for field in fields {
+            for cookie in splitCombinedSetCookie(field) { set(cookie, for: url, from: .network) }
+        }
     }
 
     mutating func set(_ raw: String, for url: URL, from source: CookieSource) {
@@ -431,16 +462,11 @@ private func parseHTTPDate(_ text: String) -> Date? {
     return nil
 }
 
-private func setCookieHeaders(in response: HTTPURLResponse) -> [String] {
-    response.allHeaderFields.reduce(into: [String]()) { result, item in
-        guard String(describing: item.key).caseInsensitiveCompare("Set-Cookie") == .orderedSame else {
-            return
-        }
-        if let values = item.value as? [String] {
-            result.append(contentsOf: values.flatMap(splitCombinedSetCookie))
-        } else {
-            result.append(contentsOf: splitCombinedSetCookie(String(describing: item.value)))
-        }
+private func responseHeaders(_ response: HTTPURLResponse) -> [String: [String]] {
+    response.allHeaderFields.reduce(into: [:]) { headers, field in
+        let name = String(describing: field.key).lowercased()
+        let values = field.value as? [String] ?? [String(describing: field.value)]
+        headers[name, default: []].append(contentsOf: values)
     }
 }
 

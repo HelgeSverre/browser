@@ -123,6 +123,30 @@ final class BrowserSessionTests: XCTestCase {
         }
     }
 
+    func testRequestPolicyBlocksTheRedirectTargetAndResponseExposesHeaders() async throws {
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            if url.path == "/start" {
+                return response(url, 302, ["Location": "/blocked"])
+            }
+            return response(url, 200, ["Content-Security-Policy": "default-src 'self'"])
+        }
+        let policy = ResourceRequestPolicy { $0.path != "/blocked" }
+        let session = BrowserSession(configuration: configuration())
+
+        do {
+            _ = try await session.fetch(
+                URL(string: "https://document.example.test/start")!, requestPolicy: policy)
+            XCTFail("expected policyRejected")
+        } catch let error as BrowserSessionError {
+            XCTAssertEqual(error, .policyRejected)
+        }
+
+        let allowed = try await session.fetch(
+            URL(string: "https://document.example.test/allowed")!, requestPolicy: policy)
+        XCTAssertEqual(allowed.headerValues(for: "content-security-policy"), ["default-src 'self'"])
+    }
+
     func testCancellationStopsAnOutstandingFetch() async throws {
         let session = BrowserSession(configuration: configuration())
         let task = Task {

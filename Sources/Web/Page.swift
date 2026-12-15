@@ -88,35 +88,31 @@ public final class Page {
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
         let page = Page(html: String(decoding: response.data, as: UTF8.self), url: response.url,
                         scripting: scripting)
-        try await page.prepare(session: session, scripting: scripting)
+        try await page.prepare(
+            session: session, scripting: scripting, policyHeaders: response.headerValues(for: "Content-Security-Policy"))
         return page
     }
 
-    public func prepare(session: BrowserSession, scripting: Bool = true) async throws {
-        let resources = Resources(base: url, session: session)
+    public func prepare(
+        session: BrowserSession, scripting: Bool = true, policyHeaders: [String] = []
+    ) async throws {
+        var resources = Resources(base: url, session: session)
         let elements = document.descendants
         var names = Set<String>()
-        let scriptsAllowed =
-            scripting && scriptingEnabled
-            && !elements.contains {
-                $0["http-equiv"]?.lowercased() == "content-security-policy"
-                    && ($0["content"]?.contains("script-src 'none'") == true)
-            }
+        var policy = ScriptPolicy(documentURL: url, headerValues: policyHeaders)
+        let bridge = scripting && scriptingEnabled ? ScriptBridge(document: document, url: url) : nil
         for node in elements {
             switch node.tag {
             case "link" where Self.isStyleSheet(node):
                 if let path = node["href"] { names.insert(path) }
             case "img":
                 if let path = node["src"] { names.insert(path) }
-            case "script" where scriptsAllowed && node.scriptKind == .classic:
-                if let path = node["src"], resources.sameOrigin(path) { names.insert(path) }
             default: break
             }
         }
         let fetched = try await resources.fetch(names)
         if names.contains(where: { fetched[$0] == nil }) { record(.resourceLoadFailure) }
         var faces: [(String, String)] = []
-        let bridge = ScriptBridge(document: document, url: url)
         for node in elements {
             try Task.checkCancellation()
             var css: String?
@@ -142,40 +138,18 @@ public final class Page {
                 {
                     images[path] = image
                 }
+            case "meta" where node.parent?.tag == "head":
+                if node["http-equiv"]?.lowercased() == "content-security-policy", let content = node["content"] {
+                    policy.enforce(meta: content)
+                }
             case "script":
-                guard let kind = node.scriptKind else { continue }
-                guard scriptsAllowed else {
-                    if scripting && scriptingEnabled { record(.scriptPolicyRejected) }
-                    continue
-                }
-                guard kind == .classic else {
-                    record(.unsupportedScript)
-                    continue
-                }
-                var source = node.textContent
-                if let src = node["src"] {
-                    guard resources.sameOrigin(src) else {
-                        record(.scriptPolicyRejected)
+                if let bridge, let kind = node.scriptKind {
+                    guard kind == .classic else {
+                        record(.unsupportedScript)
                         continue
                     }
-                    guard let response = fetched[src] else { continue }
-                    guard resources.sameOrigin(response.url.absoluteString) else {
-                        record(.scriptPolicyRejected)
-                        continue
-                    }
-                    source = String(decoding: response.data, as: UTF8.self)
+                    try await execute(node, using: bridge, policy: policy, resources: &resources)
                 }
-                bridge.cookies = await session.cookieView(for: url)
-                do { try bridge.evaluate(source) } catch let error as JSError {
-                    switch error {
-                    case .syntax: record(.scriptSyntaxFailure)
-                    default: record(.scriptRuntimeFailure)
-                    }
-                } catch {
-                    record(.scriptRuntimeFailure)
-                }
-                for value in bridge.writes { await session.setDocumentCookie(value, for: url) }
-                bridge.writes.removeAll()
             default: break
             }
             if let css {
@@ -188,12 +162,48 @@ public final class Page {
                 faces += Self.fontSources(css, base: base)
             }
         }
-        navigation = bridge.location.pending
-        if bridge.location.rejected { record(.navigationPolicyRejected) }
+        navigation = bridge?.location.pending
+        if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
         let files = try await resources.fetch(Set(faces.map(\.1)))
         for (name, path) in faces {
             if let file = files[path] { fonts[name, default: []].append(file.data) }
         }
+    }
+
+    private func execute(
+        _ node: Node, using bridge: ScriptBridge, policy: ScriptPolicy, resources: inout Resources
+    ) async throws {
+        let source: String
+        if let path = node["src"] {
+            do {
+                source = try await resources.script(path, policy: policy.externalScriptRequestPolicy)
+            } catch BrowserSessionError.policyRejected {
+                record(.scriptPolicyRejected)
+                return
+            } catch {
+                try Task.checkCancellation()
+                record(.resourceLoadFailure)
+                return
+            }
+        } else {
+            guard policy.allowsInlineScript else {
+                record(.scriptPolicyRejected)
+                return
+            }
+            source = node.textContent
+        }
+        try Task.checkCancellation()
+        let session = resources.session
+        bridge.cookies = await session.cookieView(for: url)
+        do {
+            try bridge.evaluate(source)
+        } catch JSError.syntax {
+            record(.scriptSyntaxFailure)
+        } catch {
+            record(.scriptRuntimeFailure)
+        }
+        for value in bridge.writes { await session.setDocumentCookie(value, for: url) }
+        bridge.writes.removeAll()
     }
 
     private static func isStyleSheet(_ link: Node) -> Bool {
@@ -248,80 +258,5 @@ private extension Node {
             return self["nomodule"] == nil ? .classic : nil
         default: return nil
         }
-    }
-}
-
-private struct Resources: Sendable {
-    let base: URL
-    let session: BrowserSession
-
-    func sameOrigin(_ path: String) -> Bool {
-        guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { return false }
-        return url.scheme == base.scheme && url.host == base.host && url.port == base.port
-    }
-
-    func fetch(_ paths: Set<String>) async throws -> [String: Response] {
-        let ordered = paths.sorted().prefix(96)
-        var result: [String: Response] = [:]
-        var total = 0
-        for start in stride(from: 0, to: ordered.count, by: 6) {
-            try Task.checkCancellation()
-            let batch = ordered.dropFirst(start).prefix(6)
-            await withTaskGroup(of: (String, Response?).self) { group in
-                for path in batch {
-                    group.addTask { (path, try? await load(path)) }
-                }
-                for await (path, response) in group {
-                    guard let response, (200..<300).contains(response.status),
-                        response.data.count <= 8_388_608
-                    else { continue }
-                    total += response.data.count
-                    result[path] = response
-                }
-            }
-            if total > 64 * 1024 * 1024 { throw URLError(.dataLengthExceedsMaximum) }
-        }
-        return result
-    }
-
-    func load(_ path: String) async throws -> Response {
-        guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { throw URLError(.badURL) }
-        if url.scheme?.lowercased() == "data" {
-            return try dataResponse(url)
-        }
-        if base.isFileURL {
-            let root = base.deletingLastPathComponent().resolvingSymlinksInPath()
-            let file = url.standardizedFileURL.resolvingSymlinksInPath()
-            guard url.isFileURL, url.host == base.host, file.path.hasPrefix(root.path + "/"),
-                try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
-            else { throw URLError(.noPermissionsToReadFile) }
-            return Response(data: try Data(contentsOf: file), url: file, status: 200, mimeType: nil)
-        }
-        guard !url.isFileURL, base.scheme != "https" || url.scheme == "https" else {
-            throw URLError(.unsupportedURL)
-        }
-        return try await session.fetch(url, topLevel: base)
-    }
-
-    private func dataResponse(_ url: URL) throws -> Response {
-        let input = url.absoluteString.dropFirst(5).prefix { $0 != "#" }
-        guard let comma = input.firstIndex(of: ",") else { throw URLError(.badURL) }
-        let metadata = input[..<comma].lowercased().split(separator: ";")
-        guard let type = metadata.first, type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/") else {
-            throw URLError(.unsupportedURL)
-        }
-        let encoded = input[input.index(after: comma)...]
-        guard encoded.utf8.count <= 12_582_912 else { throw URLError(.dataLengthExceedsMaximum) }
-        let text = String(encoded).removingPercentEncoding ?? String(encoded)
-        let data: Data
-        if metadata.last == "base64" {
-            guard let decoded = Data(base64Encoded: text.filter { !$0.isWhitespace }) else {
-                throw URLError(.cannotDecodeContentData)
-            }
-            data = decoded
-        } else {
-            data = Data(text.utf8)
-        }
-        return Response(data: data, url: url, status: 200, mimeType: String(type))
     }
 }
