@@ -33,17 +33,14 @@ language/expressions/less-than/S11.8.1_A4.12_T1.js	sloppy	assertion
 language/expressions/less-than/S11.8.1_A4.12_T1.js	strict	assertion
 language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-class-expression.js	sloppy	unsupported-syntax
 language/expressions/logical-assignment/lgcl-and-assignment-operator-namedevaluation-class-expression.js	strict	unsupported-syntax
-language/expressions/logical-assignment/lgcl-and-assignment-operator-non-simple-lhs.js	sloppy	missing-early-error
 language/expressions/logical-assignment/lgcl-and-assignment-operator.js	sloppy	exception: ReferenceError
 language/expressions/logical-assignment/lgcl-and-assignment-operator.js	strict	exception: ReferenceError
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-class-expression.js	sloppy	unsupported-syntax
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator-namedevaluation-class-expression.js	strict	unsupported-syntax
-language/expressions/logical-assignment/lgcl-nullish-assignment-operator-non-simple-lhs.js	sloppy	missing-early-error
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator.js	sloppy	exception: ReferenceError
 language/expressions/logical-assignment/lgcl-nullish-assignment-operator.js	strict	exception: ReferenceError
 language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-class-expression.js	sloppy	unsupported-syntax
 language/expressions/logical-assignment/lgcl-or-assignment-operator-namedevaluation-class-expression.js	strict	unsupported-syntax
-language/expressions/logical-assignment/lgcl-or-assignment-operator-non-simple-lhs.js	sloppy	missing-early-error
 language/expressions/logical-assignment/lgcl-or-assignment-operator.js	sloppy	exception: ReferenceError
 language/expressions/logical-assignment/lgcl-or-assignment-operator.js	strict	exception: ReferenceError
 language/expressions/logical-not/S9.2_A6_T2.js	sloppy	exception: ReferenceError
@@ -88,17 +85,8 @@ language/line-terminators/invalid-regexp-ps.js	sloppy	unsupported-syntax
 language/line-terminators/invalid-regexp-ps.js	strict	unsupported-syntax
 language/literals/null/S7.8.1_A1_T2.js	sloppy	exception: ReferenceError
 language/literals/null/S7.8.1_A1_T2.js	strict	exception: ReferenceError
-language/statements/block/scope-lex-close.js	strict	syntax-error
-language/statements/block/scope-lex-open.js	strict	syntax-error
 language/statements/continue/labeled-continue-label-set.js	sloppy	unsupported-syntax
 language/statements/continue/labeled-continue-label-set.js	strict	unsupported-syntax
-language/statements/continue/labeled-continue.js	strict	syntax-error
-language/statements/continue/nested-let-bound-for-loops-inner-continue.js	strict	syntax-error
-language/statements/continue/nested-let-bound-for-loops-labeled-continue.js	strict	syntax-error
-language/statements/continue/nested-let-bound-for-loops-outer-continue.js	strict	syntax-error
-language/statements/continue/no-label-continue.js	strict	syntax-error
-language/statements/continue/shadowing-loop-variable-in-same-scope-as-continue.js	strict	syntax-error
-language/statements/continue/simple-and-labeled.js	strict	syntax-error
 language/statements/do-while/decl-cls.js	sloppy	unsupported-syntax
 language/statements/do-while/decl-cls.js	strict	unsupported-syntax
 language/statements/if/if-cls-else-cls.js	sloppy	unsupported-syntax
@@ -109,27 +97,16 @@ language/statements/if/if-cls-no-else.js	sloppy	unsupported-syntax
 language/statements/if/if-cls-no-else.js	strict	unsupported-syntax
 language/statements/if/if-stmt-else-cls.js	sloppy	unsupported-syntax
 language/statements/if/if-stmt-else-cls.js	strict	unsupported-syntax
-language/statements/if/labelled-fn-stmt-first.js	sloppy	missing-early-error
-language/statements/if/labelled-fn-stmt-lone.js	sloppy	missing-early-error
-language/statements/if/labelled-fn-stmt-second.js	sloppy	missing-early-error
-language/statements/if/let-block-with-newline.js	sloppy	syntax-error
-language/statements/if/let-identifier-with-newline.js	sloppy	syntax-error
 language/statements/labeled/decl-cls.js	sloppy	unsupported-syntax
 language/statements/labeled/decl-cls.js	strict	unsupported-syntax
-language/statements/labeled/let-block-with-newline.js	sloppy	syntax-error
-language/statements/labeled/let-identifier-with-newline.js	sloppy	syntax-error
 language/statements/switch/scope-lex-async-function.js	sloppy	unsupported-syntax
 language/statements/switch/scope-lex-async-function.js	strict	unsupported-syntax
 language/statements/switch/scope-lex-async-generator.js	sloppy	unsupported-syntax
 language/statements/switch/scope-lex-async-generator.js	strict	unsupported-syntax
 language/statements/switch/scope-lex-class.js	sloppy	unsupported-syntax
 language/statements/switch/scope-lex-class.js	strict	unsupported-syntax
-language/statements/switch/scope-lex-close-case.js	strict	syntax-error
-language/statements/switch/scope-lex-close-dflt.js	strict	syntax-error
 language/statements/switch/scope-lex-generator.js	sloppy	unsupported-syntax
 language/statements/switch/scope-lex-generator.js	strict	unsupported-syntax
-language/statements/switch/scope-lex-open-case.js	strict	syntax-error
-language/statements/switch/scope-lex-open-dflt.js	strict	syntax-error
 language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-class.js	sloppy	unsupported-syntax
 language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-class.js	strict	unsupported-syntax
 language/statements/switch/syntax/redeclaration/class-name-redeclaration-attempt-with-const.js	sloppy	unsupported-syntax
@@ -145,26 +122,19 @@ language/statements/switch/syntax/redeclaration/const-name-redeclaration-attempt
 language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-class.js	sloppy	unsupported-syntax
 language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-class.js	strict	unsupported-syntax
 language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-class.js	sloppy	unsupported-syntax
+language/statements/switch/syntax/redeclaration/let-name-redeclaration-attempt-with-class.js	strict	unsupported-syntax
 language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-class.js	sloppy	unsupported-syntax
 language/statements/switch/syntax/redeclaration/var-name-redeclaration-attempt-with-class.js	strict	unsupported-syntax
 language/statements/try/early-catch-duplicates.js	sloppy	unsupported-syntax
 language/statements/try/early-catch-duplicates.js	strict	unsupported-syntax
-language/statements/try/optional-catch-binding-lexical.js	strict	syntax-error
-language/statements/try/scope-catch-block-lex-close.js	strict	syntax-error
 language/statements/try/scope-catch-block-lex-open.js	sloppy	unsupported-syntax
-language/statements/try/scope-catch-block-lex-open.js	strict	syntax-error
+language/statements/try/scope-catch-block-lex-open.js	strict	unsupported-syntax
 language/statements/try/scope-catch-param-lex-open.js	sloppy	unsupported-syntax
 language/statements/try/scope-catch-param-lex-open.js	strict	unsupported-syntax
 language/statements/try/scope-catch-param-var-none.js	sloppy	unsupported-syntax
 language/statements/while/decl-cls.js	sloppy	unsupported-syntax
 language/statements/while/decl-cls.js	strict	unsupported-syntax
-language/statements/while/let-block-with-newline.js	sloppy	syntax-error
-language/statements/while/let-identifier-with-newline.js	sloppy	syntax-error
 language/statements/with/decl-cls.js	sloppy	unsupported-syntax
-language/statements/with/decl-fun.js	sloppy	missing-early-error
-language/statements/with/labelled-fn-stmt.js	sloppy	missing-early-error
-language/statements/with/let-block-with-newline.js	sloppy	syntax-error
-language/statements/with/let-identifier-with-newline.js	sloppy	syntax-error
 language/white-space/after-regular-expression-literal-carriage-return.js	sloppy	unsupported-syntax
 language/white-space/after-regular-expression-literal-carriage-return.js	strict	unsupported-syntax
 language/white-space/after-regular-expression-literal-em-quad.js	sloppy	unsupported-syntax

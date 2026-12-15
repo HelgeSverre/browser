@@ -99,6 +99,25 @@ struct LanguageSemanticsTests {
         #expect(try value("var a = 1\nvar b = 2\na + b") == "3")
     }
 
+    @Test("let declarations, labelled functions and logical assignment targets depend on position")
+    func statementPositions() throws {
+        #expect(try value("'use strict'; let a = 1; { let a = 2; } a") == "1")
+        #expect(try value("var let = 1; if (true) let\n{ let = 2; }\nlet") == "2")
+        #expect(try value("label: function declared() { return 3; } declared()") == "3")
+        for source in [
+            "if (true) let x = 1;", "while (false) let [a] = [];", "if (true) label: function f() {}",
+            "with ({}) function f() {}", "while (false) function f() {}",
+            "'use strict'; label: function f() {}", "f() &&= 1;", "f() ??= 1;",
+        ] {
+            #expect(throws: JSError.self, "\(source)") { try JSContext().evaluate(source) }
+        }
+        // A call is a web-compatible assignment target in sloppy code: it fails when it runs.
+        #expect(
+            try value(
+                "var ran = false; function f() { ran = true; } try { f() = 1; } catch (e) { ran && e.name; }")
+                == "ReferenceError")
+    }
+
     @Test("conversions follow ToPrimitive, ToNumber and Number::toString")
     func conversions() throws {
         #expect(try value("({ valueOf: function () { return 2; } }) * 3") == "6")
