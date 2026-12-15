@@ -10,6 +10,9 @@ import Foundation
 /// CSS's ordered family fallback: it tries every requested family before using a
 /// platform generic family.
 final class FontBook {
+    // Concurrent cold descriptor matches can block every layout thread in
+    // the system font service. Page fonts and cached faces never take this lock.
+    private static let systemFontMatching = NSLock()
     private static let cacheLimit = 512
     private static let minimumPointSize = 0.1
     private static let weightAxisTag: UInt32 = 0x7767_6874 // OpenType 'wght'
@@ -142,7 +145,9 @@ final class FontBook {
             kCTFontTraitsAttribute: traits,
         ]
         let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
-        return CTFontCreateWithFontDescriptor(descriptor, size, nil)
+        return Self.systemFontMatching.withLock {
+            CTFontCreateWithFontDescriptor(descriptor, size, nil)
+        }
     }
 
     private static func coreTextWeight(_ cssWeight: Double) -> CGFloat {
@@ -243,5 +248,31 @@ final class FontBook {
         let family = part.trimmingCharacters(in: .whitespacesAndNewlines)
         if !family.isEmpty { result.append(family) }
         return result.isEmpty ? ["system-ui"] : result
+    }
+}
+
+/// Logical line metrics are independent of backing scale and glyph ink bounds.
+struct FontMetrics {
+    let ascent: Double
+    let descent: Double
+    let normalHeight: Double
+
+    init(_ font: CTFont) {
+        var above = CTFontGetAscent(font).rounded()
+        descent = CTFontGetDescent(font).rounded()
+        // The original Mac core fonts have a shorter ascent than their web
+        // equivalents. Follow the macOS compatibility rule in agent/research/font-metrics.md.
+        switch CTFontCopyFamilyName(font) as String {
+        case "Times", "Helvetica", "Courier":
+            above += ((above + descent) * 0.15).rounded()
+        default: break
+        }
+        ascent = above
+        normalHeight = above + descent + CTFontGetLeading(font).rounded()
+    }
+
+    func baseline(lineHeight: Double) -> Double {
+        // Put any remaining fraction of the leading below the baseline.
+        ascent + floor((lineHeight - ascent - descent) / 2)
     }
 }

@@ -273,20 +273,13 @@ private struct InlineLineAccumulator {
     }
 
     private var lineMetrics: InlineLineMetrics {
-        let ascent = CTFontGetAscent(container.font)
-        let descent = CTFontGetDescent(container.font)
-        let leading = (container.lineHeight - ascent - descent) / 2
-        let strut = InlineLineMetrics(above:ascent+leading,below:descent+leading)
-        return items.reduce(into: strut) { metrics, item in
+        items.reduce(into: InlineLineMetrics(container)) { metrics, item in
             let box = item.box
             switch item {
             case .text:
-                let ascent = Double(CTFontGetAscent(box.font))
-                let descent = Double(CTFontGetDescent(box.font))
-                // CSS distributes leading equally above and below the em box.
-                let halfLeading = (box.lineHeight - ascent - descent) / 2
-                metrics.above = max(metrics.above, ascent + halfLeading)
-                metrics.below = max(metrics.below, descent + halfLeading)
+                let line = InlineLineMetrics(box)
+                metrics.above = max(metrics.above, line.above)
+                metrics.below = max(metrics.below, line.below)
             case .atomic:
                 let height = atomicHeight(box) + box.margin.vertical
                 switch box["vertical-align"].lowercased() {
@@ -295,11 +288,11 @@ private struct InlineLineAccumulator {
                     metrics.above = max(metrics.above, height / 2 + xHeight / 2)
                     metrics.below = max(metrics.below, height / 2 - xHeight / 2)
                 case "text-top":
-                    metrics.above = max(metrics.above, Double(CTFontGetAscent(container.font)))
-                    metrics.below = max(metrics.below, height - Double(CTFontGetAscent(container.font)))
+                    metrics.above = max(metrics.above, container.fontMetrics.ascent)
+                    metrics.below = max(metrics.below, height - container.fontMetrics.ascent)
                 case "text-bottom":
-                    metrics.above = max(metrics.above, height - Double(CTFontGetDescent(container.font)))
-                    metrics.below = max(metrics.below, Double(CTFontGetDescent(container.font)))
+                    metrics.above = max(metrics.above, height - container.fontMetrics.descent)
+                    metrics.below = max(metrics.below, container.fontMetrics.descent)
                 case "top", "bottom":
                     // Their final placement uses the line edge. Their natural
                     // extent still participates in line-height calculation.
@@ -350,9 +343,9 @@ private struct InlineLineAccumulator {
         case "middle":
             return cursor + metrics.baseline - Double(CTFontGetXHeight(container.font)) / 2 - outerHeight / 2
         case "text-top":
-            return cursor + metrics.baseline - Double(CTFontGetAscent(container.font))
+            return cursor + metrics.baseline - container.fontMetrics.ascent
         case "text-bottom":
-            return cursor + metrics.baseline + Double(CTFontGetDescent(container.font)) - outerHeight
+            return cursor + metrics.baseline + container.fontMetrics.descent - outerHeight
         case "top":
             return cursor
         case "bottom":
@@ -364,8 +357,11 @@ private struct InlineLineAccumulator {
 
     private func inlineBaseline(_ box: Box) -> Double {
         let height = atomicHeight(box)
-        let offset = box.length(box["vertical-align"],box.lineHeight) ?? 0
-        if box.display == "inline-block", box["overflow"].isEmpty {
+        let offset = box.length(box["vertical-align"], box.lineHeight) ?? 0
+        if box.display == "inline-flex" || box.display == "inline-grid", let first = box.firstBaseline {
+            return box.margin.top + first + offset
+        }
+        if box.display == "inline-block", box["overflow"].isEmpty || box["overflow"] == "visible" {
             for command in box.lines.reversed() {
                 if case let .text(_,_,_,point,_) = command {
                     return box.margin.top + box.padding.top + box.border.top + point.y + offset
@@ -428,6 +424,12 @@ private struct InlineLineAccumulator {
 private struct InlineLineMetrics {
     var above: Double
     var below: Double
+
+    init(_ box: Box) {
+        above = box.fontMetrics.baseline(lineHeight: box.lineHeight)
+        below = box.lineHeight - above
+    }
+
     var baseline: Double { above }
     var height: Double { max(0, above + below) }
 }

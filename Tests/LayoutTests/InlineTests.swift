@@ -30,11 +30,25 @@ struct InlineTests {
     @Test func lineHeightControlsBaselineSpacingAndHalfLeading() throws {
         let tall = render("A<br>B", style: "line-height:40px")
         let fractional = render("A<br>B", style: "line-height:19.2px")
+        let unitless = render("A<br>B", style: "line-height:1.2")
         let first = try #require(tall.runs.first?.origin.y)
         let second = try #require(fractional.runs.first?.origin.y)
         #expect(try #require(tall.runs.last?.origin.y) - first == 40)
         #expect(try #require(fractional.runs.last?.origin.y) - second == 19.203125)
-        #expect(abs((first - second) - (40 - 19.203125) / 2) <= 0.5)
+        let unitlessBaseline = try #require(unitless.runs.first?.origin.y)
+        #expect(try #require(unitless.runs.last?.origin.y) - unitlessBaseline == 19.1875)
+        #expect(first - second == 11)
+        #expect(unitlessBaseline == second)
+    }
+
+    @Test func inlineFlexSharesItsFirstBaselineWithSurroundingText() throws {
+        let line = render("A<span style='display:inline-flex'>B</span><br>C", style: "line-height:1")
+        func baseline(_ text: String) throws -> CGFloat {
+            try #require(line.runs.first { $0.text == text }?.origin.y)
+        }
+        let first = try baseline("A")
+        #expect(try baseline("B") == first)
+        #expect(try baseline("C") - first == 16)
     }
 
     @Test func underlineFollowsTheTextBaseline() throws {

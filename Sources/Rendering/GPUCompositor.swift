@@ -334,16 +334,19 @@ private func rasterizeText(
   var leading: CGFloat = 0
   let lineWidth = max(1, CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading)))
   let padding = CGFloat(CompositorConstants.textPaddingPixels / scale)
-  let bounds = CGRect(
-    x: origin.x - padding, y: origin.y - ascent - padding, width: lineWidth + padding * 2,
-    height: max(1 / CGFloat(scale), ascent + descent + leading + padding * 2))
+  let lineBounds = CGRect(
+    x: origin.x, y: origin.y - ascent, width: lineWidth,
+    height: max(1 / CGFloat(scale), ascent + descent + leading))
+  // Align only the texture to the device pixel grid. Core Text needs the
+  // fractional glyph origin inside it to match direct rendering.
+  let bounds = pixelRect(lineBounds.insetBy(dx: -padding, dy: -padding), scale: scale).integral
+  let topLeft = CGPoint(x: bounds.minX / scale, y: bounds.minY / scale)
+  let baseline = CGPoint(x: origin.x - topLeft.x, y: origin.y - topLeft.y)
   let list = DisplayList(
-    size: bounds.size,
-    commands: [
-      .text(string, font, color, origin: CGPoint(x: padding, y: ascent + padding), spacing: spacing)
-    ])
+    size: CGSize(width: bounds.width / scale, height: bounds.height / scale),
+    commands: [.text(string, font, color, origin: baseline, spacing: spacing)])
   let raster = try SoftwareRenderer.rasterize(list, scale: scale)
-  return PositionedRaster(raster: raster, logicalOrigin: bounds.origin, scale: scale)
+  return PositionedRaster(raster: raster, logicalOrigin: topLeft, scale: scale)
 }
 
 private func rasterizeShadow(

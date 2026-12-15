@@ -78,12 +78,13 @@ final class Box {
     let style: [String: String]
     var children: [Box] = []
     var display: String
-    var font: CTFont
-    var rootFontSize: Double
-    var zeroAdvance: Double
-    var fontSize: Double
-    var lineHeight: Double
-    var spacing: Double
+    let font: CTFont
+    let fontMetrics: FontMetrics
+    let rootFontSize: Double
+    let zeroAdvance: Double
+    let fontSize: Double
+    let lineHeight: Double
+    let spacing: Double
     var color: Color
     var image: CGImage?
     var isReplaced: Bool { image != nil || node.tag == "svg" }
@@ -133,7 +134,6 @@ final class Box {
 
     init(node: Node, style: [String: String], parent: Box?, engine: Engine) {
         self.node = node
-        self.style = style
         viewport = engine.viewport
         display = style["display"] ?? "inline"
         let parentSize = parent?.fontSize ?? 16
@@ -152,12 +152,18 @@ final class Box {
         CTFontGetGlyphsForCharacters(font, &zero, &glyph, 1)
         zeroAdvance = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
         let line = style["line-height"] ?? ""
-        let normal = ceil(CTFontGetAscent(font)) + ceil(CTFontGetDescent(font)) + round(CTFontGetLeading(font))
-        let currentSize = fontSize
-        let candidate = Double(line).map { $0 * currentSize } ?? lengths.resolve(line, basis: currentSize)
-        // Round each line advance to the nearest unit. Ordinary box lengths truncate.
-        let advance = candidate.flatMap { (0...33_554_431).contains($0) ? $0 : nil } ?? normal
-        lineHeight = advance.layoutUnit(.toNearestOrAwayFromZero)
+        fontMetrics = FontMetrics(font)
+        var computed = style
+        if let factor = Double(line), factor >= 0, factor * fontSize <= 33_554_431 {
+            // A unitless multiplier is inherited and applied to each element's own font.
+            lineHeight = (factor * fontSize).layoutUnit()
+        } else if let pixels = lengths.resolve(line, basis: fontSize), (0...33_554_431).contains(pixels) {
+            lineHeight = pixels.layoutUnit(.toNearestOrAwayFromZero)
+            computed["line-height"] = "\(lineHeight)px"
+        } else {
+            lineHeight = fontMetrics.normalHeight
+        }
+        self.style = computed
         spacing = lengths.resolve(style["letter-spacing"] ?? "", basis: size) ?? 0
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0,0,0,1)
         if let src = node["src"] { image = engine.images[src] }

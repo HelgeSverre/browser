@@ -80,20 +80,19 @@ final class RendererTests: XCTestCase {
     XCTAssertEqual(pixel(image, x: 5, y: 3), [255, 255, 255, 255])
   }
 
-  func testTextAndImageCommandsRenderNonTransparentPixels() throws {
-    let source = try rgbaImage(width: 1, height: 1, pixels: [0, 255, 0, 255])
-    let font = CTFontCreateWithName("Helvetica" as CFString, 12, nil)
-    let image = try SoftwareRenderer.render(
-      DisplayList(
-        size: CGSize(width: 50, height: 24),
-        commands: [
-          .image(source, CGRect(x: 0, y: 0, width: 4, height: 4)),
-          .text("A", font, color(1, 0, 0), origin: CGPoint(x: 8, y: 14), spacing: 0),
-        ]))
-
-    XCTAssertEqual(pixel(image, x: 1, y: 1), [0, 255, 0, 255])
-    XCTAssertGreaterThan(
-      numberOfOpaquePixels(image, in: CGRect(x: 8, y: 0, width: 16, height: 20)), 0)
+  func testFractionalTextOriginsPreserveGlyphCoverage() throws {
+    let font = CTFontCreateWithName("Helvetica" as CFString, 17, nil)
+    let list = DisplayList(
+      size: CGSize(width: 88, height: 32),
+      commands: [.text("Leaf gy", font, color(1, 0, 0), origin: CGPoint(x: 8.5, y: 19.25), spacing: 0.25)])
+    for scale in [1.0, 2.0] {
+      let image = try SoftwareRenderer.render(list, scale: scale)
+      XCTAssertGreaterThan(numberOfOpaquePixels(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)), 0)
+      if MTLCreateSystemDefaultDevice() != nil {
+        let gpu = try MetalRenderer().render(list, scale: scale)
+        XCTAssertTrue(rgbaBytes(gpu) == rgbaBytes(image), "Text coverage differs at scale \(scale)")
+      }
+    }
   }
 
   func testImageRowOrderIsPreservedInSoftwareAndMetal() throws {
