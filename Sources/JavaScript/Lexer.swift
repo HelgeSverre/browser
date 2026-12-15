@@ -105,14 +105,15 @@ final class JSLexer {
             return scalar == "$" || scalar == "_" || (scalar >= "a" && scalar <= "z")
                 || (scalar >= "A" && scalar <= "Z")
         }
-        return scalar.properties.isIDStart
+        return UnicodeIdentifierProperties.isIdentifierStart(scalar.value)
     }
 
     static func isIdentifierPart(_ scalar: Unicode.Scalar) -> Bool {
         if scalar.value < 0x80 {
-            return isIdentifierStart(scalar) || (scalar >= "0" && scalar <= "9")
+            return isIdentifierStart(scalar) || isDecimalDigit(scalar)
         }
-        return scalar.properties.isIDContinue || scalar == "\u{200C}" || scalar == "\u{200D}"
+        return scalar == "\u{200C}" || scalar == "\u{200D}"
+            || UnicodeIdentifierProperties.isIdentifierContinue(scalar.value)
     }
 
     private static func isDecimalDigit(_ scalar: Unicode.Scalar) -> Bool { scalar >= "0" && scalar <= "9" }
