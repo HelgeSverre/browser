@@ -54,6 +54,7 @@ struct Test262Runner {
         let context = JSContext(limits: Test262Runner.limits)
         let interpreter = context.interpreter
         defer { interpreter.releaseObjectGraph() }
+        interpreter.installTest262Host()
 
         if !metadata.flags.contains("raw") {
             for name in ["assert.js", "sta.js"] + metadata.includes {

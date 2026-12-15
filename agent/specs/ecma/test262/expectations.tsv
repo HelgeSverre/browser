@@ -232,27 +232,6 @@ language/eval-code/direct/meth-fn-body-cntns-arguments-var-bind-declare-argument
 language/eval-code/direct/meth-fn-body-cntns-arguments-var-bind-declare-arguments.js	sloppy	unsupported-syntax
 language/eval-code/direct/meth-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js	sloppy	unsupported-syntax
 language/eval-code/direct/meth-no-pre-existing-arguments-bindings-are-present-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/non-definable-function-with-function.js	sloppy	assertion
-language/eval-code/direct/non-definable-function-with-variable.js	sloppy	assertion
-language/eval-code/direct/non-definable-global-function.js	sloppy	assertion
-language/eval-code/direct/non-definable-global-var.js	sloppy	assertion
-language/eval-code/direct/var-env-func-init-global-update-non-configurable.js	sloppy	assertion
-language/eval-code/direct/var-env-func-init-local-new-delete.js	sloppy	assertion
-language/eval-code/direct/var-env-global-lex-non-strict.js	sloppy	missing-runtime-error
-language/eval-code/direct/var-env-lower-lex-non-strict.js	sloppy	assertion
-language/eval-code/direct/var-env-var-init-local-new-delete.js	sloppy	assertion
-language/eval-code/indirect/non-definable-function-with-function.js	sloppy	assertion
-language/eval-code/indirect/non-definable-function-with-function.js	strict	assertion
-language/eval-code/indirect/non-definable-function-with-variable.js	sloppy	assertion
-language/eval-code/indirect/non-definable-function-with-variable.js	strict	assertion
-language/eval-code/indirect/non-definable-global-function.js	sloppy	assertion
-language/eval-code/indirect/non-definable-global-function.js	strict	assertion
-language/eval-code/indirect/non-definable-global-var.js	sloppy	assertion
-language/eval-code/indirect/non-definable-global-var.js	strict	assertion
-language/eval-code/indirect/var-env-func-init-global-update-non-configurable.js	sloppy	assertion
-language/eval-code/indirect/var-env-func-init-global-update-non-configurable.js	strict	assertion
-language/eval-code/indirect/var-env-global-lex-non-strict.js	sloppy	assertion
-language/eval-code/indirect/var-env-global-lex-non-strict.js	strict	assertion
 language/expressions/addition/S11.6.1_A2.2_T2.js	sloppy	exception: ReferenceError
 language/expressions/addition/S11.6.1_A2.2_T2.js	strict	exception: ReferenceError
 language/expressions/array/spread-err-mult-err-unresolvable.js	sloppy	unsupported-syntax
@@ -283,8 +262,6 @@ language/expressions/assignment/destructuring/target-assign-throws-iterator-retu
 language/expressions/assignment/destructuring/target-assign-throws-iterator-return-get-throws.js	strict	unsupported-syntax
 language/expressions/assignment/destructuring/target-assign-throws-iterator-return-is-not-callable.js	sloppy	unsupported-syntax
 language/expressions/assignment/destructuring/target-assign-throws-iterator-return-is-not-callable.js	strict	unsupported-syntax
-language/expressions/assignment/fn-name-lhs-cover.js	sloppy	assertion
-language/expressions/assignment/fn-name-lhs-cover.js	strict	assertion
 language/expressions/assignment/target-super-computed-reference-null.js	sloppy	unsupported-syntax
 language/expressions/assignment/target-super-computed-reference-null.js	strict	unsupported-syntax
 language/expressions/assignment/target-super-computed-reference.js	sloppy	unsupported-syntax
@@ -339,7 +316,6 @@ language/expressions/function/forbidden-ext/b2/func-expr-forbidden-ext-indirect-
 language/expressions/function/forbidden-ext/b2/func-expr-forbidden-ext-indirect-access-prop-caller.js	sloppy	exception: ReferenceError
 language/expressions/function/rest-params-trailing-comma-early-error.js	sloppy	unsupported-syntax
 language/expressions/function/rest-params-trailing-comma-early-error.js	strict	unsupported-syntax
-language/expressions/function/scope-body-lex-distinct.js	sloppy	assertion
 language/expressions/function/scope-name-var-open-non-strict.js	sloppy	unsupported-syntax
 language/expressions/function/scope-name-var-open-strict.js	strict	unsupported-syntax
 language/expressions/function/scope-param-elem-var-close.js	sloppy	unsupported-syntax
@@ -411,31 +387,13 @@ language/global-code/export.js	sloppy	unsupported-syntax
 language/global-code/export.js	strict	unsupported-syntax
 language/global-code/import.js	sloppy	unsupported-syntax
 language/global-code/import.js	strict	unsupported-syntax
-language/global-code/script-decl-func-dups.js	sloppy	exception: ReferenceError
-language/global-code/script-decl-func-dups.js	strict	exception: ReferenceError
-language/global-code/script-decl-func-err-non-configurable.js	sloppy	assertion
-language/global-code/script-decl-func-err-non-configurable.js	strict	assertion
-language/global-code/script-decl-func-err-non-extensible.js	sloppy	assertion
-language/global-code/script-decl-func-err-non-extensible.js	strict	assertion
-language/global-code/script-decl-func.js	sloppy	exception: ReferenceError
-language/global-code/script-decl-func.js	strict	exception: ReferenceError
-language/global-code/script-decl-lex-deletion.js	sloppy	exception: ReferenceError
+language/global-code/script-decl-lex-deletion.js	sloppy	exception: SyntaxError
 language/global-code/script-decl-lex-lex.js	sloppy	unsupported-syntax
 language/global-code/script-decl-lex-lex.js	strict	unsupported-syntax
-language/global-code/script-decl-lex-restricted-global.js	sloppy	exception: ReferenceError
-language/global-code/script-decl-lex-restricted-global.js	strict	exception: ReferenceError
-language/global-code/script-decl-lex-var-declared-via-eval.js	sloppy	exception: ReferenceError
-language/global-code/script-decl-lex-var-declared-via-eval.js	strict	exception: ReferenceError
-language/global-code/script-decl-lex-var.js	sloppy	assertion
-language/global-code/script-decl-lex-var.js	strict	assertion
-language/global-code/script-decl-lex.js	sloppy	exception: ReferenceError
-language/global-code/script-decl-lex.js	strict	exception: ReferenceError
+language/global-code/script-decl-lex.js	sloppy	exception: SyntaxError
+language/global-code/script-decl-lex.js	strict	exception: SyntaxError
 language/global-code/script-decl-var-collision.js	sloppy	unsupported-syntax
 language/global-code/script-decl-var-collision.js	strict	unsupported-syntax
-language/global-code/script-decl-var-err.js	sloppy	assertion
-language/global-code/script-decl-var-err.js	strict	assertion
-language/global-code/script-decl-var.js	sloppy	exception: ReferenceError
-language/global-code/script-decl-var.js	strict	exception: ReferenceError
 language/identifiers/part-unicode-17.0.0-escaped.js	sloppy	syntax-error
 language/identifiers/part-unicode-17.0.0-escaped.js	strict	syntax-error
 language/identifiers/part-unicode-17.0.0.js	sloppy	syntax-error
@@ -464,14 +422,10 @@ language/statements/for-in/decl-cls.js	sloppy	unsupported-syntax
 language/statements/for-in/decl-cls.js	strict	unsupported-syntax
 language/statements/for-in/head-const-bound-names-dup.js	sloppy	unsupported-syntax
 language/statements/for-in/head-const-bound-names-dup.js	strict	unsupported-syntax
-language/statements/for-in/head-const-bound-names-fordecl-tdz.js	sloppy	assertion
-language/statements/for-in/head-const-bound-names-fordecl-tdz.js	strict	assertion
 language/statements/for-in/head-const-fresh-binding-per-iteration.js	sloppy	unsupported-syntax
 language/statements/for-in/head-const-fresh-binding-per-iteration.js	strict	unsupported-syntax
 language/statements/for-in/head-let-bound-names-dup.js	sloppy	unsupported-syntax
 language/statements/for-in/head-let-bound-names-dup.js	strict	unsupported-syntax
-language/statements/for-in/head-let-bound-names-fordecl-tdz.js	sloppy	assertion
-language/statements/for-in/head-let-bound-names-fordecl-tdz.js	strict	assertion
 language/statements/for-in/head-let-destructuring.js	sloppy	unsupported-syntax
 language/statements/for-in/head-let-destructuring.js	strict	unsupported-syntax
 language/statements/for-in/head-lhs-invalid-asnmt-ptrn-ary.js	sloppy	unsupported-syntax
@@ -488,8 +442,6 @@ language/statements/for-in/scope-body-var-none.js	sloppy	unsupported-syntax
 language/statements/for-in/scope-body-var-none.js	strict	unsupported-syntax
 language/statements/for-in/scope-head-lex-close.js	sloppy	unsupported-syntax
 language/statements/for-in/scope-head-lex-close.js	strict	unsupported-syntax
-language/statements/for-in/scope-head-lex-open.js	sloppy	assertion
-language/statements/for-in/scope-head-lex-open.js	strict	assertion
 language/statements/for-in/scope-head-var-none.js	sloppy	unsupported-syntax
 language/statements/for/S12.6.3_A8_T3.js	sloppy	unsupported-syntax
 language/statements/for/S12.6.3_A8_T3.js	strict	unsupported-syntax
@@ -522,7 +474,6 @@ language/statements/function/invalid-function-body-3.js	sloppy	unsupported-synta
 language/statements/function/invalid-function-body-3.js	strict	unsupported-syntax
 language/statements/function/rest-params-trailing-comma-early-error.js	sloppy	unsupported-syntax
 language/statements/function/rest-params-trailing-comma-early-error.js	strict	unsupported-syntax
-language/statements/function/scope-body-lex-distinct.js	sloppy	assertion
 language/statements/function/scope-param-elem-var-close.js	sloppy	unsupported-syntax
 language/statements/function/scope-param-elem-var-open.js	sloppy	unsupported-syntax
 language/statements/function/scope-param-rest-elem-var-close.js	sloppy	unsupported-syntax

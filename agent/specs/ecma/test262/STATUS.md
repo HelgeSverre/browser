@@ -19,11 +19,11 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/comments` | 23 | 30 | 6 | 10 |
 | `language/comments/hashbang` | 29 | 0 | 35 | 0 |
 | `language/directive-prologue` | 62 | 62 | 0 | 0 |
-| `language/eval-code/direct` | 286 | 102 | 83 | 153 |
-| `language/eval-code/indirect` | 61 | 90 | 18 | 12 |
+| `language/eval-code/direct` | 286 | 111 | 83 | 144 |
+| `language/eval-code/indirect` | 61 | 102 | 18 | 0 |
 | `language/expressions/addition` | 48 | 67 | 26 | 2 |
 | `language/expressions/array` | 52 | 22 | 66 | 16 |
-| `language/expressions/assignment` | 109 | 177 | 10 | 8 |
+| `language/expressions/assignment` | 109 | 179 | 10 | 6 |
 | `language/expressions/assignment/destructuring` | 8 | 0 | 3 | 12 |
 | `language/expressions/assignment/dstr` | 368 | 0 | 640 | 0 |
 | `language/expressions/bitwise-and` | 30 | 45 | 14 | 0 |
@@ -41,7 +41,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/does-not-equals` | 38 | 59 | 16 | 0 |
 | `language/expressions/equals` | 47 | 61 | 32 | 0 |
 | `language/expressions/exponentiation` | 44 | 72 | 16 | 0 |
-| `language/expressions/function` | 74 | 36 | 45 | 27 |
+| `language/expressions/function` | 74 | 37 | 45 | 26 |
 | `language/expressions/function/dstr` | 186 | 0 | 372 | 0 |
 | `language/expressions/function/early-errors` | 4 | 0 | 8 | 0 |
 | `language/expressions/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
@@ -80,7 +80,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/void` | 9 | 18 | 0 | 0 |
 | `language/function-code` | 217 | 279 | 0 | 2 |
 | `language/future-reserved-words` | 55 | 85 | 0 | 0 |
-| `language/global-code` | 42 | 21 | 22 | 32 |
+| `language/global-code` | 42 | 39 | 22 | 14 |
 | `language/identifier-resolution` | 14 | 18 | 4 | 0 |
 | `language/identifiers` | 268 | 407 | 120 | 8 |
 | `language/keywords` | 25 | 50 | 0 | 0 |
@@ -104,10 +104,10 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/empty` | 2 | 4 | 0 | 0 |
 | `language/statements/expression` | 3 | 6 | 0 | 0 |
 | `language/statements/for` | 102 | 174 | 10 | 8 |
-| `language/statements/for-in` | 86 | 110 | 16 | 31 |
+| `language/statements/for-in` | 86 | 116 | 16 | 25 |
 | `language/statements/for-in/dstr` | 33 | 0 | 49 | 0 |
 | `language/statements/for/dstr` | 285 | 0 | 570 | 0 |
-| `language/statements/function` | 261 | 331 | 45 | 31 |
+| `language/statements/function` | 261 | 332 | 45 | 30 |
 | `language/statements/function/dstr` | 186 | 0 | 372 | 0 |
 | `language/statements/function/early-errors` | 4 | 0 | 8 | 0 |
 | `language/statements/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
@@ -136,7 +136,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 80 | 4 | 50 |
-| **Total** | 7079 | 7442 | 4579 | 629 |
+| **Total** | 7079 | 7491 | 4579 | 580 |
 
 ## Skipped
 
@@ -181,8 +181,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | unsupported-syntax | 516 |
-| assertion | 48 |
-| exception: ReferenceError | 48 |
+| exception: ReferenceError | 35 |
+| assertion | 10 |
 | syntax-error | 10 |
 | limit | 6 |
-| missing-runtime-error | 1 |
+| exception: SyntaxError | 3 |

@@ -166,7 +166,8 @@ extension JSInterpreter {
                 try writeBinding(declarator.name, value, in: holder)
             case .let, .const:
                 let value = try declarator.initializer.map { try evaluate($0, in: scope) } ?? .undefined
-                scope.bindings[declarator.name] = JSScope.Binding(value: value, mutable: kind == .let)
+                scope.bindings[declarator.name] = JSScope.Binding(
+                    value: value, mutable: kind == .let, lexical: true)
             }
         }
     }
@@ -213,7 +214,13 @@ extension JSInterpreter {
         in scope: JSScope,
         labels: [String]
     ) throws -> JSCompletion {
-        let subject = try evaluate(objectExpression, in: scope)
+        var headScope = scope
+        if kind == .let || kind == .const, case .identifier(let name) = target {
+            // The object expression sees the loop binding in its temporal dead zone.
+            headScope = makeScope(parent: scope)
+            headScope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false, lexical: true)
+        }
+        let subject = try evaluate(objectExpression, in: headScope)
         if JSInterpreter.isNullish(subject) { return .normal(.undefined) }
         var value: JSValue = .undefined
         var visited: Set<String> = []
@@ -230,7 +237,8 @@ extension JSInterpreter {
                 case .let, .const:
                     bodyScope = makeScope(parent: scope)
                     if case .identifier(let name) = target {
-                        bodyScope.bindings[name] = JSScope.Binding(value: .string(key), mutable: kind == .let)
+                        bodyScope.bindings[name] = JSScope.Binding(
+                            value: .string(key), mutable: kind == .let, lexical: true)
                     }
                 case .var, nil: try assign(.string(key), to: target, in: scope)
                 }
@@ -259,6 +267,7 @@ extension JSInterpreter {
             guard let thrown = catchValue(for: error) else { throw error }
             if let handler {
                 let handlerScope = makeScope(parent: scope)
+                handlerScope.isCatchParameter = true
                 if let parameter { handlerScope.declare(parameter, thrown) }
                 do { completion = try executeBlock(handler, in: handlerScope) } catch { pending = error }
             } else {
@@ -517,7 +526,11 @@ extension JSInterpreter {
             return deleted
         case .identifier(let name):
             guard let holder = lookup(name, in: scope) else { return true }
-            guard let object = holder.object else { return false }
+            guard let object = holder.object else {
+                guard holder.bindings[name]?.deletable == true else { return false }
+                holder.bindings[name] = nil
+                return true
+            }
             return deleteProperty(object, name)
         default:
             _ = try evaluate(operand, in: scope)

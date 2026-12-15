@@ -170,6 +170,24 @@ struct LanguageSemanticsTests {
         #expect(try value("var x = 1; function f() { var x = 2; return (0, eval)('x'); } f()") == "1")
         #expect(try value("new Function('a', 'b', 'return a + b')(2, 3)") == "5")
         #expect(try value("try { eval('var = 1'); } catch (e) { e instanceof SyntaxError; }") == "true")
+        // Declarations made by non-strict eval are deletable and must not shadow a lexical binding.
+        #expect(try value("function f() { eval('var v = 1'); return delete v; } f()") == "true")
+        #expect(try value("function f() { var v = 1; return delete v; } f()") == "false")
+        #expect(
+            try value("function f() { let v; { try { eval('var v'); } catch (e) { return e.name; } } } f()")
+                == "SyntaxError")
+        #expect(try value("try { throw 1; } catch (e) { eval('var e = 2'); e; }") == "2")
+        #expect(
+            try value(
+                """
+                Object.defineProperty(this, 'fixed', { value: 1, writable: false, configurable: false });
+                try { (0, eval)('function fixed() {}'); } catch (e) { e.name; }
+                """) == "TypeError")
+        #expect(try value("try { for (let k in { k }) {} } catch (e) { e.name; }") == "ReferenceError")
+        #expect(
+            try value(
+                "var named; (named) = function () {}; var plain = function () {}; named.name + plain.name")
+                == "plain")
     }
 
     @Test("property attributes and integrity levels")

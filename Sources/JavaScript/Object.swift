@@ -305,6 +305,10 @@ final class JSScope {
         var mutable = true
         /// Assigning to an immutable binding throws only in strict code when this is false.
         var throwsOnAssignment = true
+        /// Set for `let` and `const` bindings, which a `var` declared by `eval` must not redeclare.
+        var lexical = false
+        /// Set for bindings created by non-strict `eval`, which `delete` removes.
+        var deletable = false
     }
 
     var parent: JSScope?
@@ -314,6 +318,8 @@ final class JSScope {
     var isWith = false
     /// `var` declarations are hoisted to the nearest scope that has this set.
     var isVarScope = false
+    /// Set for the scope of a `catch` parameter, which a `var` declared by `eval` may redeclare.
+    var isCatchParameter = false
     /// The `this` value of a function or script. Arrow functions and blocks leave it unset.
     var thisValue: JSValue?
 

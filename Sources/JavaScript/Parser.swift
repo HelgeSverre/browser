@@ -796,6 +796,8 @@ final class JSParser {
             if let parameters = try arrowParameters() {
                 return try arrowFunction(parameters: parameters, allowIn: allowIn)
             }
+            // A parenthesized target gives no name to an anonymous function assigned to it.
+            let namesFunction = !isPunctuator("(")
             let left = try conditional(allowIn: allowIn)
             if isPunctuator("=>") { throw JSSyntaxFailure.unsupported("this arrow function parameter list") }
             guard case .punctuator(let operation) = current.kind,
@@ -804,8 +806,8 @@ final class JSParser {
             try checkTarget(left, operation: operation)
             advance()
             let right = try assignment(allowIn: allowIn)
-            if case .function(let node) = right, node.name == nil, case .identifier(let name) = left,
-                ["=", "&&=", "||=", "??="].contains(operation)
+            if namesFunction, case .function(let node) = right, node.name == nil,
+                case .identifier(let name) = left, ["=", "&&=", "||=", "??="].contains(operation)
             {
                 node.inferredName = name
             }
