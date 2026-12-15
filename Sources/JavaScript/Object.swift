@@ -136,6 +136,7 @@ public final class JSObject: CustomStringConvertible {
         case string
         case arguments
         case symbol
+        case date
     }
 
     var kind: Kind
@@ -148,6 +149,8 @@ public final class JSObject: CustomStringConvertible {
     var symbolStorage: [JSSymbol: JSProperty] = [:]
     /// Private fields, methods and accessors. Methods are data properties that are not writable.
     var privateElements: [JSPrivateName: JSProperty] = [:]
+    /// The time value of a `Date`.
+    var dateValue: Double?
     /// Set on a class constructor that has fields or private methods.
     var classElements: JSClassElements?
     private var nextSequence = 0

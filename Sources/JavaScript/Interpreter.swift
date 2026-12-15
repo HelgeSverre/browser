@@ -529,10 +529,14 @@ final class JSInterpreter {
             if case .object = result { throw JSError.type("cannot convert an object to a primitive value") }
             return result
         }
+        return try ordinaryToPrimitive(object, hint: hint)
+    }
+
+    func ordinaryToPrimitive(_ object: JSObject, hint: JSPrimitiveHint) throws -> JSValue {
         for name in hint == .string ? ["toString", "valueOf"] : ["valueOf", "toString"] {
             let method = try get(object, name)
             guard JSInterpreter.isCallable(method) else { continue }
-            let result = try call(method, this: value, [])
+            let result = try call(method, this: .object(object), [])
             if case .object = result { continue }
             return result
         }
