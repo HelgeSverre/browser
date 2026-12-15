@@ -1,0 +1,184 @@
+import CoreGraphics
+@testable import CSS
+import DOM
+import Testing
+@testable import Layout
+
+struct FlexTests {
+    @Test("flex-grow divides positive free space by flex factors")
+    func grow() {
+        let fixture = flexFixture(
+            container: "display:flex; width:300px",
+            items: ["flex-grow:1; flex-basis:0px", "flex-grow:2; flex-basis:0px"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        #expect(width(of: fixture.items[0], in: result) == 100)
+        #expect(width(of: fixture.items[1], in: result) == 200)
+    }
+
+    @Test("the flex shorthand supports the common flex: 1 form")
+    func shorthandOne() {
+        let fixture = flexFixture(
+            container: "display:flex; width:300px",
+            items: ["flex:1", "flex:2"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        #expect(width(of: fixture.items[0], in: result) == 100)
+        #expect(width(of: fixture.items[1], in: result) == 200)
+    }
+
+    @Test("flex-shrink uses scaled shrink factors")
+    func shrink() {
+        let fixture = flexFixture(
+            container: "display:flex; width:150px",
+            items: ["flex-basis:100px; flex-shrink:1", "flex-basis:100px; flex-shrink:1"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        #expect(width(of: fixture.items[0], in: result) == 75)
+        #expect(width(of: fixture.items[1], in: result) == 75)
+    }
+
+    @Test("a max main size freezes a growing item before redistribution")
+    func freezeAtMaximum() {
+        let fixture = flexFixture(
+            container: "display:flex; width:300px",
+            items: ["flex-grow:1; flex-basis:0px; max-width:50px", "flex-grow:1; flex-basis:0px"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        #expect(width(of: fixture.items[0], in: result) == 50)
+        #expect(width(of: fixture.items[1], in: result) == 250)
+    }
+
+    @Test("gap contributes to placement but not flexible item size")
+    func gap() {
+        let fixture = flexFixture(
+            container: "display:flex; width:300px; column-gap:20px",
+            items: ["flex-grow:1; flex-basis:0px", "flex-grow:1; flex-basis:0px"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let left = frame(of: fixture.items[0], in: result)
+        let right = frame(of: fixture.items[1], in: result)
+        #expect(left.width == 140)
+        #expect(right.width == 140)
+        #expect(right.minX - left.maxX == 20)
+    }
+
+    @Test("wrapping creates a second flex line")
+    func wrap() {
+        let fixture = flexFixture(
+            container: "display:flex; width:150px; flex-wrap:wrap; row-gap:10px",
+            items: ["flex-basis:70px; height:20px", "flex-basis:70px; height:20px", "flex-basis:70px; height:20px"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let first = frame(of: fixture.items[0], in: result)
+        let second = frame(of: fixture.items[1], in: result)
+        let third = frame(of: fixture.items[2], in: result)
+        #expect(second.minY == first.minY)
+        #expect(third.minY - first.maxY == 10)
+    }
+
+    @Test("justify-content distributes remaining space")
+    func justifyContent() {
+        let fixture = flexFixture(
+            container: "display:flex; width:200px; justify-content:space-between",
+            items: ["flex-basis:20px; height:10px", "flex-basis:20px; height:10px", "flex-basis:20px; height:10px"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let first = frame(of: fixture.items[0], in: result)
+        let second = frame(of: fixture.items[1], in: result)
+        let third = frame(of: fixture.items[2], in: result)
+        #expect(second.minX - first.maxX == 70)
+        #expect(third.minX - second.maxX == 70)
+    }
+
+    @Test("column direction resolves the main axis vertically")
+    func column() {
+        let fixture = flexFixture(
+            container: "display:flex; flex-direction:column; width:100px; height:180px",
+            items: ["flex-grow:1; flex-basis:0px", "flex-grow:2; flex-basis:0px"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 300))
+        let first = frame(of: fixture.items[0], in: result)
+        let second = frame(of: fixture.items[1], in: result)
+        #expect(first.height == 60)
+        #expect(second.height == 120)
+        #expect(second.minY == first.maxY)
+    }
+
+    @Test("align-items center aligns cross-axis boxes")
+    func alignItems() {
+        let fixture = flexFixture(
+            container: "display:flex; width:200px; height:100px; align-items:center",
+            items: ["flex-basis:20px; width:20px; height:20px"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        #expect(StyleSheet(fixture.css, viewportWidth: 500).style(for: fixture.container)["align-items"] == "center")
+        let container = frame(of: fixture.container, in: result)
+        let item = frame(of: fixture.items[0], in: result)
+        #expect(item.minY - container.minY == 40)
+    }
+
+    @Test("align-content distributes wrapped lines in the cross axis")
+    func alignContent() {
+        let fixture = flexFixture(
+            container: "display:flex; width:100px; height:100px; flex-wrap:wrap; align-content:space-between",
+            items: ["flex-basis:100px; height:20px", "flex-basis:100px; height:20px"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let first = frame(of: fixture.items[0], in: result)
+        let second = frame(of: fixture.items[1], in: result)
+        #expect(second.minY - first.minY == 80)
+    }
+
+    @Test("inline-flex uses its intrinsic main size inside inline flow")
+    func inlineFlexShrinkToFit() {
+        let fixture = flexFixture(
+            container: "display:inline-flex",
+            items: ["width:30px; height:10px; flex:none", "width:20px; height:10px; flex:none"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let container = frame(of: fixture.container, in: result)
+        let first = frame(of: fixture.items[0], in: result)
+        let second = frame(of: fixture.items[1], in: result)
+        #expect(container.width == 50)
+        #expect(first.width == 30)
+        #expect(second.width == 20)
+        #expect(second.minX == first.maxX)
+    }
+
+    @Test("order changes visual order while preserving source node identity")
+    func order() {
+        let fixture = flexFixture(
+            container: "display:flex; width:100px",
+            items: ["order:2; flex-basis:20px", "order:1; flex-basis:20px"]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        #expect(frame(of: fixture.items[1], in: result).minX < frame(of: fixture.items[0], in: result).minX)
+    }
+
+    private func flexFixture(container: String, items: [String]) -> (document: Node, container: Node, items: [Node], css: String) {
+        let document = Node(tag: "#document")
+        let body = Node(tag: "body")
+        let flex = Node(tag: "div", attributes: ["id": "flex"])
+        document.append(body)
+        body.append(flex)
+        var nodes: [Node] = []
+        var rules = ["#flex { \(container) }"]
+        for (index, style) in items.enumerated() {
+            let id = "item\(index)"
+            let node = Node(tag: "div", attributes: ["id": id])
+            flex.append(node)
+            nodes.append(node)
+            rules.append("#\(id) { \(style) }")
+        }
+        return (document, flex, nodes, rules.joined(separator: "\n"))
+    }
+
+    private func frame(of node: Node, in result: LayoutResult) -> CGRect {
+        result.frames[ObjectIdentifier(node)]!
+    }
+
+    private func width(of node: Node, in result: LayoutResult) -> CGFloat {
+        frame(of: node, in: result).width
+    }
+}

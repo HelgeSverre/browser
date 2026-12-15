@@ -1,0 +1,30 @@
+/// Initial HTML presentation. Author declarations can override these rules.
+let userAgentCSS = """
+html,body,article,aside,section,main,nav,header,footer,div,figure,figcaption,hgroup,address,pre,blockquote,form,fieldset,p,hr,h1,h2,h3,h4,h5,h6,ol,ul,li,dl,dt,dd,details,summary,center { display:block }
+body { margin:8px }
+p,ol,ul,dl,pre,blockquote { margin-top:1em; margin-bottom:1em }
+ul,ol { padding-left:40px }
+dd { margin-left:40px }
+h1 { font-size:2em; margin-top:.67em; margin-bottom:.67em }
+h2 { font-size:1.5em; margin-top:.83em; margin-bottom:.83em }
+h3 { font-size:1.17em; margin-top:1em; margin-bottom:1em }
+h4 { margin-top:1.33em; margin-bottom:1.33em }
+h5 { font-size:.83em; margin-top:1.67em; margin-bottom:1.67em }
+h6 { font-size:.67em; margin-top:2.33em; margin-bottom:2.33em }
+strong,b,th,h1,h2,h3,h4,h5,h6 { font-weight:bold }
+i,em,address { font-style:italic }
+a[href] { color:#0000ee; text-decoration:underline }
+pre,code,kbd,samp { font-family:monospace }
+pre { white-space:pre }
+table { display:table; box-sizing:border-box }
+td,th { display:table-cell }
+tbody { display:table-row-group }
+thead { display:table-header-group }
+tfoot { display:table-footer-group }
+tr { display:table-row }
+col { display:table-column }
+colgroup { display:table-column-group }
+caption { display:table-caption }
+button,input,select,textarea { display:inline-block; box-sizing:border-box; font:13.3333px Arial; color:black; background-color:#efefef; border:2px solid #767676; padding:1px 6px; text-align:center }
+select { padding:0 2px; border-width:1px; background-color:white }
+"""

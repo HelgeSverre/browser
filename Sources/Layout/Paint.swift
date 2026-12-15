@@ -1,0 +1,126 @@
+import DOM
+import Foundation
+import Graphics
+
+extension Engine {
+    func paint(_ root: Box, scroll: Double) -> LayoutResult {
+        let canvas = CGRect(origin: .zero, size: viewport)
+        var result = LayoutResult(displayList: DisplayList(size: viewport), frames: [:],
+                                  contentHeight: root.frame.height, links: [])
+        var commands: [DrawCommand] = []
+        var fixed: [Box] = []
+        func visit(_ box: Box, at point: CGPoint) {
+            let translate = box["translate"].replacingOccurrences(of:"%",with:"% ").split(separator:" ").map(String.init)
+            let dx = translate.first.flatMap { box.length($0,box.frame.width) } ?? 0
+            let dy = translate.dropFirst().first.flatMap { box.length($0,box.frame.height) } ?? 0
+            let rect = box.frame.offsetBy(dx: point.x + dx, dy: point.y + dy)
+            result.frames[ObjectIdentifier(box.node)] = rect
+            if box["visibility"] == "hidden" || Double(box["opacity"]) == 0 { return }
+            let radius = min(min(rect.width,rect.height)/2,
+                             box.value("border-radius", rect.width) ?? 0)
+            if box.node.tag == "body", let color = box.background {
+                commands.insert(.fill(canvas, color, radius:0), at:1)
+            }
+            if let href = box.node["href"], box.node.tag == "a", !rect.isEmpty {
+                result.links.append((rect,href))
+            }
+            if !rect.isEmpty && rect.insetBy(dx:-100,dy:-100).intersects(canvas) {
+                box.decorations(in: rect, radius: radius, commands: &commands)
+                paintBackground(box,rect:rect,radius:radius,commands:&commands)            }
+            let origin = CGPoint(x: rect.minX + box.border.left + box.padding.left,
+                                 y: rect.minY + box.border.top + box.padding.top)
+            for (fragment,href) in box.linkFragments {
+                result.links.append((fragment.offsetBy(dx:origin.x,dy:origin.y), href))
+            }
+            let clip = ["hidden","clip","scroll","auto"].contains(box["overflow"]) || box.image != nil && radius > 0
+            if clip { commands.append(.clip(rect, radius:radius)) }
+            if let image = box.image, rect.intersects(canvas) {
+                let size = CGSize(width:max(0,rect.width - box.extras.width),height:max(0,rect.height - box.extras.height))
+                commands.append(.image(image,CGRect(origin:origin,size:size)))
+            }
+            for command in box.lines {
+                commands.append(command.offset(origin))
+            }
+            let ordered = box.children.sorted { ($0.paintOrder) < ($1.paintOrder) }
+            for item in ordered {
+                if item["position"] == "fixed" { fixed.append(item) }
+                else { visit(item, at:origin) }
+            }
+            if clip { commands.append(.restore) }
+        }
+        commands.append(.fill(canvas,Color(repeating:1),radius:0))
+        visit(root, at: CGPoint(x:0, y: -scroll))
+        while !fixed.isEmpty { visit(fixed.removeFirst(), at:.zero) }
+        result.displayList.commands = commands
+        return result
+    }
+}
+
+private extension Box {
+    var paintOrder: Int {
+        Int(self["z-index"]) ?? (outOfFlow ? 1 : 0)
+    }
+
+    var background: Color? {
+        parseColor(self["background-color"]) ?? parseColor(self["background"])
+    }
+
+    func decorations(in rect: CGRect, radius: Double, commands: inout [DrawCommand]) {
+        for entry in self["box-shadow"].cssParts(separator: ",").reversed() {
+            let tokens = entry.cssParts(separator: " ")
+            if tokens.contains("inset") { continue }
+            let sizes = tokens.compactMap { length($0,rect.width) }
+            guard sizes.count >= 2 else { continue }
+            let spread = sizes.count > 3 ? sizes[3] : 0
+            let color = tokens.compactMap(parseColor).first ?? self.color
+            commands.append(.shadow(rect.insetBy(dx:-spread,dy:-spread),color,radius:radius,
+                                    blur:sizes.count > 2 ? sizes[2] : 0,offset:CGSize(width:sizes[0],height:sizes[1])))
+        }
+        if let background { commands.append(.fill(rect,background,radius:radius)) }
+        guard border.horizontal + border.vertical > 0 else { return }
+        func ink(_ edge: String) -> Color {
+            parseColor(self["border-\(edge)-color"]) ?? parseColor(self["border-color"]) ?? color
+        }
+        let b = border
+        if b.left == b.top && b.top == b.right && b.top == b.bottom && ink("left") == ink("right")
+            && ink("left") == ink("top") && ink("left") == ink("bottom") {
+            commands.append(.stroke(rect,ink("top"),width:b.top,radius:radius))
+            return
+        }
+        let edges = [
+            ("top",CGRect(x:rect.minX,y:rect.minY,width:rect.width,height:b.top)),
+            ("right",CGRect(x:rect.maxX-b.right,y:rect.minY,width:b.right,height:rect.height)),
+            ("bottom",CGRect(x:rect.minX,y:rect.maxY-b.bottom,width:rect.width,height:b.bottom)),
+            ("left",CGRect(x:rect.minX,y:rect.minY,width:b.left,height:rect.height))
+        ]
+        for (name,edge) in edges where !edge.isEmpty {
+            commands.append(.fill(edge,ink(name),radius:0))
+        }
+    }
+}
+
+extension String {
+    func cssParts(separator: Character) -> [String] {
+        var depth = 0
+        return split { char in
+            if char == "(" { depth += 1 }
+            if char == ")" { depth -= 1 }
+            return depth == 0 && char == separator
+        }.map { $0.trimmingCharacters(in:.whitespaces) }
+    }
+}
+
+private extension DrawCommand {
+    func offset(_ p: CGPoint) -> DrawCommand {
+        func move(_ r: CGRect) -> CGRect { r.offsetBy(dx:p.x,dy:p.y) }
+        switch self {
+        case let .fill(r,c,radius): return .fill(move(r),c,radius:radius)
+        case let .stroke(r,c,w,radius): return .stroke(move(r),c,width:w,radius:radius)
+        case let .clip(r,radius): return .clip(move(r),radius:radius)
+        case let .shadow(r,c,radius,b,s): return .shadow(move(r),c,radius:radius,blur:b,offset:s)
+        case let .image(i,r): return .image(i,move(r))
+        case let .text(t,f,c,o,s): return .text(t,f,c,origin:CGPoint(x:o.x+p.x,y:o.y+p.y),spacing:s)
+        case .restore: return .restore
+        }
+    }
+}

@@ -60,6 +60,17 @@ named areas, numeric and spanning placement, `grid-auto-flow`, and item/content
 alignment. Intrinsic track contributions use the engine's `intrinsic` hook and
 reflow at final width before automatic rows resolve.
 
+The track tokenizer deliberately recognizes adjacent completed function values.
+This is needed for deployed minified CSS such as
+`minmax(0,1fr)minmax(15rem,20rem)`, where whitespace is absent between two valid
+track component values.
+
+For the Grid defaults used by the target, `normal` content alignment stretches
+automatic tracks after finite and flexible track sizing. This gives percentage
+children their containing track width before `place-items:center` aligns them.
+Track counts, spans, named-area dimensions and nested `repeat()` parsing are
+bounded to keep malformed page input from creating unbounded work.
+
 ## Deliberate remaining work 🟡
 
 The multi-phase spanning contribution rules, negative and named grid lines,

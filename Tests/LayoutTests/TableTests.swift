@@ -1,0 +1,148 @@
+import CoreGraphics
+import CSS
+import DOM
+import Foundation
+import Testing
+@testable import Layout
+
+@Suite("CSS and HTML table layout")
+struct TableTests {
+    @Test("legacy column hints participate in fixed layout")
+    func honorsColumnWidths() {
+        let table = Node(tag: "table", attributes: ["width": "240", "cellspacing": "4"])
+        let columns = Node(tag: "colgroup")
+        columns.append(Node(tag: "col", attributes: ["width": "80"]))
+        columns.append(Node(tag: "col"))
+        table.append(columns)
+        let row = Node(tag: "tr")
+        let left = Node(tag: "td", data: "")
+        left.append(Node(tag: "#text", data: "left"))
+        let right = Node(tag: "td")
+        right.append(Node(tag: "#text", data: "right"))
+        row.append(left); row.append(right); table.append(row)
+
+        let engine = makeEngine()
+        let tableBox = engine.build(table)
+        _ = engine.table(tableBox, width: 240)
+        let cells = tableBox.children.last!.children
+        #expect(cells[0].frame.minX == 0)
+        #expect(cells[0].frame.width >= 80)
+        #expect(cells[1].frame.minX == cells[0].frame.maxX + 4)
+        #expect(cells[0].frame.width + cells[1].frame.width + 4 == 240)
+    }
+
+    @Test("colspan reserves adjacent columns and rowspan reserves later rows")
+    func formsCellGrid() {
+        let table = Node(tag: "table", attributes: ["width": "300"])
+        let first = Node(tag: "tr")
+        let spanRows = Node(tag: "td", attributes: ["rowspan": "2"])
+        spanRows.append(Node(tag: "#text", data: "a"))
+        let spanColumns = Node(tag: "td", attributes: ["colspan": "2"])
+        spanColumns.append(Node(tag: "#text", data: "wide"))
+        first.append(spanRows); first.append(spanColumns)
+        let second = Node(tag: "tr")
+        let middle = Node(tag: "td"); middle.append(Node(tag: "#text", data: "b"))
+        let end = Node(tag: "td"); end.append(Node(tag: "#text", data: "c"))
+        second.append(middle); second.append(end)
+        table.append(first); table.append(second)
+
+        let engine = makeEngine()
+        let tableBox = engine.build(table)
+        _ = engine.table(tableBox, width: 300)
+        let firstCells = tableBox.children[0].children
+        let secondCells = tableBox.children[1].children
+        #expect(firstCells[1].frame.width > firstCells[0].frame.width)
+        #expect(secondCells[0].frame.minX == firstCells[0].frame.maxX)
+        #expect(firstCells[0].frame.height >= firstCells[1].frame.height)
+        #expect(tableBox.children[1].frame.minY > tableBox.children[0].frame.minY)
+    }
+
+    @Test("complete column map prevents a spanning cell from widening a legacy table")
+    func preservesDeclaredTrackWidth() {
+        let table = Node(tag: "table", attributes: ["width": "240"])
+        let columns = Node(tag: "colgroup")
+        columns.append(Node(tag: "col", attributes: ["width": "80"]))
+        columns.append(Node(tag: "col", attributes: ["width": "160"]))
+        let row = Node(tag: "tr")
+        let cell = Node(tag: "td", attributes: ["colspan": "2"])
+        cell.append(Node(tag: "#text", data: String(repeating: "unbreakable", count: 40)))
+        row.append(cell); table.append(columns); table.append(row)
+
+        let engine = makeEngine()
+        let tableBox = engine.build(table)
+        _ = engine.table(tableBox, width: 240)
+        #expect(tableBox.children[1].frame.width == 240)
+        #expect(tableBox.children[1].children[0].frame.width == 240)
+    }
+
+    @Test("header groups lead footer groups in the rendered grid")
+    func ordersSections() {
+        let table = Node(tag: "table")
+        let footer = Node(tag: "tfoot")
+        let footerRow = Node(tag: "tr")
+        footerRow.append(Node(tag: "td", data: "")); footer.append(footerRow)
+        let header = Node(tag: "thead")
+        let headerRow = Node(tag: "tr")
+        headerRow.append(Node(tag: "th", data: "")); header.append(headerRow)
+        table.append(footer); table.append(header)
+        let engine = makeEngine()
+        let tableBox = engine.build(table)
+        _ = engine.table(tableBox, width: 100)
+        #expect(headerRowBox(in: tableBox).frame.minY == 0)
+        #expect(footerRowBox(in: tableBox).frame.minY > 0)
+    }
+
+    @Test("percentage cell widths consume available space without expanding auto tracks")
+    func constrainsPercentageCells() {
+        let table = Node(tag: "table", attributes: ["width": "300"])
+        let row = Node(tag: "tr")
+        let label = Node(tag: "td"); label.append(Node(tag: "#text", data: "Menu"))
+        let spacer = Node(tag: "td", attributes: ["width": "100%"])
+        spacer.append(Node(tag: "#text", data: " "))
+        row.append(label); row.append(spacer); table.append(row)
+
+        let engine = makeEngine()
+        let tableBox = engine.build(table)
+        _ = engine.table(tableBox, width: 300)
+        let cells = tableBox.children[0].children
+        #expect(tableBox.children[0].frame.width == 300)
+        #expect(cells[0].frame.width < 100)
+        #expect(cells[1].frame.width < 300)
+        #expect(cells[0].frame.width + cells[1].frame.width == 300)
+    }
+
+    @Test("vertical-align and legacy valign position cell content within a row")
+    func alignsCellContentsVertically() {
+        let table = Node(tag: "table", attributes: ["width": "200"])
+        let row = Node(tag: "tr")
+        let middle = Node(tag: "td", attributes: ["valign": "middle"])
+        middle.append(Node(tag: "#text", data: "middle"))
+        let bottom = Node(tag: "td", attributes: ["valign": "bottom"])
+        bottom.append(Node(tag: "#text", data: "bottom"))
+        let tall = Node(tag: "td")
+        tall.append(Node(tag: "#text", data: "tall")); tall.append(Node(tag: "br")); tall.append(Node(tag: "#text", data: "row")); tall.append(Node(tag: "br")); tall.append(Node(tag: "#text", data: "content"))
+        row.append(middle); row.append(bottom); row.append(tall); table.append(row)
+
+        let engine = makeEngine()
+        let tableBox = engine.build(table)
+        _ = engine.table(tableBox, width: 200)
+        let cells = tableBox.children[0].children
+        let middleTextY = textOrigin(in: cells[0])
+        let bottomTextY = textOrigin(in: cells[1])
+        #expect(middleTextY > 0)
+        #expect(bottomTextY > middleTextY)
+    }
+
+    private func makeEngine() -> Engine {
+        Engine(viewport: CGSize(width: 400, height: 300), sheet: StyleSheet("", viewportWidth: 400), images: [:], fonts: FontBook(fonts: [:]))
+    }
+
+    private func headerRowBox(in table: Box) -> Box { table.children[1].children[0] }
+    private func footerRowBox(in table: Box) -> Box { table.children[0].children[0] }
+    private func textOrigin(in box: Box) -> Double {
+        for command in box.lines {
+            if case let .text(_, _, _, origin, _) = command { return origin.y }
+        }
+        return 0
+    }
+}
