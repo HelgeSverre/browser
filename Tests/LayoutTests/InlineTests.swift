@@ -66,6 +66,23 @@ struct InlineTests {
         #expect(try baseline("C") - first == 16)
     }
 
+    @Test func centeredInlineFlexUsesItsFirstItemBaseline() throws {
+        let document = HTMLParser.parse("<div><span><svg width=12 height=12></svg>abc</span></div>")
+        let span = try #require(document.descendants.first { $0.tag == "span" })
+        let row = try #require(span.parent)
+        func extraLineHeight(_ alignment: String) throws -> Double {
+            let css = "body { line-height: 1.6 } span { display:inline-flex; align-items:center; \(alignment) }"
+            let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 120, height: 80))
+            let line = try #require(result.frames[ObjectIdentifier(row)])
+            let flex = try #require(result.frames[ObjectIdentifier(span)])
+            return line.height - flex.height
+        }
+
+        #expect(try extraLineHeight("") > 0)
+        #expect(try extraLineHeight("vertical-align:top") == 0)
+        #expect(try extraLineHeight("align-items:baseline") == 0)
+    }
+
     @Test func underlineFollowsTheTextBaseline() throws {
         let line = render("linked", style: "text-decoration:underline")
         let baseline = try #require(line.runs.first?.origin.y)

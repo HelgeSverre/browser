@@ -85,6 +85,8 @@ extension Engine {
                 gap: gap
             )
         }
+        box.firstFlexBaseline = exportedFirstBaseline(
+            from: lines, in: box, isColumn: isColumn)
 
         return isColumn ? max(0, height ?? totalFlexMain(lines, gap: gap)) : usedCross
     }
@@ -446,6 +448,18 @@ private extension Engine {
             line.items[index] = item
             cursor += item.target + item.mainEndMargin + distribution.gap
         }
+    }
+
+    func exportedFirstBaseline(from lines: [FlexLine], in box: Box, isColumn: Bool) -> Double? {
+        guard let line = lines.first, let startmost = line.items.first else { return nil }
+        let contentBaseline: Double
+        if !isColumn, line.items.contains(where: { $0.baseline != nil }) {
+            contentBaseline = line.crossStart + line.baseline
+        } else {
+            let itemBaseline = startmost.box.firstBaseline ?? startmost.box.frame.height
+            contentBaseline = startmost.box.frame.minY + itemBaseline
+        }
+        return box.border.top + box.padding.top + contentBaseline
     }
 
     func totalFlexMain(_ lines: [FlexLine], gap: Double) -> Double {

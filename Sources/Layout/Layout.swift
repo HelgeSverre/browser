@@ -92,11 +92,14 @@ final class Box {
     var image: CGImage?
     var isReplaced: Bool { image != nil || node.tag == "svg" }
     var frame = CGRect.zero
+    /// First baseline exported by a flex formatting context for inline layout.
+    var firstFlexBaseline: Double?
     var margin = Edges(), padding = Edges(), border = Edges()
     var lines: [DrawCommand] = []
     var interactionFragments: [(CGRect, Node)] = []
-    /// Offset from the top border edge to the first in-flow text baseline.
+    /// Offset from the top border edge to the first baseline of this formatting context.
     var firstBaseline: Double? {
+        if let firstFlexBaseline { return firstFlexBaseline }
         let top = border.top + padding.top
         for command in lines {
             if case let .text(_, _, _, point, _) = command { return top + point.y }
