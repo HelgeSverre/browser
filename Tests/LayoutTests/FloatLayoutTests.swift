@@ -100,10 +100,12 @@ struct FloatLayoutTests {
         let first = frame(fixture.nodes["first"]!, result)
         let second = frame(fixture.nodes["second"]!, result)
         let after = frame(fixture.nodes["after"]!, result)
-        #expect(first.minY == before.maxY + Double(pending) - 10)
+        let floatTop = before.maxY + CGFloat(pending) - 10
+        let followingTop = before.maxY + CGFloat(max(8, pending))
+        #expect(first.minY == floatTop)
         #expect(second.minY == first.minY)
         #expect(second.minX == first.maxX)
-        #expect(after.minY == before.maxY + Double(max(8, pending)))
+        #expect(after.minY == followingTop)
     }
 
     @Test("zero-height siblings collapse positive and negative extrema together")
