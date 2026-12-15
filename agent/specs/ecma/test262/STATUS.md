@@ -41,14 +41,32 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/block-scope/syntax/redeclaration-global` | 3 | 6 | 0 | 0 |
 | `language/comments` | 23 | 30 | 6 | 10 |
 | `language/comments/hashbang` | 29 | 0 | 35 | 0 |
+| `language/computed-property-names/basics` | 3 | 6 | 0 | 0 |
+| `language/computed-property-names/class/accessor` | 4 | 0 | 0 | 8 |
+| `language/computed-property-names/class/method` | 11 | 0 | 0 | 22 |
+| `language/computed-property-names/class/static` | 14 | 0 | 0 | 28 |
+| `language/computed-property-names/object/accessor` | 6 | 8 | 0 | 4 |
+| `language/computed-property-names/object/method` | 5 | 6 | 0 | 4 |
+| `language/computed-property-names/object/property` | 1 | 2 | 0 | 0 |
+| `language/computed-property-names/to-name-side-effects` | 4 | 4 | 0 | 4 |
+| `language/destructuring/binding` | 5 | 6 | 3 | 0 |
+| `language/destructuring/binding/syntax` | 14 | 24 | 0 | 4 |
 | `language/directive-prologue` | 62 | 62 | 0 | 0 |
 | `language/eval-code/direct` | 286 | 159 | 83 | 96 |
 | `language/eval-code/indirect` | 61 | 102 | 18 | 0 |
 | `language/expressions/addition` | 48 | 81 | 12 | 2 |
 | `language/expressions/array` | 52 | 100 | 4 | 0 |
+| `language/expressions/arrow-function` | 60 | 85 | 12 | 10 |
+| `language/expressions/arrow-function/arrow` | 7 | 10 | 0 | 0 |
+| `language/expressions/arrow-function/dstr` | 231 | 390 | 56 | 8 |
+| `language/expressions/arrow-function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
+| `language/expressions/arrow-function/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
+| `language/expressions/arrow-function/syntax` | 20 | 34 | 0 | 0 |
+| `language/expressions/arrow-function/syntax/early-errors` | 25 | 43 | 0 | 0 |
 | `language/expressions/assignment` | 109 | 179 | 10 | 6 |
 | `language/expressions/assignment/destructuring` | 8 | 10 | 1 | 4 |
 | `language/expressions/assignment/dstr` | 368 | 573 | 67 | 0 |
+| `language/expressions/assignmenttargettype` | 324 | 585 | 12 | 36 |
 | `language/expressions/bitwise-and` | 30 | 47 | 12 | 0 |
 | `language/expressions/bitwise-not` | 16 | 28 | 4 | 0 |
 | `language/expressions/bitwise-or` | 30 | 47 | 12 | 0 |
@@ -85,6 +103,12 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/modulus` | 40 | 67 | 12 | 0 |
 | `language/expressions/multiplication` | 40 | 69 | 10 | 0 |
 | `language/expressions/new` | 59 | 112 | 6 | 0 |
+| `language/expressions/object` | 306 | 521 | 37 | 16 |
+| `language/expressions/object/dstr` | 561 | 308 | 806 | 8 |
+| `language/expressions/object/method-definition` | 299 | 96 | 463 | 10 |
+| `language/expressions/object/method-definition/forbidden-ext/b1` | 8 | 2 | 6 | 0 |
+| `language/expressions/object/method-definition/forbidden-ext/b2` | 12 | 3 | 9 | 0 |
+| `language/expressions/optional-chaining` | 38 | 54 | 12 | 10 |
 | `language/expressions/postfix-decrement` | 37 | 57 | 8 | 0 |
 | `language/expressions/postfix-increment` | 38 | 58 | 8 | 0 |
 | `language/expressions/prefix-decrement` | 34 | 50 | 8 | 0 |
@@ -95,6 +119,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/strict-does-not-equals` | 30 | 43 | 16 | 0 |
 | `language/expressions/strict-equals` | 30 | 43 | 16 | 0 |
 | `language/expressions/subtraction` | 38 | 65 | 10 | 0 |
+| `language/expressions/template-literal` | 59 | 84 | 4 | 30 |
 | `language/expressions/this` | 6 | 11 | 0 | 0 |
 | `language/expressions/typeof` | 16 | 18 | 4 | 10 |
 | `language/expressions/unary-minus` | 14 | 24 | 4 | 0 |
@@ -115,6 +140,9 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/literals/string` | 73 | 124 | 4 | 0 |
 | `language/punctuators` | 11 | 22 | 0 | 0 |
 | `language/reserved-words` | 27 | 52 | 2 | 0 |
+| `language/rest-parameters` | 21 | 28 | 12 | 2 |
+| `language/source-text` | 1 | 2 | 0 | 0 |
+| `language/statementList` | 80 | 96 | 40 | 24 |
 | `language/statements/block` | 17 | 30 | 2 | 0 |
 | `language/statements/block/early-errors` | 4 | 0 | 8 | 0 |
 | `language/statements/break` | 20 | 38 | 2 | 0 |
@@ -129,6 +157,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/for` | 102 | 178 | 10 | 4 |
 | `language/statements/for-in` | 86 | 139 | 16 | 2 |
 | `language/statements/for-in/dstr` | 33 | 48 | 1 | 0 |
+| `language/statements/for-of` | 182 | 169 | 176 | 4 |
+| `language/statements/for-of/dstr` | 569 | 920 | 163 | 12 |
 | `language/statements/for/dstr` | 285 | 462 | 96 | 12 |
 | `language/statements/function` | 261 | 385 | 8 | 14 |
 | `language/statements/function/dstr` | 186 | 308 | 56 | 8 |
@@ -159,46 +189,49 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 80 | 4 | 50 |
-| **Total** | 7177 | 10488 | 1930 | 424 |
+| **Total** | 10052 | 13979 | 3741 | 668 |
 
 ## Skipped
 
 | Reason | Scenarios |
 | --- | ---: |
-| feature: generators | 608 |
-| feature: BigInt | 290 |
+| feature: generators | 1506 |
+| flag: async | 619 |
+| feature: BigInt | 292 |
+| feature: async-iteration | 274 |
+| feature: class | 244 |
 | feature: class-fields-private | 198 |
-| feature: class | 190 |
-| flag: async | 170 |
-| feature: async-functions | 79 |
-| feature: async-iteration | 79 |
+| feature: async-functions | 111 |
+| feature: class-static-block | 64 |
 | feature: cross-realm | 47 |
-| feature: class-static-block | 42 |
+| feature: TypedArray | 38 |
+| feature: new.target | 36 |
+| feature: super | 36 |
 | feature: hashbang | 34 |
-| feature: new.target | 32 |
-| feature: super | 32 |
 | feature: tail-call-optimization | 31 |
-| feature: Symbol.unscopables | 21 |
-| flag: module | 15 |
-| feature: u180e | 14 |
-| feature: Proxy | 12 |
+| flag: module | 31 |
+| feature: Proxy | 28 |
+| feature: class-methods-private | 28 |
+| feature: Symbol.unscopables | 24 |
+| feature: u180e | 18 |
+| feature: explicit-resource-management | 16 |
+| feature: resizable-arraybuffer | 14 |
+| feature: Map | 10 |
 | feature: Reflect.construct | 10 |
+| feature: Set | 10 |
 | feature: for-in-order | 8 |
-| feature: class-methods-private | 4 |
+| feature: for-of | 8 |
 | feature: class-static-methods-private | 4 |
-| feature: explicit-resource-management | 4 |
-| feature: TypedArray | 2 |
 | feature: caller | 2 |
-| feature: resizable-arraybuffer | 2 |
 
 ## Expected failures
 
 | Category | Scenarios |
 | --- | ---: |
-| unsupported-syntax | 372 |
+| unsupported-syntax | 590 |
+| syntax-error | 22 |
 | exception: ReferenceError | 21 |
+| exception: SyntaxError | 15 |
 | assertion | 12 |
-| syntax-error | 8 |
 | limit | 6 |
-| exception: SyntaxError | 3 |
 | exception: TypeError | 2 |

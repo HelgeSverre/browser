@@ -708,6 +708,9 @@ final class JSParser {
             if isKeyword("in") || isContextualOf {
                 let isOf = isContextualOf
                 if isOf, startsWithLet { throw JSSyntaxFailure("a for-of head cannot start with 'let'") }
+                if isOf, case .identifier("async") = value, !tokens[start].escaped, index == start + 1 {
+                    throw JSSyntaxFailure("a for-of head cannot start with 'async of'")
+                }
                 let target = try assignmentPattern(value, from: start)
                 advance()
                 let object = isOf ? try assignment() : try expression()
@@ -1334,8 +1337,12 @@ final class JSParser {
                 properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
             } else if consume(":") {
                 let value = try assignment()
-                if case .function(let node) = value, node.name == nil { node.inferredName = fixedName }
-                if fixedName == "__proto__", case .fixed = key {
+                let setsPrototype: Bool
+                if case .fixed("__proto__") = key { setsPrototype = true } else { setsPrototype = false }
+                if case .function(let node) = value, node.name == nil, !setsPrototype {
+                    node.inferredName = fixedName
+                }
+                if setsPrototype {
                     if hasPrototype { deferredErrors.append((index - 1, "duplicate __proto__ property")) }
                     hasPrototype = true
                     properties.append(JSPropertyNode(key: key, kind: .prototype, value: value))
