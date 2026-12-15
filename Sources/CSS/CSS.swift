@@ -192,17 +192,218 @@ private struct Candidate {
     }
 }
 
-private enum MediaQuery: Sendable {
-    case maxWidth(Double)
-    case minWidth(Double)
-    case all([MediaQuery])
-    case unsupported
+/// A parsed media query whose width predicates can be evaluated repeatedly as
+/// the viewport changes. Relative units use the media-query initial font size.
+public struct MediaQuery: Sendable {
+    private let expression: MediaExpression
+
+    public init(_ source: String) {
+        let alternatives = splitTopLevel(source, separator: ",").map(MediaQueryClause.init)
+        expression = .any(alternatives)
+    }
+
+    public func matches(viewportWidth: Double) -> Bool {
+        expression.matches(viewportWidth)
+    }
+
+    fileprivate func matches(_ width: Double) -> Bool {
+        matches(viewportWidth: width)
+    }
+
+    fileprivate func combined(with other: MediaQuery) -> MediaQuery {
+        MediaQuery(expression: .all([expression, other.expression]))
+    }
+
+    private init(expression: MediaExpression) {
+        self.expression = expression
+    }
+}
+
+private indirect enum MediaExpression: Sendable {
+    case any([MediaQueryClause])
+    case all([MediaExpression])
+
     func matches(_ width: Double) -> Bool {
         switch self {
-        case .maxWidth(let value): return width <= value
-        case .minWidth(let value): return width >= value
-        case .all(let values): return values.allSatisfy { $0.matches(width) }
-        case .unsupported: return false
+        case .any(let clauses): return clauses.contains { $0.matches(width) }
+        case .all(let expressions): return expressions.allSatisfy { $0.matches(width) }
+        }
+    }
+}
+
+private struct MediaQueryClause: Sendable {
+    let negate: Bool
+    let mediaType: MediaType
+    let conditions: [WidthCondition]
+    let valid: Bool
+
+    init(_ source: String) {
+        var text = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var negate = false
+        if let remainder = consumeMediaKeyword("not", from: text) {
+            negate = true
+            text = remainder
+        }
+        if let remainder = consumeMediaKeyword("only", from: text) {
+            text = remainder
+        }
+        let terms = splitMediaAnd(text)
+        guard let terms, !terms.isEmpty else {
+            self = .invalid
+            return
+        }
+        var mediaType: MediaType = .all
+        var conditionTerms = terms
+        if !terms[0].hasPrefix("(") {
+            guard let parsedType = MediaType(terms[0]) else {
+                self = .invalid
+                return
+            }
+            mediaType = parsedType
+            conditionTerms.removeFirst()
+        }
+        let conditions = conditionTerms.map(WidthCondition.init)
+        guard conditions.allSatisfy(\.isValid) else {
+            self = .invalid
+            return
+        }
+        self.negate = negate
+        self.mediaType = mediaType
+        self.conditions = conditions
+        valid = true
+    }
+
+    static let invalid = MediaQueryClause(negate: false, mediaType: .unknown, conditions: [], valid: false)
+
+    private init(negate: Bool, mediaType: MediaType, conditions: [WidthCondition], valid: Bool) {
+        self.negate = negate
+        self.mediaType = mediaType
+        self.conditions = conditions
+        self.valid = valid
+    }
+
+    func matches(_ width: Double) -> Bool {
+        guard valid else { return false }
+        let result = mediaType.matches && conditions.allSatisfy { $0.matches(width) }
+        return negate ? !result : result
+    }
+}
+
+private enum MediaType: Sendable {
+    case all
+    case screen
+    case print
+    case unknown
+
+    init?(_ source: String) {
+        switch source {
+        case "all": self = .all
+        case "screen": self = .screen
+        case "print": self = .print
+        default: return nil
+        }
+    }
+
+    var matches: Bool {
+        switch self {
+        case .all, .screen: return true
+        case .print, .unknown: return false
+        }
+    }
+}
+
+private struct WidthCondition: Sendable {
+    let comparisons: [(Double, MediaComparison, Bool)]
+    let isValid: Bool
+
+    init(_ source: String) {
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.first == "(", text.last == ")",
+            let close = matchingParen(in: text, from: text.startIndex),
+            text.index(after: close) == text.endIndex
+        else {
+            self = .invalid
+            return
+        }
+        let content = String(text[text.index(after: text.startIndex)..<close])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let condition = WidthCondition.legacy(content) ?? WidthCondition.range(content) {
+            self = condition
+        } else {
+            self = .invalid
+        }
+    }
+
+    static let invalid = WidthCondition(comparisons: [], isValid: false)
+
+    private init(comparisons: [(Double, MediaComparison, Bool)], isValid: Bool) {
+        self.comparisons = comparisons
+        self.isValid = isValid
+    }
+
+    private static func legacy(_ content: String) -> WidthCondition? {
+        let parts = content.split(separator: ":", maxSplits: 1).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        guard parts.count == 2, let value = mediaLength(parts[1]) else { return nil }
+        switch parts[0] {
+        case "min-width":
+            return WidthCondition(comparisons: [(value, .greaterThanOrEqual, false)], isValid: true)
+        case "max-width":
+            return WidthCondition(comparisons: [(value, .lessThanOrEqual, false)], isValid: true)
+        case "width": return WidthCondition(comparisons: [(value, .equal, false)], isValid: true)
+        default: return nil
+        }
+    }
+
+    private static func range(_ content: String) -> WidthCondition? {
+        let tokens = mediaComparisonTokens(content)
+        if tokens.count == 3 {
+            if tokens[0] == "width", let comparison = MediaComparison(rawValue: tokens[1]),
+                let value = mediaLength(tokens[2])
+            {
+                return WidthCondition(comparisons: [(value, comparison, false)], isValid: true)
+            }
+            if let value = mediaLength(tokens[0]), let comparison = MediaComparison(rawValue: tokens[1]),
+                tokens[2] == "width"
+            {
+                return WidthCondition(comparisons: [(value, comparison, true)], isValid: true)
+            }
+        }
+        if tokens.count == 5,
+            let lower = mediaLength(tokens[0]), let lowerComparison = MediaComparison(rawValue: tokens[1]),
+            tokens[2] == "width", let upperComparison = MediaComparison(rawValue: tokens[3]),
+            let upper = mediaLength(tokens[4])
+        {
+            return WidthCondition(
+                comparisons: [(lower, lowerComparison, true), (upper, upperComparison, false)],
+                isValid: true)
+        }
+        return nil
+    }
+
+    func matches(_ width: Double) -> Bool {
+        isValid
+            && comparisons.allSatisfy { value, comparison, reversed in
+                reversed ? comparison.matches(value, width) : comparison.matches(width, value)
+            }
+    }
+}
+
+private enum MediaComparison: String, Sendable {
+    case lessThan = "<"
+    case lessThanOrEqual = "<="
+    case greaterThan = ">"
+    case greaterThanOrEqual = ">="
+    case equal = "="
+
+    func matches(_ lhs: Double, _ rhs: Double) -> Bool {
+        switch self {
+        case .lessThan: return lhs < rhs
+        case .lessThanOrEqual: return lhs <= rhs
+        case .greaterThan: return lhs > rhs
+        case .greaterThanOrEqual: return lhs >= rhs
+        case .equal: return lhs == rhs
         }
     }
 }
@@ -238,8 +439,8 @@ private struct CSSParser {
             let body = String(working[working.index(after: open)..<close])
             index = working.index(after: close)
             if prelude.hasPrefix("@media") {
-                guard let query = mediaQuery(String(prelude.dropFirst(6))) else { continue }
-                let combined: MediaQuery = media.map { .all([$0, query]) } ?? query
+                let query = MediaQuery(String(prelude.dropFirst(6)))
+                let combined = media.map { $0.combined(with: query) } ?? query
                 let nested = parseRules(
                     body, layer: layer, media: combined, layerNames: names, origin: origin, depth: depth + 1)
                 rules += nested.rules
@@ -868,39 +1069,124 @@ private func extractLayerStatements(from source: String, names initialNames: [St
     output += source[copiedThrough...]
     return (output, names)
 }
-private func mediaQuery(_ text: String) -> MediaQuery? {
-    let source = text.lowercased()
-    var all: [MediaQuery] = []
-    var index = source.startIndex
-    while let open = source[index...].firstIndex(of: "(") {
-        guard let close = matchingParen(in: source, from: open) else { return .unsupported }
-        let terms = String(source[source.index(after: open)..<close]).split(separator: ":", maxSplits: 1)
-        guard terms.count == 2 else { return .unsupported }
-        let kind = terms[0].trimmingCharacters(in: .whitespacesAndNewlines)
-        let dimension = terms[1].trimmingCharacters(in: .whitespacesAndNewlines)
-        var numberEnd = dimension.startIndex
-        while numberEnd < dimension.endIndex,
-            dimension[numberEnd].isNumber || dimension[numberEnd] == "."
-        {
-            numberEnd = dimension.index(after: numberEnd)
+private func consumeMediaKeyword(_ keyword: String, from source: String) -> String? {
+    guard source.hasPrefix(keyword) else { return nil }
+    let index = source.index(source.startIndex, offsetBy: keyword.count)
+    guard index == source.endIndex || source[index].isWhitespace else { return nil }
+    return source[index...].trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+private func splitMediaAnd(_ source: String) -> [String]? {
+    let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return nil }
+    var terms: [String] = []
+    var start = text.startIndex
+    var index = text.startIndex
+    var depth = 0
+    var quote: Character?
+    var escaped = false
+    while index < text.endIndex {
+        let character = text[index]
+        if escaped {
+            escaped = false
+        } else if character == "\\" {
+            escaped = true
+        } else if character == "\"" || character == "'" {
+            quote = quote == character ? nil : (quote ?? character)
+        } else if quote == nil {
+            if character == "(" { depth += 1 }
+            if character == ")" { depth = max(0, depth - 1) }
+            if depth == 0, let end = mediaWordEnd("and", in: text, at: index) {
+                let term = text[start..<index].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !term.isEmpty else { return nil }
+                terms.append(term)
+                start = end
+                index = end
+                continue
+            }
+            if depth == 0, mediaWordEnd("or", in: text, at: index) != nil {
+                return nil
+            }
         }
-        guard let number = Double(dimension[..<numberEnd]) else { return .unsupported }
-        let unit = dimension[numberEnd...].trimmingCharacters(in: .whitespacesAndNewlines)
-        let pixels: Double
-        switch unit {
-        case "", "px": pixels = number
-        case "em", "rem": pixels = number * 16
-        default: return .unsupported
-        }
-        switch kind {
-        case "min-width": all.append(.minWidth(pixels))
-        case "max-width": all.append(.maxWidth(pixels))
-        default: return .unsupported
-        }
-        index = source.index(after: close)
+        index = text.index(after: index)
     }
-    return all.isEmpty
-        ? (source.contains("screen") || source == "" ? .all([]) : .unsupported) : .all(all)
+    let final = text[start...].trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !final.isEmpty else { return nil }
+    terms.append(final)
+    return terms
+}
+
+private func mediaWordEnd(_ word: String, in source: String, at index: String.Index) -> String.Index? {
+    guard source[index...].hasPrefix(word) else { return nil }
+    let end = source.index(index, offsetBy: word.count)
+    let beforeIsBoundary = index == source.startIndex || source[source.index(before: index)].isWhitespace
+    let afterIsBoundary = end == source.endIndex || source[end].isWhitespace
+    return beforeIsBoundary && afterIsBoundary ? end : nil
+}
+
+private func mediaComparisonTokens(_ source: String) -> [String] {
+    var tokens: [String] = []
+    var token = ""
+    var index = source.startIndex
+    func flush() {
+        if !token.isEmpty {
+            tokens.append(token)
+            token = ""
+        }
+    }
+    while index < source.endIndex {
+        let character = source[index]
+        if character.isWhitespace {
+            flush()
+            index = source.index(after: index)
+            continue
+        }
+        if character == "<" || character == ">" || character == "=" {
+            flush()
+            var comparison = String(character)
+            let next = source.index(after: index)
+            if next < source.endIndex, source[next] == "=" {
+                comparison.append("=")
+                index = source.index(after: next)
+            } else {
+                index = next
+            }
+            tokens.append(comparison)
+            continue
+        }
+        token.append(character)
+        index = source.index(after: index)
+    }
+    flush()
+    return tokens
+}
+
+private func mediaLength(_ source: String) -> Double? {
+    let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return nil }
+    var index = text.startIndex
+    if text[index] == "+" || text[index] == "-" { index = text.index(after: index) }
+    let numberStart = text.startIndex
+    var sawDigit = false
+    while index < text.endIndex, text[index].isNumber {
+        sawDigit = true
+        index = text.index(after: index)
+    }
+    if index < text.endIndex, text[index] == "." {
+        index = text.index(after: index)
+        while index < text.endIndex, text[index].isNumber {
+            sawDigit = true
+            index = text.index(after: index)
+        }
+    }
+    guard sawDigit, let value = Double(text[numberStart..<index]), value >= 0 else { return nil }
+    let unit = text[index...].lowercased()
+    switch unit {
+    case "px": return value
+    case "em", "rem": return value * 16
+    case "" where value == 0: return 0
+    default: return nil
+    }
 }
 extension CSSParser {
     fileprivate static func stripComments(_ source: String) -> String {
