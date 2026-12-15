@@ -7,6 +7,38 @@ import Rendering
 import XCTest
 
 final class RendererTests: XCTestCase {
+  func testTiledImagesRetainPhaseAndPixelOrder() throws {
+    let tile = try rgbaImage(width: 2, height: 2, pixels: [
+      255,0,0,255, 0,255,0,255,
+      0,0,255,255, 0,0,0,255
+    ])
+    let list = DisplayList(size: CGSize(width: 8, height: 8), commands: [
+      .tile(tile, CGRect(x: 1, y: 1, width: 6, height: 6), size: CGSize(width: 2, height: 2))
+    ])
+    let image = try SoftwareRenderer.render(list)
+    XCTAssertEqual(pixel(image, x: 1, y: 1), [255,0,0,255])
+    XCTAssertEqual(pixel(image, x: 6, y: 5), [0,255,0,255])
+    XCTAssertEqual(pixel(image, x: 5, y: 6), [0,0,255,255])
+    try requireMetal()
+    XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
+  }
+
+  func testRepeatingRadialAndLinearGradients() throws {
+    let stops = [(0.0, color(1,0,0)), (1.0, color(1,0,0)), (1.0, color(0,0,1)), (2.0, color(0,0,1))]
+    let radial = try XCTUnwrap(Gradient(origin: SIMD2(0.5,0.5), repeating: true, stops: stops))
+    let linear = try XCTUnwrap(Gradient(origin: .zero, direction: SIMD2(1,0), repeating: false, stops: stops))
+    let list = DisplayList(size: CGSize(width: 8, height: 6), commands: [
+      .gradient(radial, CGRect(x: 0, y: 0, width: 8, height: 3)),
+      .gradient(linear, CGRect(x: 0, y: 3, width: 8, height: 3))
+    ])
+    let image = try SoftwareRenderer.render(list)
+    XCTAssertEqual(pixel(image, x: 2, y: 0), [255,0,0,255])
+    XCTAssertEqual(pixel(image, x: 3, y: 0), [0,0,255,255])
+    XCTAssertEqual(pixel(image, x: 2, y: 3), [0,0,255,255])
+    try requireMetal()
+    XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
+  }
+
   func testSoftwareRendererUsesTopLeftCSSCoordinates() throws {
     let image = try SoftwareRenderer.render(
       DisplayList(

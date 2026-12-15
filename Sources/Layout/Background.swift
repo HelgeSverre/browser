@@ -20,19 +20,13 @@ extension Engine {
                 let start = CGPoint(x: rect.minX + floor((area.minX - rect.minX)/w)*w,
                                     y: rect.minY + floor((area.minY - rect.minY)/h)*h)
                 let size = CGSize(width:ceil((area.maxX-start.x)/w)*w,height:ceil((area.maxY-start.y)/h)*h)
-                let key = "\(src)@\(size)"
                 if box["background-repeat"] == "no-repeat" {
                     commands.append(.image(tile,CGRect(origin:rect.origin,size:CGSize(width:w,height:h))))
-                } else if let image = patterns[key] ?? tiled(tile,size:size) {
-                    if patterns.count < 32 { patterns[key] = image }
-                    commands.append(.image(image,CGRect(origin:start,size:size)))
+                } else {
+                    commands.append(.tile(tile,CGRect(origin:start,size:size),size:CGSize(width:w,height:h)))
                 }
-            } else if layer.contains("radial-gradient(") {
-                let key = "\(layer)@\(rect.size)"
-                if let image = patterns[key] ?? RadialGradient(layer,box:box,size:rect.size)?.raster() {
-                    if patterns.count < 32 { patterns[key] = image }
-                    commands.append(.image(image,rect))
-                }
+            } else if layer.contains("gradient("), let gradient = Gradient(layer,box:box,size:rect.size) {
+                commands.append(.gradient(gradient,rect))
             }
         }
     }
@@ -48,85 +42,66 @@ extension Engine {
         if patterns.count < 32 { patterns[src] = image }
         return image
     }
-
-    private func tiled(_ tile: CGImage, size: CGSize) -> CGImage? {
-        guard size.width > 0, size.height > 0, size.width * size.height <= 16_777_216,
-              let space = CGColorSpace(name:CGColorSpace.sRGB),
-              let context = CGContext(data:nil,width:Int(size.width),height:Int(size.height),bitsPerComponent:8,
-                bytesPerRow:0,space:space,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
-        else { return nil }
-        context.interpolationQuality = .none
-        context.draw(tile,in:CGRect(x:0,y:0,width:tile.width,height:tile.height),byTiling:true)
-        return context.makeImage()
-    }
 }
-
-/// Circular gradients. Stop distances are resolved along the positive x axis.
-private struct RadialGradient {
-    let size: CGSize
-    let center: SIMD2<Double>
-    let repeating: Bool
-    var stops: [(Double,Color)] = []
-
+private extension Gradient {
     init?(_ layer: String, box: Box, size: CGSize) {
-        guard let open = layer.firstIndex(of:"("),layer.last == ")", size.width > 0,size.height > 0,
-              size.width.rounded(.up) * size.height.rounded(.up) <= 4_194_304 else { return nil }
-        self.size = size
-        repeating = layer.hasPrefix("repeating-")
-        var parts = String(layer[layer.index(after:open)...].dropLast()).cssParts(separator:",")
-        var x = size.width/2,y = size.height/2
-        if let head = parts.first,head.hasPrefix("circle") || head.hasPrefix("at ") {
-            let words = head.replacingOccurrences(of:"%",with:"% ").split(separator:" ").map(String.init)
-            if let index = words.firstIndex(of:"at"), words.indices.contains(index+2) {
-                x = box.length(words[index+1],size.width) ?? x
-                y = box.length(words[index+2],size.height) ?? y
-            }
-            parts.removeFirst()
-        }
-        center = SIMD2(x,y)
-        let extent = hypot(max(x,size.width-x),max(y,size.height-y))
-        for (index,part) in parts.enumerated() {
-            let tokens = part.cssParts(separator:" ")
-            guard let name = tokens.first, var color = parseColor(name) else { return nil }
-            color.x *= color.w
-            color.y *= color.w
-            color.z *= color.w
-            let positions = tokens.dropFirst().compactMap { box.length($0,extent) }
-            if positions.isEmpty { stops.append((extent * Double(index) / Double(max(1,parts.count-1)),color)) }
-            for position in positions { stops.append((max(position,stops.last?.0 ?? 0),color)) }
-        }
-        guard stops.count >= 2,stops.count <= 64 else { return nil }
-    }
-
-    func raster() -> CGImage? {
-        let w = max(1,Int(size.width.rounded())), h = max(1,Int(size.height.rounded()))
-        let period = stops[stops.count-1].0 - stops[0].0
-        var pixels = [SIMD4<UInt8>]()
-        pixels.reserveCapacity(w*h)
-        for y in 0..<h {
-            for x in 0..<w {
-                var distance = simd_distance(SIMD2(Double(x)+0.5,Double(y)+0.5),center)
-                if repeating && period > 0 { distance = (distance - stops[0].0).truncatingRemainder(dividingBy:period) + stops[0].0 }
-                var last = stops[0]
-                var color = last.1
-                for index in 1..<stops.count {
-                    let next = stops[index]
-                    if distance < next.0 {
-                        let t = Float(max(0,(distance - last.0) / (next.0 - last.0)))
-                        color = last.1 + (next.1 - last.1) * t
-                        break
-                    }
-                    last = next
-                    color = next.1
+        guard let open = layer.firstIndex(of: "("), layer.last == ")", size.width > 0, size.height > 0 else { return nil }
+        var parts = String(layer[layer.index(after: open)...].dropLast()).cssParts(separator: ",")
+        var origin = SIMD2<Double>(size.width / 2, size.height / 2)
+        var direction: SIMD2<Double>?
+        let extent: Double
+        if layer.contains("radial-gradient(") {
+            if let head = parts.first, head.hasPrefix("circle") || head.hasPrefix("at ") {
+                let words = head.replacingOccurrences(of:"%",with:"% ").split(separator:" ").map(String.init)
+                if let index = words.firstIndex(of:"at"), words.indices.contains(index+2) {
+                    origin.x = box.length(words[index+1],size.width) ?? origin.x
+                    origin.y = box.length(words[index+2],size.height) ?? origin.y
                 }
-                let channels = simd_clamp(color,Color.zero,Color(repeating:1)) * 255
-                pixels.append(SIMD4<UInt8>(channels.rounded(.toNearestOrEven)))
+                parts.removeFirst()
             }
+            extent = hypot(max(origin.x, size.width-origin.x), max(origin.y, size.height-origin.y))
+        } else if layer.contains("linear-gradient(") {
+            var axis = SIMD2<Double>(0, 1)
+            if let head = parts.first, head.hasSuffix("deg"), let degrees = Double(head.dropLast(3)), degrees.isFinite {
+                let angle = degrees.truncatingRemainder(dividingBy: 360) * .pi / 180
+                axis = SIMD2(sin(angle), -cos(angle))
+                parts.removeFirst()
+            } else if let head = parts.first, head.hasPrefix("to ") {
+                let x: Double = head.contains("right") ? 1 : head.contains("left") ? -1 : 0
+                let y: Double = head.contains("bottom") ? 1 : head.contains("top") ? -1 : 0
+                guard x != 0 || y != 0 else { return nil }
+                axis = simd_normalize(SIMD2(x * size.height, y * size.width))
+                parts.removeFirst()
+            }
+            extent = abs(axis.x * size.width) + abs(axis.y * size.height)
+            origin -= axis * (extent / 2)
+            direction = axis
+        } else { return nil }
+
+        var raw: [(Double?, Color)] = []
+        for part in parts {
+            let tokens = part.cssParts(separator: " ")
+            guard let name = tokens.first, var color = name.lowercased() == "currentcolor" ? box.color : parseColor(name) else { return nil }
+            color *= SIMD4(color.w, color.w, color.w, 1)
+            let positions = tokens.dropFirst().compactMap { box.length($0, extent) }
+            if positions.isEmpty { raw.append((nil, color)) }
+            for position in positions { raw.append((position, color)) }
         }
-        let data = pixels.withUnsafeBytes { Data($0) }
-        guard let provider = CGDataProvider(data:data as CFData),let space = CGColorSpace(name:CGColorSpace.sRGB) else { return nil }
-        return CGImage(width:w,height:h,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:w*4,space:space,
-                      bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedLast.rawValue),
-                      provider:provider,decode:nil,shouldInterpolate:true,intent:.defaultIntent)
+        guard (2...64).contains(raw.count) else { return nil }
+        // Distribute unpositioned color stops between adjacent positioned stops.
+        let first = raw[0].0 ?? 0
+        var stops = [(first, raw[0].1)]
+        var last = first
+        for i in 1..<raw.count {
+            guard let next = raw[i].0 ?? (i == raw.count - 1 ? extent : nil) else { continue }
+            let end = max(last, next)
+            let start = stops.count
+            for j in start...i {
+                let fraction = Double(j + 1 - start) / Double(i + 1 - start)
+                stops.append((last + (end - last) * fraction, raw[j].1))
+            }
+            last = end
+        }
+        self.init(origin: origin, direction: direction, repeating: layer.hasPrefix("repeating-"), stops: stops)
     }
 }

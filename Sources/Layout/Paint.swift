@@ -1,4 +1,5 @@
 import DOM
+import CoreText
 import Foundation
 import Graphics
 
@@ -52,6 +53,12 @@ extension Engine {
                 commands.append(.restore)
             }
             for command in box.lines {
+                if case let .text(text, font, _, point, _) = command {
+                    let outset = CTFontGetSize(font) * 2
+                    let y = point.y + origin.y
+                    if y < -outset || y > canvas.height + outset ||
+                       point.x + origin.x > canvas.width + outset || text == " " { continue }
+                }
                 commands.append(command.offset(origin))
             }
             let ordered = box.children.sorted { ($0.paintOrder) < ($1.paintOrder) }
@@ -123,7 +130,7 @@ extension String {
     }
 }
 
-private extension DrawCommand {
+extension DrawCommand {
     func offset(_ p: CGPoint) -> DrawCommand {
         func move(_ r: CGRect) -> CGRect { r.offsetBy(dx:p.x,dy:p.y) }
         switch self {
@@ -132,6 +139,8 @@ private extension DrawCommand {
         case let .clip(r,radius): return .clip(move(r),radius:radius)
         case let .shadow(r,c,radius,b,s): return .shadow(move(r),c,radius:radius,blur:b,offset:s)
         case let .image(i,r): return .image(i,move(r))
+        case let .tile(i,r,size): return .tile(i,move(r),size:size)
+        case let .gradient(g,r): return .gradient(g,move(r))
         case let .text(t,f,c,o,s): return .text(t,f,c,origin:CGPoint(x:o.x+p.x,y:o.y+p.y),spacing:s)
         case .restore: return .restore
         }

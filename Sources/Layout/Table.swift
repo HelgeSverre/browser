@@ -326,15 +326,6 @@ private func spanWidth(_ columns: [Double], start: Int, count: Int, spacing: Dou
 
 private extension DrawCommand {
     func translatedY(by offset: Double) -> DrawCommand {
-        func move(_ rect: CGRect) -> CGRect { rect.offsetBy(dx: 0, dy: offset) }
-        switch self {
-        case let .fill(rect, color, radius): return .fill(move(rect), color, radius: radius)
-        case let .stroke(rect, color, width, radius): return .stroke(move(rect), color, width: width, radius: radius)
-        case let .shadow(rect, color, radius, blur, shadowOffset): return .shadow(move(rect), color, radius: radius, blur: blur, offset: shadowOffset)
-        case let .text(text, font, color, origin, spacing): return .text(text, font, color, origin: CGPoint(x: origin.x, y: origin.y + offset), spacing: spacing)
-        case let .image(image, rect): return .image(image, move(rect))
-        case let .clip(rect, radius): return .clip(move(rect), radius: radius)
-        case .restore: return .restore
-        }
+        self.offset(CGPoint(x: 0, y: offset))
     }
 }

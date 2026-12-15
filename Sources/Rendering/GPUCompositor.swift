@@ -9,6 +9,8 @@ private enum RenderKind: Int32 {
   case stroke
   case imageTexture
   case pixelAlignedTexture
+  case gradient
+  case tile
 }
 
 /// Matches the Metal `DrawUniforms` declaration exactly. Every field is 16-byte aligned.
@@ -168,6 +170,8 @@ final class GPUCompositor {
     scale: Double
   ) throws {
     var clips: [ClipRegion] = []
+    var empty = SIMD4<Float>.zero
+    encoder.setFragmentBytes(&empty, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
     let canvas = SIMD4<Float>(Float(width), Float(height), 0, 0)
     for command in commands {
       switch command {
@@ -186,6 +190,27 @@ final class GPUCompositor {
           pixelRect(rect, scale: scale), color: color, kind: .stroke, radius: Float(radius * scale),
           lineWidth: Float(lineWidth * scale), texture: nil, clips: clips, canvas: canvas,
           encoder: encoder, width: width, height: height)
+      case .gradient(let gradient, let rect):
+        let origin = gradient.origin * scale
+        let axis = gradient.direction ?? .zero
+        var stops = [SIMD4<Float>]()
+        for stop in gradient.stops {
+            stops.append(SIMD4(Float(stop.offset * scale), 0, 0, 0))
+            stops.append(stop.color)
+        }
+        stops.withUnsafeBytes {
+            encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1)
+        }
+        let geometry = SIMD4<Float>(Float(origin.x), Float(origin.y), Float(axis.x), Float(axis.y))
+        try encodeItem(pixelRect(rect, scale: scale), color: geometry, kind: .gradient,
+                      radius: Float(gradient.stops.count), lineWidth: gradient.repeating ? 1 : 0,
+                      texture: nil, clips: clips, canvas: canvas, encoder: encoder, width: width, height: height)
+      case .tile(let image, let rect, let size):
+        guard size.width > 0, size.height > 0 else { continue }
+        let texture = try makeTexture(from: rasterizeImage(image))
+        try encodeItem(pixelRect(rect, scale: scale), color: .zero, kind: .tile,
+                      radius: Float(size.width * scale), lineWidth: Float(size.height * scale),
+                      texture: texture, clips: clips, canvas: canvas, encoder: encoder, width: width, height: height)
       case .image(let image, let rect):
         guard rect.width > 0, rect.height > 0 else { continue }
         let texture = try makeTexture(from: rasterizeImage(image))

@@ -3,6 +3,7 @@ import CoreText
 import Foundation
 import Graphics
 import Metal
+import simd
 
 /// Errors raised while rasterizing a display list or moving pixels through Metal.
 public enum RenderingError: Error, LocalizedError, Sendable {
@@ -136,7 +137,7 @@ public enum SoftwareRenderer {
         context.addPath(roundedPath(rect, radius: radius))
         context.clip()
         context.setStrokeColor(cgColor(color))
-        context.setLineWidth(CGFloat(width))
+        context.setLineWidth(CGFloat(width * 2))
         context.addPath(roundedPath(rect, radius: radius))
         context.strokePath()
         context.restoreGState()
@@ -181,6 +182,18 @@ public enum SoftwareRenderer {
         context.textPosition = origin
         CTLineDraw(line, context)
         context.restoreGState()
+
+      case .tile(let image, let rect, let size):
+        context.saveGState()
+        context.clip(to: rect)
+        context.interpolationQuality = .none
+        context.translateBy(x: rect.minX, y: rect.maxY)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(origin: .zero, size: size), byTiling: true)
+        context.restoreGState()
+
+      case .gradient(let gradient, let rect):
+        try paintGradient(gradient, rect: rect, in: context)
 
       case .image(let image, let rect):
         context.saveGState()
@@ -312,6 +325,7 @@ public final class MetalRenderer {
     fragment float4 itemFragment(
         VertexOutput input [[stage_in]],
         constant DrawUniforms& uniforms [[buffer(0)]],
+        constant float4* stops [[buffer(1)]],
         texture2d<float> source [[texture(0)]]
     ) {
         float coverage = clipCoverage(input.position.xy, uniforms);
@@ -329,6 +343,33 @@ public final class MetalRenderer {
         }
         constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
         constexpr sampler nearestSampler(coord::normalized, address::clamp_to_edge, filter::nearest);
+        if (uniforms.style.z == 4.0) {
+            int count = int(uniforms.style.x);
+            float2 local = input.position.xy - uniforms.rect.xy - uniforms.color.xy;
+            float2 axis = uniforms.color.zw;
+            float d = all(axis == float2(0)) ? length(local) : dot(local, axis);
+            float start = stops[0].x;
+            float period = stops[(count - 1) * 2].x - start;
+            if (uniforms.style.y > 0.0 && period > 0.0) {
+                d -= floor((d - start) / period) * period;
+            }
+            float4 color = stops[1];
+            for (int i = 1; i < count; ++i) {
+                float end = stops[i * 2].x;
+                float4 next = stops[i * 2 + 1];
+                if (d < end) {
+                    if (d > start) color = mix(color, next, (d - start) / (end - start));
+                    break;
+                }
+                start = end;
+                color = next;
+            }
+            return color * coverage;
+        }
+        if (uniforms.style.z == 5.0) {
+            float2 uv = fract((input.position.xy - uniforms.rect.xy) / uniforms.style.xy);
+            return source.sample(nearestSampler, uv) * coverage;
+        }
         float4 sampled = uniforms.style.z == 2.0 ? source.sample(linearSampler, input.local) : source.sample(nearestSampler, input.local);
         return sampled * coverage;
     }
@@ -418,4 +459,47 @@ extension Float {
   fileprivate func clamped(to range: ClosedRange<Float>) -> Float {
     min(max(self, range.lowerBound), range.upperBound)
   }
+}
+
+private func paintGradient(_ gradient: Gradient, rect: CGRect, in context: CGContext) throws {
+    let area = rect.intersection(context.boundingBoxOfClipPath).integral
+    guard !area.isEmpty else { return }
+    let scale = Double(abs(context.ctm.a))
+    let (w, h) = try rasterDimensions(size: area.size, scale: scale)
+    let stops = gradient.stops
+    let period = stops[stops.count - 1].offset - stops[0].offset
+    let origin = gradient.origin + SIMD2(rect.minX - area.minX, rect.minY - area.minY)
+    var pixels = [SIMD4<UInt8>]()
+    pixels.reserveCapacity(w * h)
+    for y in 0..<h {
+        for x in 0..<w {
+            let vector = SIMD2(Double(x) + 0.5, Double(y) + 0.5) / scale - origin
+            var distance = gradient.direction.map { simd_dot(vector, $0) } ?? simd_length(vector)
+            if gradient.repeating, period > 0 {
+                distance -= floor((distance - stops[0].offset) / period) * period
+            }
+            var last = stops[0]
+            var color = last.color
+            for next in stops.dropFirst() {
+                if distance < next.offset {
+                    if distance > last.offset {
+                        let t = Float((distance - last.offset) / (next.offset - last.offset))
+                        color = last.color + (next.color - last.color) * t
+                    }
+                    break
+                }
+                last = next
+                color = next.color
+            }
+            let channels = simd_clamp(color, Color.zero, Color(repeating: 1)) * 255
+            pixels.append(SIMD4<UInt8>(channels.rounded(.toNearestOrEven)))
+        }
+    }
+    let bitmap = try image(width: w, height: h, pixels: pixels.withUnsafeBytes { Data($0) })
+    context.saveGState()
+    context.clip(to: rect)
+    context.translateBy(x: area.minX, y: area.maxY)
+    context.scaleBy(x: 1, y: -1)
+    context.draw(bitmap, in: CGRect(origin: .zero, size: area.size))
+    context.restoreGState()
 }
