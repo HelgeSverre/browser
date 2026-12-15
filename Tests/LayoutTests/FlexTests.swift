@@ -1,6 +1,7 @@
 import CoreGraphics
 @testable import CSS
 import DOM
+import Graphics
 import Testing
 @testable import Layout
 
@@ -118,6 +119,25 @@ struct FlexTests {
         #expect(item.minY - container.minY == 40)
     }
 
+    @Test("first baseline alignment uses text baselines and an empty item's synthesized baseline")
+    func firstBaselineAlignment() throws {
+        let fixture = flexFixture(
+            container: "display:flex; width:240px; height:100px; align-items:baseline",
+            items: [
+                "width:40px; font-size:16px; line-height:20px",
+                "width:40px; font-size:32px; line-height:40px",
+                "width:40px; height:24px",
+            ],
+            contents: ["small", "large", nil]
+        )
+        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let smallBaseline = try #require(textOrigin("small", in: result))
+        let largeBaseline = try #require(textOrigin("large", in: result))
+        let empty = frame(of: fixture.items[2], in: result)
+        #expect(abs(smallBaseline - largeBaseline) < 0.001)
+        #expect(abs(empty.maxY - smallBaseline) < 0.001)
+    }
+
     @Test("align-content distributes wrapped lines in the cross axis")
     func alignContent() {
         let fixture = flexFixture(
@@ -156,7 +176,11 @@ struct FlexTests {
         #expect(frame(of: fixture.items[1], in: result).minX < frame(of: fixture.items[0], in: result).minX)
     }
 
-    private func flexFixture(container: String, items: [String]) -> (document: Node, container: Node, items: [Node], css: String) {
+    private func flexFixture(
+        container: String,
+        items: [String],
+        contents: [String?] = []
+    ) -> (document: Node, container: Node, items: [Node], css: String) {
         let document = Node(tag: "#document")
         let body = Node(tag: "body")
         let flex = Node(tag: "div", attributes: ["id": "flex"])
@@ -167,6 +191,9 @@ struct FlexTests {
         for (index, style) in items.enumerated() {
             let id = "item\(index)"
             let node = Node(tag: "div", attributes: ["id": id])
+            if index < contents.count, let content = contents[index] {
+                node.append(Node(tag: "#text", data: content))
+            }
             flex.append(node)
             nodes.append(node)
             rules.append("#\(id) { \(style) }")
@@ -180,5 +207,12 @@ struct FlexTests {
 
     private func width(of node: Node, in result: LayoutResult) -> CGFloat {
         frame(of: node, in: result).width
+    }
+
+    private func textOrigin(_ text: String, in result: LayoutResult) -> Double? {
+        for command in result.displayList.commands {
+            if case let .text(value, _, _, origin, _) = command, value == text { return Double(origin.y) }
+        }
+        return nil
     }
 }

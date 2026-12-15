@@ -59,8 +59,7 @@ extension Engine {
         var lines = makeFlexLines(items, availableMain: availableMain, gap: gap, shouldWrap: shouldWrap)
         for lineIndex in lines.indices {
             resolveFlexibleLengths(&lines[lineIndex], availableMain: availableMain, gap: gap)
-            layoutFlexItems(&lines[lineIndex], isColumn: isColumn, containerWidth: width, containerHeight: height)
-            lines[lineIndex].cross = flexLineCrossSize(lines[lineIndex])
+            layoutFlexItems(&lines[lineIndex], in: box, isColumn: isColumn, containerWidth: width, containerHeight: height)
         }
 
         let crossGap = flexGap(box, vertical: !isColumn, basis: availableCross)
@@ -138,6 +137,8 @@ private extension Engine {
         var crossStartAutoMargin = false
         var crossEndAutoMargin = false
         var cross = 0.0
+        var alignment = "stretch"
+        var baseline: Double?
 
         var outerBase: Double { base + mainStartMargin + mainEndMargin }
         var outerHypothetical: Double { hypothetical + mainStartMargin + mainEndMargin }
@@ -148,6 +149,7 @@ private extension Engine {
         var items: [FlexItem]
         var cross = 0.0
         var crossStart = 0.0
+        var baseline = 0.0
 
         func occupiedMain(gap: Double, using size: (FlexItem) -> Double = \.outerTarget) -> Double {
             items.reduce(0) { $0 + size($1) } + Double(max(0, items.count - 1)) * gap
@@ -310,23 +312,35 @@ private extension Engine {
         for index in line.items.indices { line.items[index].target = max(0, line.items[index].target) }
     }
 
-    func layoutFlexItems(_ line: inout FlexLine, isColumn: Bool, containerWidth: Double, containerHeight: Double?) {
+    func layoutFlexItems(
+        _ line: inout FlexLine, in box: Box, isColumn: Bool, containerWidth: Double, containerHeight: Double?
+    ) {
+        var descent = 0.0
         for index in line.items.indices {
-            let item = line.items[index]
+            var item = line.items[index]
             if isColumn {
                 layout(item.box, width: containerWidth, height: item.target, forcedHeight: item.target)
-                line.items[index].cross = Double(item.box.frame.width)
+                item.cross = item.box.frame.width
             } else {
                 layout(item.box, width: item.target, height: containerHeight, forcedWidth: item.target)
-                line.items[index].cross = Double(item.box.frame.height)
+                item.cross = item.box.frame.height
             }
+            let own = item.box["align-self"].lowercased()
+            let alignment = own.isEmpty || own == "auto" ? box["align-items"].lowercased() : own
+            if !alignment.isEmpty, alignment != "normal" { item.alignment = alignment }
+            line.cross = max(line.cross, item.crossStartMargin + item.cross + item.crossEndMargin)
+            if !isColumn, !item.crossStartAutoMargin, !item.crossEndAutoMargin,
+                item.alignment == "baseline" || item.alignment == "first baseline"
+            {
+                // An empty item's baseline is synthesized from its bottom border edge.
+                let baseline = item.box.firstBaseline ?? item.cross
+                item.baseline = baseline
+                line.baseline = max(line.baseline, item.crossStartMargin + baseline)
+                descent = max(descent, item.cross - baseline + item.crossEndMargin)
+            }
+            line.items[index] = item
         }
-    }
-
-    func flexLineCrossSize(_ line: FlexLine) -> Double {
-        line.items.reduce(0) { partial, item in
-            max(partial, item.cross + item.crossStartMargin + item.crossEndMargin)
-        }
+        line.cross = max(line.cross, line.baseline + descent)
     }
 
     func distributeFlexLines(_ lines: inout [FlexLine], box: Box, usedCross: Double, gap: Double, reverse: Bool) {
@@ -395,11 +409,7 @@ private extension Engine {
             var item = line.items[index]
             cursor += item.mainStartMargin
             let crossSpace = lineCrossSize - item.cross - item.crossStartMargin - item.crossEndMargin
-            let alignment = (item.box["align-self"].isEmpty || item.box["align-self"] == "auto") ? box["align-items"] : item.box["align-self"]
-            // CSS Align's initial `normal` behaves as `stretch` for ordinary
-            // flex items. Stylesheet defaults may retain either spelling.
-            let rawItemAlignment = alignment.lowercased()
-            let normalAlignment = rawItemAlignment.isEmpty || rawItemAlignment == "normal" ? "stretch" : rawItemAlignment
+            let alignment = item.alignment
             var crossOffset = lineCrossStart + item.crossStartMargin
             if item.crossStartAutoMargin || item.crossEndAutoMargin {
                 let autoCount = (item.crossStartAutoMargin ? 1 : 0) + (item.crossEndAutoMargin ? 1 : 0)
@@ -407,11 +417,13 @@ private extension Engine {
                     let share = crossSpace / Double(autoCount)
                     if item.crossStartAutoMargin { crossOffset += share }
                 }
-            } else if normalAlignment == "end" || normalAlignment == "flex-end" || normalAlignment == "self-end" {
+            } else if let baseline = item.baseline {
+                crossOffset = lineCrossStart + line.baseline - baseline
+            } else if alignment == "end" || alignment == "flex-end" || alignment == "self-end" {
                 crossOffset += max(0, crossSpace)
-            } else if normalAlignment == "center" {
+            } else if alignment == "center" {
                 crossOffset += max(0, crossSpace) / 2
-            } else if normalAlignment == "stretch", item.box[isColumn ? "width" : "height"].isEmpty || item.box[isColumn ? "width" : "height"] == "auto" {
+            } else if alignment == "stretch", item.box[isColumn ? "width" : "height"].isEmpty || item.box[isColumn ? "width" : "height"] == "auto" {
                 let forced = max(0, lineCrossSize - item.crossStartMargin - item.crossEndMargin)
                 if isColumn {
                     // Re-layout the cross size while preserving the resolved
