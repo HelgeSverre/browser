@@ -282,9 +282,10 @@ extension ViewportTests {
         #expect(browser.tabs.count == 3)
     }
 
-    @Test func aRowOfAFolderListGivesAppKitTheSameMenuForAControlClickAsForARightClick() throws {
+    @Test func aRowOfAFolderListOpensTheSameMenuForAControlClickAsForARightClick() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
+        defer { KitMenu.dismiss() }
         let (window, ids) = try windowWithFolders(in: browser)
         let bar = window.bookmarks.bar
         let folder = try #require(bar.item(for: ids["Reading"]))
@@ -293,13 +294,22 @@ extension ViewportTests {
         defer { bar.folders.close() }
         let row = try #require(level.list.frame(ofRow: ids["Gamma"]))
         let center = NSPoint(x: row.midX, y: row.midY)
+        let expected = window.bookmarks.menu(for: ids["Gamma"]).items.map(\.title)
 
-        // The list is a kit view in a panel window of its own. AppKit asks the view under the pointer
-        // for its menu on both clicks, and the list answers with the menu its rows fill.
-        let control = try press(.leftMouseDown, in: level.list, at: center, modifiers: .control)
-        let right = try press(.rightMouseDown, in: level.list, at: center)
-        let menu = try #require(level.list.menu(for: control))
-        #expect(menu === level.list.menu(for: right))
-        #expect(menu.delegate === level)
+        // The list is a kit view in a panel window of its own, which the main window's routing of
+        // these clicks does not reach. The list takes both itself and opens the row's menu.
+        func shownTitles() throws -> [String] {
+            try #require(KitMenu.shown).elements.map { element in
+                if case .item(let item) = element { item.title } else { "" }
+            }
+        }
+        level.list.mouseDown(with: try press(.leftMouseDown, in: level.list, at: center, modifiers: .control))
+        let first = try #require(KitMenu.shown)
+        #expect(try shownTitles() == expected)
+        level.list.rightMouseDown(with: try press(.rightMouseDown, in: level.list, at: center))
+        #expect(!first.isShown && KitMenu.shown !== first)
+        #expect(try shownTitles() == expected)
+        // Neither click was a press on the row, and the list is still open under the menu.
+        #expect(browser.tabs.count == 1 && bar.folders.isOpen)
     }
 }

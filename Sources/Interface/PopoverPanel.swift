@@ -273,25 +273,27 @@ public final class PopoverPanel: NSObject {
         clickMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] event in
-            self?.pointerWentDown(event)
+            self?.pointerWentDown(in: event.window, at: event.locationInWindow)
             return event
         }
     }
 
     @objc private func close(_ notification: Notification) { dismiss() }
 
-    private func pointerWentDown(_ event: NSEvent) {
+    /// What a press of a pointer button does to the panel, wherever in the application it is: in
+    /// `pressed` at `location` in that window's coordinates. The panel's monitor calls it.
+    func pointerWentDown(in pressed: NSWindow?, at location: NSPoint) {
         guard isShown else { return }
         // A press in a panel opened from this one, such as a submenu, belongs to this panel.
-        var window = event.window
+        var window = pressed
         while let current = window, current !== panel { window = current.parent }
         if window === panel {
-            if event.window === panel, !surface.frame.contains(event.locationInWindow) { dismiss() }
+            if pressed === panel, !surface.frame.contains(location) { dismiss() }
             return
         }
         // A press on the anchor is left to its owner, which closes or toggles the panel.
-        if !closesOnAnchorPress, let anchor, event.window === anchor.window,
-            anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
+        if !closesOnAnchorPress, let anchor, pressed === anchor.window,
+            anchor.bounds.contains(anchor.convert(location, from: nil))
         {
             return
         }

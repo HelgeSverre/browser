@@ -173,10 +173,12 @@ struct MenuTests {
                         #expect(look.showsDisclosure == opens)
                         #expect(
                             colours(look)
-                                == colours(MenuStyle.resolve(
-                                    MenuItemState(isHighlighted: highlighted, isEnabled: enabled),
-                                    theme
-                                ))
+                                == colours(
+                                    MenuStyle.resolve(
+                                        MenuItemState(isHighlighted: highlighted, isEnabled: enabled),
+                                        theme
+                                    )
+                                )
                         )
                     }
                 }
@@ -201,9 +203,14 @@ struct MenuTests {
         // A menu with a checked item gives every item a check or its absence as a value.
         let colours = MenuView([.item(plain), .separator, .item(checked)], label: "Colour")
         #expect(colours.list.rows.map(\.check) == [.off, .on])
-        #expect(MenuView([.item(plain), .item(parent)], label: "View").list.rows.map(\.check) == [.none, .none])
+        #expect(
+            MenuView([.item(plain), .item(parent)], label: "View").list.rows.map(\.check) == [.none, .none]
+        )
         // An indented title starts further in, and the menu is never narrower than the least width.
-        let flat = MenuView([.item(MenuItem(id: 0, title: "A long enough title to set the width"))], label: "")
+        let flat = MenuView(
+            [.item(MenuItem(id: 0, title: "A long enough title to set the width"))],
+            label: ""
+        )
         let indented = MenuView(
             [.item(MenuItem(id: 0, title: "A long enough title to set the width", indentation: 2))],
             label: ""
@@ -211,7 +218,10 @@ struct MenuTests {
         #expect(
             indented.fittingSize.width - flat.fittingSize.width == 2 * ListPanelStyle.indentation
         )
-        #expect(MenuView([.item(MenuItem(id: 0, title: "Go"))], label: "").fittingSize.width == MenuStyle.minimumWidth)
+        #expect(
+            MenuView([.item(MenuItem(id: 0, title: "Go"))], label: "").fittingSize.width
+                == MenuStyle.minimumWidth
+        )
     }
 
     // MARK: Keys
@@ -447,8 +457,6 @@ struct MenuTests {
         var dismissals = 0
         popup.onDismiss = { dismissals += 1 }
         popup.show(at: NSPoint(x: 40, y: 40), in: host.anchor)
-        // A menu at a point closes on a press anywhere outside it, its anchor included.
-        #expect(popup.levels[0].panel.closesOnAnchorPress)
         try press(.down, in: popup)
         try press(.down, in: popup)
         try press(.down, in: popup)
@@ -486,6 +494,50 @@ struct MenuTests {
         // A view outside any window has nowhere to open a menu from.
         popup.show(relativeTo: Button("Nowhere"))
         #expect(!popup.isShown && dismissals == 2)
+    }
+
+    @Test func aPressOutsideEveryMenuClosesThemAndAPressInsideDoesNot() throws {
+        let host = host()
+        let root = try #require(host.window.contentView)
+        let popup = PopupMenu(elements(), label: "Sample", scheduler: host.scheduler)
+        /// Gives a press at a point of a view to every open panel, as each one's monitor does.
+        func pointerDown(in view: NSView, at point: NSPoint) {
+            for panel in popup.levels.map(\.panel) {
+                panel.pointerWentDown(in: view.window, at: view.convert(point, to: nil))
+            }
+        }
+        func openTwoMenus(atPoint: Bool) throws {
+            if atPoint {
+                popup.show(at: NSPoint(x: 10, y: 10), in: host.anchor)
+            } else {
+                popup.show(relativeTo: host.anchor)
+            }
+            for _ in 0..<3 { try press(.down, in: popup) }
+            try press(.right, in: popup)
+            #expect(popup.levels.count == 2)
+        }
+
+        // A press in either menu belongs to the menus: on the first, with the second open, and on
+        // the second.
+        try openTwoMenus(atPoint: false)
+        let first = popup.levels[0].view
+        let second = popup.levels[1].view
+        pointerDown(in: first, at: NSPoint(x: first.bounds.midX, y: 20))
+        #expect(popup.levels.count == 2)
+        pointerDown(in: second, at: NSPoint(x: second.bounds.midX, y: 20))
+        #expect(popup.levels.count == 2)
+        // A button's menu leaves a press on the button to the button, which closes the menu.
+        let onAnchor = NSPoint(x: host.anchor.bounds.midX, y: host.anchor.bounds.midY)
+        pointerDown(in: host.anchor, at: onAnchor)
+        #expect(popup.isShown)
+        // A press elsewhere in the window closes every menu.
+        pointerDown(in: root, at: NSPoint(x: 300, y: 20))
+        #expect(!popup.isShown && popup.levels.isEmpty)
+
+        // A menu opened at a point closes on a press on the view it was opened in too.
+        try openTwoMenus(atPoint: true)
+        pointerDown(in: host.anchor, at: onAnchor)
+        #expect(!popup.isShown)
     }
 
     @Test func aListReportsARightClickAndAControlClickOnARow() throws {

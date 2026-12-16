@@ -713,7 +713,7 @@ public final class ListPanel: InteractiveView {
             [row.title, row.detail, row.trailing].compactMap { $0 }.joined(separator: ", ")
         }
 
-        override func accessibilityHelp() -> String? { row.shortcut }
+        override func accessibilityHelp() -> String? { row.shortcut ?? super.accessibilityHelp() }
 
         override func accessibilityPerformPress() -> Bool {
             guard row.isEnabled else { return false }
