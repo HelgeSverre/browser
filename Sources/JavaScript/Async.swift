@@ -100,6 +100,7 @@ final class JSAsyncExecution {
 
     private func execute(
         _ statement: JSStatement,
+        labels: [String] = [],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         let savedStrict = interpreter.strict
@@ -110,7 +111,7 @@ final class JSAsyncExecution {
             return
         }
         if case .located(_, let body) = statement {
-            execute(body, completion: completion)
+            execute(body, labels: labels, completion: completion)
             return
         }
         do {
@@ -171,6 +172,22 @@ final class JSAsyncExecution {
                 perIteration: perIteration,
                 completion: completion
             )
+        case .forIn(let kind, let target, let subject, let body, true):
+            executeForOf(
+                JSIterationBinding(kind, target),
+                subject: subject,
+                body: body,
+                labels: labels,
+                completion: completion
+            )
+        case .labeled(let label, let body):
+            execute(body, labels: labels + [label]) { result in
+                if case .success(.breakTo(let target, let value)) = result, target == label {
+                    completion(.success(.normal(value ?? .undefined)))
+                } else {
+                    completion(result)
+                }
+            }
         default:
             completion(.failure(JSError.syntax("await in this statement is not yet supported")))
         }
@@ -422,6 +439,72 @@ final class JSAsyncExecution {
         drive()
     }
 
+    private func executeForOf(
+        _ binding: JSIterationBinding,
+        subject: JSExpression,
+        body: JSStatement,
+        labels: [String],
+        completion: @escaping (Result<JSCompletion, Error>) -> Void
+    ) {
+        let head = nestedExecution(in: binding.makeScope(interpreter, in: scope))
+        head.evaluate(subject) { result in
+            let iterator = self.strictResult { try self.interpreter.getIterator(result.get()) }
+            switch iterator {
+            case .failure(let error): completion(.failure(error))
+            case .success(let record):
+                self.executeForOfBody(
+                    record,
+                    binding: binding,
+                    body: body,
+                    labels: labels,
+                    completion: completion
+                )
+            }
+        }
+    }
+
+    private func executeForOfBody(
+        _ record: JSIteratorRecord,
+        binding: JSIterationBinding,
+        body: JSStatement,
+        labels: [String],
+        completion: @escaping (Result<JSCompletion, Error>) -> Void
+    ) {
+        var value = JSValue.undefined
+
+        // A synchronous iteration stays in this loop. Only a suspended body needs
+        // to re-enter it, with the same iterator and the resumed completion.
+        func drive(_ previous: Result<JSCompletion, Error>?) {
+            let savedStrict = interpreter.strict
+            interpreter.strict = strict
+            defer { interpreter.strict = savedStrict }
+            var result = previous
+            do {
+                while true {
+                    if let result, let exit = try interpreter.forOfExit(result, record, labels, &value) {
+                        completion(.success(exit))
+                        return
+                    }
+                    guard let item = try interpreter.iteratorStep(record) else {
+                        completion(.success(.normal(value)))
+                        return
+                    }
+                    let bodyScope = try interpreter.closingOnThrow(record) {
+                        try binding.bind(item, using: interpreter, in: scope)
+                    }
+                    result = immediate(
+                        { self.run([body], in: bodyScope, completion: $0) },
+                        afterSuspension: { drive($0) }
+                    )
+                    if result == nil { return }
+                }
+            } catch {
+                completion(.failure(error))
+            }
+        }
+        drive(nil)
+    }
+
     private func executeFor(
         _ initializer: JSStatement?,
         test: JSExpression?,
@@ -516,14 +599,7 @@ final class JSAsyncExecution {
         var currentScope = iterationScope
         while true {
             if let test {
-                let testExecution = JSAsyncExecution(
-                    interpreter: interpreter,
-                    statements: [],
-                    scope: currentScope,
-                    strict: strict,
-                    generator: generator,
-                    parent: self
-                )
+                let testExecution = nestedExecution(in: currentScope)
                 guard
                     let result = immediate(
                         { testExecution.evaluate(test, completion: $0) },
@@ -581,11 +657,7 @@ final class JSAsyncExecution {
         }
     }
 
-    private func run(
-        _ statements: [JSStatement],
-        in scope: JSScope,
-        completion: @escaping (Result<JSCompletion, Error>) -> Void
-    ) {
+    private func nestedExecution(_ statements: [JSStatement] = [], in scope: JSScope) -> JSAsyncExecution {
         JSAsyncExecution(
             interpreter: interpreter,
             statements: statements,
@@ -593,7 +665,15 @@ final class JSAsyncExecution {
             strict: strict,
             generator: generator,
             parent: self
-        ).run(completion)
+        )
+    }
+
+    private func run(
+        _ statements: [JSStatement],
+        in scope: JSScope,
+        completion: @escaping (Result<JSCompletion, Error>) -> Void
+    ) {
+        nestedExecution(statements, in: scope).run(completion)
     }
 
     private func run(_ completion: @escaping (Result<JSCompletion, Error>) -> Void) {

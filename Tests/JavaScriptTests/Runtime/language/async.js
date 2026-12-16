@@ -121,6 +121,44 @@ describe("async functions", () => {
         );
     });
 
+    test("for-of resumes each iteration with its own bindings", () => {
+        async function collect(items) {
+            const read = [];
+            outer: for (const [value] of await items) {
+                if (await (value === 2)) continue outer;
+                read.push(() => value);
+            }
+            return read.map(get => get());
+        }
+        return Promise.all([collect([]), collect([[1], [2], [3]])]).then(results => {
+            expect(results).toEqual([[], [1, 3]]);
+        });
+    });
+
+    test("for-of closes after suspension and preserves the original rejection", () => {
+        const trace = [];
+        const reason = {};
+        const items = {
+            [Symbol.iterator]() { return this; },
+            next() { trace.push("next"); return { value: 7 }; },
+            return() { trace.push("close"); throw "close failed"; }
+        };
+        async function consume(fail) {
+            for (const value of items) {
+                trace.push(await value);
+                if (fail) await Promise.reject(reason);
+                break;
+            }
+        }
+        return consume(false).catch(error => error).then(error => {
+            expect(error).toBe("close failed");
+            return consume(true).catch(error => error);
+        }).then(error => {
+            expect(error).toBe(reason);
+            expect(trace).toEqual(["next", 7, "close", "next", 7, "close"]);
+        });
+    });
+
     test("conditionally suspended loops stay iterative and honor abrupt completion", () => {
         async function conditionalLoop() {
             let count = 0;
@@ -145,6 +183,13 @@ describe("async functions", () => {
             }
             return "done";
         }
+        async function lateAwait() {
+            let count = 0;
+            for (const value of "x".repeat(2048)) {
+                if (++count === 2048) await value;
+            }
+            return count;
+        }
         return conditionalLoop()
             .then(value => {
                 expect(value).toBe(2048);
@@ -154,7 +199,11 @@ describe("async functions", () => {
                 expect(value).toBe(1);
                 return initialized();
             })
-            .then(value => expect(value).toBe("done"));
+            .then(value => {
+                expect(value).toBe("done");
+                return lateAwait();
+            })
+            .then(value => expect(value).toBe(2048));
     });
 
     test("flat values before a late await resume without recursive growth", () => {

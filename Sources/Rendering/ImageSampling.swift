@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Graphics
 
 /// Premultiplied sRGB resampling. Use 2x mip levels for large reductions and
 /// bilinear interpolation at the final pixel centers.
@@ -7,6 +8,63 @@ enum ImageSampling {
     private typealias Pixel = SIMD4<UInt8>
     private typealias Sum = SIMD4<UInt16>
     private static let maximumPixels = 16_777_216
+
+    enum Filter {
+        case automatic
+        case nearest
+        case linear
+    }
+
+    enum Preparation: Hashable {
+        case original
+        case reduce(width: Int, height: Int)
+        case replicate(width: Int, height: Int)
+
+        func raster(from source: CGImage) -> Raster? {
+            switch self {
+            case .original:
+                return nil
+            case .reduce(let width, let height):
+                return ImageSampling.resize(source, width: width, height: height)
+            case .replicate(let width, let height):
+                return Bitmap(source)?.replicated(width: width, height: height).raster
+            }
+        }
+    }
+
+    static func plan(for source: CGImage, to size: CGSize, sampling: BitmapSampling)
+        -> (preparation: Preparation, filter: Filter)
+    {
+        switch sampling {
+        case .auto:
+            if let reduced = reductionSize(for: source, to: size) {
+                return (.reduce(width: Int(reduced.width), height: Int(reduced.height)), .automatic)
+            }
+            return (.original, .automatic)
+        case .crispEdges:
+            return (.original, .nearest)
+        case .pixelated:
+            // Match the closest positive integer magnification on each backing-pixel axis
+            // before applying the final linear pass to the actual destination.
+            let width = Double(source.width)
+            let height = Double(source.height)
+            let intermediateWidth = width * max(1, (size.width / width).rounded())
+            let intermediateHeight = height * max(1, (size.height / height).rounded())
+            if abs(intermediateWidth - size.width) <= size.width.ulp * 2,
+                abs(intermediateHeight - size.height) <= size.height.ulp * 2
+            {
+                return (.original, .nearest)
+            }
+            if intermediateWidth == width, intermediateHeight == height {
+                return (.original, .linear)
+            }
+            guard intermediateWidth <= RenderLimits.maximumDimension,
+                intermediateHeight <= RenderLimits.maximumDimension,
+                intermediateWidth * intermediateHeight <= Double(maximumPixels)
+            else { return (.original, .nearest) }
+            return (.replicate(width: Int(intermediateWidth), height: Int(intermediateHeight)), .linear)
+        }
+    }
 
     static func reductionSize(for source: CGImage, to size: CGSize) -> CGSize? {
         let width = size.width.rounded()
@@ -100,6 +158,20 @@ enum ImageSampling {
             return result
         }
 
+        func replicated(width: Int, height: Int) -> Bitmap {
+            var result = Bitmap(width: width, height: height)
+            let scaleX = width / self.width
+            let scaleY = height / self.height
+            for y in 0..<height {
+                let sourceRow = y / scaleY * self.width
+                let targetRow = y * width
+                for x in 0..<width {
+                    result.pixels[targetRow + x] = pixels[sourceRow + x / scaleX]
+                }
+            }
+            return result
+        }
+
         func interpolated(width: Int, height: Int) -> Bitmap {
             var result = Bitmap(width: width, height: height)
             // Step across each scanline in high precision from a single inverse
@@ -139,8 +211,7 @@ enum ImageSampling {
 final class ImageResourceCache<Resource> {
     private struct Key: Hashable {
         let identity: ObjectIdentifier
-        let width: Int
-        let height: Int
+        let preparation: ImageSampling.Preparation
     }
 
     private let cache: ResourceCache<Key, (source: CGImage, resource: Resource)>
@@ -149,25 +220,27 @@ final class ImageResourceCache<Resource> {
         cache = ResourceCache(countLimit: 32, byteLimit: byteLimit)
     }
 
-    /// A nil reduction lets the software renderer reuse the original image directly.
     func resource(for source: CGImage, size: CGSize, make: (Raster?) throws -> Resource) rethrows -> Resource
     {
-        let reduced = ImageSampling.reductionSize(for: source, to: size)
-        let pixels = reduced ?? CGSize(width: source.width, height: source.height)
-        let key = Key(
-            identity: ObjectIdentifier(source),
-            width: Int(pixels.width),
-            height: Int(pixels.height)
-        )
+        let plan = ImageSampling.plan(for: source, to: size, sampling: .auto)
+        return try resource(for: source, preparation: plan.preparation, make: make)
+    }
+
+    /// A nil prepared raster lets the software renderer draw the immutable source directly.
+    func resource(
+        for source: CGImage,
+        preparation: ImageSampling.Preparation,
+        make: (Raster?) throws -> Resource
+    ) rethrows -> Resource {
+        let key = Key(identity: ObjectIdentifier(source), preparation: preparation)
         return try cache.value(for: key) {
-            let reduction =
-                reduced == nil ? nil : ImageSampling.resize(source, width: key.width, height: key.height)
-            let resource = try make(reduction)
+            let prepared = preparation.raster(from: source)
+            let resource = try make(prepared)
             let (sourceBytes, overflow) = source.bytesPerRow.multipliedReportingOverflow(by: source.height)
             guard !overflow,
                 let resourceBytes = try? checkedByteCount(
-                    width: reduction?.width ?? source.width,
-                    height: reduction?.height ?? source.height
+                    width: prepared?.width ?? source.width,
+                    height: prepared?.height ?? source.height
                 ),
                 resourceBytes <= Int.max - sourceBytes
             else { return ((source, resource), 0) }
