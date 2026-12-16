@@ -3,7 +3,7 @@ import Foundation
 /// A value produced by the embedded ECMAScript interpreter.
 ///
 /// Objects use identity semantics. A value returned from `JSContext.evaluate(_:)`
-/// remains connected to its object graph for as long as the value is retained.
+/// remains connected to its object graph until the owning context is invalidated.
 public enum JSValue: CustomStringConvertible {
     case undefined
     case null
@@ -23,6 +23,22 @@ public enum JSValue: CustomStringConvertible {
         case .object(let object): return object.description
         case .symbol(let symbol): return symbol.description
         }
+    }
+}
+
+/// A callable object retained by one JavaScript realm.
+///
+/// Callbacks are intentionally not `Sendable`. A host must invoke one on the
+/// same serialized execution path as the context that created it.
+public struct JSCallback: Hashable {
+    fileprivate let function: JSObject
+
+    public static func == (left: JSCallback, right: JSCallback) -> Bool {
+        left.function === right.function
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(function))
     }
 }
 
@@ -73,6 +89,7 @@ public enum JSError: Error, Equatable, CustomStringConvertible {
 public final class JSContext {
     let limits: JSExecutionLimits
     let interpreter: JSInterpreter
+    private var invalidated = false
 
     public init(limits: JSExecutionLimits = .init()) {
         self.limits = limits
@@ -82,16 +99,45 @@ public final class JSContext {
     /// Evaluates a script using the context's persistent global scope.
     @discardableResult
     public func evaluate(_ source: String) throws -> JSValue {
-        do {
-            return try interpreter.run(try interpreter.parse(source))
-        } catch {
-            throw interpreter.hostError(for: error)
+        try perform { try interpreter.run(try interpreter.parse(source)) }
+    }
+
+    /// Converts a callable value from this realm into a stable host callback.
+    public func callback(from value: JSValue) throws -> JSCallback {
+        try requireLive()
+        guard case .object(let function) = value, function.realm === interpreter.realm, function.callable != nil else {
+            throw JSError.type("value is not a callable from this context")
         }
+        return JSCallback(function: function)
+    }
+
+    /// Invokes a callback with a supplied JavaScript receiver and arguments.
+    /// Nested invocations share the surrounding execution budget.
+    @discardableResult
+    public func invoke(
+        _ callback: JSCallback, this receiver: JSValue = .undefined, arguments: [JSValue] = []
+    ) throws -> JSValue {
+        try perform {
+            guard callback.function.realm === interpreter.realm else {
+                throw JSError.type("callback belongs to a different context")
+            }
+            interpreter.realm.adopt(receiver)
+            for argument in arguments { interpreter.realm.adopt(argument) }
+            return try interpreter.invoke(callback.function, this: receiver, arguments)
+        }
+    }
+
+    /// Releases script references after the owning document has finished using its realm.
+    public func invalidate() {
+        guard !invalidated else { return }
+        invalidated = true
+        releaseIfIdle()
     }
 
     /// Installs an explicit bridge from JavaScript to the embedding application.
     /// The bridge is visible in the global object as a callable function.
     public func setHostFunction(_ name: String, body: @escaping ([JSValue]) throws -> JSValue) {
+        guard !invalidated else { return }
         interpreter.hostFunctions[name] = body
         let function = interpreter.makeObject(prototype: interpreter.functionPrototype, kind: .function)
         function.callable = .host(name)
@@ -101,6 +147,23 @@ public final class JSContext {
     /// Publishes a value to the persistent global object. This is intended for
     /// explicit Web IDL bindings such as `document` and `window`.
     public func setGlobal(_ name: String, value: JSValue) {
+        guard !invalidated else { return }
+        interpreter.realm.adopt(value)
         interpreter.globalObject.defineOwn(name, JSProperty(slot: .data(value)))
+    }
+
+    private func requireLive() throws {
+        guard !invalidated else { throw JSError.host("context is invalidated") }
+    }
+
+    private func perform(_ operation: () throws -> JSValue) throws -> JSValue {
+        try requireLive()
+        defer { releaseIfIdle() }
+        do { return try operation() }
+        catch { throw interpreter.hostError(for: error) }
+    }
+
+    private func releaseIfIdle() {
+        if invalidated && interpreter.activations == 0 { interpreter.releaseObjectGraph() }
     }
 }

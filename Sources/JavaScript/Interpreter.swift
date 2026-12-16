@@ -62,6 +62,7 @@ final class JSInterpreter {
     static let maximumStringLength = 1 << 28
 
     let limits: JSExecutionLimits
+    let realm = JSRealm()
     var stepsRemaining = 0
     var activations = 0
     var callDepth = 0
@@ -97,11 +98,8 @@ final class JSInterpreter {
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
 
-    private struct WeakObject { weak var object: JSObject? }
     private struct WeakScope { weak var scope: JSScope? }
-    private var trackedObjects: [WeakObject] = []
     private var trackedScopes: [WeakScope] = []
-    private var objectCompactionThreshold = 4096
     private var scopeCompactionThreshold = 4096
 
     init(limits: JSExecutionLimits) {
@@ -128,7 +126,7 @@ final class JSInterpreter {
             objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
             booleanPrototype, symbolPrototype, errorPrototype, globalObject,
         ] {
-            trackedObjects.append(WeakObject(object: object))
+            realm.register(object)
         }
         trackedScopes = [WeakScope(scope: globalObjectScope), WeakScope(scope: globalScope)]
         installIntrinsics()
@@ -138,11 +136,7 @@ final class JSInterpreter {
 
     func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
         let object = JSObject(prototype: prototype, kind: kind)
-        trackedObjects.append(WeakObject(object: object))
-        if trackedObjects.count > objectCompactionThreshold {
-            trackedObjects.removeAll { $0.object == nil }
-            objectCompactionThreshold = max(4096, trackedObjects.count * 2)
-        }
+        realm.register(object)
         return object
     }
 
@@ -174,9 +168,8 @@ final class JSInterpreter {
     /// Breaks every reference cycle in the realm. The context cannot evaluate code afterwards, and
     /// values obtained from it lose their properties.
     func releaseObjectGraph() {
-        for entry in trackedObjects { entry.object?.releaseReferences() }
+        realm.releaseReferences()
         for entry in trackedScopes { entry.scope?.releaseReferences() }
-        trackedObjects = []
         trackedScopes = []
         nativeErrorPrototypes = [:]
         hostFunctions = [:]
@@ -218,6 +211,15 @@ final class JSInterpreter {
             return value ?? .undefined
         }
         return .undefined
+    }
+
+    /// Calls a host-retained callback. The outermost invocation starts an execution
+    /// budget while nested invocations deliberately retain the existing one.
+    func invoke(_ function: JSObject, this receiver: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+        if activations == 0 { stepsRemaining = limits.maximumSteps }
+        activations += 1
+        defer { activations -= 1 }
+        return try call(.object(function), this: receiver, arguments)
     }
 
     /// Converts an internal failure into the public error type.
@@ -288,7 +290,7 @@ final class JSInterpreter {
                 case .accessor(let getter, _):
                     guard let getter else { return .undefined }
                     return try call(.object(getter), this: receiver, [])
-                case .host(let accessor): return accessor.getter()
+                case .host(let accessor): return realm.adopt(accessor.getter())
                 }
             }
             current = prototype(of: holder)
@@ -430,7 +432,7 @@ final class JSInterpreter {
         switch current.slot {
         case .data(let value): currentValue = value
         case .accessor(let getter, let setter): (currentGetter, currentSetter) = (getter, setter)
-        case .host(let accessor): currentValue = accessor.getter()
+        case .host(let accessor): currentValue = realm.adopt(accessor.getter())
         }
         let currentIsAccessor = current.isAccessor
 
@@ -815,10 +817,12 @@ final class JSInterpreter {
         defer { nativeDepth -= 1 }
         switch callable {
         case .native(let body):
-            do { return try body(arguments) } catch let error as JSError { throw error } catch let error
-                as JSThrow
-            { throw error } catch { throw JSError.host(String(describing: error)) }
-        case .host(let name): return try callHost(name, arguments: arguments)
+            do {
+                return realm.adopt(try body(arguments))
+            } catch let error as JSError { throw error }
+            catch let error as JSThrow { throw error }
+            catch { throw JSError.host(String(describing: error)) }
+        case .host(let name): return realm.adopt(try callHost(name, arguments: arguments))
         case .builtin(let body, _): return try body(self, this, arguments, nil)
         case .bound(let target, let boundThis, let boundArguments):
             return try call(.object(target), this: boundThis, boundArguments + arguments)
