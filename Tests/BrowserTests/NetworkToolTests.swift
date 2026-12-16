@@ -517,6 +517,14 @@ extension ViewportTests {
         #expect(panel.clear.label == "Clear Console")
         panel.onClear()
         #expect(console.cleared == 2 && network.cleared == 1)
+
+        // With no document among the requests, as when the tool opens on a page that has loaded,
+        // the tab's own address tells which host is the page's.
+        network.add("https://example.test/later.json", .fetch)
+        network.add("https://cdn.example.test/lib.js", .script)
+        network.add("https://example.org/other.js", .script)
+        await eventually { view.table.rows.count == 3 }
+        #expect(cells(view.table).map(\.first) == ["later.json", "lib.js · cdn", "other.js · example.org"])
     }
 
     @Test func selectingARequestOpensThePaneAboutItBesideTheNarrowedList() async throws {

@@ -485,6 +485,9 @@ final class NetworkToolView: ThemedView {
     private var selectionFeed: ObjectIdentifier?
     /// Called for the button of the empty list.
     var onReloadPage: () -> Void = {}
+    /// The address of the page in front. It tells which host is the page's own when the request
+    /// for its document was not recorded, as when the tool opens on a page that has loaded.
+    var pageAddress: () -> String? = { nil }
 
     init(model: NetworkModel) {
         self.model = model
@@ -552,11 +555,17 @@ final class NetworkToolView: ThemedView {
         }
         shown = NetworkList.matching(requests, kind: kind, text: filter.text)
         let hosts = NetworkList.documentHosts(of: requests)
+        let pageHost = pageAddress().flatMap(NetworkFormat.host)
         let span = NetworkList.span(of: requests)
         let nameOnly = selectedID != nil
         table.columns = nameOnly ? [TableColumn("Name")] : NetworkList.columns
         table.rows = shown.map {
-            NetworkList.row(for: $0, documentHost: hosts[$0.navigationID], span: span, nameOnly: nameOnly)
+            NetworkList.row(
+                for: $0,
+                documentHost: hosts[$0.navigationID] ?? pageHost,
+                span: span,
+                nameOnly: nameOnly
+            )
         }
         table.selectedID = selectedID.map { AnyHashable($0) }
         totals.totals = NetworkList.totals(of: shown, all: requests.count, load: model.milestones.load)
@@ -718,6 +727,7 @@ final class NetworkToolController {
     init() {
         view = NetworkToolView(model: model)
         model.onChange = { [weak self] in self?.view.reload() }
+        view.pageAddress = { [weak self] in self?.tab?.current?.absoluteString }
     }
 
     /// Whether the tab in front has requests to show: a web page has, a page the shell draws has not.
