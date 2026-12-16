@@ -52,6 +52,7 @@ actor Content {
         }
         let loaded = try await Page.load(url, source: source, session: session)
         try Task.checkCancellation()
+        page?.close()
         page = loaded
         layout = nil
         pendingFragment = loaded.url.fragment

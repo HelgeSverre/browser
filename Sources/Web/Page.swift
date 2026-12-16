@@ -14,6 +14,7 @@ public final class Page {
     public private(set) var url: URL
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
+    private var scripts: ScriptBridge?
     private var navigation: DocumentLocation.Request?
     public private(set) var diagnostics: [PageDiagnostic] = []
     public private(set) var styles = ""
@@ -36,6 +37,14 @@ public final class Page {
         self.scriptingEnabled = scripting
         self.url = url
         self.navigationContext = navigationContext
+    }
+
+    deinit { scripts?.close() }
+
+    /// Detach document-owned listeners and release the script realm on replacement.
+    public func close() {
+        scripts?.close()
+        scripts = nil
     }
 
     public func makeLayout(viewport: CGSize, scale: Double = 1) -> LayoutEngine {
@@ -108,6 +117,7 @@ public final class Page {
     public func prepare(
         session: BrowserSession, scripting: Bool = true, policyHeaders: [String] = []
     ) async throws {
+        close()
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
         let sheets = Set(elements.compactMap { node in
@@ -116,7 +126,11 @@ public final class Page {
         let fetched = try await resources.fetch(sheets)
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(documentURL: url, headerValues: policyHeaders)
-        let bridge = scripting && scriptingEnabled ? ScriptBridge(document: document, url: url) : nil
+        let needsRealm = scripting && scriptingEnabled && elements.contains { $0.tag == "script" && $0.scriptKind != nil }
+        let bridge = needsRealm ? ScriptBridge(document: document, url: url) : nil
+        scripts = bridge
+        bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
+        var deferred: [(Node, ScriptPolicy)] = []
         for node in elements {
             try Task.checkCancellation()
             var css: String?
@@ -146,7 +160,11 @@ public final class Page {
                         record(.unsupportedScript)
                         continue
                     }
-                    try await execute(node, using: bridge, policy: policy, resources: &resources)
+                    if node["src"] != nil, node["defer"] != nil, node["async"] == nil {
+                        deferred.append((node, policy))
+                    } else {
+                        try await execute(node, using: bridge, policy: policy, resources: &resources)
+                    }
                 }
             default: break
             }
@@ -160,9 +178,26 @@ public final class Page {
                 guard styles.utf8.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
             }
         }
+        try await runTask(using: bridge, session: session) {
+            bridge?.readyState = .interactive
+            try document.dispatchEvent(DOMEvent(type: "readystatechange"))
+        }
+        if let bridge {
+            for (node, policy) in deferred {
+                try await execute(node, using: bridge, policy: policy, resources: &resources)
+            }
+        }
+        try await runTask(using: bridge, session: session) {
+            try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
+        }
+        try await loadAssets(using: &resources)
+        try await runTask(using: bridge, session: session) {
+            bridge?.readyState = .complete
+            try document.dispatchEvent(DOMEvent(type: "readystatechange"))
+            try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
+        }
         navigation = bridge?.location.pending
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
-        try await loadAssets(using: &resources)
     }
 
     private func loadAssets(using resources: inout Resources) async throws {
@@ -215,11 +250,18 @@ public final class Page {
             }
             source = node.textContent
         }
+        try await runTask(using: bridge, session: resources.session) { try bridge.evaluate(source) }
+    }
+
+    private func runTask(
+        using bridge: ScriptBridge?, session: BrowserSession, _ operation: () throws -> Void
+    ) async throws {
         try Task.checkCancellation()
-        let session = resources.session
+        guard let bridge else { return try operation() }
         bridge.cookies = await session.cookieView(for: url)
+        try Task.checkCancellation()
         do {
-            try bridge.evaluate(source)
+            try operation()
         } catch JSError.syntax {
             record(.scriptSyntaxFailure)
         } catch {

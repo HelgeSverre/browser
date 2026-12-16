@@ -16,7 +16,7 @@ struct DOMEventTests {
         for node in [root, branch, target] {
             for capture in [true, false] {
                 node.addEventListener("ping", options: .init(capture: capture)) { event in
-                    guard let current = event.currentTarget, let original = event.target else {
+                    guard let current = event.currentTarget as? Node, let original = event.target as? Node else {
                         Issue.record("Missing event target during dispatch")
                         return
                     }

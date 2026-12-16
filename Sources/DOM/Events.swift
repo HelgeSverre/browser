@@ -1,5 +1,5 @@
 /// The phase currently being dispatched for a DOM event.
-public enum DOMEventPhase: Sendable {
+public enum DOMEventPhase: Int, Sendable {
     case none
     case capturing
     case atTarget
@@ -19,13 +19,13 @@ public struct DOMEventListenerOptions: Sendable {
     }
 }
 
-/// An opaque token that identifies a listener registered on one node.
+/// An opaque token that identifies a listener registered on one target.
 public final class DOMEventListenerToken {
     fileprivate var removed = false
     fileprivate init() {}
 }
 
-struct EventListener {
+private struct EventListener {
     let token = DOMEventListenerToken()
     let options: DOMEventListenerOptions
     let callback: (DOMEvent) -> Void
@@ -42,8 +42,8 @@ public final class DOMEvent {
     public let bubbles: Bool
     public let cancelable: Bool
 
-    public fileprivate(set) var target: Node?
-    public fileprivate(set) var currentTarget: Node?
+    public fileprivate(set) var target: DOMEventTarget?
+    public fileprivate(set) var currentTarget: DOMEventTarget?
     public fileprivate(set) var eventPhase: DOMEventPhase = .none
     public private(set) var defaultPrevented = false
 
@@ -73,10 +73,17 @@ public final class DOMEvent {
     }
 }
 
-public extension Node {
+/// Common event dispatch for tree nodes and the document's window.
+public class DOMEventTarget {
+    private var eventListeners: [String: [EventListener]] = [:]
+
+    public init() {}
+
+    func eventParent(for event: DOMEvent) -> DOMEventTarget? { nil }
+
     /// Registers a listener and returns a token for deterministic removal.
     @discardableResult
-    func addEventListener(
+    public func addEventListener(
         _ type: String,
         options: DOMEventListenerOptions = .init(),
         _ listener: @escaping (DOMEvent) -> Void
@@ -86,7 +93,7 @@ public extension Node {
         return entry.token
     }
 
-    func removeEventListener(_ type: String, token: DOMEventListenerToken) {
+    public func removeEventListener(_ type: String, token: DOMEventListenerToken) {
         guard eventListeners[type]?.contains(where: { $0.token === token }) == true else { return }
         token.removed = true
         discardRemovedListeners(for: type)
@@ -99,10 +106,16 @@ public extension Node {
 
     /// Returns false on cancellation. Dispatching the same active event is an invalid state.
     @discardableResult
-    func dispatchEvent(_ event: DOMEvent) throws(DOMEventError) -> Bool {
+    public func dispatchEvent(_ event: DOMEvent) throws(DOMEventError) -> Bool {
+        try dispatchEvent(event, targetOverride: nil)
+    }
+
+    /// HTML's window load event exposes the document as its legacy target.
+    @discardableResult
+    package func dispatchEvent(_ event: DOMEvent, targetOverride: DOMEventTarget?) throws(DOMEventError) -> Bool {
         guard !event.dispatching else { throw .alreadyDispatching }
         event.dispatching = true
-        event.target = self
+        event.target = targetOverride ?? self
         defer {
             event.currentTarget = nil
             event.eventPhase = .none
@@ -112,26 +125,26 @@ public extension Node {
         }
 
         // Listeners may change the tree during either traversal.
-        var path = [self]
-        while let ancestor = path.last?.parent { path.append(ancestor) }
+        var path: [DOMEventTarget] = [self]
+        while let ancestor = path.last?.eventParent(for: event) { path.append(ancestor) }
 
         for node in path.reversed() {
             if event.propagationStopped { break }
-            node.invoke(event, capture: true)
+            node.invoke(event, phase: node === self ? .atTarget : .capturing, capture: true)
         }
         for node in path {
             if event.propagationStopped || (node !== self && !event.bubbles) { break }
-            node.invoke(event, capture: false)
+            node.invoke(event, phase: node === self ? .atTarget : .bubbling, capture: false)
         }
         return !event.defaultPrevented
     }
 
-    private func invoke(_ event: DOMEvent, capture: Bool) {
+    private func invoke(_ event: DOMEvent, phase: DOMEventPhase, capture: Bool) {
         // Swift's array snapshot defers additions to the next invocation. Tokens
         // also mark removals in any active snapshot, including nested dispatch.
         guard let snapshot = eventListeners[event.type] else { return }
         event.currentTarget = self
-        event.eventPhase = self === event.target ? .atTarget : (capture ? .capturing : .bubbling)
+        event.eventPhase = phase
         var removedOnce = false
         for listener in snapshot where listener.options.capture == capture && !listener.token.removed {
             if listener.options.once {

@@ -17,9 +17,8 @@ final class DocumentLocation {
         self.url = url
     }
 
-    func install(in context: JSContext, document: JSObject) {
+    func install(in context: JSContext, document: JSObject, window: JSObject) {
         let location = JSObject()
-        let window = JSObject()
         window["document"] = .object(document)
         for name in ["window", "self", "globalThis"] {
             context.setGlobal(name, value: .object(window))

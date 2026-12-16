@@ -10,13 +10,18 @@ public enum NodeNamespace: Sendable {
 /// Nodes carry tree data and event listeners. CSS, layout, paint and JavaScript
 /// state belong to their own layers and reference this model through stable DOM
 /// APIs as those layers are introduced.
-public final class Node {
+public final class Node: DOMEventTarget {
     public let tag: String
     public let namespace: NodeNamespace
     public var attributes: [String: String]
     public var children: [Node]
     public weak var parent: Node?
-    var eventListeners: [String: [EventListener]] = [:]
+    package weak var documentWindow: DOMEventTarget?
+
+    override func eventParent(for event: DOMEvent) -> DOMEventTarget? {
+        if let parent { return parent }
+        return event.type == "load" ? nil : documentWindow
+    }
 
     /// Character data for text and comment nodes.
     public var data: String
