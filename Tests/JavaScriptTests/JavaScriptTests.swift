@@ -305,6 +305,57 @@ struct JavaScriptTests {
         #expect(trace == "rejection,thenable,finally,thenable!", "got \(trace)")
     }
 
+    @Test("host promise settlement waits for a checkpoint and only settles once")
+    func hostPromiseSettlement() throws {
+        let context = JSContext()
+        let promise = try context.makePromise()
+        context.setGlobal("pending", value: promise.value)
+        _ = try context.evaluate("var trace = ''; pending.then(value => trace = value)")
+
+        try context.resolve(promise, with: .string("first"))
+        try context.reject(promise, typeError: "late failure")
+        #expect(try context.evaluate("trace").description == "")
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors == [])
+        #expect(try context.evaluate("trace").description == "first")
+
+        let adopted = try context.makePromise()
+        context.setGlobal("adopted", value: adopted.value)
+        _ = try context.evaluate("adopted.then(value => trace += ':' + value)")
+        let thenable = try context.evaluate("({ then(resolve) { resolve('adopted'); } })")
+        try context.resolve(adopted, with: thenable)
+        try context.reject(adopted, typeError: "late adoption failure")
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("trace").description == "first:adopted")
+    }
+
+    @Test("host promise failure and JSON parsing use JavaScript values")
+    func hostPromiseFailureAndJSON() throws {
+        let context = JSContext()
+        let failure = try context.makePromise()
+        let parsed = try context.makePromise()
+        let invalid = try context.makePromise()
+        context.setGlobal("failure", value: failure.value)
+        context.setGlobal("parsed", value: parsed.value)
+        context.setGlobal("invalid", value: invalid.value)
+        _ = try context.evaluate(
+            "var trace = ''; failure.catch(error => trace += error.name); parsed.then(value => trace += ':' + value.item); invalid.catch(error => trace += ':' + error.name)")
+
+        try context.reject(failure, typeError: "unavailable")
+        try context.resolve(parsed, json: "{\"item\": 7}")
+        try context.resolve(invalid, json: "{")
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("trace").description == "TypeError:7:SyntaxError")
+
+        let other = JSContext()
+        #expect(throws: JSError.type("host promise belongs to a different context")) {
+            try other.resolve(parsed, with: .undefined)
+        }
+        context.invalidate()
+        #expect(throws: JSError.host("context is invalidated")) {
+            try context.resolve(parsed, with: .undefined)
+        }
+    }
+
     @Test("host microtasks report errors and continue in their shared FIFO")
     func microtaskDelivery() throws {
         let context = JSContext()

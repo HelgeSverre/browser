@@ -168,14 +168,19 @@ private struct JSONParser {
 }
 
 extension JSInterpreter {
+    /// Runs the same parser used by the JSON intrinsic without evaluating source text.
+    func parseJSON(_ text: String) throws -> JSValue {
+        var parser = JSONParser(text, interpreter: self)
+        return try parser.parseDocument()
+    }
+
     func installJSON() {
         let json = makeObject()
         globalObject.defineOwn("JSON", .hidden(.object(json)))
         defineTag(json, "JSON")
 
         method(json, "parse", 2) { interpreter, _, arguments, _ in
-            var parser = JSONParser(try interpreter.toString(arguments.at(0)), interpreter: interpreter)
-            let value = try parser.parseDocument()
+            let value = try interpreter.parseJSON(try interpreter.toString(arguments.at(0)))
             guard JSInterpreter.isCallable(arguments.at(1)) else { return value }
             let root = interpreter.makeObject()
             root.defineOwn("", JSProperty(slot: .data(value)))
