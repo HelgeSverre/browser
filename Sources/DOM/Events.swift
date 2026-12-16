@@ -35,16 +35,37 @@ public enum DOMEventError: Error {
     case alreadyDispatching
 }
 
-/// Properties carried by mouse and keyboard-generated activation events.
-package struct MouseEventDetails: Sendable {
-    package var button = 0
-    package var detail = 0
+package struct DOMEventModifiers: Sendable {
     package var metaKey = false
     package var shiftKey = false
     package var ctrlKey = false
     package var altKey = false
 
     package init() {}
+}
+
+/// Properties carried by mouse and keyboard-generated activation events.
+package struct MouseEventDetails: Sendable {
+    package var button = 0
+    package var buttons = 0
+    package var detail = 0
+    package var clientX = 0.0
+    package var clientY = 0.0
+    package var modifiers = DOMEventModifiers()
+
+    package init() {}
+}
+
+package struct KeyboardEventDetails: Sendable {
+    package let key: String
+    package let code: String
+    package var isRepeat = false
+    package var modifiers = DOMEventModifiers()
+
+    package init(key: String, code: String) {
+        self.key = key
+        self.code = code
+    }
 }
 
 /// A mutable event object. It is deliberately independent of JavaScript and
@@ -54,6 +75,7 @@ public final class DOMEvent {
     public let bubbles: Bool
     public let cancelable: Bool
     package var mouse: MouseEventDetails?
+    package var keyboard: KeyboardEventDetails?
     package var relatedTarget: DOMEventTarget?
 
     public fileprivate(set) var target: DOMEventTarget?

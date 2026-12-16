@@ -14,6 +14,7 @@ final class DocumentFocus {
     private var generation = 0
     private var pendingChange: FocusChange?
     private var focusedPath: [Node] = []
+    private var keyboardInput = true
 
     private(set) var focused: Node?
     private(set) var isVisible = false
@@ -21,6 +22,22 @@ final class DocumentFocus {
 
     init(document: Node) {
         self.document = document
+    }
+
+    var activeElement: Node? {
+        if let focused { return focused }
+        let root = document.children.first { !$0.tag.hasPrefix("#") }
+        return root?.children.first { $0.tag == "body" } ?? root
+    }
+
+    func keyboardDidPress() {
+        keyboardInput = true
+        if let focused, !isVisible { focus(focused, visible: true, preventScroll: true) }
+    }
+
+    func focusFromScript(_ target: Node, visible: Bool?, preventScroll: Bool) {
+        let indicate = target.requiresKeyboardInputForFocus || (focused == nil ? keyboardInput : isVisible)
+        focus(target, visible: visible ?? indicate, preventScroll: preventScroll)
     }
 
     func focus(_ target: Node?, visible: Bool, preventScroll: Bool = false) {
@@ -35,6 +52,7 @@ final class DocumentFocus {
     /// Applies pointer focus without creating a visible focus indicator for controls
     /// that do not require keyboard input.
     func focusFromPointer(_ target: Node?) {
+        keyboardInput = false
         focus(target, visible: target?.requiresKeyboardInputForFocus ?? false, preventScroll: true)
     }
 
@@ -46,7 +64,7 @@ final class DocumentFocus {
             return
         }
         let currentPath = focused.elementAncestors
-        if sameNodes(focusedPath, currentPath) { return }
+        if focusedPath.elementsEqual(currentPath, by: { $0 === $1 }) { return }
         clearState(for: focusedPath)
         focusedPath = currentPath
         updateState(for: focused)
@@ -54,7 +72,6 @@ final class DocumentFocus {
     }
 
     func takeChange() -> FocusChange? {
-        reconcile()
         defer { pendingChange = nil }
         return pendingChange
     }
@@ -134,10 +151,6 @@ final class DocumentFocus {
             id: focused.map(ObjectIdentifier.init), visible: isVisible, preventScroll: preventScroll)
     }
 
-    private func sameNodes(_ left: [Node], _ right: [Node]) -> Bool {
-        left.count == right.count && zip(left, right).allSatisfy { $0 === $1 }
-    }
-
     private func dispatch(
         _ type: String, to target: Node, relatedTarget: Node?, bubbles: Bool = false
     ) {
@@ -149,7 +162,7 @@ final class DocumentFocus {
 
 private extension Node {
     var requiresKeyboardInputForFocus: Bool {
-        if tag == "textarea" || self["contenteditable"] != nil { return true }
+        if tag == "textarea" || (self["contenteditable"] != nil && naturallyFocusable) { return true }
         guard tag == "input" else { return false }
         switch self["type"]?.lowercased() {
         case "button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit":
@@ -165,7 +178,7 @@ extension ScriptBridge {
         documentObject.defineAccessor("activeElement", getter: { [weak self] in
             guard let self else { return .null }
             focus.reconcile()
-            return wrap(focus.focused ?? fallbackActiveElement())
+            return wrap(focus.activeElement)
         })
     }
 
@@ -184,31 +197,24 @@ extension ScriptBridge {
         defineMethod("focus", on: object) { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let options = arguments.first.flatMap(FocusOptions.init)
-            focus.focus(node, visible: options?.visible ?? false, preventScroll: options?.preventScroll ?? false)
-            needsLayout = true
+            focus.focusFromScript(node, visible: options?.visible, preventScroll: options?.preventScroll ?? false)
             return .undefined
         }
         defineMethod("blur", on: object) { [weak self, weak node] _ in
             guard let self, let node, focus.focused === node else { return .undefined }
             focus.focus(nil, visible: false)
-            needsLayout = true
             return .undefined
         }
-    }
-
-    private func fallbackActiveElement() -> Node? {
-        let root = document.children.first { !$0.tag.hasPrefix("#") }
-        return root?.children.first { $0.tag == "body" } ?? root
     }
 }
 
 private struct FocusOptions {
-    let visible: Bool
+    let visible: Bool?
     let preventScroll: Bool
 
     init?(_ value: JSValue) {
         guard case let .object(options) = value else { return nil }
-        visible = options["focusVisible"]?.isTruthy ?? false
+        visible = options["focusVisible"]?.isTruthy
         preventScroll = options["preventScroll"]?.isTruthy ?? false
     }
 }

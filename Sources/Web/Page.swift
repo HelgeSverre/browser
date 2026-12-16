@@ -14,10 +14,22 @@ public final class Page {
     public private(set) var url: URL
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
+    private let interaction: DocumentInteraction
     private var scripts: ScriptBridge?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
-    public private(set) var styles = ""
+    public private(set) var styles = "" {
+        didSet { parsedSheet = nil }
+    }
+    private var parsedSheet: StyleSheet?
+    package var viewportWidth: Double = 0
+
+    private var styleSheet: StyleSheet {
+        if let parsedSheet { return parsedSheet.resized(to: viewportWidth) }
+        let sheet = LayoutEngine.styleSheet(css: styles, scriptingEnabled: scriptingEnabled, viewportWidth: viewportWidth)
+        parsedSheet = sheet
+        return sheet
+    }
     public private(set) var images: [String: CGImage] = [:]
     public private(set) var fonts: [String: [Data]] = [:]
     public var title: String {
@@ -34,9 +46,23 @@ public final class Page {
         html: String, url: URL, scripting: Bool = true, navigationContext: NavigationContext = .sameSite
     ) {
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
+        interaction = DocumentInteraction(document: document)
         self.scriptingEnabled = scripting
         self.url = url
         self.navigationContext = navigationContext
+        interaction.focus.isRendered = { [weak self] in self?.isRendered($0) == true }
+    }
+
+    /// A script may focus an element before first paint or immediately after
+    /// a mutation. Only its ancestor chain needs up-to-date computed styles.
+    private func isRendered(_ node: Node) -> Bool {
+        var style: [String: String] = [:]
+        let sheet = styleSheet
+        for element in node.elementAncestors.reversed() {
+            style = sheet.style(for: element, inheriting: style)
+            if style["display"] == "none" { return false }
+        }
+        return style["display"] != "contents" && !["hidden", "collapse"].contains(style["visibility"])
     }
 
     deinit { scripts?.close() }
@@ -50,9 +76,10 @@ public final class Page {
     public func makeLayout(
         viewport: CGSize, scale: Double = 1, scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutEngine {
-        LayoutEngine(
-            document, css: styles, viewport: viewport, images: images, fonts: fonts,
-            scriptingEnabled: scriptingEnabled, scale: scale, scrollbarStyle: scrollbarStyle)
+        viewportWidth = viewport.width
+        return LayoutEngine(
+            document, sheet: styleSheet, viewport: viewport, images: images, fonts: fonts,
+            scale: scale, scrollbarStyle: scrollbarStyle)
     }
 
     public func scrollOffset(forFragment fragment: String, viewport: CGSize) -> Double {
@@ -69,7 +96,7 @@ public final class Page {
 
     public static func load(
         _ url: URL, source: NavigationSource = .direct, session: BrowserSession = BrowserSession(),
-        scripting: Bool = true
+        scripting: Bool = true, viewportWidth: Double = 0
     ) async throws -> sending Page {
         var target = url
         var navigationSource = source
@@ -77,7 +104,7 @@ public final class Page {
         for _ in 0...maximumScriptNavigations {
             try Task.checkCancellation()
             let page = try await loadDocument(
-                target, source: navigationSource, session: session, scripting: scripting)
+                target, source: navigationSource, session: session, scripting: scripting, viewportWidth: viewportWidth)
             try Task.checkCancellation()
             switch page.navigation {
             case .none:
@@ -99,7 +126,7 @@ public final class Page {
     }
 
     private static func loadDocument(
-        _ url: URL, source: NavigationSource, session: BrowserSession, scripting: Bool
+        _ url: URL, source: NavigationSource, session: BrowserSession, scripting: Bool, viewportWidth: Double
     ) async throws -> sending Page {
         let response: Response
         if url.isFileURL {
@@ -112,6 +139,7 @@ public final class Page {
         let page = Page(
             html: String(decoding: response.data, as: UTF8.self), url: response.url,
             scripting: scripting, navigationContext: response.navigationContext)
+        page.viewportWidth = viewportWidth
         try await page.prepare(
             session: session, scripting: scripting,
             policyHeaders: response.headerValues(for: "Content-Security-Policy"),
@@ -134,7 +162,7 @@ public final class Page {
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(documentURL: url, headerValues: policyHeaders, embedderPolicy: embedderPolicy)
         let bridge = scripting && scriptingEnabled
-            ? ScriptBridge(document: document, url: url, policy: policy, now: now) : nil
+            ? ScriptBridge(document: document, url: url, policy: policy, now: now, focus: interaction.focus) : nil
         scripts = bridge
         bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
         var deferred: [(Node, ScriptPolicy)] = []
@@ -209,19 +237,19 @@ public final class Page {
     }
 
     package struct TaskUpdate: Sendable {
-        package let needsLayout: Bool
+        package var needsLayout: Bool
+        package let userActions: UserActionState
+        package let focus: FocusChange?
+        package let canceled: Bool
         package let title: String?
         package let navigation: DocumentNavigation?
         package let link: (href: String, target: String?)?
     }
 
-    /// Static documents can follow a link directly. Keep the realm in the
-    /// input path while pending work could still install a new listener.
-    package var activationDocumentID: ObjectIdentifier? {
-        guard let scripts,
-              !scripts.listeners.isEmpty || scripts.fetches.hasPending || scripts.nextTaskDeadline != nil
-        else { return nil }
-        return ObjectIdentifier(document)
+    package var hasScripts: Bool { scripts != nil }
+
+    package func takeFocusChange() -> FocusChange? {
+        interaction.focus.takeChange()
     }
 
     package var nextTaskDeadline: ContinuousClock.Instant? { scripts?.nextTaskDeadline }
@@ -239,35 +267,41 @@ public final class Page {
     /// User input and timers share the cookie view and microtask checkpoint.
     /// Recheck the realm after suspensions that can replace the document.
     package func runDueTask(
-        session: BrowserSession, activation: LinkActivation? = nil,
+        session: BrowserSession, input: DocumentInput? = nil,
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
-        guard let bridge = scripts else { return nil }
-        if let activation {
-            guard activation.documentID == ObjectIdentifier(document) else { return nil }
-        } else if !bridge.hasDueTask { return nil }
-        let cookies = await session.cookieView(for: url)
-        try Task.checkCancellation()
-        guard scripts === bridge else { return nil }
-        bridge.needsLayout = false
-        bridge.titleChanged = false
-        var link: (href: String, target: String?)?
-        let writes = performTask(using: bridge, cookies: cookies) {
-            if let activation {
-                guard let node = document.descendants.first(where: { ObjectIdentifier($0) == activation.nodeID }),
-                      node.tag == "a", !node.excludedFromInteraction,
-                      try activation.dispatch(to: node), let href = node["href"] else { return }
-                link = (href, node["target"])
-            } else {
-                try bridge.runNextTask()
+        if let input {
+            guard input.documentID == ObjectIdentifier(document) else { return nil }
+        } else if scripts?.hasDueTask != true { return nil }
+
+        var outcome = DocumentInteraction.Result()
+        var focus: FocusChange?
+        if let bridge = scripts {
+            let cookies = await session.cookieView(for: url)
+            try Task.checkCancellation()
+            guard scripts === bridge else { return nil }
+            bridge.needsLayout = false
+            bridge.titleChanged = false
+            let writes = performTask(using: bridge, cookies: cookies) {
+                if let input {
+                    outcome = try interaction.handle(input.action)
+                } else {
+                    try bridge.runNextTask()
+                }
             }
+            focus = interaction.focus.takeChange()
+            if bridge.location.rejected { record(.navigationPolicyRejected) }
+            try await commit(writes, using: bridge, session: session)
+            guard scripts === bridge else { return nil }
+        } else if let input {
+            outcome = try interaction.handle(input.action)
+            focus = interaction.focus.takeChange()
         }
-        if bridge.location.rejected { record(.navigationPolicyRejected) }
-        let update = TaskUpdate(
-            needsLayout: bridge.needsLayout, title: bridge.titleChanged ? title : nil,
-            navigation: bridge.location.takeRequest(), link: link)
-        try await commit(writes, using: bridge, session: session)
-        return scripts === bridge ? update : nil
+        if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
+        return TaskUpdate(
+            needsLayout: scripts?.needsLayout == true, userActions: outcome.changes,
+            focus: focus, canceled: outcome.canceled, title: scripts?.titleChanged == true ? title : nil,
+            navigation: scripts?.location.takeRequest(), link: outcome.link)
     }
 
     package func updateFragment(to destination: URL) {
@@ -368,6 +402,7 @@ public final class Page {
             record(.scriptRuntimeFailure)
         }
         bridge.checkpoint()
+        if bridge.needsLayout { interaction.reconcile() }
         return bridge.writes
     }
 

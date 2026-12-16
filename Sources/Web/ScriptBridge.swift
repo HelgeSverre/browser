@@ -36,12 +36,12 @@ final class ScriptBridge {
 
     init(
         document: Node, url: URL, policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant,
-        focus: DocumentFocus? = nil
+        focus: DocumentFocus
     ) {
         self.policy = policy
         timers = DocumentTimers(now: now)
         self.document = document
-        self.focus = focus ?? DocumentFocus(document: document)
+        self.focus = focus
         location = DocumentLocation(url: url)
         let host = JSObject()
         document.documentWindow = windowTarget

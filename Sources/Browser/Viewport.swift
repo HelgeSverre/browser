@@ -1,4 +1,5 @@
 import AppKit
+import DOM
 import Layout
 import Metal
 import Networking
@@ -17,7 +18,11 @@ struct Frame: Sendable {
     let image: CGImage?
     let links: [LinkRegion]
     let focusTargets: [FocusTarget]
-    let activationDocumentID: ObjectIdentifier?
+    let programmaticFocusTargets: [FocusTarget]
+    let hitRegions: [HitRegion]
+    let documentID: ObjectIdentifier
+    let hasScripts: Bool
+    let focus: FocusChange?
     let height: Double
     let request: FrameRequest
 }
@@ -41,7 +46,7 @@ actor Content {
         self.session = session
     }
 
-    func navigate(to url: URL, action: NavigationAction = .direct) async throws
+    func navigate(to url: URL, action: NavigationAction = .direct, viewportWidth: Double = 0) async throws
         -> (url: URL, title: String, diagnostics: String?)
     {
         if action != .userReload, action != .scriptReload, let page,
@@ -58,7 +63,7 @@ actor Content {
         case .initiatedBy(let document): .initiatedBy(document)
         case .userReload: .userReload(page?.navigationContext ?? .sameSite)
         }
-        let loaded = try await Page.load(url, source: source, session: session)
+        let loaded = try await Page.load(url, source: source, session: session, viewportWidth: viewportWidth)
         try Task.checkCancellation()
         page?.close()
         page = loaded
@@ -80,18 +85,23 @@ actor Content {
         page?.observeTasks(wake) ?? (nil, false)
     }
 
-    func nextTask(activation: LinkActivation? = nil) async throws -> Page.TaskUpdate? {
+    func nextTask(input: DocumentInput? = nil) async throws -> Page.TaskUpdate? {
         try Task.checkCancellation()
-        guard let current = page,
-              let update = try await current.runDueTask(session: session, activation: activation),
+        guard let current = page else { return nil }
+        guard var update = try await current.runDueTask(session: session, input: input),
               page === current else { return nil }
-        if update.needsLayout { layout = nil }
+        if update.needsLayout {
+            layout = nil
+        } else if let layout, layout.updateUserActions(update.userActions) {
+            update.needsLayout = true
+        }
         return update
     }
 
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
         try Task.checkCancellation()
         guard let page else { return nil }
+        page.viewportWidth = request.size.width
         if let layout {
             layout.resize(to: request.size, scale: request.scale, scrollbarStyle: request.scrollbarStyle)
         } else {
@@ -117,7 +127,8 @@ actor Content {
         completed.scroll = offset
         return Frame(
             image: image, links: result.links, focusTargets: result.focusTargets,
-            activationDocumentID: page.activationDocumentID,
+            programmaticFocusTargets: result.programmaticFocusTargets, hitRegions: result.hitRegions,
+            documentID: ObjectIdentifier(page.document), hasScripts: page.hasScripts, focus: page.takeFocusChange(),
             height: result.contentHeight,
             request: completed)
     }
@@ -158,13 +169,19 @@ final class Viewport: NSView {
     private(set) var drawing: Task<Void, Never>?
     private(set) var pageTasks: Task<Void, Never>?
     private var wake: AsyncStream<Void>.Continuation?
-    private var activations: [(input: LinkActivation, disposition: LinkDisposition?)] = []
+    private var inputPaused = false
+    private var inputs: [ViewportInput] = []
+    private var applyingKeyDefault = false
     private var revision: UInt64 = 0
     private var pending: FrameRequest?
     private var active: FrameRequest?
     private var scroll = 0.0
     private(set) var focusedTargetID: ObjectIdentifier?
-    private var pressedLink: (nodeID: ObjectIdentifier, button: Int)?
+    private var focusVisible = false
+    private var revealFocus = false
+    private var pointer: MouseEventDetails?
+    private var hoveredTargetID: ObjectIdentifier?
+    private var retargetedPointer = false
     private var hasPage = false
 
     init(frame: NSRect = .zero, session: BrowserSession = BrowserSession()) {
@@ -184,6 +201,10 @@ final class Viewport: NSView {
         focusOverlay.lineJoin = .round
         focusOverlay.isHidden = true
         layer?.addSublayer(focusOverlay)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited,
+                                   .cursorUpdate, .enabledDuringMouseDrag],
+            owner: self, userInfo: nil))
         NotificationCenter.default.addObserver(
             self, selector: #selector(scrollerStyleChanged(_:)),
             name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
@@ -209,20 +230,25 @@ final class Viewport: NSView {
         active = nil
         pending = nil
         scroll = 0
-        clearFocus()
         frameData = nil
+        clearFocus()
+        hoveredTargetID = nil
+        pointer = nil
+        retargetedPointer = false
     }
 
     func startPage() {
+        let lastPointer = pointer
         reset()
+        pointer = lastPointer
         hasPage = true
         requestFrame()
         resumePageTasks()
     }
 
     func pausePageTasks() {
-        pressedLink = nil
-        activations.removeAll()
+        inputPaused = true
+        inputs.removeAll()
         wake?.finish()
         wake = nil
         pageTasks?.cancel()
@@ -231,6 +257,7 @@ final class Viewport: NSView {
 
     func resumePageTasks() {
         guard hasPage, pageTasks == nil else { return }
+        inputPaused = false
         let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.wake = wake
         pageTasks = Task { [weak self, content] in
@@ -244,17 +271,28 @@ final class Viewport: NSView {
             var iterator = signals.makeAsyncIterator()
             do {
                 while let self, await self.waitForTask(&iterator, wake: wake) {
-                    let activation = activations.isEmpty ? nil : activations.removeFirst()
-                    let update = try await content.nextTask(activation: activation?.input)
+                    let event = inputs.isEmpty ? nil : inputs.removeFirst()
+                    let update = try await content.nextTask(input: event?.input)
                     guard !Task.isCancelled else { return }
                     guard let update else { continue }
+                    if let change = update.focus, !inputs.contains(where: \.changesFocus) {
+                        applyFocus(change)
+                        if !update.needsLayout, let frame = frameData { updateFocusOverlay(in: frame) }
+                    }
                     if update.needsLayout {
                         revision &+= 1
                         requestFrame()
                     }
                     onDocumentUpdate(update)
-                    if !Task.isCancelled, update.navigation == nil, let link = update.link {
-                        followLink(link.href, target: link.target, disposition: activation?.disposition)
+                    guard !Task.isCancelled, update.navigation == nil else { continue }
+                    if let link = update.link {
+                        followLink(link.href, target: link.target, disposition: event?.disposition)
+                    } else if let key = event?.key, !update.canceled {
+                        if update.needsLayout { await drawing?.value }
+                        guard !Task.isCancelled else { return }
+                        applyingKeyDefault = true
+                        performKeyDefault(key)
+                        applyingKeyDefault = false
                     }
                 }
             } catch {
@@ -268,9 +306,9 @@ final class Viewport: NSView {
     private func waitForTask(
         _ signals: inout AsyncStream<Void>.Iterator, wake: AsyncStream<Void>.Continuation
     ) async -> Bool {
-        while !Task.isCancelled, activations.isEmpty {
+        while !Task.isCancelled, inputs.isEmpty {
             let (deadline, fetching) = await content.observeTasks(wake)
-            if Task.isCancelled || !activations.isEmpty { break }
+            if Task.isCancelled || !inputs.isEmpty { break }
             if let deadline, deadline <= .now { return true }
             guard deadline != nil || fetching else { return false }
             let alarm = deadline.map { time in
@@ -324,59 +362,109 @@ final class Viewport: NSView {
         scroll(by: -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 28))
     }
 
-    override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
-        clearFocus()
-        beginLinkPress(event)
+    private func enqueue(
+        _ action: DocumentInput.Action, key: NSEvent? = nil, disposition: LinkDisposition? = nil
+    ) {
+        guard hasPage, !inputPaused, let frame = frameData else { return }
+        let event = ViewportInput(
+            input: DocumentInput(documentID: frame.documentID, action: action),
+            key: key, disposition: disposition)
+        if applyingKeyDefault {
+            // The default action belongs to the keydown that just finished,
+            // even if keyup or another Tab is already waiting.
+            inputs.insert(event, at: 0)
+        } else if event.isMove, inputs.last?.isMove == true {
+            inputs[inputs.count - 1] = event
+        } else {
+            inputs.append(event)
+        }
+        wake?.yield()
+        resumePageTasks()
     }
 
-    override func mouseUp(with event: NSEvent) { endLinkPress(event) }
+    override func mouseEntered(with event: NSEvent) { track(event, phase: .boundary) }
+    override func mouseMoved(with event: NSEvent) { track(event, phase: .move) }
+    override func mouseDragged(with event: NSEvent) { track(event, phase: .move) }
+
+    func windowDidResignKey() {
+        focusOverlay.isHidden = true
+        var mouse = pointer ?? MouseEventDetails()
+        mouse.buttons = 0
+        pointer = nil
+        hoveredTargetID = nil
+        enqueue(.pointer(.cancel, target: nil, focus: nil, mouse: mouse))
+    }
+
+    func windowDidBecomeKey() {
+        guard let window, let frame = frameData else { return }
+        updateFocusOverlay(in: frame)
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        guard bounds.contains(point) else { return }
+        var mouse = MouseEventDetails()
+        mouse.clientX = point.x
+        mouse.clientY = point.y
+        pointer = mouse
+        updatePointer(in: frame, previous: nil)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        let mouse = event.mouseDetails(at: convert(event.locationInWindow, from: nil))
+        pointer = nil
+        hoveredTargetID = nil
+        enqueue(.pointer(.boundary, target: nil, focus: nil, mouse: mouse))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        NSCursor.forCSS(frameData?.hit(at: point)?.cursor).set()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        track(event, phase: .down)
+    }
+
+    override func mouseUp(with event: NSEvent) { track(event, phase: .up) }
 
     override func otherMouseDown(with event: NSEvent) {
         guard event.buttonNumber == 2 else { super.otherMouseDown(with: event); return }
-        beginLinkPress(event)
+        track(event, phase: .down)
     }
 
     override func otherMouseUp(with event: NSEvent) {
         guard event.buttonNumber == 2 else { super.otherMouseUp(with: event); return }
-        endLinkPress(event)
+        track(event, phase: .up)
     }
 
-    private func link(at event: NSEvent) -> LinkRegion? {
+    private func track(_ event: NSEvent, phase: DocumentInput.PointerPhase) {
         let point = convert(event.locationInWindow, from: nil)
-        return frameData?.links.last(where: { $0.rect.contains(point) })
+        let mouse = event.mouseDetails(at: point)
+        pointer = bounds.contains(point) ? mouse : nil
+        retargetedPointer = false
+        guard let frame = frameData else { return }
+        let hit = pointer == nil ? nil : frame.hit(at: point)
+        if pointer != nil { NSCursor.forCSS(hit?.cursor).set() }
+        if phase == .move, !frame.hasScripts, hoveredTargetID == hit?.nodeID { return }
+        hoveredTargetID = hit?.nodeID
+        let disposition: LinkDisposition? = mouse.modifiers.metaKey || mouse.button == 1
+            ? (mouse.modifiers.shiftKey ? .newTab : .backgroundTab) : nil
+        enqueue(.pointer(phase, target: hit?.nodeID, focus: hit?.focusID, mouse: mouse), disposition: disposition)
     }
 
-    private func beginLinkPress(_ event: NSEvent) {
-        pressedLink = link(at: event).map { ($0.nodeID, event.buttonNumber) }
-    }
-
-    private func endLinkPress(_ event: NSEvent) {
-        defer { pressedLink = nil }
-        guard let pressedLink, pressedLink.button == event.buttonNumber,
-              let link = link(at: event), link.nodeID == pressedLink.nodeID else { return }
-        activate(link.nodeID, href: link.href, target: link.target, event: event)
-    }
-
-    private func activate(_ id: ObjectIdentifier, href: String, target: String?, event: NSEvent) {
-        let flags = event.modifierFlags
-        let middle = event.type == .otherMouseUp
-        let disposition: LinkDisposition? = flags.contains(.command) || middle
-            ? (flags.contains(.shift) ? .newTab : .backgroundTab) : nil
-        guard let documentID = frameData?.activationDocumentID else {
-            followLink(href, target: target, disposition: disposition)
-            return
+    private func updatePointer(in frame: Frame, previous: FrameRequest?) {
+        guard let pointer else { return }
+        let point = CGPoint(x: pointer.clientX, y: pointer.clientY)
+        let hit = bounds.contains(point) ? frame.hit(at: point) : nil
+        if window?.isKeyWindow == true { NSCursor.forCSS(hit?.cursor).set() }
+        if previous?.scroll != frame.request.scroll || previous?.size != frame.request.size {
+            retargetedPointer = false
         }
-        var input = LinkActivation(documentID: documentID, nodeID: id)
-        input.mouse.button = middle ? 1 : 0
-        input.mouse.detail = event.type == .keyDown ? 0 : event.clickCount
-        input.mouse.metaKey = flags.contains(.command)
-        input.mouse.shiftKey = flags.contains(.shift)
-        input.mouse.ctrlKey = flags.contains(.control)
-        input.mouse.altKey = flags.contains(.option)
-        activations.append((input, disposition))
-        wake?.yield()
-        resumePageTasks()
+        // A hover rule can hide its own target. Do not feed the resulting
+        // layout back into an unlimited series of synthetic boundary events.
+        guard !retargetedPointer, hit?.nodeID != hoveredTargetID else { return }
+        hoveredTargetID = hit?.nodeID
+        retargetedPointer = true
+        enqueue(.pointer(.boundary, target: hit?.nodeID, focus: nil, mouse: pointer))
     }
 
     private func followLink(_ href: String, target: String?, disposition: LinkDisposition?) {
@@ -384,6 +472,19 @@ final class Viewport: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        guard frameData?.hasScripts == true else {
+            performKeyDefault(event)
+            return
+        }
+        enqueue(.key(event.keyDetails, down: true), key: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        guard frameData?.hasScripts == true else { super.keyUp(with: event); return }
+        enqueue(.key(event.keyDetails, down: false))
+    }
+
+    private func performKeyDefault(_ event: NSEvent) {
         guard let command = KeyboardNavigation.command(for: event) else {
             super.keyDown(with: event)
             return
@@ -397,12 +498,6 @@ final class Viewport: NSView {
         case .activate: activateFocus(with: event)
         case .back: onBack()
         case .forward: onForward()
-        }
-    }
-
-    override func resetCursorRects() {
-        for link in frameData?.links ?? [] where link.rect.intersects(bounds) {
-            addCursorRect(link.rect.intersection(bounds), cursor: .pointingHand)
         }
     }
 
@@ -456,7 +551,9 @@ final class Viewport: NSView {
     }
 
     private func present(_ frame: Frame, on drawable: (any CAMetalDrawable)?) {
+        let previous = frameData?.request
         frameData = frame
+        if let change = frame.focus { applyFocus(change) }
         if pending == nil { scroll = frame.request.scroll }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -469,7 +566,7 @@ final class Viewport: NSView {
         updateFocusOverlay(in: frame)
         drawable?.present()
         CATransaction.commit()
-        window?.invalidateCursorRects(for: self)
+        updatePointer(in: frame, previous: previous)
     }
 
     private func scroll(to offset: Double) {
@@ -479,40 +576,64 @@ final class Viewport: NSView {
     }
 
     private func clearFocus() {
+        if focusedTargetID != nil { enqueue(.focus(nil)) }
         focusedTargetID = nil
+        focusVisible = false
+        revealFocus = false
         focusOverlay.isHidden = true
+    }
+
+    private func applyFocus(_ change: FocusChange) {
+        focusedTargetID = change.id
+        focusVisible = change.visible
+        revealFocus = !change.preventScroll
     }
 
     func moveFocus(_ direction: KeyboardNavigation.FocusDirection) {
         guard let frame = frameData,
             let target = KeyboardNavigation.nextTarget(
-                after: focusedTargetID, in: frame.focusTargets, direction: direction)
+                after: focusedTargetID, in: frame.focusTargets, direction: direction, tree: frame.programmaticFocusTargets)
         else {
             clearFocus()
             onFocusExit()
             return
         }
         focusedTargetID = target.id
-        let delta = KeyboardNavigation.revealOffset(for: target, in: bounds)
+        focusVisible = true
+        revealFocus = true
         updateFocusOverlay(in: frame)
-        // Rectangles belong to the presented frame. A pending scroll may already
-        // be newer when the user traverses several links before the next paint.
-        scroll(to: scrollRange.clamped(frame.request.scroll + delta))
+        enqueue(.focus(target.id))
     }
 
     private func activateFocus(with event: NSEvent) {
-        guard let id = focusedTargetID,
-            let target = frameData?.focusTargets.first(where: { $0.id == id }),
-            let href = target.href
-        else { return }
-        activate(id, href: href, target: target.target, event: event)
+        guard let id = focusedTargetID, let frame = frameData,
+              let target = frame.programmaticFocusTargets.first(where: { $0.id == id }) else { return }
+        if frame.hasScripts {
+            var mouse = MouseEventDetails()
+            mouse.modifiers = event.webModifiers
+            enqueue(.activate(id, mouse))
+        } else if let href = target.href {
+            followLink(href, target: target.target, disposition: nil)
+        }
     }
 
     private func updateFocusOverlay(in frame: Frame) {
-        guard let id = focusedTargetID,
-            let target = frame.focusTargets.first(where: { $0.id == id })
-        else {
+        guard let id = focusedTargetID else {
+            focusOverlay.isHidden = true
+            return
+        }
+        guard let target = frame.programmaticFocusTargets.first(where: { $0.id == id }) else {
             clearFocus()
+            return
+        }
+        if revealFocus {
+            revealFocus = false
+            let delta = KeyboardNavigation.revealOffset(for: target, in: bounds)
+            // Use the scroll position that produced the target's rectangles.
+            scroll(to: scrollRange.clamped(frame.request.scroll + delta))
+        }
+        guard focusVisible, window?.isKeyWindow == true else {
+            focusOverlay.isHidden = true
             return
         }
         let path = CGMutablePath()

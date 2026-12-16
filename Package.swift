@@ -22,7 +22,7 @@ let package = Package(
         .target(name: "Web", dependencies: [
             "DOM", "HTML", "CSS", "JavaScript", "Networking", "Layout", "Graphics",
         ]),
-        .executableTarget(name: "Browser", dependencies: ["Web", "Rendering", "Networking", "Layout"]),
+        .executableTarget(name: "Browser", dependencies: ["Web", "Rendering", "Networking", "Layout", "DOM"]),
         .executableTarget(name: "Snapshot", dependencies: ["Web", "Layout", "Rendering", "PixelTest"]),
         .executableTarget(name: "SpecGen"),
         .testTarget(name: "HTMLTests", dependencies: ["HTML", "DOM"]),

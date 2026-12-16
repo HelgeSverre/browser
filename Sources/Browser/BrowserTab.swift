@@ -100,6 +100,10 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
         browser?.didClose(self)
     }
 
+    func windowDidResignKey(_ notification: Notification) { viewport.windowDidResignKey() }
+
+    func windowDidBecomeKey(_ notification: Notification) { viewport.windowDidBecomeKey() }
+
     private func apply(_ update: Page.TaskUpdate) {
         guard let current else { return }
         if let title = update.title {
@@ -167,9 +171,10 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
         window?.makeFirstResponder(viewport)
         window?.title = "Loading…"
         address.stringValue = url.absoluteString
+        let width = viewport.bounds.width
         loading = Task { [weak self, content = viewport.content] in
             do {
-                let page = try await content.navigate(to: url, action: action)
+                let page = try await content.navigate(to: url, action: action, viewportWidth: width)
                 guard let self, !Task.isCancelled else { return }
                 history.commit(page.url, replacing: entry)
                 back.isEnabled = history.previous != nil

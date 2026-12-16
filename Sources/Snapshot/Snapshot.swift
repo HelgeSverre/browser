@@ -39,7 +39,7 @@ enum Snapshot {
             exit(2)
         }
         let url = URL(string:arguments[1]).flatMap { $0.scheme == nil ? nil : $0 } ?? URL(fileURLWithPath:arguments[1])
-        let page = try await Page.load(url,scripting:options.contains("--scripts"))
+        let page = try await Page.load(url, scripting: options.contains("--scripts"), viewportWidth: Double(width))
         let diagnostics = options.contains("--diagnostics")
         if diagnostics, let summary = page.diagnosticSummary { print(summary) }
         let result = page.layout(

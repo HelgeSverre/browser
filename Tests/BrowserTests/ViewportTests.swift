@@ -151,17 +151,138 @@ struct ViewportTests {
         }
     }
 
+    private func mouse(
+        _ type: NSEvent.EventType, in viewport: Viewport, at rect: CGRect, modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        let window = try #require(viewport.window)
+        let point = viewport.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+        return try #require(NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+    }
+
     private func click(_ viewport: Viewport, at down: CGRect, releasingAt up: CGRect? = nil,
                        modifiers: NSEvent.ModifierFlags = []) throws {
-        let window = try #require(viewport.window)
-        func event(_ type: NSEvent.EventType, in rect: CGRect) throws -> NSEvent {
-            let point = viewport.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
-            return try #require(NSEvent.mouseEvent(
-                with: type, location: point, modifierFlags: modifiers, timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: down, modifiers: modifiers))
+        viewport.mouseUp(with: try mouse(.leftMouseUp, in: viewport, at: up ?? down, modifiers: modifiers))
+    }
+
+    @Test func staticStylesFollowAStationaryPointerWhenScrolling() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        tab.address.stringValue = "https://example.test/rollover"
+        tab.go()
+        await tab.loading?.value
+        let viewport = tab.viewport
+        await viewport.drawing?.value
+        let point = CGRect(x: 5, y: 5, width: 1, height: 1)
+        viewport.mouseMoved(with: try mouse(.mouseMoved, in: viewport, at: point))
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.links.map(\.rect.width) == [90, 120])
+        #expect(viewport.frameData?.hit(at: point.origin)?.cursor == "crosshair")
+        viewport.scroll(by: 40)
+        await viewport.drawing?.value
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.links.map(\.rect.width) == [120, 90])
+        viewport.moveFocus(.forward)
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.links.first?.rect.width == 150)
+        viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: point))
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.links.first?.rect.width == 110)
+        let window = try #require(tab.window)
+        window.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.links.first?.rect.width == 120)
+    }
+
+    @Test func canceledInputAndNegativeTabIndexPreserveTheNavigationStart() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        tab.address.stringValue = "https://example.test/tab"
+        tab.go()
+        await tab.loading?.value
+        let viewport = tab.viewport
+        await viewport.drawing?.value
+        let window = try #require(tab.window)
+        let initial = try #require(viewport.frameData)
+        let middle = try #require(initial.programmaticFocusTargets.first { $0.tabIndex == -1 })
+        #expect(viewport.focusedTargetID == middle.id)
+        #expect(initial.request.scroll == 0)
+        let first = try #require(initial.links.first)
+        try click(viewport, at: first.rect)
+        await viewport.pageTasks?.value
+        #expect(viewport.focusedTargetID == middle.id)
+        func tabKey(_ modifiers: NSEvent.ModifierFlags = []) throws {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\t",
+                charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: UInt16(kVK_Tab)))
+            window.sendEvent(event)
         }
-        viewport.mouseDown(with: try event(.leftMouseDown, in: down))
-        viewport.mouseUp(with: try event(.leftMouseUp, in: up ?? down))
+        try tabKey(.shift)
+        await viewport.pageTasks?.value
+        #expect(window.title == "canceled")
+        #expect(viewport.focusedTargetID == middle.id)
+        try tabKey()
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(viewport.focusedTargetID == initial.links.last?.nodeID)
+        #expect(try #require(viewport.frameData?.request.scroll) > 0)
+        try tabKey(.shift)
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(viewport.focusedTargetID == first.nodeID)
+        #expect(viewport.frameData?.request.scroll == 0)
+    }
+
+    @Test func pointerAndKeyboardChangeTheSameDocumentState() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        tab.address.stringValue = "https://example.test/actions"
+        tab.go()
+        await tab.loading?.value
+        let viewport = tab.viewport
+        func settle() async {
+            await viewport.pageTasks?.value
+            await viewport.drawing?.value
+        }
+        await settle()
+        let first = try #require(viewport.frameData?.links.first)
+        let point = CGRect(x: first.rect.minX + 2, y: first.rect.midY, width: 1, height: 1)
+        viewport.mouseMoved(with: try mouse(.mouseMoved, in: viewport, at: point))
+        await settle()
+        #expect(tab.window?.title == "enter")
+        #expect(viewport.frameData?.links.last?.rect.minY == 32)
+        viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: point))
+        await settle()
+        #expect(tab.window?.title == "pointer")
+        #expect(viewport.focusedTargetID == first.nodeID)
+        #expect(viewport.frameData?.links.last?.rect.minY == 44)
+        viewport.mouseUp(with: try mouse(.leftMouseUp, in: viewport, at: point))
+        await settle()
+        #expect(tab.window?.title == "click")
+        #expect(viewport.frameData?.links.last?.rect.minY == 32)
+        viewport.moveFocus(.forward)
+        await settle()
+        #expect(tab.window?.title == "keyboard")
+        #expect(viewport.focusedTargetID == viewport.frameData?.links.last?.nodeID)
+        viewport.mouseMoved(with: try mouse(.mouseMoved, in: viewport, at: CGRect(x: 2, y: 74, width: 1, height: 1)))
+        await settle()
+        #expect(tab.window?.title == "leave")
+        #expect(viewport.frameData?.links.last?.rect.minY == 20)
+        tab.focus()
+        await settle()
+        #expect(tab.window?.title == "blur")
+        #expect(viewport.focusedTargetID == nil)
     }
 
     @Test(arguments: [false, true])
@@ -185,8 +306,10 @@ struct ViewportTests {
         #expect(browser.tabs == [tab])
         #expect(window.title == "clicked")
         #expect(viewport.frameData?.links.first?.rect.minY == 80)
-
-        viewport.moveFocus(.forward)
+        // Canceling click suppresses navigation, not the earlier focus on mousedown.
+        #expect(viewport.focusedTargetID == link.nodeID)
+        viewport.moveFocus(.backward)
+        #expect(viewport.focusedTargetID == first.nodeID)
         let enter = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: "\\r", charactersIgnoringModifiers: "\\r", isARepeat: false,
@@ -227,6 +350,7 @@ struct ViewportTests {
         let window = try #require(first.window)
         let link = try #require(first.viewport.frameData?.links.first)
         try click(first.viewport, at: link.rect, modifiers: .command)
+        await first.viewport.pageTasks?.value
         let second = try #require(browser.tabs.first { $0 !== first })
         let group = try #require(window.tabGroup)
         #expect(group.selectedWindow === window)
@@ -395,6 +519,62 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
               document.cookie = 'answer=kept; Path=/';
               location.replace('/next');
             }, 0)</script>
+            """
+        case "/rollover":
+            """
+            <style>
+              body { margin:0; height:1800px } a { display:block; width:120px; height:40px }
+              @media (hover:hover) { a:hover { width:90px; cursor:crosshair } }
+              a:focus-visible { width:150px } a:active { width:110px }
+            </style>
+            <a href="/one">One</a><a href="/two">Two</a>
+            """
+        case "/tab":
+            """
+            <style>body { margin:0 } div { height:1700px } a { display:block; height:30px }</style>
+            <a href="/before">Before</a><div></div><span tabindex="-1">Middle</span><a href="/after">After</a>
+            <script>
+              document.querySelector("span").focus({preventScroll: true});
+              document.addEventListener("mousedown", e => e.preventDefault());
+              document.addEventListener("click", e => e.preventDefault());
+              document.addEventListener("keydown", e => {
+                if (e.shiftKey && e.key === "Tab" && e.target === document.activeElement) {
+                  e.preventDefault();
+                  document.title = "canceled";
+                }
+              }, {once: true});
+            </script>
+            """
+        case "/actions":
+            """
+            <title>Ready</title>
+            <style>
+              body { margin:0 } a { display:block; height:20px }
+              section:hover a { height:32px }
+              section:active a { height:44px }
+            </style>
+            <section><a href="/first"><span>Pointer</span></a></section><a href="/second">Keyboard</a>
+            <script>
+              const section = document.querySelector("section");
+              const link = section.querySelector("a");
+              const next = document.querySelector("section + a");
+              section.addEventListener("mouseenter", e => {
+                if (section.matches(":hover")) document.title = "enter";
+              });
+              section.addEventListener("mouseleave", e => { document.title = "leave"; });
+              section.addEventListener("focusin", e => {
+                if (document.activeElement === link && section.matches(":focus-within")
+                    && !link.matches(":focus-visible")) document.title = "pointer";
+              });
+              link.addEventListener("click", e => {
+                e.preventDefault();
+                if (e.target === document.querySelector("span") && !link.matches(":active")) document.title = "click";
+              });
+              next.addEventListener("focus", e => {
+                if (e.relatedTarget === link && next.matches(":focus-visible")) document.title = "keyboard";
+              });
+              next.addEventListener("blur", e => { if (document.activeElement === document.body) document.title = "blur"; });
+            </script>
             """
         case "/links":
             """

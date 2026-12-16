@@ -8,6 +8,20 @@ import Testing
 @Suite struct FocusTests {
     private let origin = URL(string: "https://example.test/")!
 
+    @Test func scriptCannotFocusNonRenderedElementsBeforeFirstPaint() async throws {
+        let page = Page(html: """
+            <style>section { display:none } input { visibility:hidden }</style>
+            <section><button>Hidden</button></section><input>
+            <script>
+              document.querySelector("button").focus();
+              document.querySelector("input").focus();
+              document.title = String(document.activeElement === document.body);
+            </script>
+            """, url: origin)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true")
+    }
+
     @Test func scriptFocusTracksTheActiveElementAndDispatchesTransitions() async throws {
         let page = Page(html: """
             <style>
@@ -24,6 +38,7 @@ import Testing
               second.addEventListener('focus', event => { events += event.relatedTarget === first ? 'f' : 'F'; });
               second.addEventListener('focusin', event => { events += event.relatedTarget === first ? 'i' : 'I'; });
               first.focus();
+              if (!first.matches(':focus-visible')) events += 'missing-ring';
               second.focus({ preventScroll: true, focusVisible: true });
               document.title = (document.activeElement === second) + ':' + second.tabIndex + ':' + events;
             </script>

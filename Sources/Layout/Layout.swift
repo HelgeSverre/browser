@@ -32,13 +32,26 @@ public final class LayoutEngine {
     private var root: Box
     private let interactionCandidates: [Node]
     public var contentHeight: Double { root.frame.height }
-    public init(
+    public convenience init(
         _ document: Node, css: String, viewport: CGSize, images: [String: CGImage], fonts: [String: [Data]],
         scriptingEnabled: Bool = true, scale: Double = 1, scrollbarStyle: ScrollbarStyle = .overlay
     ) {
+        let sheet = Self.styleSheet(css: css, scriptingEnabled: scriptingEnabled, viewportWidth: viewport.width)
+        self.init(document, sheet: sheet, viewport: viewport, images: images, fonts: fonts,
+                  scale: scale, scrollbarStyle: scrollbarStyle)
+    }
+
+    package static func styleSheet(css: String, scriptingEnabled: Bool, viewportWidth: Double) -> StyleSheet {
         let defaults = scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
+        return StyleSheet(author: css, userAgent: defaults, viewportWidth: viewportWidth)
+    }
+
+    package init(
+        _ document: Node, sheet: StyleSheet, viewport: CGSize, images: [String: CGImage], fonts: [String: [Data]],
+        scale: Double, scrollbarStyle: ScrollbarStyle
+    ) {
         engine = Engine(
-            viewport: viewport, sheet: StyleSheet(author: css, userAgent: defaults, viewportWidth: viewport.width),
+            viewport: viewport, sheet: sheet.resized(to: viewport.width),
             images: images, fonts: FontBook(fonts: fonts), scale: scale)
         engine.scrollbarStyle = scrollbarStyle
         // Tree order survives reflow, scrolling and changes to paint order.
@@ -61,6 +74,16 @@ public final class LayoutEngine {
     }
     public func paint(scroll: Double) -> LayoutResult {
         engine.paint(root, scroll: scroll, scale: engine.scale, candidates: interactionCandidates)
+    }
+
+    /// Interaction changes can affect siblings and ancestors, generated content,
+    /// or previously hidden elements. Keep the parsed sheet and loaded assets.
+    package func updateUserActions(_ changes: UserActionState) -> Bool {
+        guard !engine.sheet.userActions.isDisjoint(with: changes) else { return false }
+        engine.clearMatches()
+        root = engine.build(root.node)
+        engine.layout(root, width: engine.viewport.width, height: engine.viewport.height)
+        return true
     }
 
     public func scrollOffset(forFragment fragment: String) -> Double {
@@ -229,6 +252,8 @@ final class Engine {
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
 
+    func clearMatches() { matched.removeAll(keepingCapacity: true) }
+
     init(viewport: CGSize, sheet: StyleSheet, images: [String: CGImage], fonts: FontBook, scale: Double = 1) {
         self.viewport = viewport
         self.scale = Self.validScale(scale)
@@ -261,7 +286,7 @@ final class Engine {
             for property in [
                 "font-family", "font-size", "font-weight", "font-style", "color", "letter-spacing", "word-spacing", "line-height",
                 "white-space-collapse", "text-wrap-mode", "text-wrap-style", "text-transform", "text-decoration",
-                "text-decoration-line", "overflow-wrap", "word-break",
+                "text-decoration-line", "overflow-wrap", "word-break", "cursor", "pointer-events", "visibility",
             ] {
                 style[property] = inherited[property]
             }

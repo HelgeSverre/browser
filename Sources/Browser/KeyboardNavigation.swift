@@ -64,9 +64,19 @@ enum KeyboardNavigation {
     }
 
     static func nextTarget(
-        after current: ObjectIdentifier?, in targets: [FocusTarget], direction: FocusDirection
+        after current: ObjectIdentifier?, in targets: [FocusTarget], direction: FocusDirection,
+        tree: [FocusTarget] = []
     ) -> FocusTarget? {
         guard let current, let index = targets.firstIndex(where: { $0.id == current }) else {
+            // A script or pointer can focus a negative tabindex. Resume in
+            // tree order from that point without making it a Tab stop.
+            if let current, let start = tree.firstIndex(where: { $0.id == current }) {
+                let eligible = Set(targets.map(\.id))
+                if direction == .forward {
+                    return tree[(start + 1)...].first { eligible.contains($0.id) }
+                }
+                return tree[..<start].last { eligible.contains($0.id) }
+            }
             return direction == .forward ? targets.first : targets.last
         }
         let next = index + (direction == .forward ? 1 : -1)
