@@ -118,6 +118,11 @@ struct LanguageSemanticsTests {
         }
         #expect(try graph.evaluate("entry").description == "2")
 
+        let namespaceEntry = try record("import * as values from 'shared'; values.raise(); values.value")
+        let namespaceGraph = try context.makeModuleGraph(records: ["shared": shared, "entry": namespaceEntry])
+        { _, request in request }
+        #expect(try namespaceGraph.evaluate("entry").description == "2")
+
         let missing = try record("import { absent } from 'shared'; absent")
         let missingGraph = try context.makeModuleGraph(records: ["shared": shared, "missing": missing]) {
             _,

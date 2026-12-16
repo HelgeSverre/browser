@@ -26,6 +26,7 @@ package final class JSModuleRecord {
     fileprivate let importMeta: JSObject
     fileprivate weak var context: JSContext?
     fileprivate var scope: JSScope?
+    fileprivate var identity: String?
     fileprivate var state = State.new
 
     fileprivate enum State { case new, linking, linked, evaluating, evaluated }
@@ -92,6 +93,7 @@ package final class JSModuleGraph {
         }
         if record.state == .linking { return record }
         record.state = .linking
+        record.identity = identity
         let scope = context.interpreter.makeScope(parent: context.interpreter.globalScope)
         scope.isVarScope = true
         scope.thisValue = .undefined
@@ -101,43 +103,53 @@ package final class JSModuleGraph {
         record.scope = scope
         for entry in record.imports {
             let target = try link(resolve(identity, entry.specifier), depth: depth + 1)
-            guard case .named(let importedName) = entry.importedName else {
-                throw JSError.syntax("module namespace imports are not supported")
+            switch entry.importedName {
+            case .named(let importedName):
+                guard let target = try resolved(importedName, from: target, depth: depth + 1) else {
+                    throw JSError.syntax("module does not export '\(importedName)'")
+                }
+                scope.bindings[entry.localName] = JSScope.Binding(
+                    value: .undefined,
+                    mutable: false,
+                    imported: target
+                )
+            case .namespace:
+                scope.bindings[entry.localName] = JSScope.Binding(value: .object(try namespace(for: target)))
             }
-            guard
-                let targetName = try resolvedName(
-                    importedName,
-                    from: target,
-                    referrer: identity,
-                    depth: depth + 1
-                ),
-                let targetScope = target.scope
-            else { throw JSError.syntax("module does not export '\(importedName)'") }
-            scope.bindings[entry.localName] = JSScope.Binding(
-                value: .undefined,
-                mutable: false,
-                imported: (scope: targetScope, name: targetName)
-            )
         }
         record.state = .linked
         return record
     }
 
-    private func resolvedName(
-        _ name: String,
-        from record: JSModuleRecord,
-        referrer: String,
-        depth: Int
-    ) throws -> String? {
+    private func resolved(_ name: String, from record: JSModuleRecord, depth: Int) throws -> (
+        scope: JSScope, name: String
+    )? {
+        guard depth < 128 else { throw JSError.range("module graph is too deep") }
+        guard let identity = record.identity, let scope = record.scope else { return nil }
         for entry in record.exports {
-            if case .local(let exportedName, let localName) = entry, exportedName == name { return localName }
+            if case .local(let exportedName, let localName) = entry, exportedName == name {
+                return (scope, localName)
+            }
             if case .indirect(let exportedName, let request, let importedName) = entry, exportedName == name,
                 case .named(let name) = importedName
             {
-                let target = try link(resolve(referrer, request), depth: depth + 1)
-                return try resolvedName(name, from: target, referrer: referrer, depth: depth + 1)
+                let target = try link(resolve(identity, request), depth: depth + 1)
+                return try resolved(name, from: target, depth: depth + 1)
             }
         }
         return nil
+    }
+
+    private func namespace(for record: JSModuleRecord) throws -> JSObject {
+        guard let scope = record.scope else { throw JSError.reference("module environment is unavailable") }
+        let namespace = JSObject()
+        context.interpreter.realm.adopt(.object(namespace))
+        for case .local(let exportedName, let localName) in record.exports {
+            namespace.defineAccessor(
+                exportedName,
+                getter: { (try? self.context.interpreter.readBinding(localName, in: scope)) ?? .undefined }
+            )
+        }
+        return namespace
     }
 }
