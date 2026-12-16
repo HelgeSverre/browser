@@ -53,7 +53,7 @@ actor Content {
     }
 
     func navigate(to url: URL, action: NavigationAction = .direct, viewportWidth: Double = 0) async throws
-        -> (url: URL, title: String, diagnostics: String?)
+        -> (url: URL, title: String)
     {
         if action != .userReload, action != .scriptReload, let page,
             page.url.fragment != nil || url.fragment != nil,
@@ -62,7 +62,7 @@ actor Content {
             textSelection.endDrag()
             pendingFragment = url.fragment
             page.updateFragment(to: url)
-            return (url, page.title, page.diagnosticSummary)
+            return (url, page.title)
         }
         let source: NavigationSource =
             switch action {
@@ -79,7 +79,7 @@ actor Content {
         paintedLayout = nil
         textSelection = ViewportSelection()
         pendingFragment = loaded.url.fragment
-        return (loaded.url, loaded.title, loaded.diagnosticSummary)
+        return (loaded.url, loaded.title)
     }
 
     func close() {
