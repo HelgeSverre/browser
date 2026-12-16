@@ -6,7 +6,7 @@ A macOS browser written in Swift. It loads HTML over HTTP(S), constructs a DOM, 
 
 ## Run
 
-Use macOS 15 or later and Xcode. Swift 6.4.3 is the preferred toolchain. The package remains buildable with Xcode 26.3's Swift 6.2.4. There are no external package dependencies. With [just](https://just.systems/) installed, run the following from the repository root.
+Use macOS 15 or later and Xcode. Swift 6.4.4 is the preferred toolchain. The package remains buildable with Xcode 26.3's Swift 6.2.4. There are no external package dependencies. With [just](https://just.systems/) installed, run the following from the repository root.
 
 | Command | Result |
 | --- | --- |
