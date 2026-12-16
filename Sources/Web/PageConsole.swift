@@ -14,13 +14,13 @@ package final class PageConsole: Sendable {
         package let column: Int
 
         package var resource: String {
-            guard let url = URL(string: address) else { return address }
+            guard let url = URL(string: address) else { return jsDisplayText(address, limit: 128) }
             let name = url.lastPathComponent
-            return name.isEmpty || name == "/" ? url.host ?? address : name
+            return jsDisplayText(name.isEmpty || name == "/" ? url.host ?? address : name, limit: 128)
         }
 
         package init(address: String, line: Int, column: Int) {
-            self.address = jsDisplayText(address)
+            self.address = PageConsole.displayAddress(address)
             self.line = line
             self.column = column
         }
@@ -48,7 +48,6 @@ package final class PageConsole: Sendable {
 
     /// Messages, source names and addresses are untrusted local display data.
     /// Never include them in page diagnostics or logs.
-
     package struct Entry: Identifiable, Equatable, Sendable {
         package let id: UInt64
         package let level: Level
@@ -151,10 +150,20 @@ package final class PageConsole: Sendable {
         }
     }
 
+    private static func displayAddress(_ address: String) -> String {
+        // Truncating before parsing could expose the first part of a long password.
+        guard address.utf8.count <= 2048 else { return "" }
+        guard address.contains("@") else { return address }
+        guard var components = URLComponents(string: address) else { return "" }
+        components.user = nil
+        components.password = nil
+        return jsDisplayText(components.string ?? "")
+    }
+
     func recordNetworkFailure(method: String, address: String, status: Int?, position: Position? = nil) {
         let failure = NetworkFailure(
             method: jsDisplayText(method, limit: 32),
-            address: jsDisplayText(address),
+            address: Self.displayAddress(address),
             status: status
         )
         let text = "\(failure.method) \(failure.address) \(status.map(String.init) ?? "failed")"

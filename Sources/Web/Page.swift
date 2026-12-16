@@ -321,6 +321,8 @@ public final class Page {
         frameClock = now
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
+        // A fresh console must see warnings even when preparing the same DOM again.
+        parsedAuthorSheets.removeAll()
         authorSheets.begin(elements)
         let scripting =
             scripting
