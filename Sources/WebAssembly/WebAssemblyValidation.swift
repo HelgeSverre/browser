@@ -210,8 +210,8 @@ extension WebAssemblyValueType {
         }
     }
 
-    func checkSupported(typeCount: Int) throws {
-        try checkTypeIndex(count: typeCount)
+    func checkSupported(typeCount: Int? = nil) throws {
+        if let typeCount { try checkTypeIndex(count: typeCount) }
         switch self {
         case .i32, .i64, .f32, .f64: return
         case .reference(let type)

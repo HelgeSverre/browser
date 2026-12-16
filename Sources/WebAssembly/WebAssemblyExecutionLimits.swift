@@ -1,5 +1,5 @@
 public enum WebAssemblyTrap: Error, Equatable {
-    case unreachable, typeMismatch, unsupportedInstruction
+    case unreachable, typeMismatch
     case callDepthExceeded, stackOverflow, fuelExhausted, cancelled
     case integerDivideByZero, integerOverflow, invalidConversionToInteger
     case memoryOutOfBounds, tableOutOfBounds, uninitializedElement, indirectCallTypeMismatch
@@ -9,7 +9,7 @@ public enum WebAssemblyLinkError: Error, Equatable {
     case missingImport(module: String, name: String)
     case incompatibleImport(module: String, name: String)
     case missingFunction(String)
-    case resourceLimit, unsupportedStorage
+    case resourceLimit
 }
 
 public struct WebAssemblyExecutionLimits: Sendable {

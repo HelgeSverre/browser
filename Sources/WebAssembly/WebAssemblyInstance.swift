@@ -2,6 +2,7 @@
 /// Calls between guest functions, even across instances, share the caller's budget.
 public final class WebAssemblyInstance {
     public let module: WebAssemblyValidatedModule
+    let storage = WebAssemblyStorage()
     let limits: WebAssemblyExecutionLimits
     private let isCancelled: () -> Bool
     private var importedFunctions: [WebAssemblyFunction] = []
@@ -16,6 +17,7 @@ public final class WebAssemblyInstance {
         self.module = module
         self.limits = limits
         self.isCancelled = isCancelled
+        storage.owner = self
         guard limits.maximumCallDepth >= 0, limits.maximumStackValues >= 0,
             limits.maximumMemoryPages >= 0, limits.maximumTableElements >= 0, limits.fuel >= 0
         else { throw WebAssemblyLinkError.resourceLimit }
@@ -33,6 +35,8 @@ public final class WebAssemblyInstance {
                 importedFunctions.append(function)
             case (.global(let type), .global(let global)) where type == global.type:
                 globals.append(global)
+            case (.memory, _), (.table, _):
+                try storage.link(item, value: value, limits: limits)
             default:
                 throw WebAssemblyLinkError.incompatibleImport(module: item.module, name: item.name)
             }
@@ -42,21 +46,22 @@ public final class WebAssemblyInstance {
             let value = evaluate(global.initializer)
             globals.append(.init(value, mutable: global.type.isMutable, owner: self))
         }
-        let segments = module.segments
-        guard segments.memories.isEmpty, segments.tables.isEmpty,
-            segments.elements.isEmpty, segments.data.isEmpty
-        else { throw WebAssemblyLinkError.unsupportedStorage }
-        if let start = segments.startFunctionIndex {
+        try storage.initialize(module: module, limits: limits, budget: &budget, evaluate: evaluate)
+        if let start = module.segments.startFunctionIndex {
             _ = try invoke(function(start), arguments: [], budget: budget)
         }
     }
 
     public func export(_ name: String) -> WebAssemblyExternal? {
-        let declaration = module.declarations.exports.first { $0.name.utf8.elementsEqual(name.utf8) }
-        switch declaration?.descriptor {
+        guard
+            let declaration = module.declarations.exports.first(where: {
+                $0.name.utf8.elementsEqual(name.utf8)
+            })
+        else { return nil }
+        switch declaration.descriptor {
         case .function(let index): return .function(function(index))
         case .global(let index): return .global(globals[Int(index)].exported)
-        default: return nil
+        default: return storage.export(declaration.descriptor)
         }
     }
 

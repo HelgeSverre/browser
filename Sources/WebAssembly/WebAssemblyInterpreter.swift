@@ -85,10 +85,17 @@ struct WebAssemblyInterpreter {
             case .branchTable(let depths, let fallback):
                 let index = Int(UInt32(bitPattern: try stack.popI32()))
                 branch(index < depths.count ? depths[index] : fallback, frame: frame)
-            case .numeric, .saturatingConversion:
-                throw WebAssemblyTrap.unsupportedInstruction
+            case .numeric(let opcode): try stack.numeric(opcode)
+            case .saturatingConversion(let opcode): try stack.saturatingConversion(opcode)
+            case .callIndirect(let type, let table):
+                let target = try frame.instance.storage.indirectFunction(
+                    table: table,
+                    index: stack.popI32(),
+                    type: frame.instance.module.declarations.functionTypes[Int(type)]
+                )
+                try enter(target)
             default:
-                throw WebAssemblyTrap.unsupportedInstruction
+                try frame.instance.storage.execute(instruction, stack: &stack, budget: &budget)
             }
             guard stack.count <= limits.maximumStackValues, labels.count <= limits.maximumStackValues else {
                 throw WebAssemblyTrap.stackOverflow

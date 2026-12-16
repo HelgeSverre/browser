@@ -208,6 +208,39 @@ struct WebAssemblyExecutionTests {
         }
     }
 
+    @Test("indirect calls consume live imported memory initialized by an active segment")
+    func indirectCallFromMemory() throws {
+        let binary = try module([
+            (1, [1, 0x60, 1, 0x7f, 1, 0x7f]),
+            (2, [1, 1, 101, 1, 109, 2, 0, 1]),
+            (3, [2, 0, 0]),
+            (4, [1, 0x70, 0, 1]),
+            (7, [2, 1, 102, 0, 1, 1, 109, 2, 0]),
+            (9, [1, 0, 0x41, 0, 0x0b, 1, 0]),
+            (
+                10,
+                code([
+                    [0, 0x20, 0, 0x41, 2, 0x6c, 0x0b],
+                    [0, 0x20, 0, 0x28, 2, 0, 0x41, 0, 0x11, 0, 0, 0x0b],
+                ])
+            ),
+            (11, [1, 0, 0x41, 4, 0x0b, 1, 21]),
+        ])
+        let memory = try WebAssemblyMemoryInstance(minimum: 1)
+        let instance = try WebAssemblyInstance(module: binary, imports: { _ in .memory(memory) })
+        guard case .memory(let exported) = instance.export("m") else {
+            Issue.record("Missing memory export")
+            return
+        }
+        #expect(exported === memory)
+        #expect(try instance.call("f", arguments: [.i32(4)]) == [.i32(42)])
+        try memory.write([9], at: 4)
+        #expect(try instance.call("f", arguments: [.i32(4)]) == [.i32(18)])
+        #expect(throws: WebAssemblyTrap.memoryOutOfBounds) {
+            try instance.call("f", arguments: [.i32(-1)])
+        }
+    }
+
     private func function(signature: [UInt8] = [0x60, 0, 0], body: [UInt8]) throws
         -> WebAssemblyValidatedModule
     {
