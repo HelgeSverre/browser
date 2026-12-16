@@ -119,13 +119,19 @@ public struct StyleSheet: Sendable {
     }
 
     /// Unlike parsing a sheet, insertRule requires exactly one complete rule.
-    package static func cssRule(_ text: String, viewportWidth: Double) -> CSSRule? {
+    package static func cssRule(_ text: String, viewportWidth: Double, nestingDepth: Int = 0) -> CSSRule? {
         let source = CSSComponentScanner.strippingComments(text).trimmingCharacters(in: .cssWhitespace)
         guard let open = CSSComponentScanner.ruleBoundary(in: source, from: source.startIndex) else {
             return nil
         }
         let end = source[open] == "{" ? matchingBrace(in: source, from: open) : open
         if let end, source.index(after: end) != source.endIndex { return nil }
+        if nestingDepth > 0 {
+            guard source[open] == "{" else { return nil }
+            let prelude = String(source[..<open]).trimmingCharacters(in: .cssWhitespace)
+            let body = String(source[source.index(after: open)..<(end ?? source.endIndex)])
+            return CSSParser.declarationRule(prelude: prelude, body: body, depth: nestingDepth)
+        }
         let rules = cssRules(in: text, viewportWidth: viewportWidth)
         return rules.count == 1 ? rules.first : nil
     }
@@ -639,20 +645,73 @@ private struct CSSParser {
             } else if !prelude.hasPrefix("@") {
                 let selectors = Selector.list(prelude)
                 guard !selectors.isEmpty else { continue }
-                let declarations = Self.declarations(body)
-                guard !declarations.isEmpty else { continue }
-                parsed.rules.append(
-                    Rule(
-                        selectors: selectors,
-                        declarations: declarations,
-                        layer: layer,
-                        media: media,
-                        origin: origin
-                    )
+                appendStyleRules(
+                    in: body,
+                    selectors: selectors,
+                    to: &parsed.rules,
+                    layer: layer,
+                    media: media,
+                    origin: origin,
+                    depth: depth
                 )
             }
         }
         return parsed
+    }
+
+    private func appendStyleRules(
+        in body: String,
+        selectors: [Selector],
+        to rules: inout [Rule],
+        layer: Layer,
+        media: MediaQuery?,
+        origin: Origin,
+        depth: Int
+    ) {
+        guard depth < Self.maximumRuleNesting else { return }
+        for item in CSSComponentScanner.styleBlock(body) {
+            switch item {
+            case .declarations(let text):
+                let declarations = Self.declarations(text)
+                if !declarations.isEmpty {
+                    rules.append(
+                        Rule(
+                            selectors: selectors,
+                            declarations: declarations,
+                            layer: layer,
+                            media: media,
+                            origin: origin
+                        )
+                    )
+                }
+            case .rule(let prelude, let content):
+                if prelude.prefix(6).lowercased() == "@media" {
+                    let query = MediaQuery(String(prelude.dropFirst(6)))
+                    let combined = media.map { $0.combined(with: query) } ?? query
+                    appendStyleRules(
+                        in: content,
+                        selectors: selectors,
+                        to: &rules,
+                        layer: layer,
+                        media: combined,
+                        origin: origin,
+                        depth: depth + 1
+                    )
+                } else if !prelude.hasPrefix("@") {
+                    let children = Selector.nestedList(prelude, parents: selectors)
+                    guard !children.isEmpty else { continue }
+                    appendStyleRules(
+                        in: content,
+                        selectors: children,
+                        to: &rules,
+                        layer: layer,
+                        media: media,
+                        origin: origin,
+                        depth: depth + 1
+                    )
+                }
+            }
+        }
     }
 
     private static func registeredPropertyName(in prelude: String) -> String? {
@@ -709,11 +768,13 @@ private struct CSSParser {
         return output
     }
 
-    private static func declarationRule(prelude: String, body: String) -> CSSRule? {
+    static func declarationRule(prelude: String, body: String, depth: Int = 0) -> CSSRule? {
+        guard depth < maximumRuleNesting else { return nil }
         let kind: CSSRule.Kind
         let selector: String
         if prelude.hasPrefix("@") {
             let name = prelude.prefix { $0.isLetter || $0 == "-" || $0 == "@" }.lowercased()
+            if depth > 0 && !["@media", "@supports", "@layer"].contains(name) { return nil }
             switch name {
             case "@font-face" where name == prelude.lowercased(): kind = .fontFace
             case "@page": kind = .page
@@ -731,9 +792,38 @@ private struct CSSParser {
             }
             selector = prelude
         } else {
-            guard let serialized = ElementSelector.serialized(prelude) else { return nil }
-            kind = .style
-            selector = serialized
+            let serialized =
+                depth == 0 ? ElementSelector.serialized(prelude) : ElementSelector.serializedNested(prelude)
+            guard let serialized else { return nil }
+            var leading: [CSSSpecifiedDeclaration] = []
+            var children: [CSSRule] = []
+            for item in CSSComponentScanner.styleBlock(body) {
+                switch item {
+                case .declarations(let text):
+                    let declarations = specifiedDeclarations(text)
+                    if children.isEmpty {
+                        leading.append(contentsOf: declarations)
+                    } else if !declarations.isEmpty {
+                        children.append(
+                            CSSRule(
+                                kind: .nestedDeclarations,
+                                selectorText: "",
+                                style: CSSStyleDeclaration(declarations)
+                            )
+                        )
+                    }
+                case .rule(let child, let content):
+                    if let rule = declarationRule(prelude: child, body: content, depth: depth + 1) {
+                        children.append(rule)
+                    }
+                }
+            }
+            return CSSRule(
+                kind: .style,
+                selectorText: serialized,
+                style: CSSStyleDeclaration(leading),
+                children: children
+            )
         }
         return CSSRule(
             kind: kind,

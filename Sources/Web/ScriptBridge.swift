@@ -49,6 +49,7 @@ final class ScriptBridge {
     )
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
+    let ruleInterfaces: RuleInterfaces
     var styleSheetObjects: [ObjectIdentifier: (source: String, object: JSObject)] = [:]
     let location: DocumentLocation
     let focus: DocumentFocus
@@ -75,6 +76,7 @@ final class ScriptBridge {
         self.viewportWidth = viewportWidth
         self.computedStyle = computedStyle
         location = DocumentLocation(url: url)
+        ruleInterfaces = RuleInterfaces(context)
         let host = JSObject()
         document.documentWindow = windowTarget
         objects[ObjectIdentifier(document)] = host

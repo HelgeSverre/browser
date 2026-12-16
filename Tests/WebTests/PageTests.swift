@@ -257,6 +257,45 @@ import Web
         #expect(result.frames[ObjectIdentifier(paragraph)]?.size == CGSize(width: 35, height: 37))
     }
 
+    @Test func nestedRulesKeepDeclarationOrderAndParentIdentity() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  .frame {
+                    height: 12px;
+                    > .item { width: 24px }
+                    height: 37px;
+                  }
+                  .item { width: 15px }
+                </style>
+                <div class="frame"><i class="item"></i></div><i class="item"></i>
+                <script>
+                  const sheet = document.styleSheets[0];
+                  const parent = sheet.cssRules[0];
+                  const list = parent.cssRules;
+                  const child = list[0], trailing = list[1];
+                  const widths = document.querySelectorAll('i');
+                  const item = getComputedStyle(widths[0]);
+                  const frame = getComputedStyle(document.querySelector('div'));
+                  const before = [item.width, getComputedStyle(widths[1]).width, frame.height];
+                  child.style.width = '30px';
+                  trailing.style.height = '41px';
+                  const index = parent.insertRule('& > .item { width: 62px }', 1);
+                  const temporary = list[index], inserted = item.width;
+                  parent.deleteRule(index);
+                  document.title = [...before, inserted, temporary.parentRule === null,
+                    item.width, frame.height, parent.style.height,
+                    child.selectorText, child.parentRule === parent, list === parent.cssRules,
+                    trailing instanceof CSSNestedDeclarations, trailing.parentStyleSheet === sheet].join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "24px|15px|37px|62px|true|30px|41px|12px|& > .item|true|true|true|true")
+    }
+
     @Test func connectedStyleChangesUpdateTheCascadeAndRetainedSheetList() async throws {
         let page = Page(
             html: """

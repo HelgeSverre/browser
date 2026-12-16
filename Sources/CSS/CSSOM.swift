@@ -1,26 +1,41 @@
 import Foundation
 
-/// Top-level author rules. Group contents stay intact when a sibling is edited.
+/// An author rule. A declaration run following a child rule is a separate
+/// CSSNestedDeclarations object, keeping the original cascade order intact.
 package struct CSSRule: Sendable {
-    package enum Kind: Int, Sendable {
-        /// Modern at-rules have no legacy CSSRule.type constant.
-        case other = 0
-        case style = 1
-        case media = 4
-        case fontFace = 5
-        case page = 6
-        case keyframes = 7
-        case supports = 12
+    package enum Kind: Sendable {
+        case style, media, fontFace, page, keyframes, supports, nestedDeclarations, other
+
+        /// Modern at-rules and nested declarations have no legacy CSSRule.type.
+        package var type: Int {
+            switch self {
+            case .style: 1
+            case .media: 4
+            case .fontFace: 5
+            case .page: 6
+            case .keyframes: 7
+            case .supports: 12
+            case .nestedDeclarations, .other: 0
+            }
+        }
     }
 
     package let kind: Kind
     package var selectorText: String
     package var style: CSSStyleDeclaration?
+    package var children: [CSSRule] = []
 
     package var cssText: String {
         guard let style else { return selectorText }
         let text = style.cssText
-        return selectorText + (text.isEmpty ? " { }" : " { " + text + " }")
+        if kind == .nestedDeclarations { return text }
+        if children.isEmpty {
+            return selectorText + (text.isEmpty ? " { }" : " { " + text + " }")
+        }
+        var parts = text.isEmpty ? [] : [text]
+        parts.append(contentsOf: children.lazy.map(\.cssText).filter { !$0.isEmpty })
+        let body = parts.joined(separator: "\n").replacingOccurrences(of: "\n", with: "\n  ")
+        return selectorText + " {\n  " + body + "\n}"
     }
 }
 

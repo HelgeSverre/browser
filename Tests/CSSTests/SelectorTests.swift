@@ -34,6 +34,10 @@ import Testing
             Selector.nestedList("+ .step + &", parents: Selector.list(".target")).first
         )
 
+        let interactive = try #require(
+            Selector.nestedList(".item", parents: Selector.list(".notice:hover")).first
+        )
+        #expect(interactive.userActions.contains(.hover))
         #expect(descendant.matches(direct))
         #expect(descendant.matches(indirect))
         #expect(child.matches(direct))

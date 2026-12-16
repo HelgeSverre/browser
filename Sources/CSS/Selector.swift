@@ -33,11 +33,7 @@ public struct ElementSelector: Sendable {
 
     private static func serializedList(_ source: String, parents: [Selector]?) -> String? {
         let input = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
-        guard
-            !input.isEmpty,
-            input.last != ",",
-            !Selector.hasEmptyTopLevelComponent(in: input)
-        else { return nil }
+        guard !input.isEmpty, input.last != "," else { return nil }
         var selectors: [String] = []
         for component in splitTopLevel(input, separator: ",") {
             let normalized = parents == nil ? component : Selector.normalizedNestedSource(component)
@@ -220,11 +216,7 @@ struct Selector: Sendable {
     static func nestedList(_ source: String, parents: [Selector]) -> [Selector] {
         guard !parents.isEmpty, parents.allSatisfy(\.isValid) else { return [] }
         let trimmed = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
-        guard
-            !trimmed.isEmpty,
-            trimmed.last != ",",
-            !hasEmptyTopLevelComponent(in: trimmed)
-        else { return [] }
+        guard !trimmed.isEmpty, trimmed.last != "," else { return [] }
         let selectors = splitTopLevel(trimmed, separator: ",").map {
             Selector(
                 normalizedNestedSource($0),
@@ -236,80 +228,13 @@ struct Selector: Sendable {
         return selectors.allSatisfy(\.isValid) ? selectors : []
     }
 
+    /// The list scanner already trimmed and separated this component.
     static func normalizedNestedSource(_ source: String) -> String {
-        let trimmed = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
-        if let first = trimmed.first, ">+~".contains(first) { return "& \(trimmed)" }
-        return containsNestingSelector(in: trimmed) ? trimmed : "& \(trimmed)"
-    }
-
-    static func hasEmptyTopLevelComponent(in source: String) -> Bool {
-        var quote: Character?
-        var blockDepth = 0
-        var escaped = false
-        var hasComponent = false
-        for character in source {
-            if escaped {
-                escaped = false
-                hasComponent = true
-                continue
-            }
-            if character == "\\" {
-                escaped = true
-                hasComponent = true
-                continue
-            }
-            if quote != nil {
-                if character == quote { quote = nil }
-                hasComponent = true
-                continue
-            }
-            if character == "\"" || character == "'" {
-                quote = character
-                hasComponent = true
-            } else if character == "(" || character == "[" {
-                blockDepth += 1
-                hasComponent = true
-            } else if character == ")" || character == "]" {
-                if blockDepth > 0 { blockDepth -= 1 }
-                hasComponent = true
-            } else if character == ",", blockDepth == 0 {
-                if !hasComponent { return true }
-                hasComponent = false
-            } else if !isCSSSelectorWhitespace(character) {
-                hasComponent = true
-            }
+        guard let first = source.first else { return "" }
+        if ">+~".contains(first) || !CSSComponentScanner.containsNestingSelector(source) {
+            return "& \(source)"
         }
-        return !hasComponent
-    }
-
-    private static func containsNestingSelector(in source: String) -> Bool {
-        var quote: Character?
-        var bracketDepth = 0
-        var escaped = false
-        for character in source {
-            if escaped {
-                escaped = false
-                continue
-            }
-            if character == "\\" {
-                escaped = true
-                continue
-            }
-            if quote != nil {
-                if character == quote { quote = nil }
-                continue
-            }
-            if character == "\"" || character == "'" {
-                quote = character
-            } else if character == "[" {
-                bracketDepth += 1
-            } else if character == "]", bracketDepth > 0 {
-                bracketDepth -= 1
-            } else if character == "&", bracketDepth == 0 {
-                return true
-            }
-        }
-        return false
+        return source
     }
 
     private init(
@@ -428,7 +353,11 @@ private struct Compound: Sendable {
     var id: String?
     var classes = [String]()
     var conditions = [Condition]()
-    var specificity = 0
+    private(set) var specificity = 0
+
+    mutating func addSpecificity(_ value: Int) {
+        specificity = addingSpecificity(specificity, value)
+    }
 
     var key: String {
         if let id { return "i:\(id)" }
@@ -587,22 +516,20 @@ private struct SelectorParser {
                 case ".":
                     guard let name = identifier() else { return [] }
                     part.classes.append(name)
-                    part.specificity += 100
+                    part.addSpecificity(100)
                 case "#":
                     guard let name = identifier(), part.id == nil || part.id == name else { return [] }
                     part.id = name
-                    part.specificity += 10_000
+                    part.addSpecificity(10_000)
                 case "[":
                     guard let attribute = attribute() else { return [] }
                     part.conditions.append(attribute)
-                    part.specificity += 100
+                    part.addSpecificity(100)
                 case "&":
                     guard let parents, !parents.isEmpty else { return [] }
+                    for parent in parents { userActions.formUnion(parent.userActions) }
                     part.conditions.append(.alternatives(parents, negated: false))
-                    part.specificity = addingSpecificity(
-                        part.specificity,
-                        parents.map(\.specificity).max() ?? 0
-                    )
+                    part.addSpecificity(parents.lazy.map(\.specificity).max() ?? 0)
                 case ":":
                     let colon = index - 1
                     let pseudoElement = take(":")
@@ -611,7 +538,7 @@ private struct SelectorParser {
                         guard depth == 0, pseudoElements.contains(name), next != "("
                         else { return [] }
                         self.pseudoElement = name
-                        part.specificity += 1
+                        part.addSpecificity(1)
                     } else if take("(") {
                         guard let argument = argument() else { return [] }
                         if ["not", "is", "where"].contains(name) {
@@ -625,7 +552,9 @@ private struct SelectorParser {
                             guard name != "not" || !list.isEmpty else { return [] }
                             for selector in list { userActions.formUnion(selector.userActions) }
                             part.conditions.append(.alternatives(list, negated: name == "not"))
-                            if name != "where" { part.specificity += list.map(\.specificity).max() ?? 0 }
+                            if name != "where" {
+                                part.addSpecificity(list.lazy.map(\.specificity).max() ?? 0)
+                            }
                         } else if name == "host" || name == "host-context" {
                             var nested = SelectorParser(
                                 input: Array(argument),
@@ -637,7 +566,7 @@ private struct SelectorParser {
                             guard parts.count == 1 else { return [] }
                             // Host selectors are valid in a document stylesheet but only match in shadow trees.
                             part.conditions.append(.never)
-                            part.specificity += 100 + parts[0].specificity
+                            part.addSpecificity(addingSpecificity(100, parts[0].specificity))
                         } else if name == "has" {
                             guard allowsHas else { return [] }
                             let list = Selector.list(
@@ -650,13 +579,13 @@ private struct SelectorParser {
                             guard !list.isEmpty else { return [] }
                             for selector in list { userActions.formUnion(selector.userActions) }
                             part.conditions.append(.has(list))
-                            part.specificity += list.map(\.specificity).max() ?? 0
+                            part.addSpecificity(list.lazy.map(\.specificity).max() ?? 0)
                         } else if ["lang", "dir", "state", "nth-col", "nth-last-col"].contains(name) {
                             guard !argument.trimmingCharacters(in: .cssWhitespace).isEmpty else {
                                 return []
                             }
                             part.conditions.append(.never)
-                            part.specificity += 100
+                            part.addSpecificity(100)
                         } else {
                             guard
                                 ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"]
@@ -673,7 +602,7 @@ private struct SelectorParser {
                             serialized?.append(contentsOf: input[verbatim..<colon])
                             serialized?.append(":\(name)(\(value.serialized))")
                             verbatim = index
-                            part.specificity += 100
+                            part.addSpecificity(100)
                         }
                     } else {
                         switch name {
@@ -691,7 +620,7 @@ private struct SelectorParser {
                                 part.conditions.append(.pseudo(name))
                             }
                         }
-                        part.specificity += 100
+                        part.addSpecificity(100)
                     }
                 default:
                     return []
@@ -744,7 +673,7 @@ private struct SelectorParser {
         guard let name = identifier() else { return true }
         if take("|") { return false }
         part.type = name.lowercased()
-        part.specificity += 1
+        part.addSpecificity(1)
         return true
     }
 
@@ -752,7 +681,7 @@ private struct SelectorParser {
         if take("*") { return true }
         guard let name = identifier() else { return false }
         part.type = name.lowercased()
-        part.specificity += 1
+        part.addSpecificity(1)
         return true
     }
 

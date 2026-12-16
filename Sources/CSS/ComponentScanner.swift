@@ -108,6 +108,72 @@ enum CSSComponentScanner {
         return result
     }
 
+    /// The nesting selector can occur inside a functional pseudo-class.
+    /// Ampersands in quoted text, attributes, comments and escapes are inert.
+    static func containsNestingSelector(_ text: String) -> Bool {
+        guard text.utf8.contains(0x26) else { return false }
+        var state = State()
+        for index in text.indices {
+            let escaped = state.escaped
+            _ = state.consume(text, at: index)
+            if text[index] == "&", !escaped, state.quote == nil, state.commentEnd == nil,
+                !state.blocks.contains("]")
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    enum StyleBlockItem {
+        case declarations(String)
+        case rule(prelude: String, body: String)
+    }
+
+    /// A rule ends at its closing brace. A declaration, including a custom
+    /// property containing blocks, consumes through the next top-level semicolon.
+    static func styleBlock(_ text: String) -> [StyleBlockItem] {
+        guard text.utf8.contains(0x7B) else { return [.declarations(text)] }
+        var items: [StyleBlockItem] = []
+        var run = text.startIndex
+        var start = run
+        var index = start
+        var state = State()
+        var declaration = false
+        while index < text.endIndex {
+            let character = text[index]
+            if state.consume(text, at: index) {
+                if character == ";" {
+                    start = text.index(after: index)
+                    declaration = false
+                } else if character == "{", !declaration {
+                    let prelude = strippingComments(String(text[start..<index]))
+                        .trimmingCharacters(in: .cssWhitespace)
+                    // A complete curly block can be the whole value of an
+                    // ordinary property. Only custom values may mix it with
+                    // other top-level tokens.
+                    declaration =
+                        Selector.startsWithCustomProperty(prelude)
+                        || (prelude.last == ":" && firstTopLevelColon(in: prelude) == prelude.indices.last)
+                    if !declaration {
+                        if run < start { items.append(.declarations(String(text[run..<start]))) }
+                        let end = matching(in: text, from: index, open: "{", close: "}") ?? text.endIndex
+                        let body = String(text[text.index(after: index)..<end])
+                        items.append(.rule(prelude: prelude, body: body))
+                        index = end == text.endIndex ? end : text.index(after: end)
+                        run = index
+                        start = index
+                        state = State()
+                        continue
+                    }
+                }
+            }
+            index = text.index(after: index)
+        }
+        if run < text.endIndex { items.append(.declarations(String(text[run...]))) }
+        return items
+    }
+
     /// An at-rule ending in a block consumes no trailing semicolon. Continue
     /// scanning the same declaration-list item after its matching brace.
     static func declarationItems(in text: String) -> [String] {
