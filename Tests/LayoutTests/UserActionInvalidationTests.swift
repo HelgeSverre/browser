@@ -41,16 +41,19 @@ struct UserActionInvalidationTests {
     @Test func mediaChangesRefreshTheDynamicSelectorIndex() throws {
         let document = HTMLParser.parse("<button>control</button><p>copy</p>")
         let control = try #require(document.descendants.first { $0.tag == "button" })
+        let paragraph = try #require(document.descendants.first { $0.tag == "p" })
         let engine = LayoutEngine(
             document,
-            css: "@media (min-width:100px) { button:hover + p { margin-top: 9px } }",
+            css: "p { height: 8px } @media (min-width:100px) { button:hover + p { height: 24px } }",
             viewport: CGSize(width: 80, height: 80), images: [:], fonts: [:])
 
         control.userActionState.insert(.hover)
         #expect(!engine.updateUserActions(.hover))
 
         engine.resize(to: CGSize(width: 120, height: 80))
+        #expect(engine.paint(scroll: 0).frames[ObjectIdentifier(paragraph)]?.height == 24)
         control.userActionState.remove(.hover)
         #expect(engine.updateUserActions(.hover))
+        #expect(engine.paint(scroll: 0).frames[ObjectIdentifier(paragraph)]?.height == 8)
     }
 }

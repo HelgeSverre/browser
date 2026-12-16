@@ -60,21 +60,25 @@ public final class LayoutEngine {
         interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
         root = engine.build(document)
         engine.layout(root, width: viewport.width, height: viewport.height)
-        userActionMatcher = engine.sheet.userActionMatcher(for: Self.elements(in: document))
+        userActionMatcher = engine.sheet.userActionMatcher(in: document)
     }
     public func resize(to size: CGSize, scale: Double? = nil, scrollbarStyle: ScrollbarStyle? = nil) {
         let newScale = scale.map(Engine.validScale) ?? engine.scale
         let newStyle = scrollbarStyle ?? engine.scrollbarStyle
         let controlsChanged = newStyle != engine.scrollbarStyle
         guard size != engine.viewport || newScale != engine.scale || controlsChanged else { return }
-        let recascade = controlsChanged || newScale != engine.scale || engine.sheet.mediaChanges(at: size.width)
+        let mediaChanged = engine.sheet.mediaChanges(at: size.width)
+        let recascade = controlsChanged || newScale != engine.scale || mediaChanged
+        // A selector that was outside its media range may have changed while
+        // the interaction matcher was ignoring it.
+        if mediaChanged && !engine.sheet.userActions.isEmpty { engine.clearMatches() }
         engine.scrollbarStyle = newStyle
         engine.scale = newScale
         engine.viewport = size
         engine.sheet = engine.sheet.resized(to: size.width)
         root = recascade ? engine.build(root.node) : engine.reflow(root)
         engine.layout(root, width: size.width, height: size.height)
-        if recascade { userActionMatcher = engine.sheet.userActionMatcher(for: Self.elements(in: root.node)) }
+        if recascade { userActionMatcher = engine.sheet.userActionMatcher(in: root.node) }
     }
     public func paint(scroll: Double) -> LayoutResult {
         engine.paint(root, scroll: scroll, scale: engine.scale, candidates: interactionCandidates)
@@ -83,17 +87,11 @@ public final class LayoutEngine {
     /// Interaction changes can affect siblings and ancestors, generated content,
     /// or previously hidden elements. Keep the parsed sheet and loaded assets.
     package func updateUserActions(_ changes: UserActionState) -> Bool {
-        guard userActionMatcher.matchesChanged(for: changes) else {
-            return false
-        }
+        guard userActionMatcher.matchesChanged(for: changes) else { return false }
         engine.clearMatches()
         root = engine.build(root.node)
         engine.layout(root, width: engine.viewport.width, height: engine.viewport.height)
         return true
-    }
-
-    private static func elements(in document: Node) -> [Node] {
-        document.descendants.filter { !$0.tag.hasPrefix("#") }
     }
 
     public func scrollOffset(forFragment fragment: String) -> Double {

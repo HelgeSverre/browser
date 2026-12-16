@@ -153,9 +153,10 @@ public struct StyleSheet: Sendable {
 
     /// Captures the dynamic selectors that can apply to this tree. The result
     /// can cheaply reject unrelated interaction updates without recascading.
-    package func userActionMatcher(for elements: [Node]) -> UserActionMatcher {
-        UserActionMatcher(
-            elements.flatMap { element in
+    package func userActionMatcher(in document: Node) -> UserActionMatcher {
+        guard !userActions.isEmpty else { return UserActionMatcher([]) }
+        return UserActionMatcher(
+            document.descendants.filter { !$0.tag.hasPrefix("#") }.flatMap { element in
                 matchingRules(for: element).compactMap { rule in
                     guard !rule.selector.userActions.isEmpty, rule.mediaMatches(viewportWidth) else { return nil }
                     return UserActionMatcher.Candidate(node: element, selector: rule.selector)
