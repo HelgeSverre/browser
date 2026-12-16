@@ -22,6 +22,23 @@ struct HTMLParserTests {
         #expect(html.children[1].textContent == "Hello world")
     }
 
+    @Test("leading HTML spaces leave metadata in the head and body start tags supply missing attributes")
+    func impliedSections() throws {
+        let document = HTMLParser.parse(
+            "<!doctype html>\n<html>\t<title>x</title> y<body id=a><body id=b lang=en>"
+        )
+        let html = try #require(document.children.first)
+        #expect(html.children.map(\.tag) == ["head", "body"])
+        let head = try #require(html.children.first)
+        #expect(head.children.first?.tag == "title")
+        #expect(head.textContent == "x ")
+        let body = try #require(html.children.last)
+        #expect(body.textContent == "y")
+        #expect(body.attributes == ["id": "a", "lang": "en"])
+        let text = HTMLParser.parse(" \n&nbsp;z")
+        #expect(text.descendants.first { $0.tag == "body" }?.textContent == "\u{a0}z")
+    }
+
     @Test("decodes named and numeric character references")
     func decodesCharacterReferences() throws {
         let document = HTMLParser.parse(

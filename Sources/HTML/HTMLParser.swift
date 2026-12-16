@@ -511,9 +511,8 @@ private final class Builder {
     private func start(_ name: String, _ attributes: [String: String], _ selfClosing: Bool) {
         if name == "html" {
             if let html {
-                for (key, value) in attributes where html.attributes[key] == nil {
-                    html.attributes[key] = value
-                }
+                guard !stack.contains(where: { $0.tag == "template" }) else { return }
+                html.attributes.merge(attributes) { existing, _ in existing }
             } else {
                 let node = Node(tag: name, attributes: attributes)
                 document.append(node)
@@ -535,16 +534,11 @@ private final class Builder {
             return
         }
         if name == "body" {
-            _ = ensureHead()
-            closeThrough("head")
-            let parent = ensureHTML()
+            guard !stack.contains(where: { $0.tag == "template" }) else { return }
             if let body {
-                if !stack.contains(where: { $0 === body }) { stack.append(body) }
+                body.attributes.merge(attributes) { existing, _ in existing }
             } else {
-                let node = Node(tag: name, attributes: attributes)
-                parent.append(node)
-                body = node
-                stack.append(node)
+                ensureBody().attributes = attributes
             }
             return
         }
@@ -640,11 +634,25 @@ private final class Builder {
 
     private func text(_ value: String) {
         guard !value.isEmpty else { return }
-        if current === document { ensureBody() }
+        // The tokenizer coalesces character tokens. Only the initial HTML spaces
+        // belong to the old insertion mode when text starts an implied body.
+        if body == nil, current === document || current === html || current === head {
+            let scalars = value.unicodeScalars
+            let spaces = scalars.prefix { [9, 10, 12, 13, 32].contains($0.value) }
+            if head != nil, !spaces.isEmpty { appendText(String(spaces)) }
+            guard spaces.endIndex != scalars.endIndex else { return }
+            ensureBody()
+            appendText(String(scalars[spaces.endIndex...]))
+            return
+        }
         if isInTableContext, !value.allSatisfy(\.isWhitespace) {
             fosterText(value)
             return
         }
+        appendText(value)
+    }
+
+    private func appendText(_ value: String) {
         if let prior = current.children.last, prior.tag == "#text" {
             prior.data += value
         } else {
