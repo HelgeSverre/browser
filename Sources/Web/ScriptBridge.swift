@@ -26,6 +26,7 @@ final class ScriptBridge {
     let timers: DocumentTimers
     let messages = ScriptMessageQueue()
     let fetches = DocumentFetches()
+    var workers: WorkerHost?
     var policy: ScriptPolicy
     private enum JobContinuation {
         case ready
@@ -80,7 +81,8 @@ final class ScriptBridge {
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         focus: DocumentFocus,
         viewportWidth: Double,
-        computedStyle: @escaping (Node) -> [String: String]
+        computedStyle: @escaping (Node) -> [String: String],
+        workerScriptLoader: WorkerScriptLoader? = nil
     ) {
         self.policy = policy
         timers = DocumentTimers(now: now)
@@ -118,6 +120,9 @@ final class ScriptBridge {
         installTimers()
         installMessaging()
         installFetch()
+        if let workerScriptLoader {
+            installWorkers(loader: workerScriptLoader, base: url)
+        }
         window.defineHostFunction("queueMicrotask") { [weak self] arguments in
             guard let self else { return .undefined }
             let callback = try context.callback(from: arguments.first ?? .undefined)
@@ -171,7 +176,10 @@ final class ScriptBridge {
     var nextTaskDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
-        if messages.hasPending { deadline = min(deadline ?? timers.now(), timers.now()) }
+        if messages.hasPending || workers?.hasEvents == true {
+            let now = timers.now()
+            deadline = min(deadline ?? now, now)
+        }
         switch continuation {
         case .none: return deadline
         case .ready: return timers.now()
@@ -189,7 +197,7 @@ final class ScriptBridge {
         if case .ready = continuation { return }
         if messages.hasPending {
             try messages.deliver(in: context, target: windowTarget, source: window, at: location.url)
-        } else if try !fetches.deliver(before: timers.nextDeadline, in: context) {
+        } else if try workers?.deliverNext() != true, try !fetches.deliver(before: timers.nextDeadline, in: context) {
             try timers.runNext(in: context, window: window)
         }
     }
@@ -230,6 +238,8 @@ final class ScriptBridge {
         timers.cancelAll()
         messages.cancelAll()
         fetches.cancelAll()
+        workers?.close()
+        workers = nil
         context.invalidate()
         eventObjects.removeAllObjects()
         objects.removeAll()

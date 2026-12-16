@@ -22,6 +22,7 @@ public final class Page {
     public var styles: String { authorSheets.current.text }
     private var parsedSheet: (source: String, sheet: StyleSheet)?
     package var viewportWidth: Double = 0
+    package var workerScriptLoader: WorkerScriptLoader?
     let inlineFrameContext: InlineFrameContext
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
 
@@ -266,7 +267,8 @@ public final class Page {
                 now: now,
                 focus: interaction.focus,
                 viewportWidth: viewportWidth,
-                computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] }
+                computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
+                workerScriptLoader: workerScriptLoader
             )
             : nil
         scripts = bridge
@@ -391,8 +393,7 @@ public final class Page {
         -> (deadline: ContinuousClock.Instant?, fetching: Bool)
     {
         guard let scripts else { return (nil, false) }
-        scripts.fetches.observe(wake)
-        return (scripts.nextTaskDeadline, scripts.fetches.hasPending)
+        return (scripts.nextTaskDeadline, scripts.observeTasks(wake))
     }
 
     /// User input and timers share the cookie view and microtask checkpoint.
