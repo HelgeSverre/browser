@@ -1,0 +1,238 @@
+package enum DOMTraversalFilterResult: UInt16 {
+    case accept = 1
+    case reject = 2
+    case skip = 3
+    case other = 0
+}
+
+package typealias DOMTraversalFilter = (Node) throws -> DOMTraversalFilterResult
+
+struct NodeIteratorRegistration {
+    weak var iterator: DOMNodeIterator?
+}
+
+/// DOM §6.1. The candidate moves independently until its filter accepts a node.
+/// Removing a subtree adjusts both positions, even during a filter callback.
+package final class DOMNodeIterator {
+    private struct Position {
+        let node: Node
+        let before: Bool
+
+        func advanced(forward: Bool, within root: Node) -> Position? {
+            if before == forward { return Position(node: node, before: !forward) }
+            let next = forward ? node.following(within: root) : node.preceding(within: root)
+            return next.map { Position(node: $0, before: !forward) }
+        }
+
+        func adjusted(removing removed: Node, within root: Node) -> Position {
+            guard removed.contains(node) else { return self }
+            if before, let next = removed.following(within: root, skippingChildren: true) {
+                return Position(node: next, before: true)
+            }
+            return Position(node: removed.preceding(within: root) ?? root, before: false)
+        }
+    }
+
+    private let root: Node
+    private let filter: DOMTraversalFilter
+    private var reference: Position
+    private var candidate: Position?
+
+    package var referenceNode: Node { reference.node }
+    package var pointerBeforeReferenceNode: Bool { reference.before }
+
+    package init(root: Node, filter: @escaping DOMTraversalFilter) {
+        self.root = root
+        self.filter = filter
+        reference = Position(node: root, before: true)
+        root.nodeIteratorRegistrations[ObjectIdentifier(self)] = NodeIteratorRegistration(iterator: self)
+    }
+
+    deinit {
+        root.nodeIteratorRegistrations[ObjectIdentifier(self)] = nil
+    }
+
+    package func nextNode() throws -> Node? { try traverse(forward: true) }
+    package func previousNode() throws -> Node? { try traverse(forward: false) }
+
+    fileprivate func willRemove(_ child: Node) {
+        reference = reference.adjusted(removing: child, within: root)
+        candidate = candidate?.adjusted(removing: child, within: root)
+    }
+
+    private func traverse(forward: Bool) throws -> Node? {
+        let outerCandidate = candidate
+        defer { candidate = outerCandidate }
+        candidate = reference
+        while let next = candidate?.advanced(forward: forward, within: root) {
+            candidate = next
+            if try filter(next.node) == .accept, let candidate {
+                reference = candidate
+                return next.node
+            }
+        }
+        return nil
+    }
+}
+
+/// DOM §6.2. Walk the live tree and only change currentNode on success.
+package final class DOMTreeWalker {
+    private let root: Node
+    private let filter: DOMTraversalFilter
+    package var currentNode: Node
+
+    package init(root: Node, filter: @escaping DOMTraversalFilter) {
+        self.root = root
+        self.filter = filter
+        currentNode = root
+    }
+
+    private func select(_ node: Node) -> Node {
+        currentNode = node
+        return node
+    }
+
+    package func parentNode() throws -> Node? {
+        var node = currentNode
+        while node !== root, let parent = node.parent {
+            if try filter(parent) == .accept { return select(parent) }
+            node = parent
+        }
+        return nil
+    }
+
+    package func firstChild() throws -> Node? { try child(forward: true) }
+    package func lastChild() throws -> Node? { try child(forward: false) }
+    package func nextSibling() throws -> Node? { try sibling(forward: true) }
+    package func previousSibling() throws -> Node? { try sibling(forward: false) }
+
+    package func previousNode() throws -> Node? {
+        var node = currentNode
+        while node !== root {
+            while let sibling = node.previousSibling {
+                node = sibling
+                var result = try filter(node)
+                while result != .reject, let child = node.children.last {
+                    node = child
+                    result = try filter(node)
+                }
+                if result == .accept { return select(node) }
+            }
+            guard node !== root, let parent = node.parent else { return nil }
+            if try filter(parent) == .accept { return select(parent) }
+            node = parent
+        }
+        return nil
+    }
+
+    package func nextNode() throws -> Node? {
+        var node = currentNode
+        var result: DOMTraversalFilterResult = .accept
+        while let next = node.following(within: root, skippingChildren: result == .reject) {
+            result = try filter(next)
+            if result == .accept { return select(next) }
+            node = next
+        }
+        return nil
+    }
+
+    private func child(forward: Bool) throws -> Node? {
+        var candidate = currentNode.child(forward: forward)
+        while var node = candidate {
+            let result = try filter(node)
+            if result == .accept { return select(node) }
+            if result == .skip, let child = node.child(forward: forward) {
+                candidate = child
+                continue
+            }
+            while true {
+                if let sibling = node.sibling(forward: forward) {
+                    candidate = sibling
+                    break
+                }
+                guard let parent = node.parent, parent !== root, parent !== currentNode else { return nil }
+                node = parent
+            }
+        }
+        return nil
+    }
+
+    private func sibling(forward: Bool) throws -> Node? {
+        var node = currentNode
+        guard node !== root else { return nil }
+        while true {
+            var sibling = node.sibling(forward: forward)
+            while let current = sibling {
+                node = current
+                let result = try filter(node)
+                if result == .accept { return select(node) }
+                let child = result == .reject ? nil : node.child(forward: forward)
+                sibling = child ?? node.sibling(forward: forward)
+            }
+            guard let parent = node.parent, parent !== root else { return nil }
+            node = parent
+            if try filter(node) == .accept { return nil }
+        }
+    }
+}
+
+extension Node {
+    package var nodeType: UInt32 {
+        switch tag {
+        case "#document": 9
+        case "#text": 3
+        case "#comment": 8
+        default: 1
+        }
+    }
+
+    package var previousSibling: Node? { sibling(forward: false) }
+    package var nextSibling: Node? { sibling(forward: true) }
+
+    fileprivate func sibling(forward: Bool) -> Node? {
+        guard let parent, let index = parent.children.firstIndex(where: { $0 === self }) else { return nil }
+        let adjacent = index + (forward ? 1 : -1)
+        return parent.children.indices.contains(adjacent) ? parent.children[adjacent] : nil
+    }
+
+    fileprivate func child(forward: Bool) -> Node? {
+        forward ? children.first : children.last
+    }
+
+    fileprivate func following(within root: Node, skippingChildren: Bool = false) -> Node? {
+        if !skippingChildren, let child = children.first { return child }
+        var node: Node? = self
+        while let current = node, current !== root {
+            if let sibling = current.nextSibling { return sibling }
+            node = current.parent
+        }
+        return nil
+    }
+
+    fileprivate func preceding(within root: Node) -> Node? {
+        guard self !== root else { return nil }
+        guard var node = previousSibling else { return parent }
+        while let child = node.children.last { node = child }
+        return node
+    }
+
+    fileprivate func contains(_ node: Node) -> Bool {
+        var current: Node? = node
+        while let candidate = current {
+            if candidate === self { return true }
+            current = candidate.parent
+        }
+        return false
+    }
+
+    // Only iterators rooted strictly above the removed subtree can be affected.
+    func prepareToRemove(_ child: Node) {
+        var ancestor: Node? = self
+        while let current = ancestor {
+            for registration in current.nodeIteratorRegistrations.values {
+                registration.iterator?.willRemove(child)
+            }
+            ancestor = current.parent
+        }
+    }
+}

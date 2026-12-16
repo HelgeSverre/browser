@@ -318,14 +318,22 @@ public final class JSContext {
         this receiver: JSValue = .undefined,
         arguments: [JSValue] = []
     ) throws -> JSValue {
-        try perform {
-            guard callback.function.realm === interpreter.realm else {
-                throw JSError.type("callback belongs to a different context")
-            }
-            interpreter.realm.adopt(receiver)
-            for argument in arguments { interpreter.realm.adopt(argument) }
-            return try interpreter.invoke(callback.function, this: receiver, arguments)
+        try perform { try invokeCallback(callback, this: receiver, arguments: arguments) }
+    }
+
+    /// A host method returning to script must propagate the original thrown value.
+    package func invokeCallback(
+        _ callback: JSCallback,
+        this receiver: JSValue,
+        arguments: [JSValue]
+    ) throws -> JSValue {
+        try requireLive()
+        guard callback.function.realm === interpreter.realm else {
+            throw JSError.type("callback belongs to a different context")
         }
+        interpreter.realm.adopt(receiver)
+        for argument in arguments { interpreter.realm.adopt(argument) }
+        return try interpreter.invoke(callback.function, this: receiver, arguments)
     }
 
     /// Appends a host callback to this realm's language-job FIFO.

@@ -13,6 +13,8 @@ public enum NodeNamespace: Sendable {
 public final class Node: DOMEventTarget {
     package static let maximumTreeDepth = 128
 
+    var nodeIteratorRegistrations: [ObjectIdentifier: NodeIteratorRegistration] = [:]
+
     public let tag: String
     public let namespace: NodeNamespace
     public var attributes: [String: String]
@@ -122,24 +124,7 @@ public final class Node: DOMEventTarget {
             if current === child { return false }
             ancestor = current.parent
         }
-        if let oldParent = child.parent,
-            let index = oldParent.children.firstIndex(where: { $0 === child })
-        {
-            let previous = index > 0 ? oldParent.children[index - 1] : nil
-            let next = oldParent.children.indices.contains(index + 1) ? oldParent.children[index + 1] : nil
-            child.installTransientMutationRegistrations(from: oldParent)
-            oldParent.children.remove(at: index)
-            child.parent = nil
-            oldParent.queueMutation(
-                DOMMutation(
-                    type: .childList,
-                    target: oldParent,
-                    removedNodes: [child],
-                    previousSibling: previous,
-                    nextSibling: next
-                )
-            )
-        }
+        child.parent?.remove(child)
         let previous = children.last
         child.parent = self
         children.append(child)
@@ -156,6 +141,7 @@ public final class Node: DOMEventTarget {
         let previous = index > 0 ? children[index - 1] : nil
         let next = children.indices.contains(index + 1) ? children[index + 1] : nil
         child.installTransientMutationRegistrations(from: self)
+        prepareToRemove(child)
         children.remove(at: index)
         child.parent = nil
         queueMutation(
@@ -240,11 +226,12 @@ public final class Node: DOMEventTarget {
             }
             let removed = children
             guard !removed.isEmpty || !newValue.isEmpty else { return }
-            for child in removed {
+            while let child = children.last {
                 child.installTransientMutationRegistrations(from: self)
+                prepareToRemove(child)
+                children.removeLast()
                 child.parent = nil
             }
-            children.removeAll(keepingCapacity: true)
             var added: [Node] = []
             if !newValue.isEmpty {
                 let child = Node(tag: "#text", data: newValue)

@@ -20,22 +20,20 @@ extension ScriptBridge {
         object.defineAccessor(
             "previousSibling",
             getter: { [weak self, weak node] in
-                guard let self, let node else { return .null }
-                return self.wrap(self.previousSibling(of: node))
+                self?.wrap(node?.previousSibling) ?? .null
             }
         )
         object.defineAccessor(
             "nextSibling",
             getter: { [weak self, weak node] in
-                guard let self, let node else { return .null }
-                return self.wrap(self.nextSibling(of: node))
+                self?.wrap(node?.nextSibling) ?? .null
             }
         )
         object.defineHostFunction("hasChildNodes") { [weak node] _ in
             .boolean(!(node?.children.isEmpty ?? true))
         }
 
-        let type = nodeType(of: node)
+        let type = node.nodeType
         let name = nodeName(of: node)
         object.defineAccessor("nodeType", getter: { .number(Double(type)) })
         object.defineAccessor("nodeName", getter: { .string(name) })
@@ -66,29 +64,6 @@ extension ScriptBridge {
         object.defineAccessor("data", getter: { .string(node.data) }, setter: setData)
         object.defineAccessor("nodeValue", getter: { .string(node.data) }, setter: setData)
         object.defineAccessor("length", getter: { .number(Double(node.data.utf16.count)) })
-    }
-
-    private func previousSibling(of node: Node) -> Node? {
-        guard let parent = node.parent,
-            let index = parent.children.firstIndex(where: { $0 === node }), index > 0
-        else { return nil }
-        return parent.children[index - 1]
-    }
-
-    private func nextSibling(of node: Node) -> Node? {
-        guard let parent = node.parent,
-            let index = parent.children.firstIndex(where: { $0 === node }), index + 1 < parent.children.count
-        else { return nil }
-        return parent.children[index + 1]
-    }
-
-    private func nodeType(of node: Node) -> Int {
-        switch node.tag {
-        case "#document": 9
-        case "#text": 3
-        case "#comment": 8
-        default: 1
-        }
     }
 
     private func nodeName(of node: Node) -> String {

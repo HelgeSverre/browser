@@ -3,6 +3,7 @@ import JavaScript
 
 extension ScriptBridge {
     func installNodeFactory(on documentObject: JSObject) {
+        installTreeTraversal(on: documentObject)
         documentObject.defineHostFunction("createElement") { [weak self] arguments in
             guard let self else { return .undefined }
             guard let value = arguments.first else { throw JSError.type("Missing element name") }
