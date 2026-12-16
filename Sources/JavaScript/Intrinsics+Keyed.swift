@@ -73,6 +73,16 @@ final class JSCollection {
     }
 }
 
+extension JSCollection: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        entries.claimStorage()
+        for case let entry? in entries {
+            graph.visit(entry.key)
+            graph.visit(entry.value)
+        }
+    }
+}
+
 /// The `[[WeakMapData]]` or `[[WeakSetData]]` of a weak collection.
 final class JSWeakCollection {
     private struct Entry {
@@ -114,6 +124,14 @@ final class JSWeakCollection {
     }
 
     func removeAll() { entries = [:] }
+}
+
+extension JSWeakCollection: JSReferenceHolder {
+    /// A value counts as held for as long as the collection is, whatever becomes of its key.
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        entries.claimStorage()
+        for entry in entries.values { graph.visit(entry.value) }
+    }
 }
 
 extension JSInterpreter {

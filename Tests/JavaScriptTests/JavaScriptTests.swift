@@ -499,6 +499,123 @@ struct JavaScriptTests {
         #expect(payload == nil)
         #expect(throws: JSError.self) { try context.performMicrotaskCheckpoint() }
     }
+
+    @Test(
+        "a cycle pass frees unreachable cycles while the context stays in use",
+        arguments: [
+            "const node = {}; node.self = node; return node",
+            "const list = [1, 2]; list.push({ list }); return list",
+            "function counter() { return counter.calls++ } counter.calls = 0; return counter",
+            "class Pair { #twin = this; index = new Map([[this, new Set([this])]]) } return new Pair",
+            "const key = {}; key.cache = new WeakMap([[key, key]]); return key",
+            "const target = {}; target.proxy = new Proxy(target, {}); return target",
+            "const owner = {}; owner.values = [owner].values(); return owner",
+            "const owner = {}; owner.settled = Promise.resolve(owner); return owner",
+            "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
+            "const owner = {}; (function () { owner.arguments = arguments })(owner); return owner",
+        ]
+    )
+    func cyclePassFreesUnreachableCycles(body: String) throws {
+        let context = JSContext()
+        weak var cyclic: JSObject?
+        do {
+            guard case .object(let object) = try context.evaluate("(() => { \(body) })()") else {
+                Issue.record("expected an object")
+                return
+            }
+            cyclic = object
+        }
+        #expect(cyclic != nil)
+        #expect(context.collectCycles().reclaimed > 0)
+        #expect(cyclic == nil)
+        #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
+    }
+
+    @Test("a single cycle pass frees a module's closures and self-referential metadata")
+    func cyclePassReclaimsModuleMetadata() throws {
+        let context = JSContext()
+        weak var retained: JSObject?
+        do {
+            let metadata = JSObject(prototype: nil)
+            metadata["self"] = .object(metadata)
+            retained = metadata
+            try context.evaluateModule(
+                "const read = () => import.meta; read.self = read",
+                sourceName: "entry.js",
+                importMeta: metadata
+            )
+        }
+        #expect(retained != nil)
+        context.collectCycles()
+        #expect(retained == nil)
+    }
+
+    @Test("a cycle pass keeps everything the global object, the host and queued jobs still hold")
+    func cyclePassKeepsReachableValues() throws {
+        let context = JSContext()
+        try context.evaluate("var kept = { name: 'global' }; kept.self = kept; var log = []")
+
+        // The host holds only the function. Its scope and the cycle through it must stay intact.
+        let callback = try context.callback(
+            from: context.evaluate(
+                "(() => { const state = { count: 0 }; state.bump = () => ++state.count; return state.bump })()"
+            )
+        )
+        let returned = try context.evaluate(
+            "(() => { const ring = { label: 'returned' }; ring.self = ring; return ring })()"
+        )
+
+        // The host array and the script array start out sharing storage.
+        let shared: [JSValue] = try [context.evaluate("({ label: 'shared' })")]
+        context.setGlobal("holder", value: try context.makeArray(shared))
+        try context.evaluate("holder.self = holder; holder = undefined")
+
+        let queued = try context.callback(
+            from: context.evaluate("(function (entry) { log.push(entry.label) })")
+        )
+        try context.enqueueMicrotask(queued, arguments: [context.evaluate("({ label: 'job' })")])
+        try context.evaluate(
+            "Promise.resolve({ label: 'reaction' }).then(entry => { log.push(entry.label) })"
+        )
+        let pending = try context.makePromise()
+        context.setGlobal("pending", value: pending.value)
+        try context.evaluate("pending.then(entry => { log.push(entry.label) }); pending = undefined")
+
+        #expect(context.collectCycles().reclaimed > 0)
+
+        #expect(try context.evaluate("kept.self.name").description == "global")
+        #expect(try context.invoke(callback).description == "1")
+        #expect(try context.invoke(callback).description == "2")
+        let ring = try context.property("self", of: returned)
+        #expect(try context.property("label", of: ring).description == "returned")
+        #expect(try context.property("label", of: shared[0]).description == "shared")
+        try context.resolve(pending, with: context.evaluate("({ label: 'host promise' })"))
+        try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("log.join()").description == "job,reaction,host promise")
+    }
+
+    @Test("a long-lived context frees cycles by itself as allocations accumulate")
+    func cyclesAreFreedWithoutHostRequest() throws {
+        let context = JSContext()
+        weak var cyclic: JSObject?
+        do {
+            let node = try context.evaluate("(() => { const node = {}; node.self = node; return node })()")
+            guard case .object(let object) = node else {
+                Issue.record("expected an object")
+                return
+            }
+            cyclic = object
+        }
+        try context.evaluate("var survivor = { self: null }; survivor.self = survivor")
+        #expect(cyclic != nil)
+        for _ in 0..<4 {
+            try context.evaluate(
+                "for (let index = 0; index < 5000; index++) { const node = { index }; node.self = node }"
+            )
+        }
+        #expect(cyclic == nil)
+        #expect(try context.evaluate("survivor.self === survivor").description == "true")
+    }
 }
 
 private final class ThreadEvaluation: @unchecked Sendable {
