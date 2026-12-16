@@ -189,6 +189,25 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
 
+    func testMetalSamplesFractionalRoundedGradientCoverage() throws {
+        try requireMetal()
+        let list = LayoutEngine.render(
+            HTMLParser.parse("<div></div>"),
+            css: """
+                body { margin:0; background:white }
+                div {
+                  position:absolute; left:10.25px; top:12.5px; width:83.5px; height:53.5px;
+                  border-radius:16.25px 10.75px 13.5px 7.25px / 9.5px 15.25px 6.75px 12.5px;
+                  background:linear-gradient(37deg, #143b70 0%, #143b70 48%, #219653 48%, #219653 100%);
+                }
+                """,
+            viewport: CGSize(width: 110, height: 80)
+        ).displayList
+        let image = try MetalRenderer().render(list)
+        // A 4 × 4 sample grid covers fourteen subsamples at this curved edge.
+        XCTAssertEqual(pixel(image, x: 18, y: 14), [61, 163, 105, 255])
+    }
+
     func testSoftwareRendererUsesTopLeftCSSCoordinates() throws {
         let image = try SoftwareRenderer.render(
             DisplayList(

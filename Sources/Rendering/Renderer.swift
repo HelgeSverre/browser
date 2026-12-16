@@ -371,10 +371,38 @@ public final class MetalRenderer {
             return 1.0 - smoothstep(-0.5, 0.5, distance);
         }
 
+        bool shapeContains(float2 point, float4 rect, CornerRadii radii) {
+            if (any(point < rect.xy) || any(point > rect.xy + rect.zw)) return false;
+            float2 start = point - rect.xy;
+            float2 end = rect.zw - start;
+            float4 dx = radii.x - float4(start.x, end.x, end.x, start.x);
+            float4 dy = radii.y - float4(start.y, start.y, end.y, end.y);
+            for (int i = 0; i < 4; ++i) {
+                float2 r = float2(radii.x[i], radii.y[i]);
+                if (dx[i] <= 0.0 || dy[i] <= 0.0 || any(r <= 0.0)) continue;
+                float2 q = float2(dx[i], dy[i]) / r;
+                if (dot(q, q) > 1.0) return false;
+            }
+            return true;
+        }
+
+        float sampledShapeCoverage(float2 point, float4 rect, CornerRadii radii) {
+            float samples = 0.0;
+            for (int y = 0; y < 4; ++y) {
+                for (int x = 0; x < 4; ++x) {
+                    float2 offset = (float2(x, y) + 0.5) * 0.25 - 0.5;
+                    samples += shapeContains(point + offset, rect, radii) ? 1.0 : 0.0;
+                }
+            }
+            return samples / 16.0;
+        }
+
         float shapeCoverage(float2 point, float4 rect, CornerRadii radii) {
             if (any(rect.zw <= 0.0)) return 0.0;
             if (all(radii.x == radii.x.x) && all(radii.y == radii.x.x)) {
-                return roundedCoverage(point, rect, radii.x.x);
+                float coverage = roundedCoverage(point, rect, radii.x.x);
+                if (coverage <= 0.0 || coverage >= 1.0) return coverage;
+                return sampledShapeCoverage(point, rect, radii);
             }
             // Evaluate each corner against its own center. An individual
             // ellipse may extend past the midpoint of the box.
@@ -392,7 +420,8 @@ public final class MetalRenderer {
                 float distance = (dot(q, q) - 1.0) / (2.0 * length(q / r));
                 coverage = min(coverage, 1.0 - smoothstep(-0.5, 0.5, distance));
             }
-            return coverage;
+            if (coverage <= 0.0 || coverage >= 1.0) return coverage;
+            return sampledShapeCoverage(point, rect, radii);
         }
 
         float clipCoverage(float2 point, constant DrawUniforms& uniforms) {
