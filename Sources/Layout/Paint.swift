@@ -64,20 +64,15 @@ extension Engine {
             let rect = space.map(local)
             let bounds = space.snapped(local)
             if !box.isGenerated { result.frames[ObjectIdentifier(box.node)] = rect }
-            let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
-            if !box.isGenerated {
-                interactions.register(
-                    box.node, cursor: box["cursor"].isEmpty ? inheritedCursor : box["cursor"],
-                    pointerEvents: box["pointer-events"].isEmpty ? inheritedPointerEvents : box["pointer-events"],
-                    visibility: visibility)
-            }
-            if ["hidden", "collapse"].contains(visibility) { return }
             let cursor = box["cursor"].isEmpty ? inheritedCursor : box["cursor"]
             let pointerEvents = box["pointer-events"].isEmpty ? inheritedPointerEvents : box["pointer-events"]
+            let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
             if !box.isGenerated {
-                interactions.record(
-                    box.node, bounds: rect, usesOwnBounds: box.display != "inline",
-                    cursor: cursor, pointerEvents: pointerEvents, visibility: visibility)
+                interactions.record(box.node, bounds: rect, usesOwnBounds: box.display != "inline",
+                                    cursor: cursor, pointerEvents: pointerEvents, visibility: visibility)
+            }
+            if ["hidden", "collapse"].contains(visibility) { return }
+            if !box.isGenerated {
                 interactions.recordHit(box.node, bounds: rect, clippingTo: hitClip, cursor: cursor, pointerEvents: pointerEvents)
             }
             let start = commands.count
@@ -110,12 +105,13 @@ extension Engine {
             }
             let content = box.contentBox(in: local)
             let origin = space.map(content).origin
+            let clip = ["hidden","clip","scroll","auto"].contains(box["overflow"]) || box.isReplaced && radius > 0
+            let contentClip = clip ? hitClip.intersection(rect) : hitClip
             for (fragment, target) in box.interactionFragments {
                 let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                 interactions.record(target, fragment: rect)
-                interactions.recordHit(target, bounds: rect, clippingTo: hitClip, cursor: cursor, pointerEvents: pointerEvents)
+                interactions.recordHit(target, bounds: rect, clippingTo: contentClip, cursor: cursor, pointerEvents: pointerEvents)
             }
-            let clip = ["hidden","clip","scroll","auto"].contains(box["overflow"]) || box.isReplaced && radius > 0
             if clip { commands.append(.clip(bounds, radius: radius)) }
             if box.node.tag == "svg", rect.intersects(canvas) {
                 let size = CGSize(width: ceil((rect.width - box.extras.width) * scale),
@@ -162,7 +158,7 @@ extension Engine {
                           inheritedVisibility: visibility)
                 } else {
                     visit(item, at: content.origin, in: space,
-                          clippingTo: clip ? hitClip.intersection(rect) : hitClip,
+                          clippingTo: contentClip,
                           inheritedCursor: cursor, inheritedPointerEvents: pointerEvents,
                           inheritedVisibility: visibility)
                 }

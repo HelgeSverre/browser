@@ -59,26 +59,19 @@ struct InteractionGeometry {
     }
 
     private var fragments: [ObjectIdentifier: [CGRect]] = [:]
-    private var nodes: [ObjectIdentifier: Node] = [:]
     private var rendered: [ObjectIdentifier: Rendered] = [:]
     private var paintOrder: [ObjectIdentifier] = []
     private var painted = Set<ObjectIdentifier>()
     private var styles: [ObjectIdentifier: InteractionStyle] = [:]
     private var hits: [RecordedHit] = []
 
-    mutating func register(_ node: Node, cursor: String, pointerEvents: String, visibility: String) {
-        guard let element = element(for: node) else { return }
-        let id = ObjectIdentifier(element)
-        nodes[id] = element
-        styles[id] = InteractionStyle(cursor: cursor, pointerEvents: pointerEvents, visibility: visibility)
-    }
-
     mutating func record(
         _ node: Node, bounds: CGRect, usesOwnBounds: Bool, cursor: String, pointerEvents: String, visibility: String
     ) {
-        guard let element = element(for: node) else { return }
-        let id = ObjectIdentifier(element)
-        register(element, cursor: cursor, pointerEvents: pointerEvents, visibility: visibility)
+        guard !node.tag.hasPrefix("#") else { return }
+        let id = ObjectIdentifier(node)
+        styles[id] = InteractionStyle(cursor: cursor, pointerEvents: pointerEvents, visibility: visibility)
+        guard node.canReceiveInteraction else { return }
         guard !bounds.isEmpty else { return }
         if rendered.updateValue(Rendered(rect: bounds, usesOwnBounds: usesOwnBounds), forKey: id) == nil,
            painted.insert(id).inserted
@@ -88,13 +81,14 @@ struct InteractionGeometry {
     }
 
     mutating func record(_ node: Node, fragment: CGRect) {
-        guard let element = element(for: node), !fragment.isEmpty else { return }
-        // Text is painted by a leaf box. Assign its painted rectangle to each
-        // element ancestor now, so collecting a link's geometry is O(depth)
-        // at paint time rather than O(elements × fragments) afterwards.
-        for owner in element.elementAncestors {
+        guard !fragment.isEmpty else { return }
+        // The inline formatter supplies the real element, including for
+        // generated text. Only actionable ancestors need a focus rectangle.
+        var current: Node? = node
+        while let owner = current {
+            current = owner.parent
+            guard owner.canReceiveInteraction else { continue }
             let id = ObjectIdentifier(owner)
-            nodes[id] = owner
             fragments[id, default: []].appendFragment(fragment)
             if painted.insert(id).inserted { paintOrder.append(id) }
         }
@@ -103,10 +97,10 @@ struct InteractionGeometry {
     mutating func recordHit(
         _ node: Node, bounds: CGRect, clippingTo clip: CGRect, cursor: String, pointerEvents: String
     ) {
-        guard let element = element(for: node), !isInert(element) else { return }
+        guard !node.tag.hasPrefix("#") else { return }
         let rect = bounds.intersection(clip)
         guard !rect.isNull, !rect.isEmpty else { return }
-        hits.append(RecordedHit(node: element, rect: rect, cursor: cursor, pointerEvents: pointerEvents))
+        hits.append(RecordedHit(node: node, rect: rect, cursor: cursor, pointerEvents: pointerEvents))
     }
 
     func apply(to result: inout LayoutResult, candidates: [Node]) {
@@ -122,7 +116,7 @@ struct InteractionGeometry {
             }
             let focus = FocusTarget(id: id, href: href, target: target, rects: rects, tabIndex: node.parsedTabIndex)
             result.programmaticFocusTargets.append(focus)
-            if node.parsedTabIndex.map({ $0 >= 0 }) ?? node.naturallyFocusable {
+            if focus.tabIndex.map({ $0 >= 0 }) ?? node.naturallyFocusable {
                 result.focusTargets.append(focus)
             }
         }
@@ -133,7 +127,7 @@ struct InteractionGeometry {
             let id = ObjectIdentifier(hit.node)
             let style = styles[id]
             guard !isHidden(hit.node), (style?.pointerEvents ?? hit.pointerEvents).lowercased() != "none" else { return nil }
-            let action = action(for: hit.node)
+            guard let action = action(for: hit.node) else { return nil }
             let cursor = style?.cursor ?? hit.cursor
             return HitRegion(
                 nodeID: id, rect: hit.rect, linkID: action.linkID, focusID: action.focusID,
@@ -158,47 +152,26 @@ struct InteractionGeometry {
         return fragments
     }
 
-    private func element(for node: Node) -> Node? {
-        var current: Node? = node
-        while let candidate = current {
-            if !candidate.tag.hasPrefix("#") { return candidate }
-            current = candidate.parent
-        }
-        return nil
-    }
-
-    private func action(for node: Node) -> (linkID: ObjectIdentifier?, focusID: ObjectIdentifier?) {
-        guard !node.excludedFromInteraction else { return (nil, nil) }
+    private func action(for node: Node) -> (linkID: ObjectIdentifier?, focusID: ObjectIdentifier?)? {
         var linkID: ObjectIdentifier?
         var focusID: ObjectIdentifier?
         var current: Node? = node
         while let candidate = current {
-            if !candidate.excludedFromInteraction {
-                if linkID == nil, candidate.tag == "a", candidate["href"] != nil {
-                    linkID = ObjectIdentifier(candidate)
-                }
-                if focusID == nil, candidate.canReceiveInteraction {
-                    focusID = ObjectIdentifier(candidate)
-                }
+            if candidate["inert"] != nil || candidate["hidden"] != nil { return nil }
+            if linkID == nil, candidate.tag == "a", candidate["href"] != nil {
+                linkID = ObjectIdentifier(candidate)
+            }
+            if focusID == nil, candidate.canReceiveInteraction, !candidate.excludedFromInteraction {
+                focusID = ObjectIdentifier(candidate)
             }
             current = candidate.parent
         }
         return (linkID, focusID)
     }
 
-    private func isInert(_ node: Node) -> Bool {
-        var current: Node? = node
-        while let candidate = current {
-            if candidate["inert"] != nil || candidate["hidden"] != nil { return true }
-            current = candidate.parent
-        }
-        return false
-    }
-
     private func isHidden(_ node: Node) -> Bool {
         ["hidden", "collapse"].contains(styles[ObjectIdentifier(node)]?.visibility)
     }
-
 }
 
 private extension Array where Element == CGRect {

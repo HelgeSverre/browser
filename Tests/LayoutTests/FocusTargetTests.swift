@@ -158,6 +158,7 @@ struct FocusTargetTests {
             <div inert><span id=inert>Inert</span></div>
             <span id=hidden style="visibility:hidden">Hidden</span>
             <div style="position:relative; overflow:hidden; width:20px; height:10px"><span id=clipped style="position:absolute; top:20px">Clipped</span></div>
+            <div style="overflow:hidden;width:15px;height:10px"><span id=fragment>Overflow</span></div>
             """)
         let result = LayoutEngine.render(
             document, css: "body { margin:0; font:16px/20px monospace }",
@@ -171,6 +172,7 @@ struct FocusTargetTests {
         let inert = try id("inert")
         let hidden = try id("hidden")
         let clipped = try id("clipped")
+        let fragment = try id("fragment")
 
         #expect(result.hitRegions.contains { $0.nodeID == restored && $0.cursor == "crosshair" })
         #expect(result.hitRegions.contains { $0.nodeID == disabled && $0.focusID == nil })
@@ -178,6 +180,8 @@ struct FocusTargetTests {
         #expect(!result.hitRegions.contains { $0.nodeID == inert })
         #expect(!result.hitRegions.contains { $0.nodeID == hidden })
         #expect(!result.hitRegions.contains { $0.nodeID == clipped })
+        let bounds = try #require(result.hitRegions.first { $0.nodeID == fragment }?.rect)
+        #expect(bounds.width <= 15 && bounds.height <= 10)
         #expect(!result.programmaticFocusTargets.map(\.id).contains(disabled))
     }
 
