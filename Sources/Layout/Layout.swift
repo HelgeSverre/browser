@@ -108,8 +108,16 @@ public final class LayoutEngine {
         engine.layout(root, width: size.width, height: size.height)
         if recascade { userActionMatcher = engine.sheet.userActionMatcher(in: root.node) }
     }
-    public func paint(scroll: Double) -> LayoutResult {
-        engine.paint(root, scroll: scroll, scale: engine.scale, candidates: interactionCandidates)
+    /// A canvas height extends painting below the viewport, as in a capture of the whole
+    /// document. Layout, viewport units and fixed positioning keep using the viewport.
+    public func paint(scroll: Double, canvasHeight: Double? = nil) -> LayoutResult {
+        engine.paint(
+            root,
+            scroll: scroll,
+            canvasHeight: canvasHeight,
+            scale: engine.scale,
+            candidates: interactionCandidates
+        )
     }
 
     /// Interaction changes can affect siblings and ancestors, generated content,

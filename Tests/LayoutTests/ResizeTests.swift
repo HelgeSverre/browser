@@ -6,6 +6,46 @@ import Layout
 import Testing
 
 @Suite struct ResizeTests {
+    @Test func tallerCanvasPaintsBelowTheViewportWithoutChangingLayout() {
+        let document = HTMLParser.parse(
+            "<header></header><section></section><footer></footer><aside></aside>"
+        )
+        let css = """
+            body { margin:0 }
+            header { height:50vh; background:rgb(255, 0, 0) }
+            section { height:300px }
+            footer { height:20px; background:rgb(0, 0, 255) }
+            aside { position:fixed; left:0; bottom:0; width:10px; height:10px; background:rgb(0, 255, 0) }
+            """
+        let engine = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        func fills(_ result: LayoutResult, _ color: Color) -> [CGRect] {
+            result.displayList.commands.compactMap { command in
+                if case .fill(let rect, color, _) = command { return rect }
+                return nil
+            }
+        }
+        let red = Color(1, 0, 0, 1)
+        let green = Color(0, 1, 0, 1)
+        let blue = Color(0, 0, 1, 1)
+        #expect(engine.contentHeight == 370)
+
+        let visible = engine.paint(scroll: 0)
+        #expect(visible.displayList.size == CGSize(width: 200, height: 100))
+        #expect(fills(visible, blue).isEmpty)
+
+        let whole = engine.paint(scroll: 0, canvasHeight: engine.contentHeight)
+        #expect(whole.displayList.size == CGSize(width: 200, height: 370))
+        #expect(fills(whole, red) == [CGRect(x: 0, y: 0, width: 200, height: 50)])
+        #expect(fills(whole, blue) == [CGRect(x: 0, y: 350, width: 200, height: 20)])
+        #expect(fills(whole, green) == [CGRect(x: 0, y: 90, width: 10, height: 10)])
+    }
+
     @Test func resizeMatchesFreshLayout() throws {
         let document = HTMLParser.parse(
             """

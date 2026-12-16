@@ -53,10 +53,16 @@ private final class FlowPaint {
 }
 
 extension Engine {
-    func paint(_ root: Box, scroll: Double, scale: Double, candidates: [Node]) -> LayoutResult {
-        let canvas = CGRect(origin: .zero, size: viewport)
+    func paint(
+        _ root: Box,
+        scroll: Double,
+        canvasHeight: Double? = nil,
+        scale: Double,
+        candidates: [Node]
+    ) -> LayoutResult {
+        let canvas = CGRect(x: 0, y: 0, width: viewport.width, height: canvasHeight ?? viewport.height)
         var result = LayoutResult(
-            displayList: DisplayList(size: viewport),
+            displayList: DisplayList(size: canvas.size),
             frames: [:],
             contentHeight: root.frame.height,
             links: []
