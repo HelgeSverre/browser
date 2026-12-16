@@ -16,6 +16,7 @@ struct Frame: Sendable {
     let image: CGImage?
     let links: [LinkRegion]
     let focusTargets: [FocusTarget]
+    let activationDocumentID: ObjectIdentifier?
     let height: Double
     let request: FrameRequest
 }
@@ -72,15 +73,13 @@ actor Content {
         pendingFragment = nil
     }
 
-    /// Sleep without occupying the document actor. A navigation can replace
-    /// the document while the deadline or the latest cookie view is pending.
-    func nextTask() async throws -> Page.TaskUpdate? {
-        guard let current = page, let deadline = current.nextTaskDeadline else { return nil }
-        try await Task.sleep(until: deadline, clock: .continuous)
+    var nextTaskDeadline: ContinuousClock.Instant? { page?.nextTaskDeadline }
+
+    func nextTask(activation: LinkActivation? = nil) async throws -> Page.TaskUpdate? {
         try Task.checkCancellation()
-        guard page === current,
-            let update = try await current.runDueTask(session: session),
-            page === current else { return nil }
+        guard let current = page,
+              let update = try await current.runDueTask(session: session, activation: activation),
+              page === current else { return nil }
         if update.needsLayout { layout = nil }
         return update
     }
@@ -111,6 +110,7 @@ actor Content {
         }
         return Frame(
             image: image, links: result.links, focusTargets: result.focusTargets,
+            activationDocumentID: page.activationDocumentID,
             height: result.contentHeight,
             request: FrameRequest(size: request.size, scale: request.scale, scroll: offset, revision: request.revision))
     }
@@ -150,11 +150,14 @@ final class Viewport: NSView {
     private(set) var frameData: Frame?
     private(set) var drawing: Task<Void, Never>?
     private(set) var pageTasks: Task<Void, Never>?
+    private var alarm: Task<Void, Never>?
+    private var activations: [(input: LinkActivation, disposition: LinkDisposition?)] = []
     private var revision: UInt64 = 0
     private var pending: FrameRequest?
     private var active: FrameRequest?
     private var scroll = 0.0
     private(set) var focusedTargetID: ObjectIdentifier?
+    private var pressedLink: (nodeID: ObjectIdentifier, button: Int)?
     private var hasPage = false
 
     init(frame: NSRect = .zero, session: BrowserSession = BrowserSession()) {
@@ -204,6 +207,10 @@ final class Viewport: NSView {
     }
 
     func pausePageTasks() {
+        pressedLink = nil
+        activations.removeAll()
+        alarm?.cancel()
+        alarm = nil
         pageTasks?.cancel()
         pageTasks = nil
     }
@@ -213,13 +220,34 @@ final class Viewport: NSView {
         pageTasks = Task { [weak self, content] in
             defer { if !Task.isCancelled { self?.pageTasks = nil } }
             do {
-                while !Task.isCancelled, let update = try await content.nextTask() {
-                    guard !Task.isCancelled, let self else { return }
+                while !Task.isCancelled, let self {
+                    if activations.isEmpty {
+                        let deadline = await content.nextTaskDeadline
+                        guard !Task.isCancelled else { return }
+                        if !activations.isEmpty { continue }
+                        guard let deadline else { return }
+                        if deadline > .now {
+                            // Input interrupts the sleep, never a script task that is
+                            // committing its cookies or returning layout changes.
+                            let wait = Task<Void, Never> { try? await Task.sleep(until: deadline, clock: .continuous) }
+                            alarm = wait
+                            await wait.value
+                            guard !Task.isCancelled else { return }
+                            alarm = nil
+                        }
+                    }
+                    let activation = activations.isEmpty ? nil : activations.removeFirst()
+                    let update = try await content.nextTask(activation: activation?.input)
+                    guard !Task.isCancelled else { return }
+                    guard let update else { continue }
                     if update.needsLayout {
                         revision &+= 1
                         requestFrame()
                     }
                     onDocumentUpdate(update)
+                    if !Task.isCancelled, update.navigation == nil, let link = update.link {
+                        followLink(link.href, target: link.target, disposition: activation?.disposition)
+                    }
                 }
             } catch {
                 if !Task.isCancelled { self?.onError(error) }
@@ -268,27 +296,60 @@ final class Viewport: NSView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         clearFocus()
-        followLink(at: event)
+        beginLinkPress(event)
     }
+
+    override func mouseUp(with event: NSEvent) { endLinkPress(event) }
 
     override func otherMouseDown(with event: NSEvent) {
         guard event.buttonNumber == 2 else { super.otherMouseDown(with: event); return }
-        followLink(at: event)
+        beginLinkPress(event)
     }
 
-    private func followLink(at event: NSEvent) {
+    override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == 2 else { super.otherMouseUp(with: event); return }
+        endLinkPress(event)
+    }
+
+    private func link(at event: NSEvent) -> LinkRegion? {
         let point = convert(event.locationInWindow, from: nil)
-        guard let link = frameData?.links.last(where: { $0.rect.contains(point) }) else { return }
-        let flags = event.modifierFlags
-        if flags.contains(.command) || event.buttonNumber == 2 {
-            onLink(link.href, flags.contains(.shift) ? .newTab : .backgroundTab)
-        } else {
-            followLink(link.href, target: link.target)
-        }
+        return frameData?.links.last(where: { $0.rect.contains(point) })
     }
 
-    private func followLink(_ href: String, target: String?) {
-        onLink(href, target?.lowercased() == "_blank" ? .newTab : .currentTab)
+    private func beginLinkPress(_ event: NSEvent) {
+        pressedLink = link(at: event).map { ($0.nodeID, event.buttonNumber) }
+    }
+
+    private func endLinkPress(_ event: NSEvent) {
+        defer { pressedLink = nil }
+        guard let pressedLink, pressedLink.button == event.buttonNumber,
+              let link = link(at: event), link.nodeID == pressedLink.nodeID else { return }
+        activate(link.nodeID, href: link.href, target: link.target, event: event)
+    }
+
+    private func activate(_ id: ObjectIdentifier, href: String, target: String?, event: NSEvent) {
+        let flags = event.modifierFlags
+        let middle = event.type == .otherMouseUp
+        let disposition: LinkDisposition? = flags.contains(.command) || middle
+            ? (flags.contains(.shift) ? .newTab : .backgroundTab) : nil
+        guard let documentID = frameData?.activationDocumentID else {
+            followLink(href, target: target, disposition: disposition)
+            return
+        }
+        var input = LinkActivation(documentID: documentID, nodeID: id)
+        input.mouse.button = middle ? 1 : 0
+        input.mouse.detail = event.type == .keyDown ? 0 : event.clickCount
+        input.mouse.metaKey = flags.contains(.command)
+        input.mouse.shiftKey = flags.contains(.shift)
+        input.mouse.ctrlKey = flags.contains(.control)
+        input.mouse.altKey = flags.contains(.option)
+        activations.append((input, disposition))
+        alarm?.cancel()
+        resumePageTasks()
+    }
+
+    private func followLink(_ href: String, target: String?, disposition: LinkDisposition?) {
+        onLink(href, disposition ?? (target?.lowercased() == "_blank" ? .newTab : .currentTab))
     }
 
     override func keyDown(with event: NSEvent) {
@@ -302,7 +363,7 @@ final class Viewport: NSView {
             scroll(to: scrollRange.offset(for: request, from: scroll))
         case .focus(let direction):
             moveFocus(direction)
-        case .activate: activateFocus()
+        case .activate: activateFocus(with: event)
         case .back: onBack()
         case .forward: onForward()
         }
@@ -407,12 +468,12 @@ final class Viewport: NSView {
         scroll(to: scrollRange.clamped(frame.request.scroll + delta))
     }
 
-    private func activateFocus() {
+    private func activateFocus(with event: NSEvent) {
         guard let id = focusedTargetID,
             let target = frameData?.focusTargets.first(where: { $0.id == id }),
             let href = target.href
         else { return }
-        followLink(href, target: target.target)
+        activate(id, href: href, target: target.target, event: event)
     }
 
     private func updateFocusOverlay(in frame: Frame) {

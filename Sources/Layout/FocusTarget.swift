@@ -3,6 +3,7 @@ import DOM
 
 /// A clickable fragment and its HTML browsing context target.
 public struct LinkRegion: Sendable, Equatable {
+    public let nodeID: ObjectIdentifier
     public let rect: CGRect
     public let href: String
     public let target: String?
@@ -55,7 +56,7 @@ struct InteractionGeometry {
             let href = node.tag == "a" ? node["href"] : nil
             let target = href == nil ? nil : node["target"]
             if let href {
-                links[id] = rects.map { LinkRegion(rect: $0, href: href, target: target) }
+                links[id] = rects.map { LinkRegion(nodeID: id, rect: $0, href: href, target: target) }
             }
             let tabIndex = node.parsedTabIndex
             guard tabIndex.map({ $0 >= 0 }) ?? node.naturallyFocusable else { continue }
