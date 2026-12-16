@@ -267,7 +267,7 @@ public final class JSContext {
     @discardableResult
     public func performMicrotaskCheckpoint() throws -> JSJobCheckpoint {
         try requireLive()
-        defer { releaseIfIdle() }
+        defer { settle() }
         return interpreter.performMicrotaskCheckpoint()
     }
 
@@ -321,7 +321,18 @@ public final class JSContext {
         guard !invalidated else { return }
         invalidated = true
         interpreter.discardJobs()
-        releaseIfIdle()
+        settle()
+    }
+
+    /// Frees script objects that only reference cycles keep alive. The context does this by itself
+    /// as allocations accumulate, so a host calls it only to reclaim memory at a time it chooses.
+    /// Nothing is freed while script is running.
+    @discardableResult
+    package func collectCycles() -> JSCycleCollection {
+        guard !invalidated, interpreter.activations == 0 else {
+            return JSCycleCollection(examined: 0, reclaimed: 0)
+        }
+        return interpreter.realm.collectCycles()
     }
 
     /// Installs an explicit bridge from JavaScript to the embedding application.
@@ -434,11 +445,17 @@ public final class JSContext {
 
     private func perform<Result>(_ operation: () throws -> Result) throws -> Result {
         try requireLive()
-        defer { releaseIfIdle() }
+        defer { settle() }
         do { return try operation() } catch { throw interpreter.hostError(for: error) }
     }
 
-    private func releaseIfIdle() {
-        if invalidated && interpreter.activations == 0 { interpreter.releaseObjectGraph() }
+    /// Runs once the outermost script activation has unwound, when no call frame holds a value.
+    private func settle() {
+        guard interpreter.activations == 0 else { return }
+        if invalidated {
+            interpreter.releaseObjectGraph()
+        } else if interpreter.realm.isDueForCollection {
+            interpreter.realm.collectCycles()
+        }
     }
 }

@@ -109,10 +109,6 @@ final class JSInterpreter {
     private var isPerformingMicrotaskCheckpoint = false
     var promiseRejectionTracker: ((JSPromiseRejectionEvent) -> Void)?
 
-    private struct WeakScope { weak var scope: JSScope? }
-    private var trackedScopes: [WeakScope] = []
-    private var scopeCompactionThreshold = 4096
-
     init(limits: JSExecutionLimits) {
         self.limits = limits
         objectPrototype = JSObject(prototype: nil)
@@ -142,7 +138,8 @@ final class JSInterpreter {
         ] {
             realm.register(object)
         }
-        trackedScopes = [WeakScope(scope: globalObjectScope), WeakScope(scope: globalScope)]
+        realm.register(globalObjectScope)
+        realm.register(globalScope)
         installIntrinsics()
     }
 
@@ -158,11 +155,7 @@ final class JSInterpreter {
 
     func makeScope(parent: JSScope?) -> JSScope {
         let scope = JSScope(parent: parent)
-        trackedScopes.append(WeakScope(scope: scope))
-        if trackedScopes.count > scopeCompactionThreshold {
-            trackedScopes.removeAll { $0.scope == nil }
-            scopeCompactionThreshold = max(4096, trackedScopes.count * 2)
-        }
+        realm.register(scope)
         return scope
     }
 
@@ -183,8 +176,6 @@ final class JSInterpreter {
     /// values obtained from it lose their properties.
     func releaseObjectGraph() {
         realm.releaseReferences()
-        for entry in trackedScopes { entry.scope?.releaseReferences() }
-        trackedScopes = []
         nativeErrorPrototypes = [:]
         makeHostException = nil
         hostFunctions = [:]
