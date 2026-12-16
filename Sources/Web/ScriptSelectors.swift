@@ -4,22 +4,34 @@ import JavaScript
 
 extension ScriptBridge {
     func installSelectors(on object: JSObject, scope: Node) {
-        defineMethod("querySelector", on: object) { [weak self, weak scope] arguments in
+        object.defineHostFunction("querySelector") { [weak self, weak scope] arguments in
             guard let self, let scope else { return .null }
             let selector = try selector(from: arguments)
             return scope.descendants.first { selector.matches($0, scope: scope) }.map(wrap) ?? .null
         }
-        defineMethod("querySelectorAll", on: object) { [weak self, weak scope] arguments in
+        object.defineHostFunction("querySelectorAll") { [weak self, weak scope] arguments in
             guard let self, let scope else { return .object(JSObject()) }
             let selector = try selector(from: arguments)
-            return makeStaticNodeList(scope.descendants.filter { selector.matches($0, scope: scope) })
+            let nodes = scope.descendants.filter { selector.matches($0, scope: scope) }
+            return makeCollection(named: false) { nodes }
+        }
+        object.defineHostFunction("getElementsByTagName") { [weak self, weak scope] arguments in
+            guard let self, let scope else { return .null }
+            guard let name = arguments.first?.description else { throw JSError.type("Missing tag name") }
+            let htmlName = name.lowercased()
+            return makeCollection {
+                scope.descendants.filter {
+                    !$0.tag.hasPrefix("#")
+                        && (name == "*" || $0.tag == ($0.namespace == .html ? htmlName : name))
+                }
+            }
         }
         guard scope.tag != "#document" else { return }
-        defineMethod("matches", on: object) { [weak self, weak scope] arguments in
+        object.defineHostFunction("matches") { [weak self, weak scope] arguments in
             guard let self, let scope else { return .boolean(false) }
             return .boolean(try selector(from: arguments).matches(scope, scope: scope))
         }
-        defineMethod("closest", on: object) { [weak self, weak scope] arguments in
+        object.defineHostFunction("closest") { [weak self, weak scope] arguments in
             guard let self, let scope else { return .null }
             let selector = try selector(from: arguments)
             var candidate: Node? = scope
@@ -39,18 +51,81 @@ extension ScriptBridge {
         return selector
     }
 
-    private func makeStaticNodeList(_ nodes: [Node]) -> JSValue {
-        let list = JSObject()
-        list.defineAccessor("length", getter: { .number(Double(nodes.count)) })
-        for (index, node) in nodes.enumerated() {
-            list.defineAccessor(String(index), getter: { [weak self] in self?.wrap(node) ?? .undefined })
+    func installWindowNames() {
+        context.installGlobalNames(
+            keys: { [weak self] in self?.documentNames.keys.sorted() ?? [] },
+            value: { [weak self] name in
+                guard let self, let matches = documentNames[name], let first = matches.first else {
+                    return nil
+                }
+                if matches.count == 1 { return wrap(first) }
+                return makeCollection { [weak self] in self?.documentNames[name] ?? [] }
+            }
+        )
+    }
+
+    private var documentNames: [String: [Node]] {
+        if let cachedNames { return cachedNames }
+        var names: [String: [Node]] = [:]
+        for node in document.descendants where node.namespace == .html {
+            let id = node["id"]
+            if let id, !id.isEmpty { names[id, default: []].append(node) }
+            if ["embed", "form", "img", "object"].contains(node.tag),
+                let name = node["name"], !name.isEmpty, name != id
+            {
+                names[name, default: []].append(node)
+            }
         }
+        cachedNames = names
+        return names
+    }
+
+    /// NodeList snapshots and live HTMLCollections share indexed access. The
+    /// caller supplies a frozen list or a query against the current document.
+    private func makeCollection(named: Bool = true, nodes: @escaping () -> [Node]) -> JSValue {
+        func namedItem(_ key: String) -> Node? {
+            guard named, !key.isEmpty else { return nil }
+            return nodes().first { $0["id"] == key || ($0.namespace == .html && $0["name"] == key) }
+        }
+
+        let list = JSObject()
+        list.defineAccessor("length") { .number(Double(nodes().count)) }
+        list.defineLiveProperties(
+            keys: {
+                let elements = nodes()
+                var keys = elements.indices.map(String.init)
+                guard named else { return keys }
+                var seen = Set(keys)
+                for node in elements {
+                    for key in [node["id"], node.namespace == .html ? node["name"] : nil].compactMap({ $0 })
+                    where !key.isEmpty && seen.insert(key).inserted {
+                        keys.append(key)
+                    }
+                }
+                return keys
+            },
+            value: { [weak self] key in
+                guard let self else { return nil }
+                if let index = Int(key), index >= 0, String(index) == key, index < Int(UInt32.max) {
+                    let entries = nodes()
+                    return entries.indices.contains(index) ? wrap(entries[index]) : nil
+                }
+                return namedItem(key).map(wrap)
+            }
+        )
         list.defineHostFunction("item") { [weak self] arguments in
             guard let value = arguments.first else { throw JSError.type("Missing index") }
             guard let self else { return .null }
             let index = Int(try context.int32(value))
-            guard nodes.indices.contains(index) else { return .null }
-            return wrap(nodes[index])
+            let entries = nodes()
+            guard entries.indices.contains(index) else { return .null }
+            return wrap(entries[index])
+        }
+        if named {
+            list.defineHostFunction("namedItem") { [weak self] arguments in
+                guard let name = arguments.first?.description else { throw JSError.type("Missing name") }
+                return self?.wrap(namedItem(name)) ?? .null
+            }
         }
         return .object(list)
     }

@@ -11,6 +11,33 @@ import Web
 @Suite struct PageTests {
     let origin = URL(string: "https://example.org/start")!
 
+    @Test func windowNamesAndElementCollectionsTrackTheDocument() async throws {
+        let page = Page(
+            html: """
+                <section id=group><i id=first></i></section>
+                <script>
+                  window.stamp = 7;
+                  var visible = stamp;
+                  const live = group.getElementsByTagName("I");
+                  const before = live[0] === first && live.item(0) === first && live.length === 1;
+                  const added = document.createElement("i");
+                  added.id = "second";
+                  group.appendChild(added);
+                  const found = live[1] === second && live.namedItem("second") === added;
+                  group.removeChild(first);
+                  if (before && found && live.length === 1 && live[0] === added &&
+                      typeof first === "undefined" && document.getElementsByTagName("i").length === 1 &&
+                      window.visible === 7 && this === window && self === top && parent === window &&
+                      document.defaultView === globalThis) document.title = "ok";
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func computedStyleUsesTheCascadeAndUpdatesLive() async throws {
         let page = Page(
             html: """

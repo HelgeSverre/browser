@@ -146,6 +146,13 @@ public final class JSObject: CustomStringConvertible {
     var kind: Kind
     var realm: JSRealm?
     var prototype: JSObject?
+    private var hostProperties: HostProperties?
+
+    private struct HostProperties {
+        let keys: () -> [String]
+        let value: (String) -> JSValue?
+        let writable: Bool
+    }
     /// Objects created by the host inherit from the intrinsic prototype of the context that reads them.
     var usesIntrinsicPrototype = false
     var extensible = true
@@ -219,6 +226,16 @@ public final class JSObject: CustomStringConvertible {
                 defineOwn(property, JSProperty(slot: .data(newValue ?? .undefined)))
             }
         }
+    }
+
+    /// Supplies properties whose names can change between script reads.
+    /// Explicitly defined properties take precedence over these virtual entries.
+    package func defineLiveProperties(
+        writable: Bool = false,
+        keys: @escaping () -> [String],
+        value: @escaping (String) -> JSValue?
+    ) {
+        hostProperties = HostProperties(keys: keys, value: value, writable: writable)
     }
 
     /// Defines a synchronously evaluated host property. The getter and setter
@@ -297,7 +314,14 @@ public final class JSObject: CustomStringConvertible {
             return property
         default: break
         }
-        return storage[key]
+        if let stored = storage[key] { return stored }
+        guard let hostProperties, let value = hostProperties.value(key) else { return nil }
+        realm?.adopt(value)
+        return JSProperty(
+            slot: .data(value),
+            writable: hostProperties.writable,
+            enumerable: !hostProperties.writable && Self.arrayIndex(key) != nil
+        )
     }
 
     func ownProperty(_ key: JSPropertyKey) -> JSProperty? {
@@ -425,6 +449,9 @@ public final class JSObject: CustomStringConvertible {
             result.append(contentsOf: (0..<text.utf16.count).map(String.init))
         }
         result.append(contentsOf: (0..<elements.count).map(String.init))
+        if let hostProperties {
+            result.append(contentsOf: hostProperties.keys().filter { storage[$0] == nil })
+        }
         result.append(contentsOf: indexes.map(String.init))
         if kind == .array || kind == .string { result.append("length") }
         result.append(contentsOf: names.map(\.1))
@@ -433,6 +460,7 @@ public final class JSObject: CustomStringConvertible {
 
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
     func releaseReferences() {
+        hostProperties = nil
         storage = [:]
         symbolStorage = [:]
         privateElements = [:]

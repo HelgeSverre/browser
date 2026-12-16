@@ -28,14 +28,8 @@ final class DocumentLocation {
         self.url = url
     }
 
-    func install(in context: JSContext, document: JSObject, window: JSObject) {
+    func install(document: JSObject, window: JSObject) {
         let location = JSObject()
-        window["document"] = .object(document)
-        for name in ["window", "self", "globalThis"] {
-            context.setGlobal(name, value: .object(window))
-            window.defineAccessor(name, getter: { [weak window] in window.map(JSValue.object) ?? .undefined })
-        }
-        context.setGlobal("location", value: .object(location))
         let navigate: (JSValue) -> Void = { [weak self] in self?.request($0.description) }
         for object in [window, document] {
             object.defineAccessor("location", getter: { .object(location) }, setter: navigate)

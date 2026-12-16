@@ -4,7 +4,7 @@ import Layout
 
 extension ScriptBridge {
     func installComputedStyle() {
-        defineMethod("getComputedStyle", on: window) { [weak self] arguments in
+        window.defineHostFunction("getComputedStyle") { [weak self] arguments in
             guard let self else { return .undefined }
             guard case .object(let object) = arguments.first,
                 let node = nodes[ObjectIdentifier(object)], !node.tag.hasPrefix("#")

@@ -4,7 +4,7 @@ import Networking
 
 extension ScriptBridge {
     func installFetch() {
-        defineMethod("fetch", on: window) { [weak self] arguments in
+        window.defineHostFunction("fetch") { [weak self] arguments in
             guard let self else { return .undefined }
             let promise = try context.makePromise()
             do {

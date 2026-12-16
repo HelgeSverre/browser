@@ -24,7 +24,7 @@ final class ScriptMediaQueryList {
 
 extension ScriptBridge {
     func installMediaQueries() {
-        defineMethod("matchMedia", on: window) { [weak self] arguments in
+        window.defineHostFunction("matchMedia") { [weak self] arguments in
             guard let self else { return .undefined }
             let source = try context.string(arguments.first ?? .undefined)
             let list = ScriptMediaQueryList(source: source, viewportWidth: viewportWidth)

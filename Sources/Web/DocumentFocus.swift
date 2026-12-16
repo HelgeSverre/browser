@@ -208,7 +208,7 @@ extension ScriptBridge {
                 needsLayout = true
             }
         )
-        defineMethod("focus", on: object) { [weak self, weak node] arguments in
+        object.defineHostFunction("focus") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let options = arguments.first.flatMap(FocusOptions.init)
             focus.focusFromScript(
@@ -218,7 +218,7 @@ extension ScriptBridge {
             )
             return .undefined
         }
-        defineMethod("blur", on: object) { [weak self, weak node] _ in
+        object.defineHostFunction("blur") { [weak self, weak node] _ in
             guard let self, let node, focus.focused === node else { return .undefined }
             focus.focus(nil, visible: false)
             return .undefined

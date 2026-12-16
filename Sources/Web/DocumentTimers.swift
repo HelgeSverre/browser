@@ -89,7 +89,7 @@ final class DocumentTimers {
 extension ScriptBridge {
     func installTimers() {
         for (name, repeats) in [("setTimeout", false), ("setInterval", true)] {
-            defineMethod(name, on: window) { [weak self] arguments in
+            window.defineHostFunction(name) { [weak self] arguments in
                 guard let self else { return .undefined }
                 let callback = try context.callback(from: arguments.first ?? .undefined)
                 let delay = try context.int32(arguments.dropFirst().first ?? .undefined)
@@ -103,7 +103,7 @@ extension ScriptBridge {
             }
         }
         for name in ["clearTimeout", "clearInterval"] {
-            defineMethod(name, on: window) { [weak self] arguments in
+            window.defineHostFunction(name) { [weak self] arguments in
                 guard let self else { return .undefined }
                 timers.cancel(try context.int32(arguments.first ?? .undefined))
                 return .undefined

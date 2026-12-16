@@ -334,6 +334,20 @@ public final class JSContext {
         interpreter.globalObject.defineOwn(name, JSProperty(slot: .data(.object(function))))
     }
 
+    package var globalObject: JSObject { interpreter.globalObject }
+
+    /// Install a host's named properties on the prototype chain so ordinary global
+    /// bindings can shadow them without deleting or mutating the host's values.
+    package func installGlobalNames(
+        keys: @escaping () -> [String],
+        value: @escaping (String) -> JSValue?
+    ) {
+        let names = JSObject(prototype: globalObject.prototype)
+        interpreter.realm.register(names)
+        names.defineLiveProperties(writable: true, keys: keys, value: value)
+        globalObject.prototype = names
+    }
+
     /// Publishes a value to the persistent global object. This is intended for
     /// explicit Web IDL bindings such as `document` and `window`.
     public func setGlobal(_ name: String, value: JSValue) {

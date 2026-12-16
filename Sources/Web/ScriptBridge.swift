@@ -23,10 +23,13 @@ final class ScriptBridge {
         case deferred(ContinuousClock.Instant)
     }
     private var continuation: JobContinuation?
-    var needsLayout = false
+    var cachedNames: [String: [Node]]?
+    var needsLayout = false {
+        didSet { if needsLayout { cachedNames = nil } }
+    }
     var titleChanged = false
     let windowTarget = DOMEventTarget()
-    let window = JSObject()
+    var window: JSObject { context.globalObject }
     var readyState: ReadyState = .loading
     var listeners: [Listener: (target: DOMEventTarget, token: DOMEventListenerToken)] = [:]
     var eventHandlers:
@@ -68,8 +71,13 @@ final class ScriptBridge {
         objects[ObjectIdentifier(document)] = host
         nodes[ObjectIdentifier(host)] = document
         objects[ObjectIdentifier(windowTarget)] = window
-        context.setGlobal("document", value: .object(host))
-        location.install(in: context, document: host, window: window)
+        window["document"] = .object(host)
+        for name in ["window", "self", "frames", "parent", "top"] {
+            window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
+        }
+        window["opener"] = .null
+        installWindowNames()
+        location.install(document: host, window: window)
         installListeners(on: host, target: document)
         installSelectors(on: host, scope: document)
         installNodeFactory(on: host)
@@ -80,7 +88,7 @@ final class ScriptBridge {
         installComputedStyle()
         installTimers()
         installFetch()
-        defineMethod("queueMicrotask", on: window) { [weak self] arguments in
+        window.defineHostFunction("queueMicrotask") { [weak self] arguments in
             guard let self else { return .undefined }
             let callback = try context.callback(from: arguments.first ?? .undefined)
             try context.enqueueMicrotask(callback)
@@ -125,17 +133,6 @@ final class ScriptBridge {
                 let node = document.descendants.first(where: { $0["id"] == id })
             else { return .null }
             return self?.wrap(node) ?? .null
-        }
-    }
-
-    func defineMethod(
-        _ name: String,
-        on object: JSObject,
-        body: @escaping ([JSValue]) throws -> JSValue
-    ) {
-        object.defineHostFunction(name, body: body)
-        if object === window, let function = object[name] {
-            context.setGlobal(name, value: function)
         }
     }
 
