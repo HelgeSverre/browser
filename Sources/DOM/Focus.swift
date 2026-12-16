@@ -55,19 +55,28 @@ extension Node {
         return sign * value
     }
 
+    package var isDisabledFormControl: Bool {
+        guard ["button", "input", "select", "textarea"].contains(tag) else { return false }
+        if self["disabled"] != nil { return true }
+        var child = self
+        while let parent = child.parent {
+            if parent.tag == "fieldset", parent["disabled"] != nil,
+                parent.children.first(where: { $0.tag == "legend" }) !== child
+            {
+                return true
+            }
+            child = parent
+        }
+        return false
+    }
+
     package var excludedFromInteraction: Bool {
         if tag == "input", self["type"]?.lowercased() == "hidden" { return true }
-        let control = ["button", "input", "select", "textarea"].contains(tag)
-        if control, self["disabled"] != nil { return true }
+        if isDisabledFormControl { return true }
         var current: Node? = self
         var previous: Node?
         while let ancestor = current {
             if ancestor["inert"] != nil || ancestor["hidden"] != nil { return true }
-            if control, ancestor.tag == "fieldset", ancestor["disabled"] != nil,
-                ancestor.children.first(where: { $0.tag == "legend" }) !== previous
-            {
-                return true
-            }
             if ancestor !== self, ancestor.tag == "details", ancestor["open"] == nil,
                 ancestor.children.first(where: { $0.tag == "summary" }) !== previous
             {

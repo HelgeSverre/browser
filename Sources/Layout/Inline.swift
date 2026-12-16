@@ -229,7 +229,8 @@ extension Engine {
 
 extension Box {
     var isInlineContainer: Bool {
-        display == "inline" && !isReplaced && !isTable && node.tag != "#text" && node.tag != "br"
+        display == "inline" && !isReplaced && !isTable && !usesNativeRange && node.tag != "#text"
+            && node.tag != "br"
     }
 
     var isWhitespaceOnlyText: Bool {

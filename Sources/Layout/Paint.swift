@@ -177,6 +177,9 @@ extension Engine {
                 contentClip = hitClip.intersecting(space.map(area), radii: innerRadii)
             }
             func paintContents() {
+                if box.usesNativeRange, bounds.intersects(canvas) {
+                    box.paintRange(in: space.snapped(content), commands: &result.displayList.commands)
+                }
                 for (fragment, target) in box.interactionFragments {
                     let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                     interactions.record(target, fragment: rect)
@@ -306,7 +309,7 @@ extension Engine {
                     ? FlowPaint() : nil)
             if let layers {
                 if !box.lines.isEmpty || !box.interactionFragments.isEmpty || box.isReplaced
-                    || box.select != nil
+                    || box.select != nil || box.usesNativeRange
                 {
                     layers.inline.append(paintContents)
                 }
