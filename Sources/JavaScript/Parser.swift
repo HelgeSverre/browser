@@ -966,7 +966,10 @@ final class JSParser {
 
     /// Parses the parameter list and body of a function. The `function` keyword and name are consumed.
     private func function(
-        name: String?, isMethod: Bool, kind: JSFunctionNode.Kind = .normal, isAsync: Bool = false
+        name: String?,
+        isMethod: Bool,
+        kind: JSFunctionNode.Kind = .normal,
+        isAsync: Bool = false
     ) throws
         -> JSFunctionNode
     {
@@ -1320,10 +1323,11 @@ final class JSParser {
             }
             let node = JSFunctionNode()
             node.isArrow = true
-            let isAsync: Bool = switch head {
-            case .asyncIdentifier, .asyncList: true
-            case .identifier, .list: false
-            }
+            let isAsync: Bool =
+                switch head {
+                case .asyncIdentifier, .asyncList: true
+                case .identifier, .list: false
+                }
             node.isAsync = isAsync
             inner.isAsync = isAsync
             switch head {

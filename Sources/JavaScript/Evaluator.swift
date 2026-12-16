@@ -188,7 +188,7 @@ extension JSInterpreter {
         }
     }
 
-    private func copyBindings(of scope: JSScope) -> JSScope {
+    func copyBindings(of scope: JSScope) -> JSScope {
         let copy = makeScope(parent: scope.parent)
         copy.bindings = scope.bindings
         return copy

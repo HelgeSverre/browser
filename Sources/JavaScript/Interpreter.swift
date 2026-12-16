@@ -1100,20 +1100,30 @@ final class JSInterpreter {
         _ arguments: [JSValue]
     ) throws -> JSValue {
         if node.isAsync {
-            return .object(try startAsyncUser(node, closure: closure, function: function, this: this, arguments))
+            return .object(
+                try startAsyncUser(node, closure: closure, function: function, this: this, arguments)
+            )
         }
-        return try runUser(node, closure: closure, function: function, this: this, arguments, newTarget: nil).0
+        return try runUser(node, closure: closure, function: function, this: this, arguments, newTarget: nil)
+            .0
     }
 
     /// Async functions allocate their Promise before evaluating their body. The
     /// body scope survives its suspended jobs, while native call depth only
     /// covers the synchronous prefix that creates that scope.
     private func startAsyncUser(
-        _ node: JSFunctionNode, closure: JSScope, function: JSObject, this: JSValue, _ arguments: [JSValue]
+        _ node: JSFunctionNode,
+        closure: JSScope,
+        function: JSObject,
+        this: JSValue,
+        _ arguments: [JSValue]
     ) throws -> JSObject {
         let capability = newPromiseCapability()
         guard callDepth < limits.maximumCallDepth else {
-            try rejectPromise(capability.promise, reason: .object(makeError("RangeError", "maximumCallDepth reached")))
+            try rejectPromise(
+                capability.promise,
+                reason: .object(makeError("RangeError", "maximumCallDepth reached"))
+            )
             return capability.promise
         }
         callDepth += 1
@@ -1126,10 +1136,19 @@ final class JSInterpreter {
         strict = node.strict
         do {
             let environments = try prepareUser(
-                node, closure: closure, function: function, this: this, arguments, newTarget: nil
+                node,
+                closure: closure,
+                function: function,
+                this: this,
+                arguments,
+                newTarget: nil
             )
             JSAsyncExecution(
-                interpreter: self, statements: node.body, scope: environments.body, capability: capability, strict: node.strict
+                interpreter: self,
+                statements: node.body,
+                scope: environments.body,
+                capability: capability,
+                strict: node.strict
             ).start()
         } catch {
             let reason = catchValue(for: error) ?? .object(makeError("Error", String(describing: error)))
@@ -1158,7 +1177,12 @@ final class JSInterpreter {
 
         strict = node.strict
         let environments = try prepareUser(
-            node, closure: closure, function: function, this: this, arguments, newTarget: newTarget
+            node,
+            closure: closure,
+            function: function,
+            this: this,
+            arguments,
+            newTarget: newTarget
         )
 
         for statement in node.body {

@@ -56,4 +56,68 @@ describe("async functions", () => {
                 error => expect(error.name).toBe("ReferenceError")
             );
     });
+
+    test("awaited try, catch, and finally preserve the final completion", () => {
+        const trace = [];
+        async function caught() {
+            try {
+                await Promise.reject("reason");
+            } catch (error) {
+                trace.push(error);
+                return await Promise.resolve("caught");
+            } finally {
+                trace.push(await Promise.resolve("finally"));
+            }
+        }
+        async function overridden() {
+            try {
+                return await Promise.resolve("try");
+            } finally {
+                return await Promise.resolve("finally");
+            }
+        }
+        return caught()
+            .then(value => trace.push(value))
+            .then(() => overridden())
+            .then(value => {
+                expect(trace).toEqual(["reason", "finally", "caught"]);
+                expect(value).toBe("finally");
+            });
+    });
+
+    test("awaited loop bodies retain control flow and iteration bindings", () => {
+        const callbacks = [];
+        async function collect() {
+            let sum = 0;
+            for (let index = 0; index < 4; index++) {
+                if (await Promise.resolve(index === 1)) continue;
+                callbacks.push(() => index);
+                sum += await Promise.resolve(index);
+                if (index === 3) break;
+            }
+            return sum;
+        }
+        async function functionScoped() {
+            {
+                var value = await Promise.resolve("visible");
+            }
+            return value;
+        }
+        async function strictAssignment() {
+            "use strict";
+            await Promise.resolve();
+            undeclared = 1;
+        }
+        return collect().then(sum => {
+            expect(sum).toBe(5);
+            expect(callbacks[0]() + callbacks[2]()).toBe(3);
+            return functionScoped();
+        }).then(value => {
+            expect(value).toBe("visible");
+            return strictAssignment();
+        }).then(
+            () => { throw new Error("expected rejection"); },
+            error => expect(error.name).toBe("ReferenceError")
+        );
+    });
 });
