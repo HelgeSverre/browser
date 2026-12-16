@@ -60,6 +60,82 @@ struct GridTests {
         #expect(next.frame.minY == 0)
     }
 
+    @Test("negative grid lines resolve against the original explicit tracks")
+    func resolvesNegativeLinesBeforeImplicitTracks() {
+        let engine = makeEngine()
+        let grid = box("div", style: [
+            "display": "grid", "grid-template-columns": "20px 20px", "grid-template-rows": "20px 20px",
+        ], engine: engine)
+        let implicit = box("div", style: ["grid-column": "4 / 5", "grid-row": "1"], engine: engine, parent: grid)
+        let explicit = box("div", style: ["grid-column": "1 / -1", "grid-row": "2 / -1"], engine: engine, parent: grid)
+        grid.children = [implicit, explicit]
+
+        _ = engine.grid(grid, width: 80, height: 40)
+
+        #expect(implicit.frame == CGRect(x: 60, y: 0, width: 20, height: 20))
+        #expect(explicit.frame == CGRect(x: 0, y: 20, width: 40, height: 20))
+    }
+
+    @Test("a definite column range places on an automatic row")
+    func placesColumnRangeOnAutomaticRow() {
+        let engine = makeEngine()
+        let grid = box("div", style: [
+            "display": "grid", "grid-template-columns": "200px 1fr", "gap": "10px",
+        ], engine: engine)
+        let first = box("div", style: ["height": "20px"], engine: engine, parent: grid)
+        let second = box("div", engine: engine, parent: grid)
+        let span = box("div", style: ["grid-column": "1 / -1", "height": "20px"], engine: engine, parent: grid)
+        grid.children = [first, second, span]
+
+        _ = engine.grid(grid, width: 370, height: nil)
+
+        #expect(span.frame == CGRect(x: 0, y: 30, width: 370, height: 20))
+    }
+
+    @Test("an end line creates a definite range when its start is automatic")
+    func placesRangeFromEndLine() {
+        let engine = makeEngine()
+        let grid = box("div", style: [
+            "display": "grid", "grid-template-columns": "20px 20px 20px",
+        ], engine: engine)
+        let item = box("div", style: ["grid-column-end": "-1"], engine: engine, parent: grid)
+        grid.children = [item]
+
+        _ = engine.grid(grid, width: 60, height: nil)
+
+        #expect(item.frame == CGRect(x: 40, y: 0, width: 20, height: 0))
+    }
+
+    @Test("a start line creates a definite range when its end is automatic")
+    func placesRangeFromStartLine() {
+        let engine = makeEngine()
+        let grid = box("div", style: [
+            "display": "grid", "grid-template-columns": "20px 20px 20px",
+        ], engine: engine)
+        let item = box("div", style: ["grid-row-start": "2"], engine: engine, parent: grid)
+        grid.children = [item]
+
+        _ = engine.grid(grid, width: 60, height: 40)
+
+        #expect(item.frame == CGRect(x: 0, y: 20, width: 20, height: 20))
+    }
+
+    @Test("negative lines can add tracks before the explicit grid")
+    func createsLeadingImplicitTracksForNegativeLines() {
+        let engine = makeEngine()
+        let grid = box("div", style: [
+            "display": "grid", "grid-template-columns": "20px 20px", "grid-template-rows": "20px",
+        ], engine: engine)
+        let before = box("div", style: ["grid-column": "-4 / -3"], engine: engine, parent: grid)
+        let firstExplicit = box("div", style: ["grid-column": "1 / 2"], engine: engine, parent: grid)
+        grid.children = [before, firstExplicit]
+
+        _ = engine.grid(grid, width: 60, height: nil)
+
+        #expect(before.frame == CGRect(x: 0, y: 0, width: 20, height: 20))
+        #expect(firstExplicit.frame == CGRect(x: 20, y: 0, width: 20, height: 20))
+    }
+
     @Test("repeat and minmax are expanded before flexible space distributes")
     func expandsTrackSyntax() {
         let engine = makeEngine()
