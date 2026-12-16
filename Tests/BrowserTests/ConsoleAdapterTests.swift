@@ -86,7 +86,7 @@ extension ViewportTests {
         page.window.clearConsole(nil)
         #expect(engine.snapshot.isEmpty)
         #expect(page.entries.isEmpty && page.model.messages.isEmpty)
-        #expect(page.window.toolbar.developer.errors == 0)
+        #expect(page.window.developer.errors == 0)
     }
 
     @Test func aNewDocumentHasANewFeedAndAMoveWithinTheDocumentKeepsIt() async throws {
@@ -157,7 +157,7 @@ extension ViewportTests {
         let thrown = try #require(page.model.messages.last)
         #expect(thrown.origin == .result && thrown.level == .error && thrown.preview?.kind == .error)
         #expect(page.entries.last?.kind == .error && page.entries.last?.text == "RangeError: far")
-        #expect(page.window.toolbar.developer.errors == 1)
+        #expect(page.window.developer.errors == 1)
 
         // Names complete from what the document holds.
         #expect(await page.model.completions(for: "document.qu").contains("querySelector"))
@@ -234,15 +234,13 @@ extension ViewportTests {
     @Test func theToolbarCountsFollowTheDocumentOfTheTabInFront() async throws {
         let page = try await consolePage()
         defer { for tab in page.browser.tabs { tab.close() } }
-        let button = page.window.toolbar.developer
+        let button = page.window.developer
         #expect(button.errors == 1 && button.warnings == 1)
-        #expect(button.accessibilityLabel() == "Developer panel, 1 error, 1 warning")
         let second = page.window.openTab(beside: page.tab)
         #expect(button.errors == 0 && button.warnings == 0)
         await page.open("https://example.org/console-next", in: second)
         await page.shows(1)
         #expect(button.errors == 0 && button.warnings == 0)
-        #expect(button.accessibilityLabel() == "Developer panel")
         // A tab behind keeps its console, and its counts are back with it.
         page.window.select(page.tab)
         #expect(button.errors == 1 && button.warnings == 1 && page.entries.count == 3)

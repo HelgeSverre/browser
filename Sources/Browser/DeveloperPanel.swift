@@ -296,8 +296,9 @@ final class DeveloperPanelView: NSView {
     }
 }
 
-/// The developer panel of one window: it follows the console of the tab in front, keeps the
-/// toolbar button's counts, and shows the panel where the profile says.
+/// The developer panel of one window: it follows the console of the tab in front, counts its
+/// errors and warnings, and shows the panel where the profile says. It opens from the menus and
+/// their shortcut; the toolbar has no button for it.
 @MainActor
 final class DeveloperPanelController {
     let model = ConsoleModel()
@@ -308,17 +309,17 @@ final class DeveloperPanelController {
     }
     private weak var window: BrowserWindow?
     private let profile: UserProfile
-    private let button: CountButton
     private var observation: Profile.Observation?
     private(set) var isOpen = false
+    /// The error and warning rows of the console in front.
+    private(set) var errors = 0
+    private(set) var warnings = 0
     private(set) var dock = DeveloperPanelLayout.Dock.bottom
 
-    init(window: BrowserWindow, button: CountButton) {
+    init(window: BrowserWindow) {
         self.window = window
-        self.button = button
         profile = window.profile
         view = DeveloperPanelView(model: model)
-        button.target = window
         view.clear.onPress = { [weak self] in self?.clear() }
         view.onClear = { [weak self] in self?.clear() }
         view.dockToggle.onPress = { [weak self] in self?.toggleDock() }
@@ -354,7 +355,6 @@ final class DeveloperPanelController {
         )
         chrome?.developerDock = isOpen ? dock : nil
         chrome?.layoutSubtreeIfNeeded()
-        button.isOn = isOpen
     }
 
     /// The size the panel is shown at now.
@@ -366,17 +366,7 @@ final class DeveloperPanelController {
     private func rowsChanged() {
         view.console.reload()
         let counts = ConsoleModel.counts(of: model.rows)
-        button.errors = counts.errors
-        button.warnings = counts.warnings
-        button.label = Self.buttonLabel(errors: counts.errors, warnings: counts.warnings)
-    }
-
-    static func buttonLabel(errors: Int, warnings: Int) -> String {
-        func count(_ number: Int, _ noun: String) -> String? {
-            number > 0 ? "\(number) \(noun)\(number == 1 ? "" : "s")" : nil
-        }
-        return (["Developer panel"] + [count(errors, "error"), count(warnings, "warning")].compactMap { $0 })
-            .joined(separator: ", ")
+        (errors, warnings) = (counts.errors, counts.warnings)
     }
 
     // MARK: Actions

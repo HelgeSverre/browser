@@ -398,12 +398,11 @@ extension ViewportTests {
                 Seen(identifier: "address-bar", role: .group, label: "Address bar"),
                 Seen(identifier: "downloads", role: .button, label: "Downloads"),
                 Seen(identifier: "bookmarks-panel-toggle", role: .button, label: "Bookmarks Panel"),
-                Seen(identifier: "developer-panel-toggle", role: .button, label: "Developer panel"),
                 Seen(identifier: "menu", role: .button, label: "Menu"),
             ]
         )
         let enabled = children(of: toolbar).map { ($0 as? NSAccessibilityProtocol)?.isAccessibilityEnabled() }
-        #expect(enabled == [false, false, true, true, false, true, true, true])
+        #expect(enabled == [false, false, true, true, false, true, true])
         let bar = children(of: toolbar)[3]
         #expect(
             children(of: bar).map(seen) == [
