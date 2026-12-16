@@ -1,0 +1,739 @@
+import AppKit
+import Interface
+import Profile
+
+/// How a bookmark is shown wherever it appears: in the bar, in a folder's list and in menus.
+enum BookmarkLook {
+    /// A bookmark saved without a title is named after its address.
+    static func title(of bookmark: Bookmark) -> String {
+        if !bookmark.title.isEmpty { return bookmark.title }
+        return bookmark.url.map { $0.host() ?? $0.absoluteString } ?? "Untitled"
+    }
+
+    /// A link without a page icon shows its first letter on a hue that stays the same for its host
+    /// across launches, which the standard hasher does not.
+    static func hue(for url: URL) -> Hue {
+        var hash: UInt32 = 2_166_136_261
+        for byte in (url.host() ?? url.absoluteString).lowercased().utf8 {
+            hash = (hash ^ UInt32(byte)) &* 16_777_619
+        }
+        let hues = Hue.allCases
+        return hues[Int(hash % UInt32(hues.count))]
+    }
+
+    static func leading(of bookmark: Bookmark) -> Leading {
+        guard let url = bookmark.url else { return .icon(.folder) }
+        return .letter(title(of: bookmark), hue(for: url))
+    }
+}
+
+/// Where the bar's items go, as pure functions of their widths.
+enum BookmarksBarLayout {
+    static let inset = Space.x10
+    static let gap = Space.x2
+    /// The widest an item may be; a longer title is cut off.
+    static let maximumItemWidth: CGFloat = 200
+    /// Room under the items of a bar that sits above the page.
+    static let topBarPadding = Space.x4
+
+    /// How many of the leading items are shown. All of them when they fit in `available`; otherwise
+    /// as many as fit beside the overflow button, which then holds the rest.
+    static func visibleCount(widths: [CGFloat], available: CGFloat, overflowWidth: CGFloat) -> Int {
+        let total = widths.reduce(0, +) + gap * CGFloat(max(0, widths.count - 1))
+        if total <= available { return widths.count }
+        let room = available - overflowWidth
+        var used: CGFloat = 0
+        for (index, width) in widths.enumerated() {
+            // Every shown item is followed by a gap, the last one before the overflow button.
+            used += width + gap
+            if used > room { return index }
+        }
+        return widths.count
+    }
+
+    /// The top of the items in a bar of `height`. A bar above the page keeps its padding under the
+    /// items; a bar under the page centres them below its rule.
+    static func itemY(edge: BookmarksBar.Edge, height: CGFloat) -> CGFloat {
+        switch edge {
+        case .top: ((height - topBarPadding - Height.barItem) / 2).rounded()
+        case .bottom:
+            SeparatorStyle.thickness + ((height - SeparatorStyle.thickness - Height.barItem) / 2).rounded()
+        }
+    }
+}
+
+/// One item of the bar: a kit item button, described to assistive technology as a link with its
+/// address or as a folder that opens a menu.
+@MainActor
+final class BookmarkBarItem: NSView {
+    enum Kind: Equatable {
+        case link(URL)
+        case folder
+    }
+
+    let kind: Kind
+    let button: ItemButton
+    var onPress: () -> Void = {}
+
+    /// Whether the folder's list is showing. The button then keeps its hovered look.
+    var isOpen: Bool {
+        get { button.isOpen }
+        set { button.isOpen = newValue }
+    }
+
+    init(title: String, leading: Leading, kind: Kind) {
+        self.kind = kind
+        button = ItemButton(title, leading: leading)
+        super.init(frame: .zero)
+        button.onPress = { [weak self] in self?.onPress() }
+        if case .link(let url) = kind { button.toolTip = "\(title)\n\(url.absoluteString)" }
+        addSubview(button)
+    }
+
+    convenience init(_ bookmark: Bookmark) {
+        self.init(
+            title: BookmarkLook.title(of: bookmark),
+            leading: BookmarkLook.leading(of: bookmark),
+            kind: bookmark.url.map(Kind.link) ?? .folder
+        )
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    var title: String { button.title }
+
+    var fittingWidth: CGFloat {
+        min(button.intrinsicContentSize.width, BookmarksBarLayout.maximumItemWidth)
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func layout() {
+        super.layout()
+        button.frame = bounds
+    }
+
+    // The item speaks for its button, so the button is not listed a second time.
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { kind == .folder ? .menuButton : .button }
+    override func accessibilityLabel() -> String? { title }
+    override func isAccessibilityEnabled() -> Bool { true }
+    override func accessibilityChildren() -> [Any]? { [] }
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? { self }
+    override func isAccessibilityExpanded() -> Bool { isOpen }
+
+    override func accessibilityValue() -> Any? {
+        if case .link(let url) = kind { url.absoluteString } else { nil }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onPress()
+        return true
+    }
+
+    override func accessibilityPerformShowMenu() -> Bool {
+        guard kind == .folder else { return false }
+        if !isOpen { onPress() }
+        return isOpen
+    }
+}
+
+/// The action of the empty bar: underlined text that is pressed like a button.
+@MainActor
+final class BookmarkTextLink: NSView {
+    let title: String
+    var onPress: () -> Void = {}
+    private let label = NSTextField(labelWithString: "")
+    private var tracking: NSTrackingArea?
+    private var isHovered = false {
+        didSet { if isHovered != oldValue { needsDisplay = true } }
+    }
+    private var isPressed = false {
+        didSet { if isPressed != oldValue { needsDisplay = true } }
+    }
+
+    init(_ title: String) {
+        self.title = title
+        super.init(frame: .zero)
+        wantsLayer = true
+        label.setAccessibilityElement(false)
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private var text: NSAttributedString {
+        NSAttributedString(
+            string: title,
+            attributes: [
+                .font: TextStyle.label.font,
+                .foregroundColor: interfaceTheme.palette.text.nsColor,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+            ]
+        )
+    }
+
+    var fittingWidth: CGFloat { ceil(text.size().width) + 2 * ItemButtonStyle.padding }
+
+    override var wantsUpdateLayer: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    override func updateLayer() {
+        label.attributedStringValue = text
+        layer?.cornerRadius = ItemButtonStyle.radius
+        layer?.backgroundColor = (isHovered || isPressed ? interfaceTheme.palette.hover : .clear).cgColor
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        let size = text.size()
+        // A text field's cell insets its text by two points.
+        label.frame = NSRect(
+            x: ItemButtonStyle.padding - 2,
+            y: ((bounds.height - ceil(size.height)) / 2).rounded(),
+            width: ceil(size.width) + 4,
+            height: ceil(size.height)
+        )
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func mouseDown(with event: NSEvent) { isPressed = true }
+
+    override func mouseDragged(with event: NSEvent) {
+        isPressed = bounds.contains(convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isPressed else { return }
+        isPressed = false
+        onPress()
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { title }
+    override func isAccessibilityEnabled() -> Bool { true }
+
+    override func accessibilityPerformPress() -> Bool {
+        onPress()
+        return true
+    }
+}
+
+/// What the bar shows while it has no bookmarks: how to add one, and the import action.
+@MainActor
+final class BookmarksEmptyHint: NSView {
+    static let text = "No bookmarks yet. Press ⌘D to save this page."
+
+    let message = Label(BookmarksEmptyHint.text, style: .label, tone: .secondary)
+    let action = BookmarkTextLink("Import bookmarks")
+
+    init() {
+        super.init(frame: .zero)
+        message.setAccessibilityElement(false)
+        addSubview(message)
+        addSubview(action)
+        setAccessibilityIdentifier("bookmarks-empty")
+        action.setAccessibilityIdentifier("bookmarks-import")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    var fittingWidth: CGFloat {
+        2 * ItemButtonStyle.padding + message.textWidth + action.fittingWidth
+    }
+
+    override func layout() {
+        super.layout()
+        let size = message.fittingSize
+        // The label's cell insets its text by two points.
+        message.frame = NSRect(
+            x: ItemButtonStyle.padding - 2,
+            y: ((bounds.height - size.height) / 2).rounded(),
+            width: size.width,
+            height: size.height
+        )
+        action.frame = NSRect(
+            x: 2 * ItemButtonStyle.padding + message.textWidth,
+            y: 0,
+            width: action.fittingWidth,
+            height: bounds.height
+        )
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { Self.text }
+    override func isAccessibilityEnabled() -> Bool { true }
+    override func accessibilityChildren() -> [Any]? { [action] }
+}
+
+/// The bookmarks bar: the links and folders of the bar root, then "Other bookmarks" for the other
+/// root when it holds anything. It follows the stored tree. Items that do not fit move into a list
+/// behind a trailing button.
+@MainActor
+final class BookmarksBar: NSView {
+    /// The side of the page the bar is on. It decides the bar's padding and which way folders open.
+    enum Edge: Equatable {
+        case top, bottom
+    }
+
+    var edge = Edge.top {
+        didSet {
+            guard edge != oldValue else { return }
+            folders.close()
+            rule.isHidden = edge == .top
+            needsLayout = true
+        }
+    }
+
+    /// Open a link. The flag asks for a new tab.
+    var onOpen: (URL, _ inNewTab: Bool) -> Void = { _, _ in }
+    var onImport: () -> Void = {}
+    /// A right click on an item, or on empty bar when there is no id.
+    var onContextMenu: (BookmarkID?, NSEvent) -> Void = { _, _ in }
+    /// The menu for a right click on a row of a folder's list.
+    var menuForRow: (BookmarkID) -> NSMenu? = { _ in nil } {
+        didSet { folders.menuForRow = menuForRow }
+    }
+
+    private let store: Store<BookmarkTree>
+    private var observation: Profile.Observation?
+    /// The children of the bar root, in order, each with its item.
+    private(set) var items: [(bookmark: Bookmark, view: BookmarkBarItem)] = []
+    /// How many of `items` are shown; the rest are behind the overflow button.
+    private(set) var visibleCount = 0
+    let other = BookmarkBarItem(title: "Other bookmarks", leading: .icon(.folder), kind: .folder)
+    let overflow = IconButton(.chevronRight, label: "More Bookmarks", size: .field)
+    let empty = BookmarksEmptyHint()
+    let folders: BookmarkFolderMenu
+    private let rule = Separator()
+
+    init(bookmarks store: Store<BookmarkTree>) {
+        self.store = store
+        folders = BookmarkFolderMenu(bookmarks: store)
+        super.init(frame: .zero)
+        rule.isHidden = true
+        for view in [rule, empty, overflow, other] { addSubview(view) }
+        setAccessibilityIdentifier("bookmarks-bar")
+        other.setAccessibilityIdentifier("bookmarks-other")
+        overflow.setAccessibilityIdentifier("bookmarks-overflow")
+        other.onPress = { [weak self] in
+            guard let self else { return }
+            toggle(.folder(store.value.other), from: other, alignment: .end)
+        }
+        overflow.onPress = { [weak self] in
+            guard let self else { return }
+            let rest = items.dropFirst(visibleCount).map(\.bookmark.id)
+            toggle(.items(rest), from: overflow, alignment: .end)
+        }
+        empty.action.onPress = { [weak self] in self?.onImport() }
+        folders.onOpen = { [weak self] url, inNewTab in self?.onOpen(url, inNewTab) }
+        folders.onChange = { [weak self] in self?.showOpenFolder() }
+        observation = store.observe { [weak self] _, _ in self?.reload() }
+        reload()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    /// Stop following the store and close any open list.
+    func close() {
+        observation?.cancel()
+        observation = nil
+        folders.close()
+    }
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    /// The item of a bookmark that is shown in the bar itself.
+    func item(for id: BookmarkID) -> BookmarkBarItem? {
+        items.prefix(visibleCount).first { $0.bookmark.id == id }?.view
+    }
+
+    var visibleItems: [BookmarkBarItem] { items.prefix(visibleCount).map(\.view) }
+
+    // MARK: Content
+
+    private func reload() {
+        // A list shows what its folder held when it opened.
+        folders.close()
+        for item in items { item.view.removeFromSuperview() }
+        let tree = store.value
+        items = tree.children(of: tree.bar).map { bookmark in
+            let view = BookmarkBarItem(bookmark)
+            view.onPress = { [weak self, weak view] in
+                guard let self, let view else { return }
+                press(bookmark, view)
+            }
+            addSubview(view)
+            return (bookmark, view)
+        }
+        for (index, item) in items.enumerated() {
+            item.view.setAccessibilityIdentifier("bookmark-\(index + 1)")
+        }
+        empty.isHidden = !items.isEmpty
+        other.isHidden = tree.children(of: tree.other).isEmpty
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    private func press(_ bookmark: Bookmark, _ view: BookmarkBarItem) {
+        if let url = bookmark.url {
+            folders.close()
+            onOpen(url, NSApp.currentEvent?.modifierFlags.contains(.command) == true)
+        } else {
+            toggle(.folder(bookmark.id), from: view, alignment: .start)
+        }
+    }
+
+    // MARK: Folders
+
+    private func toggle(_ source: BookmarkFolderMenu.Source, from anchor: NSView, alignment: PopoverAlignment)
+    {
+        if folders.source == source {
+            folders.close()
+            return
+        }
+        // The list opens from the bar's edge, so it clears the rule between the bar and the page.
+        let column = anchor.convert(anchor.bounds, to: self)
+        let rect = convert(
+            NSRect(x: column.minX, y: 0, width: column.width, height: bounds.height),
+            to: anchor
+        )
+        folders.open(
+            source,
+            relativeTo: anchor,
+            rect: rect,
+            edge: edge == .top ? .below : .above,
+            alignment: alignment
+        )
+    }
+
+    /// Keep the hovered look on the button whose list is open.
+    private func showOpenFolder() {
+        for item in items {
+            item.view.isOpen = folders.source == .folder(item.bookmark.id)
+        }
+        other.isOpen = folders.source == .folder(store.value.other)
+        if case .items = folders.source { overflow.isOn = true } else { overflow.isOn = false }
+    }
+
+    // MARK: Layout
+
+    override func layout() {
+        super.layout()
+        let rules = BookmarksBarLayout.self
+        let height = Height.barItem
+        let y = rules.itemY(edge: edge, height: bounds.height)
+        rule.frame = NSRect(x: 0, y: 0, width: bounds.width, height: SeparatorStyle.thickness)
+
+        var end = bounds.width - rules.inset
+        if !other.isHidden {
+            let width = other.fittingWidth
+            other.frame = NSRect(x: end - width, y: y, width: width, height: height)
+            end = other.frame.minX - rules.gap
+        }
+        let available = max(0, end - rules.inset)
+        if items.isEmpty {
+            empty.frame = NSRect(
+                x: rules.inset,
+                y: y,
+                width: min(empty.fittingWidth, available),
+                height: height
+            )
+        }
+        let widths = items.map(\.view.fittingWidth)
+        let side = IconButton.Size.field.side
+        let shown = rules.visibleCount(widths: widths, available: available, overflowWidth: side)
+        if shown != visibleCount, case .items = folders.source { folders.close() }
+        visibleCount = shown
+        var x = rules.inset
+        for (index, item) in items.enumerated() {
+            item.view.isHidden = index >= shown
+            guard index < shown else { continue }
+            item.view.frame = NSRect(x: x, y: y, width: widths[index], height: height)
+            x += widths[index] + rules.gap
+        }
+        overflow.isHidden = shown == items.count
+        overflow.frame = NSRect(x: x, y: y, width: side, height: side)
+    }
+
+    // MARK: Pointer
+
+    override func rightMouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let hit = items.prefix(visibleCount).first { $0.view.frame.contains(point) }
+        onContextMenu(hit?.bookmark.id, event)
+    }
+
+    // MARK: Accessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "Bookmarks" }
+    override func isAccessibilityEnabled() -> Bool { true }
+
+    /// What the bar shows, from the leading edge.
+    override func accessibilityChildren() -> [Any]? {
+        var children: [NSView] = items.isEmpty ? [empty] : visibleItems
+        if !overflow.isHidden { children.append(overflow) }
+        if !other.isHidden { children.append(other) }
+        return children
+    }
+}
+
+/// The lists that open from the bar: a folder's content, or the items that did not fit. A folder
+/// inside a list opens beside its row, in a list of its own.
+@MainActor
+final class BookmarkFolderMenu {
+    /// What the first list holds.
+    enum Source: Equatable {
+        case folder(BookmarkID)
+        /// The bar's items that did not fit.
+        case items([BookmarkID])
+    }
+
+    /// One open list. It answers the right click on its rows.
+    @MainActor
+    final class Level: NSObject, NSMenuDelegate {
+        /// The folder listed; nil for the bar's overflow.
+        let folder: BookmarkID?
+        let list: ListPanel
+        let panel: PopoverPanel
+        fileprivate var menuForRow: (BookmarkID) -> NSMenu? = { _ in nil }
+
+        fileprivate init(folder: BookmarkID?, list: ListPanel) {
+            self.folder = folder
+            self.list = list
+            panel = PopoverPanel(content: list, mode: .passive)
+            super.init()
+            let menu = NSMenu()
+            menu.delegate = self
+            list.menu = menu
+        }
+
+        /// The bookmark of the row under a point in the list's coordinates.
+        func bookmark(at point: NSPoint) -> BookmarkID? {
+            list.rows.lazy.compactMap { $0.id.base as? BookmarkID }.first {
+                self.list.frame(ofRow: $0)?.contains(point) == true
+            }
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let window = list.window else { return }
+            let point = list.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            guard let id = bookmark(at: point), let source = menuForRow(id) else { return }
+            for item in source.items {
+                source.removeItem(item)
+                menu.addItem(item)
+            }
+        }
+    }
+
+    static let width: CGFloat = 248
+    static let openAllRow = "open-all"
+    private static let emptyRow = "empty"
+    /// Space between the bar and a list under it, and between a list and the one opened from it.
+    static let gap = Space.x2
+    /// A list over a bar at the bottom keeps the kit's larger distance.
+    static let gapAbove = Space.x6
+
+    var onOpen: (URL, _ inNewTab: Bool) -> Void = { _, _ in }
+    /// Called after the first list opens, changes or closes.
+    var onChange: () -> Void = {}
+    var menuForRow: (BookmarkID) -> NSMenu? = { _ in nil }
+
+    private let store: Store<BookmarkTree>
+    private(set) var source: Source?
+    private(set) var levels: [Level] = []
+    private var alignsToBottom = false
+
+    init(bookmarks store: Store<BookmarkTree>) {
+        self.store = store
+    }
+
+    var isOpen: Bool { !levels.isEmpty }
+
+    /// Opens the first list beside `rect` of `anchor`, replacing any open one.
+    func open(
+        _ source: Source,
+        relativeTo anchor: NSView,
+        rect: NSRect? = nil,
+        edge: PopoverEdge,
+        alignment: PopoverAlignment = .start
+    ) {
+        close()
+        let tree = store.value
+        let level: Level
+        switch source {
+        case .folder(let id):
+            guard let folder = tree.node(id), folder.isFolder else { return }
+            level = makeLevel(folder: folder, tree: tree)
+        case .items(let ids):
+            let rows = Self.rows(for: ids.compactMap(tree.node))
+            let list = ListPanel(rows, label: "More bookmarks", highlight: .hover, semantics: .menu)
+            level = makeLevel(folder: nil, list: list)
+        }
+        self.source = source
+        alignsToBottom = edge == .above
+        levels = [level]
+        level.panel.show(
+            relativeTo: anchor,
+            rect: rect,
+            edge: edge,
+            alignment: alignment,
+            gap: edge == .above ? Self.gapAbove : Self.gap + SeparatorStyle.thickness,
+            width: Self.width
+        )
+        guard level.panel.isShown else {
+            levels = []
+            self.source = nil
+            return
+        }
+        onChange()
+    }
+
+    func close() { closeLevels(from: 0) }
+
+    // MARK: Lists
+
+    private static func rows(for bookmarks: [Bookmark]) -> [ListItem] {
+        bookmarks.enumerated().map { index, bookmark in
+            .row(
+                ListRow(
+                    id: bookmark.id,
+                    title: BookmarkLook.title(of: bookmark),
+                    leading: BookmarkLook.leading(of: bookmark),
+                    showsDisclosure: bookmark.isFolder,
+                    identifier: "bookmark-row-\(index + 1)"
+                )
+            )
+        }
+    }
+
+    private func makeLevel(folder: Bookmark, tree: BookmarkTree) -> Level {
+        var rows = Self.rows(for: tree.children(of: folder.id))
+        if rows.isEmpty {
+            rows.append(.row(ListRow(id: Self.emptyRow, title: "Empty", isEnabled: false)))
+        }
+        rows.append(.separator)
+        // Opening a folder as a group arrives with the side panel.
+        rows.append(
+            .row(
+                ListRow(
+                    id: Self.openAllRow,
+                    title: "Open all in a tab group",
+                    isEnabled: false,
+                    identifier: "bookmark-open-all"
+                )
+            )
+        )
+        let list = ListPanel(
+            rows,
+            label: BookmarkLook.title(of: folder),
+            highlight: .hover,
+            semantics: .menu
+        )
+        return makeLevel(folder: folder.id, list: list)
+    }
+
+    private func makeLevel(folder: BookmarkID?, list: ListPanel) -> Level {
+        list.automationIdentifier = "bookmark-folder-list"
+        let level = Level(folder: folder, list: list)
+        level.menuForRow = { [weak self] id in self?.menuForRow(id) }
+        list.onHighlight = { [weak self, weak level] id in
+            guard let self, let level, let id = id?.base as? BookmarkID else { return }
+            // The pointer on a folder opens it; on a link it closes the folder that was open.
+            if store.value.node(id)?.isFolder == true {
+                openFolder(id, from: level)
+            } else if let index = levels.firstIndex(where: { $0 === level }) {
+                closeLevels(from: index + 1)
+            }
+        }
+        list.onActivate = { [weak self, weak level] id in
+            guard let self, let level, let id = id.base as? BookmarkID,
+                let bookmark = store.value.node(id)
+            else { return }
+            if let url = bookmark.url {
+                let inNewTab = NSApp.currentEvent?.modifierFlags.contains(.command) == true
+                close()
+                onOpen(url, inNewTab)
+            } else {
+                openFolder(id, from: level)
+            }
+        }
+        level.panel.onDismiss = { [weak self, weak level] in
+            guard let self, let index = levels.firstIndex(where: { $0 === level }) else { return }
+            closeLevels(from: index)
+        }
+        return level
+    }
+
+    /// Show a folder's list beside its row, closing any other list opened from the same one.
+    private func openFolder(_ id: BookmarkID, from parent: Level) {
+        guard let index = levels.firstIndex(where: { $0 === parent }) else { return }
+        if levels.indices.contains(index + 1), levels[index + 1].folder == id { return }
+        closeLevels(from: index + 1)
+        let tree = store.value
+        guard let folder = tree.node(id), folder.isFolder, let row = parent.list.frame(ofRow: id) else {
+            return
+        }
+        let level = makeLevel(folder: folder, tree: tree)
+        levels.append(level)
+        // The new list starts at the edge of the parent's surface, level with the row.
+        let inset = ListPanelStyle.inset
+        let rect = NSRect(
+            x: 0,
+            y: row.minY - inset,
+            width: parent.list.bounds.width,
+            height: row.height + 2 * inset
+        )
+        level.panel.show(
+            relativeTo: parent.list,
+            rect: rect,
+            edge: .trailing,
+            alignment: alignsToBottom ? .end : .start,
+            gap: Self.gap,
+            width: Self.width
+        )
+        if !level.panel.isShown { levels.removeLast() }
+    }
+
+    private func closeLevels(from index: Int) {
+        guard index < levels.count else { return }
+        let closing = levels[index...]
+        levels.removeSubrange(index...)
+        for level in closing.reversed() {
+            level.panel.onDismiss = nil
+            level.panel.dismiss()
+        }
+        if index == 0 {
+            source = nil
+            onChange()
+        }
+    }
+}

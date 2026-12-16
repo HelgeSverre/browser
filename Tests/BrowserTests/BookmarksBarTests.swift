@@ -1,0 +1,1018 @@
+import AppKit
+import Interface
+import Networking
+import Profile
+import Testing
+
+@testable import Browser
+
+@Suite("Bookmarks bar layout")
+struct BookmarksBarLayoutTests {
+    @Test(arguments: [
+        // Three items of 60 with two gaps of 2 need 184.
+        (184, 3), (183, 2),
+        // Two items, their gaps and a 24 point button need 148.
+        (148, 2), (147, 1), (86, 1), (85, 0), (0, 0),
+    ])
+    func itemsThatDoNotFitGiveWayToTheOverflowButton(available: CGFloat, shown: Int) {
+        let count = BookmarksBarLayout.visibleCount(
+            widths: [60, 60, 60],
+            available: available,
+            overflowWidth: 24
+        )
+        #expect(count == shown)
+    }
+
+    @Test func anEmptyBarAndUnevenWidthsSplitByTheSameRule() {
+        #expect(BookmarksBarLayout.visibleCount(widths: [], available: 0, overflowWidth: 24) == 0)
+        // 100 + 2 + 24 fits in 130, and the next item of 20 would need 148.
+        #expect(
+            BookmarksBarLayout.visibleCount(widths: [100, 20, 40], available: 130, overflowWidth: 24) == 1
+        )
+        #expect(
+            BookmarksBarLayout.visibleCount(widths: [100, 20, 40], available: 148, overflowWidth: 24) == 2
+        )
+        #expect(
+            BookmarksBarLayout.visibleCount(widths: [100, 20, 40], available: 164, overflowWidth: 24) == 3
+        )
+    }
+
+    @Test func itemsSitAboveTheTopBarsPaddingAndUnderTheBottomBarsRule() {
+        // 24 point items: centred in the 28 points above the padding, and in the 33 below the rule.
+        #expect(BookmarksBarLayout.itemY(edge: .top, height: ChromeLayout.topBarHeight) == 2)
+        #expect(BookmarksBarLayout.itemY(edge: .bottom, height: ChromeLayout.bottomBarHeight) == 6)
+    }
+
+    @Test func aLinkKeepsItsHueForItsHostAndIsNamedAfterItsAddressWithoutATitle() throws {
+        let first = try #require(URL(string: "https://example.org/a"))
+        let second = try #require(URL(string: "https://EXAMPLE.org/b?c"))
+        #expect(BookmarkLook.hue(for: first) == BookmarkLook.hue(for: second))
+        let hosts = (1...40).compactMap { URL(string: "https://host\($0).example/") }
+        #expect(Set(hosts.map(BookmarkLook.hue)).count == Hue.allCases.count)
+        #expect(BookmarkLook.title(of: Bookmark(title: "", url: first)) == "example.org")
+        #expect(BookmarkLook.title(of: Bookmark(title: "Notes", url: first)) == "Notes")
+        #expect(BookmarkLook.leading(of: Bookmark(folder: "Work")) == .icon(.folder))
+    }
+}
+
+/// What automation sees of one element.
+private struct Element: Equatable, CustomStringConvertible {
+    var identifier: String
+    var role: NSAccessibility.Role?
+    var label: String
+
+    var description: String { "\(identifier) \(role?.rawValue ?? "-") \"\(label)\"" }
+}
+
+/// The bookmarks a test made, by title.
+private struct Named {
+    let ids: [String: BookmarkID]
+
+    subscript(title: String) -> BookmarkID { ids[title]! }
+}
+
+/// Bookmarks in a window, in the same series as the other AppKit cases.
+extension ViewportTests {
+    private func settle(_ tab: BrowserTab) async {
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        await tab.viewport.drawing?.value
+    }
+
+    private func load(_ path: String, in tab: BrowserTab) async {
+        tab.addressText = "https://example.test\(path)"
+        tab.go()
+        await settle(tab)
+    }
+
+    private func browser(profile: UserProfile) -> Browser {
+        _ = NSApplication.shared
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TabPages.self]
+        return Browser(session: BrowserSession(configuration: configuration), profile: profile)
+    }
+
+    private func link(_ title: String, _ path: String) throws -> Bookmark {
+        Bookmark(title: title, url: try #require(URL(string: "https://example.test\(path)")))
+    }
+
+    /// A window whose bar holds two links and then a folder with two links and a folder of one.
+    private func windowWithBookmarks(
+        in browser: Browser
+    ) throws -> (window: BrowserWindow, tab: BrowserTab, ids: Named) {
+        var ids: [String: BookmarkID] = [:]
+        try browser.profile.bookmarks.update { tree in
+            func add(_ node: Bookmark, to parent: BookmarkID) throws {
+                ids[node.title] = node.id
+                try tree.add(node, to: parent, at: nil)
+            }
+            try add(link("Alpha", "/start"), to: tree.bar)
+            try add(link("Beta", "/control"), to: tree.bar)
+            try add(Bookmark(folder: "Reading"), to: tree.bar)
+            let reading = try #require(ids["Reading"])
+            try add(link("Gamma", "/next"), to: reading)
+            try add(link("Delta", "/links"), to: reading)
+            try add(Bookmark(folder: "Work"), to: reading)
+            let work = try #require(ids["Work"])
+            try add(link("Epsilon", "/actions"), to: work)
+        }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        return (window, tab, Named(ids: ids))
+    }
+
+    private func titles(in folder: BookmarkID, of browser: Browser) -> [String] {
+        browser.profile.bookmarks.value.children(of: folder).map(\.title)
+    }
+
+    private func barTitles(of browser: Browser) -> [String] {
+        titles(in: browser.profile.bookmarks.value.bar, of: browser)
+    }
+
+    private func children(of element: NSObject) -> [NSObject] {
+        let all = (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []
+        return NSAccessibility.unignoredChildren(from: all).compactMap { $0 as? NSObject }
+    }
+
+    private func element(_ object: NSObject) -> Element {
+        let item = object as? NSAccessibilityProtocol
+        return Element(
+            identifier: item?.accessibilityIdentifier() ?? "",
+            role: item?.accessibilityRole(),
+            label: item?.accessibilityLabel() ?? ""
+        )
+    }
+
+    /// Every element below `root`, depth first, as automation walks the tree.
+    private func descendants(of root: NSObject) -> [NSObject] {
+        children(of: root).flatMap { [$0] + descendants(of: $0) }
+    }
+
+    /// Choose the item at the end of a path of titles, as the keyboard would after walking there.
+    /// It fails when an item on the way is missing or the last one is disabled.
+    /// An item of the menu's own commands has no target; it reaches the front window, here `window`.
+    private func choose(_ path: [String], in menu: NSMenu, of window: BrowserWindow) throws {
+        var menu = menu
+        for title in path.dropLast() {
+            let item = try #require(menu.items.first { $0.title == title }, "no item \(title)")
+            menu = try #require(item.submenu, "\(title) has no submenu")
+        }
+        let last = try #require(path.last)
+        let item = try #require(menu.items.first { $0.title == last }, "no item \(last)")
+        let target = item.target ?? window
+        try #require((target as? NSMenuItemValidation)?.validateMenuItem(item) ?? true, "\(last) is disabled")
+        let action = try #require(item.action)
+        #expect(NSApp.sendAction(action, to: target, from: item))
+    }
+
+    private func isEnabled(_ item: NSMenuItem) -> Bool {
+        (item.target as? NSMenuItemValidation)?.validateMenuItem(item) ?? true
+    }
+
+    private func item(_ path: [String], in menu: NSMenu) -> NSMenuItem? {
+        var menu: NSMenu? = menu
+        var found: NSMenuItem?
+        for title in path {
+            found = menu?.items.first { $0.title == title }
+            menu = found?.submenu
+        }
+        return found
+    }
+
+    /// The Bookmarks menu of the menu bar, filled for `window` as it is when it opens.
+    private func bookmarksMenu(for window: BrowserWindow) throws -> NSMenu {
+        let main = MenuCommands.mainMenu().main
+        let menu = try #require(main.items.first { $0.title == "Bookmarks" }?.submenu)
+        #expect(menu.delegate === BookmarksMenu.shared)
+        BookmarksMenu.shared.fill(menu, from: window.bookmarks)
+        return menu
+    }
+
+    // MARK: Star
+
+    /// One launch that saves a page with the command and ends by closing its window.
+    private func saveThePage(inAProfileAt directory: URL) async throws {
+        let first = browser(profile: UserProfile(location: .directory(directory)))
+        let tab = first.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        await load("/start", in: tab)
+        #expect(window.bookmarks.bar.items.isEmpty)
+        window.bookmarkThisPage(nil)
+        #expect(barTitles(of: first) == ["First"])
+        #expect(window.bookmarks.bar.items.map(\.view.title) == ["First"])
+        // Closing the last window writes the profile.
+        tab.close()
+    }
+
+    @Test func aBookmarkAddedWithTheCommandIsStillThereAfterARelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(
+            path: "bookmarks-" + UUID().uuidString,
+            directoryHint: .isDirectory
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await saveThePage(inAProfileAt: directory)
+        // The first launch lets go of the profile once its window is released, which AppKit does a
+        // turn of the main loop after the close.
+        var profile = UserProfile(location: .directory(directory))
+        for _ in 0..<100 where profile.bookmarks.failure == .locked {
+            await Task.yield()
+            profile = UserProfile(location: .directory(directory))
+        }
+
+        let second = browser(profile: profile)
+        defer { for tab in second.tabs { tab.close() } }
+        #expect(second.profileProblem == nil)
+        let tab = second.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let saved = try #require(
+            second.profile.bookmarks.value.children(of: second.profile.bookmarks.value.bar).first
+        )
+        #expect(saved.title == "First")
+        #expect(saved.url?.absoluteString == "https://example.test/start")
+        #expect(window.bookmarks.bar.items.map(\.view.title) == ["First"])
+        #expect(!window.address.star.isOn)
+        await load("/start", in: tab)
+        #expect(window.address.star.isOn)
+    }
+
+    @Test func theStarFollowsThePageAndIsOffForPagesTheShellDraws() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let star = window.address.star
+        let command = #selector(BrowserWindow.bookmarkThisPage(_:))
+        func commandIsEnabled() -> Bool {
+            window.validateMenuItem(NSMenuItem(title: "", action: command, keyEquivalent: ""))
+        }
+        // The start page is drawn by the shell.
+        #expect(!star.isEnabled && !star.isOn)
+        #expect(!commandIsEnabled())
+        window.bookmarkThisPage(nil)
+        #expect(barTitles(of: browser).isEmpty)
+
+        await load("/start", in: tab)
+        #expect(star.isEnabled && !star.isOn)
+        #expect(star.accessibilityValue() as? Int == 0)
+        #expect(star.accessibilityLabel() == "Bookmark This Page")
+        #expect(commandIsEnabled())
+        #expect(star.accessibilityPerformPress())
+        #expect(barTitles(of: browser) == ["First"])
+        #expect(star.isOn)
+        #expect(star.accessibilityValue() as? Int == 1)
+        #expect(star.accessibilityLabel() == "Edit Bookmark")
+
+        await load("/control", in: tab)
+        #expect(star.isEnabled && !star.isOn)
+        tab.previous()
+        await settle(tab)
+        #expect(tab.current?.path == "/start")
+        #expect(star.isOn)
+
+        // Another tab on another page has its own answer, and so does a settings tab.
+        let other = window.openTab(beside: tab)
+        #expect(!star.isEnabled && !star.isOn)
+        window.select(tab)
+        #expect(star.isOn)
+        window.showSettings()
+        #expect(!star.isEnabled && !star.isOn)
+        #expect(!commandIsEnabled())
+        other.close()
+
+        // Removing the bookmark anywhere turns the star off.
+        window.select(tab)
+        browser.profile.bookmarks.update { tree in
+            for child in tree.children(of: tree.bar) { tree.remove(child.id) }
+        }
+        #expect(star.isEnabled && !star.isOn)
+    }
+
+    @Test func theCommandOnABookmarkedPageOpensAPanelThatEditsOrRemovesIt() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        await load("/start", in: tab)
+        window.bookmarkThisPage(nil)
+        #expect(window.bookmarks.editor == nil)
+        let id = try #require(
+            browser.profile.bookmarks.value.children(of: browser.profile.bookmarks.value.bar).first?.id
+        )
+
+        window.bookmarkThisPage(nil)
+        var editor = try #require(window.bookmarks.editor)
+        #expect(editor.panel.isShown && editor.panel.mode == .interactive)
+        #expect(
+            editor.subject == browser.profile.bookmarks.value.node(id).map(BookmarkEditor.Subject.bookmark)
+        )
+        #expect(editor.title.text == "First")
+        #expect(editor.url.text == "https://example.test/start")
+        #expect(editor.panel.window.firstResponder === editor.title.editor.currentEditor())
+
+        // An address that is not on the web is refused where it was typed.
+        editor.title.text = "Renamed"
+        editor.url.text = "not an address"
+        #expect(!editor.commit())
+        #expect(editor.url.invalidMessage != nil)
+        #expect(editor.url.state.isInvalid)
+        #expect(editor.panel.isShown)
+        #expect(barTitles(of: browser) == ["First"])
+
+        editor.url.text = "example.test/control"
+        editor.url.onChange?(editor.url.text)
+        #expect(editor.url.invalidMessage == nil)
+        #expect(editor.commit())
+        #expect(!editor.panel.isShown)
+        let edited = try #require(browser.profile.bookmarks.value.node(id))
+        #expect(edited.title == "Renamed")
+        #expect(edited.url?.absoluteString == "https://example.test/control")
+        // The page is no longer the bookmarked one.
+        #expect(!window.address.star.isOn)
+
+        // Return in a field commits, and Remove deletes the bookmark.
+        window.bookmarks.edit(id)
+        editor = try #require(window.bookmarks.editor)
+        editor.title.text = "Again"
+        #expect(editor.title.onCommand?(.commit) == true)
+        #expect(barTitles(of: browser) == ["Again"])
+        window.bookmarks.edit(id)
+        editor = try #require(window.bookmarks.editor)
+        #expect(editor.remove.accessibilityPerformPress())
+        #expect(!editor.panel.isShown)
+        #expect(barTitles(of: browser).isEmpty)
+    }
+
+    // MARK: Commands
+
+    @Test func bookmarkCommandsUseActionsThatOnlyTheShellAnswersAndCommandDSavesThePage() {
+        _ = NSApplication.shared
+        for command in BrowserWindow.bookmarkCommands {
+            let action = command.action!
+            #expect(MenuCommands.all.contains { $0.action == action && $0.menu == .bookmarks })
+            #expect(BrowserWindow.instancesRespond(to: action), "\(action)")
+            #expect(!NSWindow.instancesRespond(to: action), "\(action)")
+            #expect(!NSTextView.instancesRespond(to: action), "\(action)")
+        }
+        let menu = MenuCommands.mainMenu().main.items.first { $0.title == "Bookmarks" }?.submenu
+        #expect(menu?.items.map(\.title) == ["Bookmark This Page", "New Folder…", "Import Bookmarks…"])
+        let save = menu?.items.first
+        #expect(save?.keyEquivalent == "d" && save?.keyEquivalentModifierMask == .command)
+        #expect(save?.action == #selector(BrowserWindow.bookmarkThisPage(_:)))
+    }
+
+    @Test func everyManagementCommandIsInTheBookmarksMenuAndChangesTheTree() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tab, ids) = try windowWithBookmarks(in: browser)
+        let reading = ids["Reading"]
+        let manage = ["Manage Bookmarks", "Bookmarks Bar"]
+        func menu() throws -> NSMenu { try bookmarksMenu(for: window) }
+
+        // The tree is listed to open from, then again with each bookmark's commands.
+        #expect(
+            try menu().items.map(\.title) == [
+                "Bookmark This Page", "New Folder…", "Import Bookmarks…", "", "Alpha", "Beta", "Reading", "",
+                "Manage Bookmarks",
+            ]
+        )
+        #expect(item(["Reading"], in: try menu())?.submenu?.items.map(\.title) == ["Gamma", "Delta", "Work"])
+        #expect(
+            item(manage + ["Alpha"], in: try menu())?.submenu?.items.map(\.title) == [
+                "Open", "Open in New Tab", "", "Edit…", "Delete", "", "Move Up", "Move Down", "",
+                "New Folder…",
+            ]
+        )
+        #expect(
+            item(manage + ["Reading"], in: try menu())?.submenu?.items.map(\.title) == [
+                "Rename…", "Delete", "", "Move Up", "Move Down", "", "New Folder…", "", "Gamma", "Delta",
+                "Work",
+            ]
+        )
+
+        // Move Up and Move Down step among siblings and stop at the ends.
+        #expect(item(manage + ["Alpha", "Move Up"], in: try menu()).map(isEnabled) == false)
+        #expect(item(manage + ["Alpha", "Move Down"], in: try menu()).map(isEnabled) == true)
+        #expect(item(manage + ["Reading", "Move Down"], in: try menu()).map(isEnabled) == false)
+        try choose(manage + ["Alpha", "Move Down"], in: try menu(), of: window)
+        #expect(barTitles(of: browser) == ["Beta", "Alpha", "Reading"])
+        try choose(manage + ["Reading", "Move Up"], in: try menu(), of: window)
+        #expect(barTitles(of: browser) == ["Beta", "Reading", "Alpha"])
+        try choose(manage + ["Reading", "Delta", "Move Up"], in: try menu(), of: window)
+        #expect(titles(in: reading, of: browser) == ["Delta", "Gamma", "Work"])
+        #expect(window.bookmarks.bar.items.map(\.view.title) == ["Beta", "Reading", "Alpha"])
+
+        // Open uses the selected tab and Open in New Tab adds one beside it.
+        try choose(["Alpha"], in: try menu(), of: window)
+        await settle(tab)
+        #expect(tab.current?.path == "/start")
+        try choose(manage + ["Beta", "Open"], in: try menu(), of: window)
+        await settle(tab)
+        #expect(tab.current?.path == "/control")
+        #expect(browser.tabs.count == 1)
+        try choose(manage + ["Reading", "Gamma", "Open in New Tab"], in: try menu(), of: window)
+        #expect(browser.tabs.count == 2)
+        let opened = try #require(window.selectedTab)
+        #expect(opened !== tab)
+        await settle(opened)
+        #expect(opened.current?.path == "/next")
+        opened.close()
+
+        // Edit and Rename open the panel on the bookmark; committing writes the tree.
+        try choose(manage + ["Beta", "Edit…"], in: try menu(), of: window)
+        var editor = try #require(window.bookmarks.editor)
+        #expect(
+            editor.subject
+                == browser.profile.bookmarks.value.node(ids["Beta"]).map(BookmarkEditor.Subject.bookmark)
+        )
+        #expect(!editor.url.isHidden)
+        editor.title.text = "Second"
+        #expect(editor.commit())
+        #expect(barTitles(of: browser) == ["Second", "Reading", "Alpha"])
+        try choose(manage + ["Reading", "Rename…"], in: try menu(), of: window)
+        editor = try #require(window.bookmarks.editor)
+        #expect(editor.url.isHidden && !editor.remove.isHidden)
+        editor.title.text = "  "
+        #expect(!editor.commit())
+        #expect(editor.title.invalidMessage != nil)
+        editor.title.text = "Library"
+        #expect(editor.commit())
+        #expect(barTitles(of: browser) == ["Second", "Library", "Alpha"])
+
+        // New Folder goes after a link, inside a folder, and at the end of the bar from the menu's own item.
+        try choose(manage + ["Second", "New Folder…"], in: try menu(), of: window)
+        editor = try #require(window.bookmarks.editor)
+        #expect(editor.subject == .newFolder(parent: browser.profile.bookmarks.value.bar, index: 1))
+        #expect(editor.title.text == "New Folder" && editor.remove.isHidden && editor.url.isHidden)
+        editor.title.text = "Work in progress"
+        #expect(editor.commit())
+        #expect(barTitles(of: browser) == ["Second", "Work in progress", "Library", "Alpha"])
+        try choose(manage + ["Library", "New Folder…"], in: try menu(), of: window)
+        editor = try #require(window.bookmarks.editor)
+        editor.title.text = "Later"
+        #expect(editor.commit())
+        #expect(titles(in: reading, of: browser) == ["Delta", "Gamma", "Work", "Later"])
+        try choose(["New Folder…"], in: try menu(), of: window)
+        editor = try #require(window.bookmarks.editor)
+        #expect(editor.commit())
+        #expect(barTitles(of: browser).last == "New Folder")
+        // Cancel leaves the tree alone.
+        try choose(["Manage Bookmarks", "Other Bookmarks", "New Folder…"], in: try menu(), of: window)
+        editor = try #require(window.bookmarks.editor)
+        #expect(editor.cancel.accessibilityPerformPress())
+        #expect(!editor.panel.isShown)
+        #expect(titles(in: browser.profile.bookmarks.value.other, of: browser).isEmpty)
+
+        // Delete removes a link at once and a folder with content only after the user agrees.
+        try choose(manage + ["Alpha", "Delete"], in: try menu(), of: window)
+        #expect(barTitles(of: browser) == ["Second", "Work in progress", "Library", "New Folder"])
+        var asked: [(String, Int)] = []
+        var answer = false
+        window.bookmarks.confirmRemoval = { folder, count, _, done in
+            asked.append((folder, count))
+            done(answer)
+        }
+        try choose(manage + ["Library", "Delete"], in: try menu(), of: window)
+        #expect(asked.map(\.0) == ["Library"] && asked.map(\.1) == [5])
+        #expect(barTitles(of: browser).contains("Library"))
+        answer = true
+        try choose(manage + ["Library", "Delete"], in: try menu(), of: window)
+        #expect(barTitles(of: browser) == ["Second", "Work in progress", "New Folder"])
+        #expect(browser.profile.bookmarks.value.node(ids["Epsilon"]) == nil)
+        // An empty folder needs no question.
+        try choose(manage + ["New Folder", "Delete"], in: try menu(), of: window)
+        #expect(asked.count == 2)
+        #expect(barTitles(of: browser) == ["Second", "Work in progress"])
+    }
+
+    @Test func aRightClickOffersTheSameCommandsForTheBookmarkUnderIt() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, _, ids) = try windowWithBookmarks(in: browser)
+        let bookmarks = window.bookmarks
+        #expect(
+            bookmarks.menu(for: ids["Alpha"]).items.map(\.title) == [
+                "Open", "Open in New Tab", "", "Edit…", "Delete", "", "Move Up", "Move Down", "",
+                "New Folder…",
+            ]
+        )
+        #expect(
+            bookmarks.menu(for: ids["Reading"]).items.map(\.title) == [
+                "Rename…", "Delete", "", "Move Up", "Move Down", "", "New Folder…",
+            ]
+        )
+        #expect(bookmarks.menu(for: nil).items.map(\.title) == ["New Folder…", "Import Bookmarks…"])
+
+        // The bar asks for the menu of the item under the pointer, and of no item on empty bar.
+        var asked: [BookmarkID?] = []
+        bookmarks.bar.onContextMenu = { id, _ in asked.append(id) }
+        func rightClick(at point: NSPoint) throws {
+            let event = try #require(
+                NSEvent.mouseEvent(
+                    with: .rightMouseDown,
+                    location: bookmarks.bar.convert(point, to: nil),
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: bookmarks.bar.window?.windowNumber ?? 0,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                )
+            )
+            bookmarks.bar.rightMouseDown(with: event)
+        }
+        let second = try #require(bookmarks.bar.item(for: ids["Beta"]))
+        try rightClick(at: NSPoint(x: second.frame.midX, y: second.frame.midY))
+        try rightClick(at: NSPoint(x: bookmarks.bar.bounds.maxX - 40, y: second.frame.midY))
+        #expect(asked == [ids["Beta"], nil])
+
+        // A row of a folder's list answers with its own bookmark's menu.
+        let folder = try #require(bookmarks.bar.item(for: ids["Reading"]))
+        #expect(folder.accessibilityPerformPress())
+        let level = try #require(bookmarks.bar.folders.levels.first)
+        let row = try #require(level.list.frame(ofRow: ids["Delta"]))
+        #expect(level.bookmark(at: NSPoint(x: row.midX, y: row.midY)) == ids["Delta"])
+        #expect(level.bookmark(at: NSPoint(x: row.midX, y: -10)) == nil)
+        #expect(level.list.menu?.delegate === level)
+        #expect(bookmarks.bar.menuForRow(ids["Delta"])?.items.first?.title == "Open")
+    }
+
+    // MARK: Bar
+
+    @Test func theBarFollowsTheStoreAndShowsTheHintWhileItIsEmpty() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let bar = window.bookmarks.bar
+        let store = browser.profile.bookmarks
+        func shown() -> [String] { children(of: bar).map { element($0).identifier } }
+
+        #expect(bar.items.isEmpty && !bar.empty.isHidden && bar.other.isHidden && bar.overflow.isHidden)
+        #expect(shown() == ["bookmarks-empty"])
+        #expect(bar.empty.message.text == "No bookmarks yet. Press ⌘D to save this page.")
+        #expect(bar.empty.action.title == "Import bookmarks")
+        var imports = 0
+        bar.onImport = { imports += 1 }
+        #expect(bar.empty.action.accessibilityPerformPress())
+        #expect(imports == 1)
+
+        let first = try link("Alpha", "/start")
+        let second = try link("Beta", "/control")
+        try store.update { tree in
+            try tree.add(first, to: tree.bar, at: nil)
+            try tree.add(second, to: tree.bar, at: nil)
+        }
+        #expect(bar.empty.isHidden)
+        #expect(shown() == ["bookmark-1", "bookmark-2"])
+        #expect(bar.visibleItems.map(\.title) == ["Alpha", "Beta"])
+        // Items are 24 high, two points apart, starting ten points in.
+        let frames = bar.visibleItems.map(\.frame)
+        #expect(frames[0].minX == 10 && frames[0].height == 24 && frames[0].minY == 2)
+        #expect(frames[1].minX == frames[0].maxX + 2)
+        #expect(frames[0].width == bar.visibleItems[0].button.intrinsicContentSize.width)
+
+        // The other root shows at the trailing edge once it holds something.
+        try store.update { try $0.add(Bookmark(folder: "Later"), to: $0.other, at: nil) }
+        #expect(shown() == ["bookmark-1", "bookmark-2", "bookmarks-other"])
+        #expect(bar.other.frame.maxX == bar.bounds.width - 10)
+        #expect(bar.other.title == "Other bookmarks")
+
+        store.update { $0.rename(second.id, "Second") }
+        store.update { _ = $0.moveWithinParent(second.id, by: -1) }
+        #expect(bar.visibleItems.map(\.title) == ["Second", "Alpha"])
+        store.update { tree in
+            tree.remove(first.id)
+            tree.remove(second.id)
+        }
+        // An empty bar keeps the other root beside the hint.
+        #expect(shown() == ["bookmarks-empty", "bookmarks-other"])
+    }
+
+    @Test func itemsThatDoNotFitOpenFromTheOverflowButton() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let bar = window.bookmarks.bar
+        let all = try (1...40).map { try link("Bookmark number \($0)", "/page\($0)") }
+        try browser.profile.bookmarks.update { tree in
+            for bookmark in all { try tree.add(bookmark, to: tree.bar, at: nil) }
+        }
+        let shown = bar.visibleCount
+        #expect(shown > 0 && shown < all.count)
+        #expect(!bar.overflow.isHidden)
+        #expect(bar.items.map(\.view.isHidden) == all.indices.map { $0 >= shown })
+        let last = try #require(bar.visibleItems.last)
+        #expect(bar.overflow.frame.minX == last.frame.maxX + 2)
+        #expect(bar.overflow.frame.maxX <= bar.bounds.width - 10)
+        // One more would not fit beside the button.
+        #expect(bar.overflow.frame.maxX + 2 + bar.items[shown].view.fittingWidth > bar.bounds.width - 10)
+        #expect(
+            children(of: bar).map { element($0).identifier }
+                == (1...shown).map { "bookmark-\($0)" } + ["bookmarks-overflow"]
+        )
+
+        #expect(bar.overflow.accessibilityPerformPress())
+        let level = try #require(bar.folders.levels.first)
+        #expect(bar.folders.source == .items(all.dropFirst(shown).map(\.id)))
+        #expect(level.list.rows.map(\.title) == all.dropFirst(shown).map(\.title))
+        #expect(bar.overflow.isOn)
+        // A row opens its link and closes the list; a second press on the button closes it too.
+        let row = try #require(children(of: level.list).first as? NSAccessibilityProtocol)
+        #expect(row.accessibilityPerformPress())
+        await settle(tab)
+        #expect(tab.current?.path == "/page\(shown + 1)")
+        #expect(!bar.folders.isOpen && !bar.overflow.isOn)
+        #expect(bar.overflow.accessibilityPerformPress())
+        #expect(bar.folders.isOpen)
+        #expect(bar.overflow.accessibilityPerformPress())
+        #expect(!bar.folders.isOpen)
+    }
+
+    @Test func theSettingMovesTheBarAndGivesThePageWhatIsLeft() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let controller = try #require(tab.host as? BrowserWindow)
+        let window = try #require(controller.window as? ChromeWindow)
+        let content = try #require(window.contentView)
+        let bar = controller.bookmarks.bar
+        let pages = try #require(tab.viewport.superview)
+        func expected(_ position: ChromeLayout.Position) -> ChromeLayout {
+            ChromeLayout.frames(
+                size: content.bounds.size,
+                stripHeight: window.stripHeight,
+                leadingInset: window.leadingInset,
+                position: position,
+                fullScreen: false
+            )
+        }
+        func regions() -> [String] {
+            NSAccessibility.unignoredChildren(from: [content]).compactMap {
+                ($0 as? NSObject).map(element)?.identifier
+            }
+        }
+        let size = content.bounds.size
+        let top = window.stripHeight + ChromeLayout.toolbarHeight
+
+        // The default is the bar above the page: 32 high, with the rule under it.
+        #expect(controller.bookmarksPosition == .top)
+        #expect(bar.frame == CGRect(x: 0, y: top, width: size.width, height: 32))
+        #expect(pages.frame == CGRect(x: 0, y: top + 33, width: size.width, height: size.height - top - 33))
+        #expect(pages.frame == expected(.top).page)
+        #expect(bar.edge == .top)
+        #expect(regions() == ["tab-strip", "toolbar", "bookmarks-bar", "page-container"])
+
+        browser.profile.settings.update { $0.bookmarksPosition = .bottom }
+        #expect(controller.bookmarksPosition == .bottom)
+        #expect(bar.frame == CGRect(x: 0, y: size.height - 34, width: size.width, height: 34))
+        #expect(pages.frame == CGRect(x: 0, y: top + 1, width: size.width, height: size.height - top - 35))
+        #expect(pages.frame == expected(.bottom).page)
+        #expect(tab.viewport.frame.size == pages.frame.size)
+        #expect(bar.edge == .bottom)
+        #expect(regions() == ["tab-strip", "toolbar", "page-container", "bookmarks-bar"])
+
+        browser.profile.settings.update { $0.bookmarksPosition = .hidden }
+        #expect(bar.superview == nil)
+        #expect(pages.frame == expected(.hidden).page)
+        #expect(regions() == ["tab-strip", "toolbar", "page-container"])
+
+        // The side panel does not exist yet, so asking for it shows the bar above the page.
+        browser.profile.settings.update { $0.bookmarksPosition = .side }
+        #expect(controller.bookmarksPosition == .top)
+        #expect(bar.frame == expected(.top).topBar)
+        #expect(pages.frame == expected(.top).page)
+        #expect(regions() == ["tab-strip", "toolbar", "bookmarks-bar", "page-container"])
+    }
+
+    // MARK: Folders
+
+    @Test func aFolderOpensAListOfWhatItHoldsAndAFolderInsideOpensBesideIt() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tab, ids) = try windowWithBookmarks(in: browser)
+        let bar = window.bookmarks.bar
+        let menu = bar.folders
+        let folder = try #require(bar.item(for: ids["Reading"]))
+        #expect(!folder.isOpen && !menu.isOpen)
+
+        #expect(folder.accessibilityPerformShowMenu())
+        #expect(folder.isOpen && folder.button.isOpen)
+        #expect(ItemButtonStyle.resolve(folder.button.state, folder.interfaceTheme).fill != .clear)
+        #expect(menu.source == .folder(ids["Reading"]))
+        let first = try #require(menu.levels.first)
+        #expect(menu.levels.count == 1)
+        #expect(first.panel.mode == .passive && first.panel.isShown)
+        #expect(first.list.highlight == .hover)
+        #expect(first.list.rows.map(\.title) == ["Gamma", "Delta", "Work", "Open all in a tab group"])
+        #expect(first.list.rows.map(\.isEnabled) == [true, true, true, false])
+        #expect(first.list.rows.map(\.showsDisclosure) == [false, false, true, false])
+        #expect(first.list.rows.map(\.leading)[2] == .icon(.folder))
+        // The list is 248 wide with 28 point rows, and opens under the bar, level with the item.
+        #expect(first.panel.surface.frame.width == 248)
+        #expect(first.list.frame(ofRow: ids["Gamma"])?.height == 28)
+        #expect(first.panel.edge == .below)
+        let host = try #require(window.window)
+        let surface = first.panel.window.convertToScreen(first.panel.surface.frame)
+        let barOnScreen = host.convertToScreen(bar.convert(bar.bounds, to: nil))
+        let itemOnScreen = host.convertToScreen(folder.convert(folder.bounds, to: nil))
+        #expect(surface.maxY == barOnScreen.minY - 3)
+        #expect(surface.minX == itemOnScreen.minX)
+        #expect(first.panel.window.parent === host)
+
+        // A folder row opens its own list beside it, from the pointer or a press.
+        first.list.highlightedID = ids["Work"]
+        #expect(menu.levels.count == 2)
+        let second = try #require(menu.levels.last)
+        #expect(second.folder == ids["Work"])
+        #expect(second.list.rows.map(\.title) == ["Epsilon", "Open all in a tab group"])
+        #expect(second.panel.window.parent === first.panel.window)
+        let nested = second.panel.window.convertToScreen(second.panel.surface.frame)
+        #expect(nested.minX == surface.maxX + 2)
+        // Moving on to a link closes the nested list, and leaving the list keeps what is open.
+        first.list.highlightedID = ids["Gamma"]
+        #expect(menu.levels.count == 1 && !second.panel.isShown)
+        let work = try #require(children(of: first.list)[2] as? NSAccessibilityProtocol)
+        #expect(work.accessibilityPerformPress())
+        #expect(menu.levels.count == 2)
+        first.list.highlightedID = nil
+        #expect(menu.levels.count == 2)
+
+        // A link in the nested list opens in the selected tab and closes every list.
+        let nestedLevel = try #require(menu.levels.last)
+        let epsilon = try #require(children(of: nestedLevel.list).first as? NSAccessibilityProtocol)
+        #expect(epsilon.accessibilityPerformPress())
+        #expect(menu.levels.isEmpty && !first.panel.isShown && !nestedLevel.panel.isShown)
+        #expect(!folder.isOpen && menu.source == nil)
+        await settle(tab)
+        #expect(tab.current?.path == "/actions")
+
+        // A second press on the folder closes its list, and a change to the tree closes it too.
+        #expect(folder.accessibilityPerformPress())
+        #expect(menu.isOpen)
+        #expect(folder.accessibilityPerformPress())
+        #expect(!menu.isOpen)
+        #expect(folder.accessibilityPerformPress())
+        browser.profile.bookmarks.update { $0.rename(ids["Gamma"], "Third") }
+        #expect(!menu.isOpen)
+        // A folder with nothing in it says so.
+        try browser.profile.bookmarks.update { try $0.add(Bookmark(folder: "Blank"), to: $0.bar, at: nil) }
+        #expect(bar.visibleItems.last?.accessibilityPerformPress() == true)
+        #expect(menu.levels.first?.list.rows.map(\.title) == ["Empty", "Open all in a tab group"])
+        #expect(menu.levels.first?.list.rows.map(\.isEnabled) == [false, false])
+    }
+
+    @Test func aFolderOfABarUnderThePageOpensUpward() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, _, ids) = try windowWithBookmarks(in: browser)
+        browser.profile.settings.update { $0.bookmarksPosition = .bottom }
+        let bar = window.bookmarks.bar
+        let folder = try #require(bar.item(for: ids["Reading"]))
+        #expect(folder.frame.minY == 6)
+        #expect(folder.accessibilityPerformPress())
+        let level = try #require(bar.folders.levels.first)
+        #expect(level.panel.edge == .above)
+        let host = try #require(window.window)
+        let surface = level.panel.window.convertToScreen(level.panel.surface.frame)
+        let barOnScreen = host.convertToScreen(bar.convert(bar.bounds, to: nil))
+        #expect(surface.minY == barOnScreen.maxY + 6)
+        // Moving the bar closes what was open from it.
+        browser.profile.settings.update { $0.bookmarksPosition = .top }
+        #expect(!bar.folders.isOpen && !folder.isOpen)
+    }
+
+    // MARK: Import
+
+    private static let exported = """
+        <!DOCTYPE NETSCAPE-Bookmark-file-1>
+        <TITLE>Bookmarks</TITLE>
+        <H1>Bookmarks</H1>
+        <DL><p>
+            <DT><H3 PERSONAL_TOOLBAR_FOLDER="true">Toolbar</H3>
+            <DL><p>
+                <DT><A HREF="https://example.org/one">One</A>
+                <DT><H3>Reading</H3>
+                <DL><p>
+                    <DT><A HREF="https://example.org/two">Two &amp; a half</A>
+                </DL><p>
+            </DL><p>
+            <DT><A HREF="https://example.org/three">Three</A>
+            <DT><A HREF="file:///private/notes.html">Local notes</A>
+            <DT><H3>Work</H3>
+            <DL><p>
+                <DT><A HREF="https://example.org/four">Four</A>
+            </DL><p>
+        </DL><p>
+        """
+
+    private func temporaryFile(_ text: String) throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appending(path: "export-\(UUID().uuidString).html")
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        return file
+    }
+
+    @Test func importingAnExportedFileFillsTheEmptyBarAndFilesTheRestUnderTheDate() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let file = try temporaryFile(Self.exported)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        let folderTitle = BookmarkController.importFolderTitle(on: day)
+        #expect(folderTitle.hasPrefix("Imported ") && folderTitle.contains("2027"))
+        var asked = 0
+        var alerts: [String] = []
+        window.bookmarks.now = { day }
+        window.bookmarks.chooseImportFile = { _, done in
+            asked += 1
+            done(file)
+        }
+        window.bookmarks.showAlert = { title, _, _ in alerts.append(title) }
+        var changes = 0
+        let observation = browser.profile.bookmarks.observe { _, _ in changes += 1 }
+        defer { observation.cancel() }
+
+        // The empty bar's action starts the same import as the menu command.
+        #expect(window.bookmarks.bar.empty.action.accessibilityPerformPress())
+        await window.bookmarks.importing?.value
+        #expect(asked == 1 && alerts.isEmpty)
+        // One change, so one write and one redraw.
+        #expect(changes == 1)
+        let tree = browser.profile.bookmarks.value
+        #expect(tree.children(of: tree.bar).map(\.title) == ["One", "Reading"])
+        let reading = try #require(tree.children(of: tree.bar).last)
+        #expect(tree.children(of: reading.id).map(\.title) == ["Two & a half"])
+        let imported = try #require(tree.children(of: tree.other).first)
+        #expect(tree.children(of: tree.other).count == 1)
+        #expect(imported.title == folderTitle && imported.added == day)
+        #expect(tree.children(of: imported.id).map(\.title) == ["Three", "Work"])
+        #expect(tree.children(of: imported.id).first?.url?.absoluteString == "https://example.org/three")
+        #expect(window.bookmarks.bar.visibleItems.map(\.title) == ["One", "Reading"])
+        #expect(!window.bookmarks.bar.other.isHidden)
+
+        // The same file again finds a bar that is in use: its bar folder joins the day's folder,
+        // and nothing that is already there is added twice.
+        window.importBookmarks(nil)
+        await window.bookmarks.importing?.value
+        let again = browser.profile.bookmarks.value
+        #expect(again.children(of: again.bar).map(\.title) == ["One", "Reading"])
+        #expect(again.children(of: again.other).map(\.title) == [folderTitle])
+        #expect(again.children(of: imported.id).map(\.title) == ["Three", "Work", "Toolbar"])
+        window.importBookmarks(nil)
+        await window.bookmarks.importing?.value
+        #expect(browser.profile.bookmarks.value == again)
+        #expect(asked == 3 && alerts.isEmpty)
+
+        // A cancelled choice does nothing.
+        window.bookmarks.chooseImportFile = { _, done in done(nil) }
+        window.importBookmarks(nil)
+        #expect(browser.profile.bookmarks.value == again)
+    }
+
+    @Test func anImportThatCannotBeUsedShowsOneAlertAndLeavesTheTreeAlone() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        var alerts: [String] = []
+        window.bookmarks.showAlert = { title, _, _ in alerts.append(title) }
+        func runImport(of file: URL) async {
+            window.bookmarks.chooseImportFile = { _, done in done(file) }
+            window.importBookmarks(nil)
+            await window.bookmarks.importing?.value
+        }
+
+        let missing = FileManager.default.temporaryDirectory.appending(
+            path: "missing-\(UUID().uuidString).html"
+        )
+        await runImport(of: missing)
+        #expect(alerts == [BookmarkController.importFailureText(.unreadable).title])
+
+        // A file over the limit is refused by its size, before it is read.
+        let large = try temporaryFile("")
+        defer { try? FileManager.default.removeItem(at: large) }
+        let handle = try FileHandle(forWritingTo: large)
+        try handle.truncate(atOffset: UInt64(BookmarkImport.maximumSize) + 1)
+        try handle.close()
+        await runImport(of: large)
+        #expect(alerts.last == BookmarkController.importFailureText(.tooLarge).title)
+
+        let empty = try temporaryFile("<p>Nothing to keep</p>")
+        defer { try? FileManager.default.removeItem(at: empty) }
+        await runImport(of: empty)
+        #expect(alerts.last == BookmarkController.importFailureText(.empty).title)
+        #expect(alerts.count == 3 && Set(alerts).count == 3)
+        #expect(browser.profile.bookmarks.value == BookmarkTree())
+    }
+
+    // MARK: Accessibility
+
+    @Test func theAccessibilityTreeNamesTheBarItsItemsItsListsAndTheEditPanel() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tab, ids) = try windowWithBookmarks(in: browser)
+        try browser.profile.bookmarks.update { try $0.add(Bookmark(folder: "Later"), to: $0.other, at: nil) }
+        await load("/start", in: tab)
+        let root = try #require(window.window?.contentView)
+        let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
+        let bar = try #require(regions.first { element($0).identifier == "bookmarks-bar" })
+        #expect(element(bar) == Element(identifier: "bookmarks-bar", role: .group, label: "Bookmarks"))
+
+        let items = children(of: bar)
+        #expect(
+            items.map(element) == [
+                Element(identifier: "bookmark-1", role: .button, label: "Alpha"),
+                Element(identifier: "bookmark-2", role: .button, label: "Beta"),
+                Element(identifier: "bookmark-3", role: .menuButton, label: "Reading"),
+                Element(identifier: "bookmarks-other", role: .menuButton, label: "Other bookmarks"),
+            ]
+        )
+        let controls = items.compactMap { $0 as? NSAccessibilityProtocol }
+        #expect(
+            controls.map { $0.accessibilityValue() as? String } == [
+                "https://example.test/start", "https://example.test/control", nil, nil,
+            ]
+        )
+        // An item speaks for its button and title.
+        #expect(items.allSatisfy { children(of: $0).isEmpty })
+        #expect(controls.allSatisfy { $0.isAccessibilityEnabled() })
+        #expect(controls.map { $0.isAccessibilityExpanded() } == [false, false, false, false])
+        // A link has no menu to show; pressing it opens it.
+        #expect(!controls[0].accessibilityPerformShowMenu())
+        #expect(controls[1].accessibilityPerformPress())
+        await settle(tab)
+        #expect(tab.current?.path == "/control")
+
+        // The star says whether the page is bookmarked.
+        let star = try #require(descendants(of: root).first { element($0).identifier == "bookmark-star" })
+        #expect((star as? NSAccessibilityProtocol)?.accessibilityValue() as? Int == 1)
+        #expect((star as? NSAccessibilityProtocol)?.isAccessibilityEnabled() == true)
+
+        // A folder shows its menu: a list of rows named in order, with the group action last.
+        #expect(controls[2].accessibilityPerformShowMenu())
+        #expect(controls.map { $0.isAccessibilityExpanded() } == [false, false, true, false])
+        let level = try #require(window.bookmarks.bar.folders.levels.first)
+        let panel = try #require(level.panel.window.contentView)
+        let surface = try #require(NSAccessibility.unignoredChildren(from: [panel]).first as? NSObject)
+        #expect(element(surface).role == .group && element(surface).label == "Reading")
+        let list = try #require(children(of: surface).first)
+        #expect(element(list) == Element(identifier: "bookmark-folder-list", role: .menu, label: "Reading"))
+        #expect(
+            children(of: list).map(element) == [
+                Element(identifier: "bookmark-row-1", role: .menuItem, label: "Gamma"),
+                Element(identifier: "bookmark-row-2", role: .menuItem, label: "Delta"),
+                Element(identifier: "bookmark-row-3", role: .menuItem, label: "Work"),
+                Element(identifier: "bookmark-open-all", role: .menuItem, label: "Open all in a tab group"),
+            ]
+        )
+        let rows = children(of: list).compactMap { $0 as? NSAccessibilityProtocol }
+        #expect(rows.map { $0.isAccessibilityEnabled() } == [true, true, true, false])
+        #expect(!rows[3].accessibilityPerformPress())
+        #expect(rows[2].accessibilityPerformPress())
+        let nested = try #require(window.bookmarks.bar.folders.levels.last)
+        #expect(nested.list.accessibilityIdentifier() == "bookmark-folder-list")
+        #expect(nested.list.accessibilityLabel() == "Work")
+        #expect(
+            children(of: nested.list).map { element($0).identifier } == [
+                "bookmark-row-1", "bookmark-open-all",
+            ]
+        )
+        // The other root is a folder like any other.
+        #expect(controls[3].accessibilityPerformPress())
+        #expect(controls.map { $0.isAccessibilityExpanded() } == [false, false, false, true])
+        #expect(window.bookmarks.bar.folders.levels.first?.list.rows.first?.title == "Later")
+
+        // The edit panel is one group holding its fields and buttons in reading order.
+        window.bookmarks.edit(ids["Alpha"])
+        let editor = try #require(window.bookmarks.editor)
+        #expect(!window.bookmarks.bar.folders.isOpen)
+        let editorRoot = try #require(editor.panel.window.contentView)
+        let group = try #require(NSAccessibility.unignoredChildren(from: [editorRoot]).first as? NSObject)
+        #expect(
+            element(group) == Element(identifier: "bookmark-editor", role: .group, label: "Edit Bookmark")
+        )
+        let parts = descendants(of: group).filter { !element($0).identifier.isEmpty }
+        #expect(
+            parts.map(element) == [
+                Element(identifier: "bookmark-title-field", role: .textField, label: "Title"),
+                Element(identifier: "bookmark-url-field", role: .textField, label: "Address"),
+                Element(identifier: "bookmark-remove", role: .button, label: "Remove"),
+                Element(identifier: "bookmark-cancel", role: .button, label: "Cancel"),
+                Element(identifier: "bookmark-done", role: .button, label: "Done"),
+            ]
+        )
+        let fields = parts.prefix(2).compactMap { $0 as? NSAccessibilityProtocol }
+        #expect(fields.map { $0.accessibilityValue() as? String } == ["Alpha", "https://example.test/start"])
+        // Done commits what the fields hold.
+        editor.title.text = "First of all"
+        #expect((parts[4] as? NSAccessibilityProtocol)?.accessibilityPerformPress() == true)
+        #expect(!editor.panel.isShown)
+        #expect(barTitles(of: browser).first == "First of all")
+        #expect(children(of: bar).first.map(element)?.label == "First of all")
+    }
+}

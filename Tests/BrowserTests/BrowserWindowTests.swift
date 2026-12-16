@@ -290,7 +290,9 @@ extension ViewportTests {
             #expect(!NSApplication.instancesRespond(to: action), "\(action)")
         }
         let menus = MenuCommands.mainMenu()
-        #expect(menus.main.items.map(\.title) == ["Browser", "File", "Edit", "Go", "Tab", "Window"])
+        #expect(
+            menus.main.items.map(\.title) == ["Browser", "File", "Edit", "Go", "Bookmarks", "Tab", "Window"]
+        )
         let keys = menus.main.items.flatMap { $0.submenu?.items ?? [] }
             .filter { !$0.keyEquivalent.isEmpty }
             .map { "\($0.keyEquivalentModifierMask.rawValue):\($0.keyEquivalent)" }
@@ -336,12 +338,17 @@ extension ViewportTests {
 
         let root = try #require(window.window?.contentView)
         let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
-        #expect(regions.map { seen($0).identifier } == ["tab-strip", "toolbar", "page-container"])
+        #expect(
+            regions.map { seen($0).identifier } == [
+                "tab-strip", "toolbar", "bookmarks-bar", "page-container",
+            ]
+        )
         let strip = regions[0]
         let toolbar = regions[1]
         #expect(seen(strip) == Seen(identifier: "tab-strip", role: .tabGroup, label: "Tabs"))
         #expect(seen(toolbar) == Seen(identifier: "toolbar", role: .toolbar, label: "Toolbar"))
-        #expect(seen(regions[2]) == Seen(identifier: "page-container", role: .group, label: "Page"))
+        #expect(seen(regions[2]) == Seen(identifier: "bookmarks-bar", role: .group, label: "Bookmarks"))
+        #expect(seen(regions[3]) == Seen(identifier: "page-container", role: .group, label: "Page"))
 
         let stripItems = children(of: strip)
         #expect(
@@ -536,7 +543,7 @@ extension ViewportTests {
             size: content.bounds.size,
             stripHeight: window.frame.height - window.contentLayoutRect.height,
             leadingInset: window.leadingInset,
-            position: .hidden,
+            position: .top,
             fullScreen: false
         )
         #expect(expected.strip.height > 0)

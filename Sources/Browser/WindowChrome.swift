@@ -107,20 +107,36 @@ final class ChromeView: NSView {
     private let strip: NSView
     private let toolbar: NSView
     private let pages: NSView
+    /// The bookmarks bar. It is in the view only while `position` gives it a place.
+    private let bookmarks: NSView?
     private let separator = Separator()
     var position = ChromeLayout.Position.hidden {
-        didSet { needsLayout = true }
+        didSet {
+            placeBookmarks()
+            needsLayout = true
+        }
     }
     private(set) var arrangement: ChromeLayout?
 
-    init(strip: NSView, toolbar: NSView, pages: NSView) {
+    init(strip: NSView, toolbar: NSView, pages: NSView, bookmarks: NSView? = nil) {
         self.strip = strip
         self.toolbar = toolbar
         self.pages = pages
+        self.bookmarks = bookmarks
         super.init(frame: .zero)
         wantsLayer = true
         // In reading order, which is also the order assistive technology meets them.
         for view in [strip, toolbar, separator, pages] { addSubview(view) }
+    }
+
+    /// Keep the bar in reading order: before the page when it is above it, after it when below.
+    private func placeBookmarks() {
+        guard let bookmarks else { return }
+        switch ChromeLayout.supported(position) {
+        case .top, .side: addSubview(bookmarks, positioned: .below, relativeTo: pages)
+        case .bottom: addSubview(bookmarks, positioned: .above, relativeTo: pages)
+        case .hidden: bookmarks.removeFromSuperview()
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -160,6 +176,7 @@ final class ChromeView: NSView {
         toolbar.frame = frames.toolbar
         separator.frame = frames.separator
         pages.frame = frames.page
+        if let frame = frames.topBar ?? frames.bottomBar { bookmarks?.frame = frame }
     }
 
     override func mouseDown(with event: NSEvent) {

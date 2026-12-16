@@ -8,6 +8,7 @@ struct MenuCommand {
         case file = "File"
         case edit = "Edit"
         case go = "Go"
+        case bookmarks = "Bookmarks"
         case tab = "Tab"
         case window = "Window"
     }
@@ -34,7 +35,8 @@ struct MenuCommand {
 @MainActor
 enum MenuCommands {
     static let all =
-        about + Browser.commands + BrowserWindow.commands + BrowserWindow.tabGroupCommands + standard
+        about + Browser.commands + BrowserWindow.commands + BrowserWindow.bookmarkCommands
+            + BrowserWindow.tabGroupCommands + standard
 
     private static let about = [
         MenuCommand(
@@ -87,6 +89,7 @@ enum MenuCommands {
             let submenu = NSMenu(title: menu.rawValue)
             main.addItem(withTitle: menu.rawValue, action: nil, keyEquivalent: "").submenu = submenu
             if menu == .window { windowMenu = submenu }
+            if menu == .bookmarks { submenu.delegate = BookmarksMenu.shared }
             for command in all where command.menu == menu {
                 guard let action = command.action else {
                     submenu.addItem(.separator())

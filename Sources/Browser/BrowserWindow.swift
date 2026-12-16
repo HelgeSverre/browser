@@ -43,7 +43,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private let profile: UserProfile
     private var settingsObservation: Profile.Observation?
     /// Where the profile wants the bookmarks, limited to the places the window can show them.
-    private(set) var bookmarksPosition: ChromeLayout.Position
+    private(set) var bookmarksPosition: ChromeLayout.Position {
+        didSet { if bookmarksPosition != oldValue { placeBookmarks() } }
+    }
+    /// The bookmarks bar, the star and the bookmark commands.
+    private(set) lazy var bookmarks = BookmarkController(window: self, bookmarks: profile.bookmarks)
+    private var chrome: ChromeView?
     /// The view of each tab that shows an internal page.
     private var internalViews: [TabID: NSView] = [:]
     private(set) var strip = TabStrip()
@@ -205,14 +210,21 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         configureTabGroups()
         window.rightClickTarget = tabStrip
         let root = ThemeBridge.installRoot(in: window, accent: profile.settings.value.accent)
-        // No bookmarks bar exists yet, so the layout keeps its place closed whatever
-        // `bookmarksPosition` says.
-        let chrome = ChromeView(strip: tabStrip, toolbar: toolbar, pages: pages)
+        let chrome = ChromeView(strip: tabStrip, toolbar: toolbar, pages: pages, bookmarks: bookmarks.bar)
+        self.chrome = chrome
+        placeBookmarks()
         chrome.frame = root.bounds
         chrome.autoresizingMask = [.width, .height]
         root.addSubview(chrome)
         // A tab added before the window is shown must already see the page size.
         chrome.layoutSubtreeIfNeeded()
+    }
+
+    /// Show the bookmarks bar where the setting says, and give the page what is left.
+    private func placeBookmarks() {
+        bookmarks.bar.edge = bookmarksPosition == .bottom ? .bottom : .top
+        chrome?.position = bookmarksPosition
+        chrome?.layoutSubtreeIfNeeded()
     }
 
     // MARK: - Tabs
@@ -371,6 +383,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private func refreshControls() {
         toolbar.back.isEnabled = shown?.canGoBack == true
         toolbar.forward.isEnabled = shown?.canGoForward == true
+        bookmarks.refreshStar()
         #if DEBUG
             address.toolTip = shown?.diagnostics
         #endif
@@ -427,6 +440,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         shown = nil
         internalViews = [:]
         settingsObservation?.cancel()
+        bookmarks.close()
         for tab in closing {
             tab.host = nil
             tab.close()

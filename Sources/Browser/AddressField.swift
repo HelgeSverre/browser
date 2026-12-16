@@ -40,7 +40,7 @@ final class AddressField: NSView, NSTextFieldDelegate {
         field.delegate = self
         field.target = self
         field.action = #selector(commit)
-        // Bookmarks arrive later.
+        // The window enables the star for a page that can be bookmarked.
         star.isEnabled = false
         for view in [icon, field, star] { addSubview(view) }
         setAccessibilityIdentifier("address-bar")
