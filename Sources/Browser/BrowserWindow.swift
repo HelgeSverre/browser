@@ -291,6 +291,31 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
     }
 
+    /// Fill a new window from a saved one: its tabs in order with their groups and selection, each
+    /// showing its saved title. Only the selected tab loads; the others load when first selected.
+    ///
+    /// A tab without a saved page, or with an address that is neither the web nor an internal page,
+    /// shows the start page. A saved page without a tab is ignored. A window saved without tabs
+    /// opens one start tab.
+    func restore(_ snapshot: WindowSnapshot) {
+        precondition(tabs.isEmpty, "Only a new window restores a saved one.")
+        guard !snapshot.strip.tabs.isEmpty else {
+            openTab()
+            return
+        }
+        for entry in snapshot.strip.tabs {
+            let tab = BrowserTab(id: entry.id, session: session, settings: profile.settings)
+            let saved = snapshot.pages.first { $0.id == entry.id }
+            if let url = saved?.url, url.isWebAddress {
+                tab.restore(url, title: saved?.title ?? "")
+            } else {
+                tab.show(saved?.url.flatMap(InternalPage.init(url:)) ?? .start)
+            }
+            install(tab)
+        }
+        update { $0 = snapshot.strip }
+    }
+
     private func install(_ tab: BrowserTab) {
         tabs[tab.id] = tab
         tab.host = self
@@ -325,6 +350,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         change(&strip)
         present()
         refreshStrip()
+        browser?.windowSession.record(self)
     }
 
     /// Bring the screen in line with the strip's selection.
@@ -345,6 +371,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         window?.title = next.title
         refreshControls()
         applyFocus(of: next)
+        next.loadRestored()
     }
 
     /// Hide a tab's viewport without telling its page: the document keeps its focused element.
@@ -421,6 +448,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         guard tabs[tab.id] === tab else { return }
         if change == .title || change == .load { refreshStrip() }
         if change == .page { showContent(of: tab) }
+        if change == .title || change == .history { browser?.windowSession.record(self) }
         guard tab === shown else { return }
         switch change {
         case .title: window?.title = tab.title
@@ -443,6 +471,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     // MARK: - Window and field
 
     func windowWillClose(_ notification: Notification) {
+        browser?.windowSession.windowWillClose(self)
         let closing = tabs.values
         tabs = [:]
         strip = TabStrip()
@@ -455,6 +484,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             tab.close()
         }
         browser?.didClose(self)
+    }
+
+    // The session saves the frame where a move or a resize ends, not at every step of one.
+    func windowDidMove(_ notification: Notification) { browser?.windowSession.record(self) }
+
+    func windowDidEndLiveResize(_ notification: Notification) { browser?.windowSession.record(self) }
+
+    func windowDidResize(_ notification: Notification) {
+        if window?.inLiveResize == false { browser?.windowSession.record(self) }
     }
 
     func windowDidResignKey(_ notification: Notification) { shown?.viewport.windowDidResignKey() }
