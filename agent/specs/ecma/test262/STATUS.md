@@ -286,7 +286,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Proxy/has` | 26 | 41 | 2 | 0 |
 | `built-ins/Proxy/isExtensible` | 12 | 22 | 2 | 0 |
 | `built-ins/Proxy/ownKeys` | 27 | 50 | 4 | 0 |
-| `built-ins/Proxy/preventExtensions` | 12 | 20 | 4 | 0 |
+| `built-ins/Proxy/preventExtensions` | 12 | 21 | 2 | 0 |
 | `built-ins/Proxy/revocable` | 18 | 34 | 1 | 0 |
 | `built-ins/Proxy/set` | 27 | 52 | 2 | 0 |
 | `built-ins/Proxy/setPrototypeOf` | 17 | 32 | 2 | 0 |
@@ -468,7 +468,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/block-scope/syntax/redeclaration` | 95 | 117 | 72 | 0 |
 | `language/block-scope/syntax/redeclaration-global` | 3 | 6 | 0 | 0 |
 | `language/comments` | 23 | 42 | 0 | 4 |
-| `language/comments/hashbang` | 29 | 32 | 1 | 2 |
+| `language/comments/hashbang` | 29 | 33 | 0 | 2 |
 | `language/computed-property-names/basics` | 3 | 6 | 0 | 0 |
 | `language/computed-property-names/class/accessor` | 4 | 8 | 0 | 0 |
 | `language/computed-property-names/class/method` | 11 | 18 | 0 | 4 |
@@ -480,8 +480,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/destructuring/binding` | 5 | 6 | 2 | 1 |
 | `language/destructuring/binding/syntax` | 14 | 24 | 0 | 4 |
 | `language/directive-prologue` | 62 | 62 | 0 | 0 |
-| `language/eval-code/direct` | 286 | 237 | 5 | 96 |
-| `language/eval-code/indirect` | 61 | 112 | 8 | 0 |
+| `language/eval-code/direct` | 286 | 239 | 1 | 96 |
+| `language/eval-code/indirect` | 61 | 114 | 4 | 0 |
 | `language/expressions/addition` | 48 | 83 | 12 | 0 |
 | `language/expressions/array` | 52 | 100 | 4 | 0 |
 | `language/expressions/arrow-function` | 60 | 103 | 2 | 2 |
@@ -494,13 +494,13 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/assignment` | 109 | 191 | 4 | 0 |
 | `language/expressions/assignment/destructuring` | 8 | 11 | 0 | 4 |
 | `language/expressions/assignment/dstr` | 368 | 581 | 59 | 0 |
-| `language/expressions/assignmenttargettype` | 324 | 617 | 12 | 4 |
+| `language/expressions/assignmenttargettype` | 324 | 619 | 4 | 4 |
 | `language/expressions/bitwise-and` | 30 | 47 | 12 | 0 |
 | `language/expressions/bitwise-not` | 16 | 28 | 4 | 0 |
 | `language/expressions/bitwise-or` | 30 | 47 | 12 | 0 |
 | `language/expressions/bitwise-xor` | 30 | 47 | 12 | 0 |
 | `language/expressions/call` | 92 | 160 | 11 | 0 |
-| `language/expressions/class` | 261 | 430 | 55 | 16 |
+| `language/expressions/class` | 261 | 432 | 47 | 16 |
 | `language/expressions/class/accessor-name-inst` | 21 | 42 | 0 | 0 |
 | `language/expressions/class/accessor-name-static` | 21 | 42 | 0 | 0 |
 | `language/expressions/class/async-gen-method` | 98 | 0 | 194 | 0 |
@@ -518,7 +518,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/class/decorator/syntax/class-valid` | 1 | 0 | 2 | 0 |
 | `language/expressions/class/decorator/syntax/valid` | 7 | 0 | 11 | 0 |
 | `language/expressions/class/dstr` | 1920 | 1080 | 2760 | 0 |
-| `language/expressions/class/elements` | 993 | 1390 | 496 | 96 |
+| `language/expressions/class/elements` | 993 | 1391 | 494 | 96 |
 | `language/expressions/class/elements/async-gen-private-method` | 79 | 0 | 156 | 0 |
 | `language/expressions/class/elements/async-gen-private-method-static` | 79 | 0 | 156 | 0 |
 | `language/expressions/class/elements/async-private-method` | 12 | 24 | 0 | 0 |
@@ -577,7 +577,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/multiplication` | 40 | 69 | 10 | 0 |
 | `language/expressions/new` | 59 | 112 | 6 | 0 |
 | `language/expressions/new.target` | 14 | 28 | 0 | 0 |
-| `language/expressions/object` | 306 | 545 | 21 | 8 |
+| `language/expressions/object` | 306 | 545 | 20 | 8 |
 | `language/expressions/object/dstr` | 561 | 322 | 800 | 0 |
 | `language/expressions/object/method-definition` | 299 | 195 | 370 | 4 |
 | `language/expressions/object/method-definition/forbidden-ext/b1` | 8 | 4 | 4 | 0 |
@@ -617,14 +617,14 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/literals/regexp/named-groups` | 56 | 112 | 0 | 0 |
 | `language/literals/string` | 73 | 128 | 0 | 0 |
 | `language/punctuators` | 11 | 22 | 0 | 0 |
-| `language/reserved-words` | 27 | 52 | 2 | 0 |
+| `language/reserved-words` | 27 | 53 | 0 | 0 |
 | `language/rest-parameters` | 21 | 38 | 4 | 0 |
 | `language/source-text` | 1 | 2 | 0 | 0 |
 | `language/statementList` | 80 | 128 | 0 | 32 |
 | `language/statements/block` | 17 | 30 | 2 | 0 |
 | `language/statements/block/early-errors` | 4 | 8 | 0 | 0 |
 | `language/statements/break` | 20 | 40 | 0 | 0 |
-| `language/statements/class` | 255 | 442 | 46 | 22 |
+| `language/statements/class` | 255 | 444 | 38 | 22 |
 | `language/statements/class/accessor-name-inst` | 21 | 42 | 0 | 0 |
 | `language/statements/class/accessor-name-static` | 21 | 42 | 0 | 0 |
 | `language/statements/class/arguments` | 2 | 4 | 0 | 0 |
@@ -709,7 +709,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/for` | 102 | 184 | 8 | 0 |
 | `language/statements/for-in` | 86 | 151 | 6 | 0 |
 | `language/statements/for-in/dstr` | 33 | 48 | 1 | 0 |
-| `language/statements/for-of` | 182 | 197 | 152 | 0 |
+| `language/statements/for-of` | 182 | 197 | 150 | 0 |
 | `language/statements/for-of/dstr` | 569 | 940 | 155 | 0 |
 | `language/statements/for/dstr` | 285 | 474 | 96 | 0 |
 | `language/statements/function` | 261 | 403 | 2 | 2 |
@@ -718,7 +718,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/statements/function/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/statements/if` | 69 | 107 | 18 | 0 |
-| `language/statements/labeled` | 24 | 30 | 9 | 0 |
+| `language/statements/labeled` | 24 | 32 | 5 | 0 |
 | `language/statements/let` | 21 | 39 | 2 | 0 |
 | `language/statements/let/dstr` | 93 | 158 | 28 | 0 |
 | `language/statements/let/syntax` | 31 | 58 | 2 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 47930 | 14367 | 663 |
+| **Total** | 32537 | 47946 | 14321 | 663 |
 
 ## Skipped
 
@@ -758,18 +758,18 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: upsert | 142 |
 | feature: TypedArray | 136 |
 | feature: error-stack-accessor | 70 |
-| flag: module | 61 |
 | feature: decorators | 42 |
 | feature: RegExp.escape | 40 |
 | feature: json-parse-with-source | 40 |
 | feature: tail-call-optimization | 34 |
 | feature: caller | 23 |
+| feature: explicit-resource-management | 20 |
 | feature: Math.sumPrecise | 18 |
-| feature: explicit-resource-management | 18 |
 | feature: String.prototype.isWellFormed | 16 |
 | feature: String.prototype.toWellFormed | 16 |
 | feature: Temporal | 16 |
 | feature: Float16Array | 10 |
+| feature: top-level-await | 9 |
 | feature: for-of | 8 |
 | feature: iterator-helpers | 8 |
 | feature: AggregateError | 6 |
@@ -777,7 +777,9 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: WeakRef | 6 |
 | feature: Int32Array | 4 |
 | feature: FinalizationRegistry | 2 |
+| feature: import-defer | 2 |
 | feature: nonextensible-applies-to-private | 2 |
+| feature: source-phase-imports | 2 |
 | feature: well-formed-json-stringify | 2 |
 
 ## Expected failures
