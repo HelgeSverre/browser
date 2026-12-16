@@ -7,7 +7,7 @@ import Web
 
 @Suite("Linked stylesheet CSSOM", .serialized)
 struct LinkedStyleSheetTests {
-    @Test("Loaded links retain order and deny opaque CSS rules")
+    @Test("Loaded links classify redirect chains by origin")
     func linkedSheetsPreserveOriginBoundaries() async throws {
         LinkedSheetProtocol.reset()
         let configuration = URLSessionConfiguration.ephemeral
@@ -16,31 +16,34 @@ struct LinkedStyleSheetTests {
             html: """
                 <link id=direct rel=stylesheet href="/direct.css">
                 <style id=inline>p { color: green }</style>
-                <link id=redirected rel=stylesheet href="/redirect.css">
+                <link id=same-redirect rel=stylesheet href="/same-redirect.css">
+                <link id=cross-return rel=stylesheet href="/cross-return.css">
                 <link id=opaque rel=stylesheet href="https://other.example.test/opaque.css">
                 <link id=missing rel=stylesheet href="/missing.css">
                 <p id=target>sample</p>
                 <script>
                   const direct = document.getElementById('direct').sheet;
                   const inline = document.getElementById('inline').sheet;
-                  const redirected = document.getElementById('redirected').sheet;
+                  const sameRedirect = document.getElementById('same-redirect').sheet;
+                  const crossReturn = document.getElementById('cross-return').sheet;
                   const opaque = document.getElementById('opaque').sheet;
                   const missing = document.getElementById('missing').sheet;
                   const sheets = document.styleSheets;
                   const errors = [];
-                  for (const sheet of [redirected, opaque]) {
+                  for (const sheet of [crossReturn, opaque]) {
                     try { sheet.cssRules; } catch (error) {
                       errors.push(error instanceof DOMException, error.name, error.code);
                     }
                   }
-                  try { opaque.insertRule('p { width: 71px }'); } catch (error) {
+                  try { crossReturn.insertRule('p { width: 71px }'); } catch (error) {
                     errors.push(error instanceof DOMException, error.name, error.code);
                   }
                   direct.insertRule('p { height: 31px }');
                   document.title = [sheets.length, sheets[0] === direct, sheets[1] === inline,
-                    sheets[2] === redirected, sheets[3] === opaque, direct.ownerNode.id,
-                    direct.href, redirected.href, opaque.href, missing === null,
-                    direct.cssRules.length, getComputedStyle(document.getElementById('target')).color,
+                    sheets[2] === sameRedirect, sheets[3] === crossReturn, sheets[4] === opaque,
+                    direct.ownerNode.id, direct.href, sameRedirect.href, crossReturn.href, opaque.href,
+                    missing === null, direct.cssRules.length, sameRedirect.cssRules.length,
+                    getComputedStyle(document.getElementById('target')).color,
                     getComputedStyle(document.getElementById('target')).height, errors.join(',')].join('|');
                 </script>
                 """,
@@ -51,18 +54,20 @@ struct LinkedStyleSheetTests {
 
         #expect(page.diagnostics == [.resourceLoadFailure])
         let requests = LinkedSheetProtocol.requests.withLock { $0 }
-        #expect(requests.count == 5)
+        #expect(requests.count == 8)
         #expect(
             Set(requests) == [
-                "origin.example.test/direct.css", "origin.example.test/redirect.css",
+                "origin.example.test/direct.css", "origin.example.test/same-redirect.css",
+                "origin.example.test/same-final.css", "origin.example.test/cross-return.css",
+                "other.example.test/redirect-hop.css", "origin.example.test/returned.css",
                 "other.example.test/opaque.css", "origin.example.test/missing.css",
-                "origin.example.test/final.css",
             ]
         )
         #expect(
             page.title
-                == "4|true|true|true|true|direct|https://origin.example.test/direct.css|"
-                + "https://origin.example.test/final.css|https://other.example.test/opaque.css|true|2|"
+                == "5|true|true|true|true|true|direct|https://origin.example.test/direct.css|"
+                + "https://origin.example.test/same-final.css|https://origin.example.test/returned.css|"
+                + "https://other.example.test/opaque.css|true|2|1|"
                 + "rgb(0, 0, 255)|31px|true,SecurityError,18,true,SecurityError,18,true,SecurityError,18"
         )
         let target = try #require(page.document.descendants.first { $0["id"] == "target" })
@@ -91,12 +96,29 @@ private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
         case ("origin.example.test", "/direct.css"):
             response = httpResponse(url, status: 200)
             data = Data("p { color: red }".utf8)
-        case ("origin.example.test", "/redirect.css"):
-            response = httpResponse(url, status: 302, headers: ["Location": "/final.css"])
+        case ("origin.example.test", "/same-redirect.css"):
+            response = httpResponse(url, status: 302, headers: ["Location": "/same-final.css"])
             data = Data()
-        case ("origin.example.test", "/final.css"):
+        case ("origin.example.test", "/same-final.css"):
             response = httpResponse(url, status: 200)
             data = Data("p { color: purple }".utf8)
+        case ("origin.example.test", "/cross-return.css"):
+            response = httpResponse(
+                url,
+                status: 302,
+                headers: ["Location": "https://other.example.test/redirect-hop.css"]
+            )
+            data = Data()
+        case ("other.example.test", "/redirect-hop.css"):
+            response = httpResponse(
+                url,
+                status: 302,
+                headers: ["Location": "https://origin.example.test/returned.css"]
+            )
+            data = Data()
+        case ("origin.example.test", "/returned.css"):
+            response = httpResponse(url, status: 200)
+            data = Data("p { color: orange }".utf8)
         case ("other.example.test", "/opaque.css"):
             response = httpResponse(url, status: 200)
             data = Data("p { color: blue }".utf8)

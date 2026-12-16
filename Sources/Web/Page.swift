@@ -258,7 +258,10 @@ public final class Page {
                         node: node,
                         source: source,
                         href: response.url,
-                        originClean: !response.redirected && HTTPOrigin(response.url) == HTTPOrigin(url)
+                        originClean: !response.crossedOrigin
+                            && (url.isFileURL
+                                ? response.url.isFileURL && response.url.host == url.host
+                                : HTTPOrigin(url).map { $0 == HTTPOrigin(response.url) } ?? false)
                     )
                 }
                 authorSheets.activate(node, externalSheet: externalSheet)
