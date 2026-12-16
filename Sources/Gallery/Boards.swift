@@ -197,10 +197,14 @@ extension Board {
         }
         let hover = tab("Grid layout draft", .blue) { $0.interactionOverride = .hovered }
         let active = tab("Grid layout draft", .blue) { $0.isSelected = true }
+        let inactive = tab("Grid layout draft", .blue) {
+            $0.isSelected = true
+            $0.isWindowActive = false
+        }
         canvas.row(
-            [tab("Grid layout draft", .blue), hover, active],
+            [tab("Grid layout draft", .blue), hover, active, inactive],
             gap: 16,
-            captions: ["Default", "Hover", "Active"]
+            captions: ["Default", "Hover", "Active", "Active, window inactive"]
         )
         canvas.probe("tab.hover", hover, at: NSPoint(x: 4, y: 14)) { $0.palette.hover }
         canvas.probe("tab.active", active, at: NSPoint(x: 4, y: 14)) { $0.palette.surface }

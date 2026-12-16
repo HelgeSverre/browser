@@ -270,6 +270,8 @@ struct ComponentTests {
         tab.isSelected = true
         tab.interactionOverride = .hovered
         #expect(tab.state == TabItemState(isSelected: true, interaction: .hovered))
+        tab.isWindowActive = false
+        #expect(tab.state == TabItemState(isSelected: true, interaction: .hovered, isWindowActive: false))
         let item = ItemButton("Docs")
         item.isOpen = true
         #expect(item.state == ItemButtonState(isOpen: true))

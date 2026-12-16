@@ -5,11 +5,20 @@ public struct TabItemState: Hashable, Sendable {
     public var interaction: InteractionOverride
     /// Whether the pointer is over the close mark.
     public var closeHovered: Bool
+    /// Whether the item's window is the one the user is working in. The selected item of any other
+    /// window has the quieter ink of an item at rest.
+    public var isWindowActive: Bool
 
-    public init(isSelected: Bool = false, interaction: InteractionOverride = [], closeHovered: Bool = false) {
+    public init(
+        isSelected: Bool = false,
+        interaction: InteractionOverride = [],
+        closeHovered: Bool = false,
+        isWindowActive: Bool = true
+    ) {
         self.isSelected = isSelected
         self.interaction = interaction
         self.closeHovered = closeHovered
+        self.isWindowActive = isWindowActive
     }
 }
 
@@ -45,7 +54,7 @@ public enum TabItemStyle {
         if state.isSelected {
             return TabItemAppearance(
                 fill: palette.surface,
-                ink: palette.text,
+                ink: state.isWindowActive ? palette.text : palette.text2,
                 outline: palette.border,
                 showsClose: true,
                 closeFill: state.closeHovered ? palette.hover : .clear
@@ -82,6 +91,11 @@ public final class TabItem: InteractiveView {
 
     public var isSelected = false {
         didSet { needsDisplay = true }
+    }
+
+    /// False while the item's window is not the main window. Only the selected item looks different.
+    public var isWindowActive = true {
+        didSet { if isWindowActive != oldValue { needsDisplay = true } }
     }
 
     /// A pinned item shows only its leading mark and cannot be closed from the item.
@@ -125,7 +139,12 @@ public final class TabItem: InteractiveView {
     }
 
     public var state: TabItemState {
-        TabItemState(isSelected: isSelected, interaction: interaction, closeHovered: closeHovered)
+        TabItemState(
+            isSelected: isSelected,
+            interaction: interaction,
+            closeHovered: closeHovered,
+            isWindowActive: isWindowActive
+        )
     }
 
     private func update() {

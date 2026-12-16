@@ -133,6 +133,25 @@ struct StyleTests {
         )
         // The selected look does not change under the pointer.
         #expect(look(selected: true, .hovered) == look(selected: true))
+        // In a window that is not the main one, only the selected item's ink changes.
+        func inactive(selected: Bool, _ interaction: InteractionOverride = []) -> TabItemAppearance {
+            TabItemStyle.resolve(
+                TabItemState(isSelected: selected, interaction: interaction, isWindowActive: false),
+                theme
+            )
+        }
+        #expect(
+            inactive(selected: true)
+                == TabItemAppearance(
+                    fill: palette.surface,
+                    ink: palette.text2,
+                    outline: palette.border,
+                    showsClose: true,
+                    closeFill: .clear
+                )
+        )
+        #expect(inactive(selected: false) == look())
+        #expect(inactive(selected: false, .hovered) == look(.hovered))
         #expect(look(.pressed) == look(.hovered))
         // The close mark's own highlight differs from the fill it sits on.
         #expect(look(.hovered, close: true).closeFill != look(.hovered).fill)
@@ -213,11 +232,13 @@ struct StyleTests {
         }
         for selected in [false, true] {
             for interaction: InteractionOverride in [[], .hovered] {
-                let look = TabItemStyle.resolve(
-                    TabItemState(isSelected: selected, interaction: interaction),
-                    theme
-                )
-                check(look.ink, on: look.fill, "tab item")
+                for active in [true, false] {
+                    let look = TabItemStyle.resolve(
+                        TabItemState(isSelected: selected, interaction: interaction, isWindowActive: active),
+                        theme
+                    )
+                    check(look.ink, on: look.fill, "tab item")
+                }
             }
         }
         for open in [false, true] {
