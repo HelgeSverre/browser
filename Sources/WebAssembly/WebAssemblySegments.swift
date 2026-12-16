@@ -1,6 +1,16 @@
 public struct WebAssemblyGlobal: Sendable, Equatable {
     public let type: WebAssemblyGlobalType
-    public let initialValue: Int32?
+    public let initializer: WebAssemblyConstantExpression
+}
+
+public enum WebAssemblyConstantExpression: Sendable, Equatable {
+    case i32(Int32)
+    case i64(Int64)
+    case f32(UInt32)
+    case f64(UInt64)
+    case globalGet(UInt32)
+    case refNull(WebAssemblyHeapType)
+    case refFunction(UInt32)
 }
 
 public enum WebAssemblySegmentMode: Sendable, Equatable {
@@ -66,12 +76,20 @@ extension WebAssemblyModule {
         let tableCount = declarations.indexSpaces.importedTableCount + tables.count
         let memoryCount = declarations.indexSpaces.importedMemoryCount + memories.count
         for element in elements {
-            if case .active(let index) = element.mode, let index, index >= tableCount {
+            if case .active(let index) = element.mode, (index ?? 0) >= tableCount {
+                let index = index ?? 0
                 throw WebAssemblyBinaryError.invalidTableIndex(index)
+            }
+            for function in element.functionIndices
+            where function >= declarations.indexSpaces.importedFunctionCount
+                + declarations.indexSpaces.definedFunctionCount
+            {
+                throw WebAssemblyBinaryError.invalidElementFunctionIndex(function)
             }
         }
         for segment in data {
-            if case .active(let index) = segment.mode, let index, index >= memoryCount {
+            if case .active(let index) = segment.mode, (index ?? 0) >= memoryCount {
+                let index = index ?? 0
                 throw WebAssemblyBinaryError.invalidMemoryIndex(index)
             }
         }
@@ -87,6 +105,13 @@ extension WebAssemblyModule {
             let signature = declarations.functionTypes[Int(types[Int(start)])]
             guard signature.parameters.isEmpty, signature.results.isEmpty else {
                 throw WebAssemblyBinaryError.invalidStartFunctionType(start)
+            }
+        }
+        let functionCount =
+            declarations.indexSpaces.importedFunctionCount + declarations.indexSpaces.definedFunctionCount
+        for export in declarations.exports {
+            if case .function(let index) = export.descriptor, index >= functionCount {
+                throw WebAssemblyBinaryError.invalidExportIndex(index)
             }
         }
         return WebAssemblySegments(
@@ -120,20 +145,21 @@ extension BinaryReader {
         guard mutability == 0 || mutability == 1 else {
             throw WebAssemblyBinaryError.invalidMutability(mutability)
         }
-        return WebAssemblyGlobal(
-            type: .init(value: value, isMutable: mutability == 1),
-            initialValue: try readConstantExpression()
-        )
+        let type = WebAssemblyGlobalType(value: value, isMutable: mutability == 1)
+        let initializer = try readConstantExpression()
+        guard initializer.matches(type.value) else { throw WebAssemblyBinaryError.invalidInitializerType }
+        return WebAssemblyGlobal(type: type, initializer: initializer)
     }
 
-    fileprivate mutating func readConstantExpression() throws -> Int32? {
+    fileprivate mutating func readConstantExpression() throws -> WebAssemblyConstantExpression {
         let opcode = try readByte(or: .truncatedSectionContents)
-        let value: Int32?
+        let value: WebAssemblyConstantExpression
         switch opcode {
-        case 0x41: value = try readSignedLEB32(or: .truncatedSectionContents)
+        case 0x41: value = .i32(try readSignedLEB32(or: .truncatedSectionContents))
         case 0x23:
-            _ = try readUnsignedLEB32(or: .truncatedSectionContents)
-            value = nil
+            value = .globalGet(try readUnsignedLEB32(or: .truncatedSectionContents))
+        case 0xd0: value = .refNull(try readHeapType())
+        case 0xd2: value = .refFunction(try readUnsignedLEB32(or: .truncatedSectionContents))
         default: throw WebAssemblyBinaryError.invalidConstantExpression
         }
         guard try readByte(or: .truncatedSectionContents) == 0x0b else {
@@ -196,5 +222,15 @@ extension BinaryReader {
         guard count <= remaining else { throw WebAssemblyBinaryError.truncatedSectionContents }
         offset += count
         return WebAssemblyDataSegment(mode: mode, byteCount: count)
+    }
+}
+
+extension WebAssemblyConstantExpression {
+    fileprivate func matches(_ type: WebAssemblyValueType) -> Bool {
+        switch (self, type) {
+        case (.i32, .i32), (.i64, .i64), (.f32, .f32), (.f64, .f64): true
+        case (.refNull, .reference), (.refFunction, .reference), (.globalGet, _): true
+        default: false
+        }
     }
 }

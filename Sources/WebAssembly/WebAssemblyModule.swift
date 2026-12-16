@@ -108,6 +108,10 @@ public enum WebAssemblyBinaryError: Error, Sendable, Equatable {
     case invalidDataSegmentFlags(UInt32)
     case invalidConstantExpression
     case dataCountMismatch(expected: UInt32, actual: Int)
+    case invalidElementFunctionIndex(UInt32)
+    case invalidExportIndex(UInt32)
+    case invalidInitializerType
+    case immutableGlobalGet(UInt32)
 }
 
 /// A WebAssembly binary whose preamble and section framing have been validated.

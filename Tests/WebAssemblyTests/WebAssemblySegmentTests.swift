@@ -23,7 +23,7 @@ struct WebAssemblySegmentTests {
         let segments = try module.decodeSegments(using: module.decodeDeclarations())
         #expect(segments.tables.count == 1)
         #expect(segments.memories.count == 1)
-        #expect(segments.globals[0].initialValue == 7)
+        #expect(segments.globals[0].initializer == .i32(7))
         #expect(segments.data[0].byteCount == 3)
     }
 
