@@ -98,13 +98,23 @@ public enum WebAssemblyBinaryError: Error, Sendable, Equatable {
     case sectionPayloadHasTrailingBytes(WebAssemblySectionID)
     case invalidTypeIndex(UInt32)
     case duplicateExportName(String)
+    case invalidLimitRange
+    case invalidStartFunctionIndex(UInt32)
+    case invalidStartFunctionType(UInt32)
+    case invalidTableIndex(UInt32)
+    case invalidMemoryIndex(UInt32)
+    case invalidGlobalIndex(UInt32)
+    case invalidElementSegmentFlags(UInt32)
+    case invalidDataSegmentFlags(UInt32)
+    case invalidConstantExpression
+    case dataCountMismatch(expected: UInt32, actual: Int)
 }
 
 /// A WebAssembly binary whose preamble and section framing have been validated.
 public struct WebAssemblyModule: Sendable, Equatable {
     public let sections: [WebAssemblySection]
-    private let bytes: [UInt8]
-    private let limits: WebAssemblyDecodingLimits
+    let bytes: [UInt8]
+    let limits: WebAssemblyDecodingLimits
 
     public init(bytes: [UInt8], limits: WebAssemblyDecodingLimits = .default) throws {
         guard limits.maximumModuleSize >= 0, limits.maximumSectionCount >= 0,

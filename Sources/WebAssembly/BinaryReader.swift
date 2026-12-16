@@ -33,6 +33,23 @@ struct BinaryReader {
         )
     }
 
+    mutating func readSignedLEB32(or truncated: WebAssemblyBinaryError) throws -> Int32 {
+        var value: Int32 = 0
+        for index in 0..<5 {
+            let byte = try readByte(or: truncated)
+            let payload = Int32(byte & 0x7f)
+            if index == 4, payload > 0x0f { throw WebAssemblyBinaryError.invalidConstantExpression }
+            value |= payload << Int32(index * 7)
+            if byte & 0x80 == 0 {
+                if byte & (index == 4 ? 0x08 : 0x40) != 0 {
+                    value |= -1 << Int32(min(32, (index + 1) * 7))
+                }
+                return value
+            }
+        }
+        throw WebAssemblyBinaryError.invalidConstantExpression
+    }
+
     private mutating func readUnsignedLEB<T: FixedWidthInteger & UnsignedInteger>(
         truncated: WebAssemblyBinaryError,
         overflow: WebAssemblyBinaryError,
