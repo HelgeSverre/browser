@@ -149,6 +149,29 @@ import Testing
         }
     }
 
+    @Test func unclosedBlocksAndNamespaceWildcardsFollowSelectorGrammar() {
+        let document = Node(tag: "#document")
+        let html = Node(tag: "html")
+        let first = Node(tag: "div", attributes: ["data-role": "lead"])
+        let second = Node(tag: "span")
+        document.append(html)
+        html.append(first)
+        html.append(second)
+
+        #expect(ElementSelector(validating: "[data-role") != nil)
+        #expect(ElementSelector("[data-role").matches(first))
+        #expect(ElementSelector(validating: ":nth-child(1") != nil)
+        #expect(ElementSelector(":nth-child(1").matches(first))
+        #expect(ElementSelector("*|div").matches(first))
+        #expect(ElementSelector("*|*").matches(second))
+        #expect(ElementSelector("|div").matches(first) == false)
+
+        #expect(ElementSelector(validating: "#token\\") != nil)
+        for source in ["#123", "[data-role='unclosed]", "prefix|div", "*|"] {
+            #expect(ElementSelector(validating: source) == nil, "\(source)")
+        }
+    }
+
     @Test func functionalListsMatchAndCarryAppropriateSpecificity() {
         let node = Node(tag: "span", attributes: ["class": "hot"])
         let sheet = StyleSheet(
