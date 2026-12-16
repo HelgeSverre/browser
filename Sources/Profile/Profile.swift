@@ -11,7 +11,7 @@ public enum ProfileLocation: Sendable, Equatable {
 
 /// The user's bookmarks, favorites and settings, plus any other store the browser asks for by name.
 ///
-/// A profile on disk takes `profile.lock` in its directory. When another process holds it, every store
+/// A profile on disk takes `profile.lock` in its directory. When the lock is unavailable, every store
 /// loads read-only and reports ``StoreFailure/locked``.
 @MainActor public final class UserProfile {
     public let location: ProfileLocation
