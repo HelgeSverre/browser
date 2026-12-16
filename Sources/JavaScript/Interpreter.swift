@@ -213,9 +213,11 @@ final class JSInterpreter {
         }
         let locations = sourceName.map(JSParseLocations.init)
         do {
-            let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex(
-                recording: locations
-            )
+            let tokens = try JSLexer(
+                source: source,
+                maximumTokens: limits.maximumTokens,
+                isModule: goal == .module
+            ).lex(recording: locations)
             let program = try JSParser(
                 tokens: tokens,
                 maximumTokens: limits.maximumTokens,

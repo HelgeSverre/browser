@@ -209,7 +209,7 @@ struct Test262ConformanceTests {
         }
 
         #expect(try outcome("language/comments/hashbang/module.js") == .pass)
-        #expect(category(try outcome("language/reserved-words/await-module.js")) == "unsupported-syntax")
+        #expect(try outcome("language/reserved-words/await-module.js") == .pass)
         #expect(
             try outcome("built-ins/Proxy/preventExtensions/trap-is-undefined-target-is-proxy.js") == .pass
         )
