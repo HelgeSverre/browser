@@ -13,6 +13,8 @@ public enum NodeNamespace: Sendable {
 public final class Node: DOMEventTarget {
     package static let maximumTreeDepth = 128
 
+    var nodeIteratorRegistrations: [ObjectIdentifier: NodeIteratorRegistration] = [:]
+
     public let tag: String
     public let namespace: NodeNamespace
     public var attributes: [String: String]
@@ -114,9 +116,7 @@ public final class Node: DOMEventTarget {
             if current === child { return false }
             ancestor = current.parent
         }
-        if let oldParent = child.parent {
-            oldParent.children.removeAll { $0 === child }
-        }
+        child.parent?.remove(child)
         child.parent = self
         children.append(child)
         return true
@@ -126,6 +126,7 @@ public final class Node: DOMEventTarget {
     @discardableResult
     public func remove(_ child: Node) -> Bool {
         guard let index = children.firstIndex(where: { $0 === child }) else { return false }
+        prepareToRemove(child)
         children.remove(at: index)
         child.parent = nil
         return true
@@ -189,8 +190,11 @@ public final class Node: DOMEventTarget {
                 data = newValue
                 return
             }
-            for child in children { child.parent = nil }
-            children.removeAll(keepingCapacity: true)
+            while let child = children.last {
+                prepareToRemove(child)
+                children.removeLast()
+                child.parent = nil
+            }
             if !newValue.isEmpty {
                 append(Node(tag: "#text", data: newValue))
             }

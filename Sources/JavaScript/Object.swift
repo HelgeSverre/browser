@@ -268,12 +268,27 @@ public final class JSObject: CustomStringConvertible {
         defineOwn(property, JSProperty(slot: .host(JSAccessor(getter: getter, setter: setter))))
     }
 
-    /// Represent a throwing getter with a callable accessor so ordinary
-    /// property lookup and descriptor reflection agree.
-    package func defineThrowingAccessor(_ property: String, getter: @escaping () throws -> JSValue) {
-        let function = JSObject(hostFunction: { _ in try getter() })
-        realm?.register(function)
-        defineOwn(property, JSProperty(slot: .accessor(getter: function, setter: nil)))
+    package func defineConstant(_ name: String, value: JSValue) {
+        defineOwn(name, JSProperty(slot: .data(value), writable: false, configurable: false))
+    }
+
+    /// Use callable accessors so lookup and descriptor reflection agree.
+    package func defineThrowingAccessor(
+        _ property: String,
+        getter: @escaping () throws -> JSValue,
+        setter: ((JSValue) throws -> Void)? = nil
+    ) {
+        let get = JSObject(hostFunction: { _ in try getter() })
+        realm?.register(get)
+        let set = setter.map { setter in
+            let function = JSObject(hostFunction: { arguments in
+                try setter(arguments.first ?? .undefined)
+                return .undefined
+            })
+            realm?.register(function)
+            return function
+        }
+        defineOwn(property, JSProperty(slot: .accessor(getter: get, setter: set)))
     }
 
     /// Defines a callable host function on this object.
