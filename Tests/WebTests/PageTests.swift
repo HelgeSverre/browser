@@ -731,7 +731,7 @@ import Web
         let font = Data([0, 1, 2, 3])
         try font.write(to: styles.appending(path: "face font.woff2"))
         try """
-        div { height: 8px; background: url("icon).png") }
+        div { height: 8px; background: url("icon).png"); font-family: 'Test Data' }
         @font-face { font-family: 'Test Data'; src: url('face font.woff2') }
         """.write(to: styles.appending(path: "style.css"), atomically: true, encoding: .utf8)
         let page = Page(
