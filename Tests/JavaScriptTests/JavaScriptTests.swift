@@ -305,6 +305,48 @@ struct JavaScriptTests {
         #expect(trace == "rejection,thenable,finally,thenable!", "got \(trace)")
     }
 
+    @Test("Promise combinators preserve input order and settle through reactions")
+    func promiseCombinators() throws {
+        let context = JSContext()
+        _ = try context.evaluate(
+            """
+            var trace = [];
+            var resolveFirst, resolveSecond;
+            var first = new Promise(resolve => resolveFirst = resolve);
+            var second = new Promise(resolve => resolveSecond = resolve);
+            Promise.all([first, second]).then(values => trace.push('all:' + values.join(',')));
+            Promise.all([]).then(values => trace.push('all-empty:' + values.length));
+            Promise.all([Promise.reject('blocked')]).catch(reason => trace.push('all-reject:' + reason));
+            Promise.allSettled([Promise.resolve('yes'), Promise.reject('no')])
+                .then(values => trace.push('settled:' + values[0].status + ':' + values[1].reason));
+            Promise.race([Promise.resolve('winner'), Promise.reject('late')])
+                .then(value => trace.push('race:' + value), reason => trace.push('race-failure:' + reason));
+            Promise.any([Promise.reject('first'), Promise.resolve('any')])
+                .then(value => trace.push('any:' + value));
+            Promise.any([]).catch(error => trace.push('empty:' + error.name + ':' + error.errors.length));
+            var rejectLeft, rejectRight;
+            var left = new Promise((resolve, reject) => rejectLeft = reject);
+            var right = new Promise((resolve, reject) => rejectRight = reject);
+            Promise.any([left, right]).catch(error => trace.push('errors:' + error.errors.join(',')));
+            Promise.race([]).then(value => trace.push('race-empty:' + value));
+            Promise.all([{ then(resolve) { resolve('adopted'); } }])
+                .then(values => trace.push('thenable:' + values[0]));
+            var broken = { [Symbol.iterator]() { return { next() { throw 'broken'; } }; } };
+            Promise.all(broken).catch(reason => trace.push('broken:' + reason));
+            resolveSecond('second');
+            resolveFirst('first');
+            rejectRight('right');
+            rejectLeft('left');
+            """)
+
+        #expect(try context.evaluate("trace.length").description == "0")
+        _ = try context.performMicrotaskCheckpoint()
+        let trace = try context.evaluate("trace.join('|')").description
+        #expect(
+            trace == "all-empty:0|empty:AggregateError:0|broken:broken|all-reject:blocked|settled:fulfilled:no|race:winner|any:any|all:first,second|errors:left,right|thenable:adopted",
+            "got \(trace)")
+    }
+
     @Test("host promise settlement waits for a checkpoint and only settles once")
     func hostPromiseSettlement() throws {
         let context = JSContext()

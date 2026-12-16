@@ -678,6 +678,28 @@ extension JSInterpreter {
             nativeErrorPrototypes[name] = prototype
             installError(name, prototype: prototype, parent: base)
         }
+        let aggregatePrototype = makeObject(prototype: errorPrototype)
+        nativeErrorPrototypes["AggregateError"] = aggregatePrototype
+        let aggregate = constructor("AggregateError", 2, prototype: aggregatePrototype) {
+            interpreter, _, arguments, newTarget in
+            let record = try interpreter.getIterator(arguments.at(0))
+            var errors: [JSValue] = []
+            while let value = try interpreter.iteratorStep(record) { errors.append(value) }
+            let error = interpreter.makeObject(
+                prototype: try interpreter.prototype(forNew: newTarget, default: aggregatePrototype), kind: .error)
+            if case .undefined = arguments.at(1) {
+            } else {
+                error.defineOwn("message", .hidden(.string(try interpreter.toString(arguments.at(1)))))
+            }
+            if case .object(let options) = arguments.at(2), interpreter.hasProperty(options, "cause") {
+                error.defineOwn("cause", .hidden(try interpreter.get(options, "cause")))
+            }
+            error.defineOwn("errors", .hidden(.object(interpreter.makeArray(errors))))
+            return .object(error)
+        }
+        aggregate.prototype = base
+        aggregatePrototype.defineOwn("name", .hidden(.string("AggregateError")))
+        aggregatePrototype.defineOwn("message", .hidden(.string("")))
     }
 
     @discardableResult
@@ -698,6 +720,12 @@ extension JSInterpreter {
         prototype.defineOwn("name", .hidden(.string(name)))
         prototype.defineOwn("message", .hidden(.string("")))
         return function
+    }
+
+    func makeAggregateError(_ errors: [JSValue], message: String = "All promises were rejected") -> JSObject {
+        let error = makeError("AggregateError", message)
+        error.defineOwn("errors", .hidden(.object(makeArray(errors))))
+        return error
     }
 
     // MARK: Number, Boolean and Math

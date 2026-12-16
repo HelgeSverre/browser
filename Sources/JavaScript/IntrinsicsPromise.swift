@@ -58,6 +58,23 @@ private struct JSPromiseResolvers {
     let reject: JSObject
 }
 
+private enum JSPromiseCombinator {
+    case all
+    case allSettled
+    case race
+    case any
+}
+
+private final class JSPromiseCombinatorState {
+    let capability: JSPromiseCapability
+    var values: [JSValue] = []
+    var remaining = 1
+
+    init(capability: JSPromiseCapability) {
+        self.capability = capability
+    }
+}
+
 enum JSJob {
     case callback(JSObject, JSValue, [JSValue])
     case promiseReaction(JSPromiseReaction, JSValue)
@@ -223,6 +240,96 @@ extension JSInterpreter {
         }
     }
 
+    private func settleCombinator(_ state: JSPromiseCombinatorState) throws {
+        try fulfillPromise(state.capability.promise, value: .object(makeArray(state.values)))
+    }
+
+    private func combinatorHandler(
+        _ kind: JSPromiseCombinator, state: JSPromiseCombinatorState, index: Int, fulfilled: Bool
+    ) -> JSObject {
+        makeBuiltin("", 1) { interpreter, _, arguments, _ in
+            let value = arguments.at(0)
+            switch kind {
+            case .race:
+                if fulfilled {
+                    try interpreter.resolvePromise(state.capability.promise, with: value)
+                } else {
+                    try interpreter.rejectPromise(state.capability.promise, reason: value)
+                }
+            case .all:
+                guard fulfilled else {
+                    try interpreter.rejectPromise(state.capability.promise, reason: value)
+                    return .undefined
+                }
+                state.values[index] = value
+                state.remaining -= 1
+                if state.remaining == 0 { try interpreter.settleCombinator(state) }
+            case .allSettled:
+                let result = interpreter.makeObject()
+                try interpreter.createDataProperty(
+                    result, "status", .string(fulfilled ? "fulfilled" : "rejected"))
+                try interpreter.createDataProperty(result, fulfilled ? "value" : "reason", value)
+                state.values[index] = .object(result)
+                state.remaining -= 1
+                if state.remaining == 0 { try interpreter.settleCombinator(state) }
+            case .any:
+                if fulfilled {
+                    try interpreter.resolvePromise(state.capability.promise, with: value)
+                    return .undefined
+                }
+                state.values[index] = value
+                state.remaining -= 1
+                if state.remaining == 0 {
+                    try interpreter.rejectPromise(
+                        state.capability.promise,
+                        reason: .object(interpreter.makeAggregateError(state.values)))
+                }
+            }
+            return .undefined
+        }
+    }
+
+    private func performPromiseCombinator(_ kind: JSPromiseCombinator, input: JSValue) throws -> JSObject {
+        let capability = newPromiseCapability()
+        let state = JSPromiseCombinatorState(capability: capability)
+        do {
+            let iterator = try getIterator(input)
+            var index = 0
+            while let value = try iteratorStep(iterator) {
+                try closingOnThrow(iterator) {
+                    switch kind {
+                    case .all, .allSettled, .any:
+                        state.values.append(.undefined)
+                        state.remaining += 1
+                    case .race:
+                        break
+                    }
+                    let promise = try promiseResolve(value)
+                    let fulfill = combinatorHandler(kind, state: state, index: index, fulfilled: true)
+                    let reject = combinatorHandler(kind, state: state, index: index, fulfilled: false)
+                    _ = try performPromiseThen(promise, onFulfilled: .object(fulfill), onRejected: .object(reject))
+                    index += 1
+                }
+            }
+            switch kind {
+            case .all, .allSettled:
+                state.remaining -= 1
+                if state.remaining == 0 { try settleCombinator(state) }
+            case .any:
+                state.remaining -= 1
+                if state.remaining == 0 {
+                    try rejectPromise(capability.promise, reason: .object(makeAggregateError(state.values)))
+                }
+            case .race:
+                break
+            }
+        } catch {
+            guard let reason = catchValue(for: error) else { throw error }
+            try rejectPromise(capability.promise, reason: reason)
+        }
+        return capability.promise
+    }
+
     // MARK: Intrinsics
 
     func installPromise() {
@@ -256,6 +363,18 @@ extension JSInterpreter {
             let capability = interpreter.newPromiseCapability()
             try interpreter.rejectPromise(capability.promise, reason: arguments.at(0))
             return .object(capability.promise)
+        }
+        method(promise, "all", 1) { interpreter, _, arguments, _ in
+            .object(try interpreter.performPromiseCombinator(.all, input: arguments.at(0)))
+        }
+        method(promise, "allSettled", 1) { interpreter, _, arguments, _ in
+            .object(try interpreter.performPromiseCombinator(.allSettled, input: arguments.at(0)))
+        }
+        method(promise, "race", 1) { interpreter, _, arguments, _ in
+            .object(try interpreter.performPromiseCombinator(.race, input: arguments.at(0)))
+        }
+        method(promise, "any", 1) { interpreter, _, arguments, _ in
+            .object(try interpreter.performPromiseCombinator(.any, input: arguments.at(0)))
         }
 
         defineTag(promisePrototype, "Promise")
