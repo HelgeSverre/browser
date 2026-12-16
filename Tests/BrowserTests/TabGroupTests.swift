@@ -47,6 +47,12 @@ extension ViewportTests {
         (window?.firstResponder as? NSText)?.delegate as? NSView
     }
 
+    /// The group items of a tab's menu, which come before Move Tab to New Window.
+    private func groupTitles(in menu: NSMenu) -> [String] {
+        let titles = menu.items.map(\.title).drop { $0 != "Add to New Group" }
+        return Array(titles.prefix { $0 != "Move Tab to New Window" })
+    }
+
     @Test func theTabMenuCommandPutsTheSelectedTabInANewGroupAndAsksForItsName() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
@@ -91,7 +97,7 @@ extension ViewportTests {
 
         // A loose tab is offered the group; a grouped tab is offered the way out.
         let loose = window.tabMenu(for: ids[2])
-        #expect(loose.items.suffix(2).map(\.title) == ["Add to New Group", "Add to Group"])
+        #expect(groupTitles(in: loose) == ["Add to New Group", "Add to Group"])
         let join = try #require(loose.item(withTitle: "Add to Group")?.submenu)
         #expect(join.items.map(\.title) == ["Reading"])
         join.performActionForItem(at: 0)
@@ -99,7 +105,7 @@ extension ViewportTests {
         #expect(window.tabStrip.tabIDs == ids)
 
         let grouped = window.tabMenu(for: ids[0])
-        #expect(grouped.items.suffix(2).map(\.title) == ["Add to New Group", "Remove from Group"])
+        #expect(groupTitles(in: grouped) == ["Add to New Group", "Remove from Group"])
         grouped.performActionForItem(at: grouped.indexOfItem(withTitle: "Remove from Group"))
         // The tab that left sits right after the group.
         #expect(window.strip.tabs.map(\.id) == [ids[1], ids[2], ids[0]])
