@@ -1,0 +1,139 @@
+import Foundation
+import Testing
+import Workspace
+
+/// A UUID whose last twelve digits are `number`, so strips in tests read as small numbers.
+func uuid(_ number: Int, group: Bool = false) -> UUID {
+    UUID(uuidString: (group ? "00000000-0000-0000-0001-" : "00000000-0000-0000-0000-") + digits(number))!
+}
+
+/// A tab id whose layout label is `number`.
+func tab(_ number: Int) -> TabID { TabID(raw: uuid(number)) }
+
+/// The layout label of a tab made by ``tab(_:)``.
+func number(_ id: TabID) -> Int { Int(id.raw.uuidString.suffix(12)) ?? -1 }
+
+func digits(_ number: Int) -> String {
+    let text = String(number)
+    return String(repeating: "0", count: max(0, 12 - text.count)) + text
+}
+
+/// Builds a strip from a layout such as `1 A[2 3*] 4 B{5}`.
+///
+/// Numbers are tabs in strip order, `Name[…]` is an expanded group, `Name{…}` a collapsed one
+/// and `*` marks the selected tab. The strip is built through the public operations only.
+func strip(_ layout: String, sourceLocation: SourceLocation = #_sourceLocation) -> TabStrip {
+    var strip = TabStrip()
+    var groups: [(name: String, members: [TabID], collapsed: Bool)] = []
+    var open = false
+    var selected: TabID?
+    for token in layout.split(separator: " ") {
+        var word = Substring(token)
+        if let bracket = word.firstIndex(where: { $0 == "[" || $0 == "{" }) {
+            groups.append((String(word[..<bracket]), [], word[bracket] == "{"))
+            open = true
+            word = word[word.index(after: bracket)...]
+        }
+        let closes = word.hasSuffix("]") || word.hasSuffix("}")
+        if closes { word = word.dropLast() }
+        let isSelected = word.hasSuffix("*")
+        if isSelected { word = word.dropLast() }
+        let id = tab(Int(word) ?? -1)
+        strip.insert(id, after: nil, select: false, placement: .endOfStrip)
+        if isSelected { selected = id }
+        if open { groups[groups.count - 1].members.append(id) }
+        if closes { open = false }
+    }
+    if let selected { strip.select(selected) }
+    for group in groups {
+        let id = strip.group(group.members, name: group.name, color: .blue)
+        if group.collapsed { strip.setCollapsed(id, true) }
+    }
+    #expect(render(strip) == layout, "the layout is not one a strip can hold", sourceLocation: sourceLocation)
+    return strip
+}
+
+/// The layout of `strip` in the notation ``strip(_:sourceLocation:)`` reads, drawn from its runs.
+func render(_ strip: TabStrip) -> String {
+    func labels(_ ids: [TabID]) -> String {
+        ids.map { "\(number($0))" + ($0 == strip.selected ? "*" : "") }.joined(separator: " ")
+    }
+    return strip.runs.map { run in
+        switch run {
+        case .loose(let ids): labels(ids)
+        case .group(let group, let ids):
+            group.name + (group.isCollapsed ? "{" : "[") + labels(ids) + (group.isCollapsed ? "}" : "]")
+        }
+    }
+    .joined(separator: " ")
+}
+
+/// The id of the group named `name`.
+func groupID(_ name: String, in strip: TabStrip) throws -> GroupID {
+    try #require(strip.groups.first { $0.name == name }).id
+}
+
+/// Every broken strip invariant, read from the public state only.
+func violations(of strip: TabStrip) -> [String] {
+    var found: [String] = []
+    let ids = strip.tabs.map(\.id)
+    if Set(ids).count != ids.count { found.append("a tab id appears twice") }
+    let groupIDs = strip.groups.map(\.id)
+    if Set(groupIDs).count != groupIDs.count { found.append("a group id appears twice") }
+
+    var first: [GroupID: Int] = [:]
+    var last: [GroupID: Int] = [:]
+    for (index, entry) in strip.tabs.enumerated() {
+        guard let group = entry.group else { continue }
+        if !groupIDs.contains(group) { found.append("tab \(number(entry.id)) names an unknown group") }
+        first[group] = first[group] ?? index
+        last[group] = index
+    }
+    for group in strip.groups {
+        guard let start = first[group.id], let end = last[group.id] else {
+            found.append("group \(group.name) is empty")
+            continue
+        }
+        if !strip.tabs[start...end].allSatisfy({ $0.group == group.id }) {
+            found.append("group \(group.name) is not contiguous")
+        }
+    }
+    let byFirstMember = groupIDs.sorted { first[$0, default: .max] < first[$1, default: .max] }
+    if groupIDs != byFirstMember { found.append("groups are not ordered by their first member") }
+
+    if (strip.selected == nil) != ids.isEmpty {
+        found.append("selection is nil only when the strip is empty")
+    }
+    if let selected = strip.selected {
+        if let entry = strip.tabs.first(where: { $0.id == selected }) {
+            if strip.groups.contains(where: { $0.id == entry.group && $0.isCollapsed }) {
+                found.append("the selected tab is hidden in a collapsed group")
+            }
+        } else {
+            found.append("the selected tab is not in the strip")
+        }
+    }
+
+    var drawn: [TabID] = []
+    var previousWasLoose = false
+    for run in strip.runs {
+        switch run {
+        case .loose(let members):
+            if members.isEmpty || previousWasLoose { found.append("loose runs are empty or adjacent") }
+            if strip.tabs.contains(where: { members.contains($0.id) && $0.group != nil }) {
+                found.append("a loose run holds a grouped tab")
+            }
+            drawn += members
+            previousWasLoose = true
+        case .group(let group, let members):
+            if !strip.groups.contains(group) { found.append("run group \(group.name) is stale") }
+            if members != strip.tabs.filter({ $0.group == group.id }).map(\.id) {
+                found.append("run \(group.name) does not hold exactly its members")
+            }
+            drawn += members
+            previousWasLoose = false
+        }
+    }
+    if drawn != ids { found.append("runs do not reproduce the strip order") }
+    return found
+}
