@@ -57,6 +57,18 @@ final class JSTypedArray {
         return try elementKind.read(from: buffer, at: byteOffset + index * elementKind.byteWidth)
     }
 
+    func fill(_ value: Double, from start: Int, to end: Int) throws {
+        // Converting any of the three arguments can detach the view, even for an empty range.
+        guard !isDetached else { throw JSError.type("ArrayBuffer is detached") }
+        guard start < end else { return }
+        try setElement(at: start, to: value)
+        guard end - start > 1 else { return }
+        let width = elementKind.byteWidth
+        let firstByte = byteOffset + start * width
+        let endByte = byteOffset + end * width
+        try buffer.repeatPrefix(of: firstByte..<endByte, length: width)
+    }
+
     func setElement(at index: Int, to value: Double) throws {
         guard !isDetached, index >= 0, index < length else { return }
         let offset = byteOffset + index * elementKind.byteWidth
@@ -670,6 +682,16 @@ extension JSInterpreter {
                 name,
                 JSProperty(slot: .accessor(getter: getter, setter: nil), writable: false, enumerable: false)
             )
+        }
+        method(typedArrayPrototype, "fill", 1) { interpreter, this, arguments, _ in
+            let view = try interpreter.typedArray(of: this, operation: "TypedArray.prototype.fill")
+            guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+            let length = Double(view.length)
+            let value = try interpreter.toNumber(arguments.at(0))
+            let start = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0)
+            let end = try interpreter.relativeIndex(arguments.at(2), length: length, fallback: length)
+            try view.fill(value, from: Int(start), to: Int(end))
+            return this
         }
         method(typedArrayPrototype, "set", 1) { interpreter, this, arguments, _ in
             let target = try interpreter.typedArray(of: this, operation: "TypedArray.prototype.set")
