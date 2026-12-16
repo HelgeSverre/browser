@@ -66,6 +66,11 @@ final class ScriptBridge {
     let computedStyle: (Node) -> [String: String]
     var cookies: CookieView?
     var writes: [String] = []
+    var parserInsertion: ParserInsertion?
+    var parserWriteDepth = 0
+    var remainingParserWrites = 4096
+    var remainingParserBytes = 1_048_576
+    var remainingWrittenScripts = 128
 
     init(
         document: Node,
@@ -103,6 +108,7 @@ final class ScriptBridge {
         installSelectors(on: host, scope: document)
         installNodeFactory(on: host)
         installNodeOperations(on: host, node: document)
+        installDocumentWrites(on: host)
         installDocumentFocus(on: host)
         installStyleSheets(on: host)
         installListeners(on: window, target: windowTarget)
