@@ -1,8 +1,7 @@
 import Foundation
 import simd
 
-/// Parses the pointwise filter functions that can be evaluated in a single
-/// premultiplied sRGB color transform. Spatial filters are handled separately.
+/// Parses pointwise filter functions into premultiplied sRGB color transforms.
 func colorFilters(_ source: String) -> [simd_float4x4]? {
     let input = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard !input.isEmpty, input.utf8.count <= 65_536 else { return nil }
@@ -74,14 +73,15 @@ private struct FilterScanner {
 private func filterTransform(_ function: FilterFunction) -> simd_float4x4? {
     let transform: simd_float4x4?
     switch function.name {
-    case "brightness": transform = brightness(tryAmount(function.argument, default: 1))
-    case "contrast": transform = contrast(tryAmount(function.argument, default: 1))
-    case "grayscale": transform = grayscale(tryAmount(function.argument, default: 1))
-    case "hue-rotate": transform = hueRotate(function.argument.isEmpty ? 0 : cssAngle(function.argument))
-    case "invert": transform = invert(tryAmount(function.argument, default: 1))
-    case "opacity": transform = opacity(tryAmount(function.argument, default: 1))
-    case "saturate": transform = saturate(tryAmount(function.argument, default: 1))
-    case "sepia": transform = sepia(tryAmount(function.argument, default: 1))
+    case "brightness": transform = filterAmount(function.argument, default: 1).map(brightness)
+    case "contrast": transform = filterAmount(function.argument, default: 1).map(contrast)
+    case "grayscale": transform = filterAmount(function.argument, default: 1, maximum: 1).map(grayscale)
+    case "hue-rotate":
+        transform = (function.argument.isEmpty ? 0 : filterAngle(function.argument)).map(hueRotate)
+    case "invert": transform = filterAmount(function.argument, default: 1, maximum: 1).map(invert)
+    case "opacity": transform = filterAmount(function.argument, default: 1, maximum: 1).map(opacity)
+    case "saturate": transform = filterAmount(function.argument, default: 1).map(saturate)
+    case "sepia": transform = filterAmount(function.argument, default: 1, maximum: 1).map(sepia)
     default: return nil
     }
     guard let transform, matrixIsFinite(transform) else { return nil }
@@ -95,22 +95,62 @@ private func matrixIsFinite(_ matrix: simd_float4x4) -> Bool {
     }
 }
 
-private func tryAmount(_ text: String, default fallback: Float) -> Float? {
+private func filterAmount(_ text: String, default fallback: Float, maximum: Float? = nil) -> Float? {
     if text.isEmpty { return fallback }
     let percentage = text.hasSuffix("%")
-    let number = percentage ? String(text.dropLast()) : text
-    guard let value = Float(number), value.isFinite, value >= 0 else { return nil }
+    guard let value = cssNumber(percentage ? String(text.dropLast()) : text), value >= 0 else { return nil }
     let amount = percentage ? value / 100 : value
-    return amount.isFinite ? amount : nil
+    guard amount.isFinite else { return nil }
+    return maximum.map { min(amount, $0) } ?? amount
 }
 
-private func brightness(_ amount: Float?) -> simd_float4x4? {
-    guard let amount else { return nil }
+private func cssNumber(_ text: String) -> Float? {
+    let characters = Array(text.utf8)
+    guard !characters.isEmpty else { return nil }
+    func isDigit(_ character: UInt8) -> Bool { (48...57).contains(character) }
+    var index = 0
+    if characters[index] == 43 || characters[index] == 45 { index += 1 }
+    let wholeStart = index
+    while index < characters.count, isDigit(characters[index]) { index += 1 }
+    let hasWhole = index > wholeStart
+    var hasFraction = false
+    var hasDecimal = false
+    if index < characters.count, characters[index] == 46 {
+        hasDecimal = true
+        index += 1
+        let fractionStart = index
+        while index < characters.count, isDigit(characters[index]) { index += 1 }
+        hasFraction = index > fractionStart
+    }
+    guard hasWhole || hasFraction, !hasDecimal || hasFraction else { return nil }
+    if index < characters.count, characters[index] == 69 || characters[index] == 101 {
+        index += 1
+        if index < characters.count, characters[index] == 43 || characters[index] == 45 { index += 1 }
+        let exponentStart = index
+        while index < characters.count, isDigit(characters[index]) { index += 1 }
+        guard index > exponentStart else { return nil }
+    }
+    guard index == characters.count, let value = Float(text), value.isFinite else { return nil }
+    return value
+}
+
+private func filterAngle(_ text: String) -> Double? {
+    let units: [(suffix: String, multiplier: Double)] = [
+        ("grad", 0.9), ("turn", 360), ("deg", 1), ("rad", 180 / .pi),
+    ]
+    if let unit = units.first(where: { text.hasSuffix($0.suffix) }) {
+        guard let value = cssNumber(String(text.dropLast(unit.suffix.count))) else { return nil }
+        return Double(value * Float(unit.multiplier)).truncatingRemainder(dividingBy: 360)
+    }
+    guard let value = cssNumber(text), value == 0 else { return nil }
+    return 0
+}
+
+private func brightness(_ amount: Float) -> simd_float4x4 {
     return diagonal(amount, amount, amount, 1)
 }
 
-private func contrast(_ amount: Float?) -> simd_float4x4? {
-    guard let amount else { return nil }
+private func contrast(_ amount: Float) -> simd_float4x4 {
     let offset = 0.5 * (1 - amount)
     return matrix(
         SIMD4(amount, 0, 0, offset),
@@ -120,8 +160,7 @@ private func contrast(_ amount: Float?) -> simd_float4x4? {
     )
 }
 
-private func grayscale(_ amount: Float?) -> simd_float4x4? {
-    guard let amount else { return nil }
+private func grayscale(_ amount: Float) -> simd_float4x4 {
     let inverse = 1 - amount
     return matrix(
         SIMD4(0.2126 * amount + inverse, 0.7152 * amount, 0.0722 * amount, 0),
@@ -131,27 +170,34 @@ private func grayscale(_ amount: Float?) -> simd_float4x4? {
     )
 }
 
-private func hueRotate(_ degrees: Double?) -> simd_float4x4? {
-    guard let degrees else { return nil }
+private func hueRotate(_ degrees: Double) -> simd_float4x4 {
     let radians = Float(degrees * .pi / 180)
     let cosine = cos(radians)
     let sine = sin(radians)
     return matrix(
         SIMD4(
-            0.213 + cosine * 0.787 - sine * 0.213, 0.715 - cosine * 0.715 - sine * 0.715,
-            0.072 - cosine * 0.072 + sine * 0.928, 0),
+            0.213 + cosine * 0.787 - sine * 0.213,
+            0.715 - cosine * 0.715 - sine * 0.715,
+            0.072 - cosine * 0.072 + sine * 0.928,
+            0
+        ),
         SIMD4(
-            0.213 - cosine * 0.213 + sine * 0.143, 0.715 + cosine * 0.285 + sine * 0.140,
-            0.072 - cosine * 0.072 - sine * 0.283, 0),
+            0.213 - cosine * 0.213 + sine * 0.143,
+            0.715 + cosine * 0.285 + sine * 0.140,
+            0.072 - cosine * 0.072 - sine * 0.283,
+            0
+        ),
         SIMD4(
-            0.213 - cosine * 0.213 - sine * 0.787, 0.715 - cosine * 0.715 + sine * 0.715,
-            0.072 + cosine * 0.928 + sine * 0.072, 0),
+            0.213 - cosine * 0.213 - sine * 0.787,
+            0.715 - cosine * 0.715 + sine * 0.715,
+            0.072 + cosine * 0.928 + sine * 0.072,
+            0
+        ),
         SIMD4(0, 0, 0, 1)
     )
 }
 
-private func invert(_ amount: Float?) -> simd_float4x4? {
-    guard let amount else { return nil }
+private func invert(_ amount: Float) -> simd_float4x4 {
     let scale = 1 - 2 * amount
     return matrix(
         SIMD4(scale, 0, 0, amount),
@@ -161,13 +207,11 @@ private func invert(_ amount: Float?) -> simd_float4x4? {
     )
 }
 
-private func opacity(_ amount: Float?) -> simd_float4x4? {
-    guard let amount else { return nil }
+private func opacity(_ amount: Float) -> simd_float4x4 {
     return diagonal(amount, amount, amount, amount)
 }
 
-private func saturate(_ amount: Float?) -> simd_float4x4? {
-    guard let amount else { return nil }
+private func saturate(_ amount: Float) -> simd_float4x4 {
     return matrix(
         SIMD4(0.213 + 0.787 * amount, 0.715 - 0.715 * amount, 0.072 - 0.072 * amount, 0),
         SIMD4(0.213 - 0.213 * amount, 0.715 + 0.285 * amount, 0.072 - 0.072 * amount, 0),
@@ -176,8 +220,7 @@ private func saturate(_ amount: Float?) -> simd_float4x4? {
     )
 }
 
-private func sepia(_ amount: Float?) -> simd_float4x4? {
-    guard let amount else { return nil }
+private func sepia(_ amount: Float) -> simd_float4x4 {
     let inverse = 1 - amount
     return matrix(
         SIMD4(0.393 * amount + inverse, 0.769 * amount, 0.189 * amount, 0),
@@ -193,13 +236,10 @@ private func diagonal(_ red: Float, _ green: Float, _ blue: Float, _ alpha: Floa
 
 /// The arguments are rows so the coefficients match the matrices in Filter Effects.
 private func matrix(
-    _ red: SIMD4<Float>, _ green: SIMD4<Float>, _ blue: SIMD4<Float>, _ alpha: SIMD4<Float>
+    _ red: SIMD4<Float>,
+    _ green: SIMD4<Float>,
+    _ blue: SIMD4<Float>,
+    _ alpha: SIMD4<Float>
 ) -> simd_float4x4 {
-    simd_float4x4(
-        columns: (
-            SIMD4(red.x, green.x, blue.x, alpha.x),
-            SIMD4(red.y, green.y, blue.y, alpha.y),
-            SIMD4(red.z, green.z, blue.z, alpha.z),
-            SIMD4(red.w, green.w, blue.w, alpha.w)
-        ))
+    simd_transpose(simd_float4x4(columns: (red, green, blue, alpha)))
 }

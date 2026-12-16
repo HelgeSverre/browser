@@ -56,13 +56,24 @@ import simd
         let degrees = try #require(colorFilters("hue-rotate(-180deg)")?.first)
         #expect(turn.isApproximatelyEqual(to: grad))
         #expect(turn.isApproximatelyEqual(to: degrees))
+        #expect(colorFilters("hue-rotate(90)") == nil)
+        #expect(colorFilters("hue-rotate(0)")?.count == 1)
+    }
+
+    @Test func constrainedAmountsClampAtOne() throws {
+        for name in ["grayscale", "invert", "opacity", "sepia"] {
+            let limited = try #require(colorFilters("\(name)(100%)")?.first)
+            let excess = try #require(colorFilters("\(name)(200%)")?.first)
+            #expect(limited.isApproximatelyEqual(to: excess))
+        }
     }
 
     @Test func malformedUnsupportedAndUnboundedListsAreRejected() {
         let invalid = [
             "", "none brightness(1)", "brightness(-1)", "brightness(infinity)",
             "hue-rotate(nan)", "hue-rotate(1px)", "brightness(1, 2)", "brightness(calc(1))",
-            "invert(3e38)",
+            "brightness(3.5e38)",
+            "brightness(0x1)", "brightness(1.)", "hue-rotate(1.deg)",
             "brightness(1", "blur(1px)", "url(example.svg#filter)",
             String(repeating: "brightness(1) ", count: 33),
         ]
