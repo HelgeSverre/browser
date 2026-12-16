@@ -292,7 +292,10 @@ extension Engine {
             layout(box, width: max(0, cross))
             return max(0, Double(box.frame.height))
         }
-        return max(0, intrinsic(box, width: availableMain))
+        // An intrinsic flex base can contain an unaligned font advance. Keep
+        // its used size on the layout grid without making the content width
+        // infinitesimally smaller than the measurement that established it.
+        return max(0, intrinsic(box, width: availableMain)).layoutUnit(.up, scale: scale)
     }
 
     /// Decomposes the common `flex` shorthand forms. The CSS cascade normally
