@@ -11,6 +11,7 @@ struct FrameRequest: Sendable, Equatable {
     let scale: Double
     var scroll: Double
     var revision: UInt64 = 0
+    var selectionPalette: SelectionPalette = .fallback
 }
 
 struct Frame: Sendable {
@@ -171,7 +172,11 @@ actor Content {
         let desired = pendingFragment.map { layout.scrollOffset(forFragment: $0) } ?? request.scroll
         let offset = range.clamped(desired)
         pendingFragment = nil
-        let result = layout.paint(scroll: offset)
+        let result = layout.paint(
+            scroll: offset,
+            selection: textSelection.range,
+            palette: request.selectionPalette
+        )
         let focusTargets = page.compositedFocusTargets(in: result)
         let focusDocuments = Dictionary(
             uniqueKeysWithValues: focusTargets.programmatic.compactMap { target in
@@ -257,6 +262,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var revision: UInt64 = 0
     private var pending: FrameRequest?
     private var active: FrameRequest?
+    private var selectionPalette: SelectionPalette?
     private var scroll = 0.0
     private(set) var focusedTargetID: ObjectIdentifier?
     private var focusedDocumentID: ObjectIdentifier?
@@ -440,6 +446,12 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        requestFrame()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        selectionPalette = nil
         requestFrame()
     }
 
@@ -772,11 +784,14 @@ final class Viewport: NSView, NSMenuItemValidation {
     private func requestFrame() {
         let size = bounds.size
         guard hasPage, size.width > 0, size.height > 0 else { return }
+        let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
+        selectionPalette = palette
         let request = FrameRequest(
             size: size,
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
-            revision: revision
+            revision: revision,
+            selectionPalette: palette
         )
         if let active {
             pending = active == request ? nil : request
