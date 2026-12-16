@@ -5,6 +5,9 @@ extension JSInterpreter {
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()".unicodeScalars
     )
     private static let uriReserved = Set(";/?:@&=+$,#".unicodeScalars)
+    private static let legacyUnescaped = Set(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@*+-./".utf16
+    )
 
     private func uriError(_ message: String) -> JSThrow {
         JSThrow(value: .object(makeError("URIError", message)))
@@ -74,7 +77,55 @@ extension JSInterpreter {
         return String(result)
     }
 
+    /// Annex B.2.1.1 encodes each UTF-16 code unit separately, including both halves of a pair.
+    private func escape(_ text: String) throws -> String {
+        var result = ""
+        for unit in text.utf16 {
+            try step()
+            if Self.legacyUnescaped.contains(unit) {
+                result.unicodeScalars.append(Unicode.Scalar(UInt8(unit)))
+            } else {
+                result += String(format: unit < 256 ? "%%%02X" : "%%u%04X", unit)
+            }
+            guard result.utf8.count <= Self.maximumStringLength else {
+                throw JSError.range("invalid string length")
+            }
+        }
+        return result
+    }
+
+    /// Annex B.2.1.2 leaves an invalid escape's percent sign in place and resumes at the next unit.
+    private func unescape(_ text: String) throws -> JSValue {
+        var input = text.utf16[...]
+        func readEscape() -> UInt16? {
+            var remaining = input
+            let wide = remaining.first == 0x75  // u
+            if wide { remaining.removeFirst() }
+            var value: UInt16 = 0
+            for _ in 0..<(wide ? 4 : 2) {
+                guard let unit = remaining.popFirst(), let scalar = Unicode.Scalar(unit),
+                    let digit = JSNumber.digitValue(scalar), digit < 16
+                else { return nil }
+                value = value << 4 | UInt16(digit)
+            }
+            input = remaining
+            return value
+        }
+        var result: [UInt16] = []
+        while let unit = input.popFirst() {
+            try step()
+            result.append(unit == 0x25 ? readEscape() ?? unit : unit)
+        }
+        return Self.text(result)
+    }
+
     func installURIFunctions() {
+        method(globalObject, "escape", 1) { interpreter, _, arguments, _ in
+            .string(try interpreter.escape(interpreter.toString(arguments.at(0))))
+        }
+        method(globalObject, "unescape", 1) { interpreter, _, arguments, _ in
+            try interpreter.unescape(interpreter.toString(arguments.at(0)))
+        }
         let component = JSInterpreter.uriUnreserved
         let whole = component.union(JSInterpreter.uriReserved)
         method(globalObject, "encodeURI", 1) { interpreter, _, arguments, _ in

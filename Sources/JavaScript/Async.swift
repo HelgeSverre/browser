@@ -1,18 +1,22 @@
 import Foundation
 
-/// Drives one async function body. It holds the lexical environment created at
-/// invocation and resumes through ordinary Promise reaction jobs.
+/// Drives an async or generator body through Promise reactions or iterator resumes.
 final class JSAsyncExecution {
     private enum AssignmentReference {
         case binding(String, JSScope?)
         case property(JSValue, JSPropertyKey)
     }
 
-    private let interpreter: JSInterpreter
+    // Async jobs own their interpreter. A generator can only resume through its
+    // originating interpreter, so a suspended iterator need not keep it alive.
+    private unowned let interpreter: JSInterpreter
+    private let asyncOwner: JSInterpreter?
     private let statements: [JSStatement]
     private let scope: JSScope
-    private let capability: JSPromiseCapability
+    private let capability: JSPromiseCapability?
     private let strict: Bool
+    private weak var generator: JSGeneratorExecution?
+    private let parent: JSAsyncExecution?
     private var index = 0
     private var completed = false
 
@@ -20,25 +24,43 @@ final class JSAsyncExecution {
         interpreter: JSInterpreter,
         statements: [JSStatement],
         scope: JSScope,
-        capability: JSPromiseCapability,
-        strict: Bool
+        capability: JSPromiseCapability? = nil,
+        strict: Bool,
+        generator: JSGeneratorExecution? = nil,
+        parent: JSAsyncExecution? = nil
     ) {
         self.interpreter = interpreter
+        self.asyncOwner = generator == nil ? interpreter : nil
         self.statements = statements
         self.scope = scope
         self.capability = capability
         self.strict = strict
+        self.generator = generator
+        self.parent = generator == nil ? nil : parent
+    }
+
+    /// The suspended iterator owns this chain of frames. Report each frame's
+    /// stored scope once. Other values captured by continuations stay pinned.
+    func visitGeneratorScopes(_ graph: inout JSReferenceGraph) {
+        var frame: JSAsyncExecution? = self
+        while let current = frame {
+            graph.visit(current.scope)
+            frame = current.parent
+        }
     }
 
     func start() { run(finish) }
 
+    func startGenerator(_ completion: @escaping (Result<JSCompletion, Error>) -> Void) { run(completion) }
+
     private func finish(_ result: Result<JSCompletion, Error>) {
         guard !completed else { return }
+        guard let capability else { return }
         switch result {
-        case .success(.returned(let value)): settle(.success(value))
-        case .success(.normal): settle(.success(.undefined))
-        case .success: settle(.failure(JSError.syntax("abrupt async control flow")))
-        case .failure(let error): settle(.failure(error))
+        case .success(.returned(let value)): settle(capability, .success(value))
+        case .success(.normal): settle(capability, .success(.undefined))
+        case .success: settle(capability, .failure(JSError.syntax("abrupt async control flow")))
+        case .failure(let error): settle(capability, .failure(error))
         }
     }
 
@@ -49,7 +71,7 @@ final class JSAsyncExecution {
         let savedStrict = interpreter.strict
         interpreter.strict = strict
         defer { interpreter.strict = savedStrict }
-        if !Self.containsAwait(statement) {
+        if !Self.containsSuspension(statement) {
             completion(Result { try executeSynchronously(statement) })
             return
         }
@@ -157,6 +179,10 @@ final class JSAsyncExecution {
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         guard case .failure(let error) = protected else {
+            executeFinally(finalizer, after: protected, completion: completion)
+            return
+        }
+        if error is JSGeneratorReturn {
             executeFinally(finalizer, after: protected, completion: completion)
             return
         }
@@ -457,7 +483,9 @@ final class JSAsyncExecution {
                     statements: [],
                     scope: currentScope,
                     capability: capability,
-                    strict: strict
+                    strict: strict,
+                    generator: generator,
+                    parent: self
                 )
                 guard
                     let result = immediate(
@@ -526,7 +554,9 @@ final class JSAsyncExecution {
             statements: statements,
             scope: scope,
             capability: capability,
-            strict: strict
+            strict: strict,
+            generator: generator,
+            parent: self
         ).run(completion)
     }
 
@@ -534,7 +564,7 @@ final class JSAsyncExecution {
         while index < statements.count {
             let statement = statements[index]
             index += 1
-            if !Self.containsAwait(statement) {
+            if !Self.containsSuspension(statement) {
                 let result = Result { try executeSynchronously(statement) }
                 guard case .success(.normal) = result else {
                     completion(result)
@@ -672,7 +702,7 @@ final class JSAsyncExecution {
         let savedStrict = interpreter.strict
         interpreter.strict = strict
         defer { interpreter.strict = savedStrict }
-        guard Self.containsAwait(expression) else {
+        guard Self.containsSuspension(expression) else {
             completion(Result { try interpreter.evaluate(expression, in: scope) })
             return
         }
@@ -690,6 +720,22 @@ final class JSAsyncExecution {
                 case .failure(let error): completion(.failure(error))
                 }
             }
+        case .yield(let operand):
+            guard let generator else {
+                completion(.failure(JSError.syntax("yield outside a generator function")))
+                return
+            }
+            if let operand {
+                evaluate(operand) { [weak generator] result in
+                    switch result {
+                    case .failure(let error): completion(.failure(error))
+                    case .success(let value):
+                        generator?.suspend(self, value: value, continuation: completion)
+                    }
+                }
+            } else {
+                generator.suspend(self, value: .undefined, continuation: completion)
+            }
         case .sequence(let expressions):
             evaluateSequence(expressions, completion: completion)
         case .conditional(let condition, let consequent, let alternative):
@@ -702,6 +748,12 @@ final class JSAsyncExecution {
                     )
                 case .failure(let error): completion(.failure(error))
                 }
+            }
+        case .privateIn(let name, let object):
+            evaluate(object) { result in
+                completion(
+                    Result { try self.interpreter.hasPrivate(name, in: result.get(), scope: self.scope) }
+                )
             }
         case .binary(let left, let operation, let right):
             evaluate(left) { result in
@@ -1223,7 +1275,7 @@ final class JSAsyncExecution {
         } catch { completion(.failure(error)) }
     }
 
-    private func settle(_ result: Result<JSValue, Error>) {
+    private func settle(_ capability: JSPromiseCapability, _ result: Result<JSValue, Error>) {
         guard !completed else { return }
         completed = true
         switch result {
@@ -1231,13 +1283,13 @@ final class JSAsyncExecution {
             do {
                 try interpreter.resolvePromise(capability.promise, with: value)
             } catch {
-                rejectTerminal(error)
+                rejectTerminal(capability, error)
             }
-        case .failure(let error): rejectTerminal(error)
+        case .failure(let error): rejectTerminal(capability, error)
         }
     }
 
-    private func rejectTerminal(_ error: Error) {
+    private func rejectTerminal(_ capability: JSPromiseCapability, _ error: Error) {
         let reason =
             interpreter.catchValue(for: error)
             ?? .object(interpreter.makeError("Error", String(describing: error)))
@@ -1278,9 +1330,13 @@ final class JSAsyncExecution {
         }
     }
 
+    private static func containsSuspension(_ statement: JSStatement) -> Bool {
+        containsAwait(statement)
+    }
+
     private static func containsAwait(_ expression: JSExpression) -> Bool {
         switch expression {
-        case .await: return true
+        case .await, .yield: return true
         case .array(let values): return values.contains { $0.map(containsAwait) == true }
         case .object(let properties):
             return properties.contains { property in
@@ -1311,5 +1367,9 @@ final class JSAsyncExecution {
             return containsAwait(object)
         default: return false
         }
+    }
+
+    private static func containsSuspension(_ expression: JSExpression) -> Bool {
+        containsAwait(expression)
     }
 }

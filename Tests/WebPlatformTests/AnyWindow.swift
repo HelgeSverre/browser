@@ -2,7 +2,7 @@ import Foundation
 
 extension Manifest {
     /// WPT's AnyHtmlHandler serves a classic script in a generated window page.
-    /// Only the window URL is a test here. Worker URLs need their own runner.
+    /// Worker and JS shell variants need their own runners.
     struct AnyWindow {
         let path: String
         let page: Data
@@ -10,21 +10,28 @@ extension Manifest {
         init(source: String, variants: inout any UnkeyedDecodingContainer) throws {
             let stem = String(source.dropLast(3))
             path = stem + ".html"
-            var expected = Set([
-                path, stem + ".worker.html", stem + ".sharedworker.html", stem + ".serviceworker.html",
-            ])
+            // A null URL with jsshell: true denotes the original .any.js file.
+            var expected: Set<String?> = [
+                path, stem + ".worker.html", stem + ".sharedworker.html", stem + ".serviceworker.html", nil,
+            ]
             var metadata: [[String]]?
             while !variants.isAtEnd {
                 var item = try variants.nestedUnkeyedContainer()
-                let url = "/" + (try item.decode(String.self))
-                let fields = try item.decode([String: [[String]]].self)
-                let values = fields["script_metadata"] ?? []
-                guard item.isAtEnd, expected.remove(url) != nil,
-                    fields.keys.allSatisfy({ $0 == "script_metadata" }),
+                let url = try item.decodeIfPresent(String.self).map { "/" + $0 }
+                var fields = try item.decode([String: Field].self)
+                guard
+                    case .metadata(let values) = fields.removeValue(forKey: "script_metadata")
+                        ?? .metadata([]),
+                    fields == (url == nil ? ["jsshell": .flag(true)] : [:]),
+                    item.isAtEnd, expected.remove(url) != nil,
                     metadata == nil || metadata == values
                 else { throw InvalidManifest("Unsupported variant for \(source)") }
                 metadata = values
-                if url != path { print("WPT omitted worker variant \(url)") }
+                if let url {
+                    if url != path { print("WPT omitted worker variant \(url)") }
+                } else {
+                    print("WPT omitted JS shell variant \(source)")
+                }
             }
             guard let metadata, !expected.contains(path) else { throw InvalidManifest("Missing \(path)") }
 
@@ -68,6 +75,20 @@ extension Manifest {
                 \(tag(source))
                 """.utf8
             )
+        }
+
+        private enum Field: Decodable, Equatable {
+            case metadata([[String]])
+            case flag(Bool)
+
+            init(from decoder: any Decoder) throws {
+                let value = try decoder.singleValueContainer()
+                if let flag = try? value.decode(Bool.self) {
+                    self = .flag(flag)
+                } else {
+                    self = .metadata(try value.decode([[String]].self))
+                }
+            }
         }
     }
 }

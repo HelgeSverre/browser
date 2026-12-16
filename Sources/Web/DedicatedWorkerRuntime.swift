@@ -1,7 +1,9 @@
 import Dispatch
 import Foundation
 import JavaScript
+import Networking
 import Synchronization
+import WebAssemblyBindings
 
 /// The observable result of one task executed in a dedicated worker realm.
 ///
@@ -46,14 +48,18 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         case message(JSStructuredClone)
     }
 
+    private enum TaskSource { case host, module }
+
     private struct Work {
         let kind: WorkKind
+        let source: TaskSource?
         let finish: @Sendable (DedicatedWorkerTaskResult) -> Void
     }
 
     private struct State {
         var lifecycle: Lifecycle = .active
         var work: [Work] = []
+        var queuedSources: Set<TaskSource> = []
         var draining = false
         var executing = false
     }
@@ -65,6 +71,12 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private var closeRequested = false
         private var events: WorkerEvents?
         private var textEncoding: TextEncodingInstaller?
+        private var webAssembly: WebAssemblyHost?
+        private let timers = ScriptTimers(now: { .now })
+        private let fetches = ScriptFetches()
+        private var session: BrowserSession?
+        private var alarm: Task<Void, Error>?
+        private var alarmDeadline: ContinuousClock.Instant?
         var modules: WorkerModuleLoader?
         private let emit: @Sendable (DedicatedWorkerEvent) -> Void
 
@@ -123,10 +135,50 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
         func report(_ error: JSError) { emit(.scriptError(error)) }
 
+        func installFetch(for script: WorkerScript, in context: JSContext) {
+            session = script.session
+            fetches.install(in: context, referrerPolicy: script.policy.referrerPolicy) {
+                [base = script.base, policy = script.policy] in (base, policy)
+            }
+        }
+
+        /// Recheck after every task, including its microtask checkpoint. Only
+        /// the wake signal leaves the realm, never the callback or promise.
+        func schedule(_ wake: @escaping @Sendable () -> Void) {
+            if let session, fetches.hasPending {
+                fetches.observe(wake)
+                fetches.startPending(session: session, now: timers.now)
+            }
+            let deadline = timers.nextDeadline
+            if alarmDeadline != deadline {
+                alarm?.cancel()
+                alarmDeadline = deadline
+                if let deadline, deadline > .now {
+                    alarm = Task {
+                        try await Task.sleep(until: deadline, clock: .continuous)
+                        wake()
+                    }
+                }
+            }
+            if timers.isDue || fetches.nextDeadline != nil { wake() }
+        }
+
+        func runReadyTask(in context: JSContext) throws {
+            if try !fetches.deliver(before: timers.nextDeadline, in: context) {
+                try timers.runNext(in: context)
+            }
+        }
+
         func invalidate() {
+            alarm?.cancel()
+            alarm = nil
+            timers.cancelAll()
+            fetches.cancelAll()
+            session = nil
             modules = nil
             events = nil
             textEncoding = nil
+            webAssembly = nil
             context?.invalidate()
             context = nil
         }
@@ -136,9 +188,11 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.setInterruptionCheck(stopped)
             DOMException.install(in: context)
             textEncoding = TextEncodingInstaller(context: context)
+            webAssembly = WebAssemblyHost(context: context)
             let scope = context.installHostInterface("WorkerGlobalScope")
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
             Navigator.worker.install(in: context)
+            timers.install(in: context)
             events = WorkerEvents(
                 context: context,
                 object: context.globalObject,
@@ -190,6 +244,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
     func run(_ script: WorkerScript) async -> DedicatedWorkerTaskResult {
         await evaluate { [weak self, realm, limits] context in
+            realm.installFetch(for: script, in: context)
             let modules = WorkerModuleLoader(
                 context: context,
                 script: script,
@@ -206,7 +261,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         -> DedicatedWorkerTaskResult
     {
         await withCheckedContinuation { continuation in
-            let work = Work(kind: .evaluate(operation)) { result in
+            let work = Work(kind: .evaluate(operation), source: nil) { result in
                 continuation.resume(returning: result)
             }
             switch submit(work) {
@@ -228,31 +283,45 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         }
     }
 
+    private func wake() {
+        _ = submit(
+            event(
+                .evaluate { [realm] context in
+                    try realm.runReadyTask(in: context)
+                    return .undefined
+                },
+                source: .host
+            )
+        )
+    }
+
     private func resumeImport(_ reply: WorkerModuleLoader.Reply?) {
         let work = event(
             .evaluate { [realm] _ in
                 try realm.modules?.advance(reply)
                 return .undefined
-            }
+            },
+            source: .module
         )
-        // Reserve one slot for the loader's sole outstanding reply. Owner
-        // messages must never leave a module promise permanently unsettled.
-        _ = submit(work, reserved: true)
+        _ = submit(work)
     }
 
-    private func event(_ kind: WorkKind) -> Work {
-        Work(kind: kind) { [realm] result in
+    private func event(_ kind: WorkKind, source: TaskSource? = nil) -> Work {
+        Work(kind: kind, source: source) { [realm] result in
             if case .failure(let error) = result { realm.report(error) }
         }
     }
 
-    private func submit(_ work: Work, reserved: Bool = false) -> Submission {
+    private func submit(_ work: Work) -> Submission {
         state.withLock { state -> Submission in
             guard state.lifecycle == .active else { return .terminated }
-            guard
-                state.work.count < limits.maximumPendingTasks
-                    || (reserved && state.work.count == limits.maximumPendingTasks)
-            else { return .full }
+            // Reserve one slot for the sole module reply and one for a
+            // coalesced timer/fetch wake. Owner messages cannot starve either.
+            if let source = work.source {
+                guard state.queuedSources.insert(source).inserted else { return .accepted }
+            } else if state.work.count - state.queuedSources.count >= limits.maximumPendingTasks {
+                return .full
+            }
             state.work.append(work)
             guard !state.draining else { return .accepted }
             state.draining = true
@@ -305,6 +374,9 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                     if realm.didClose { state.lifecycle = .closing }
                     return false
                 }
+                if !interrupted && !realm.didClose {
+                    realm.schedule { [weak self] in self?.wake() }
+                }
                 work.finish(interrupted ? .terminated : result)
             case .terminate(let abandoned):
                 realm.invalidate()
@@ -333,7 +405,9 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 return .idle
             }
             state.executing = true
-            return .work(state.work.removeFirst())
+            let work = state.work.removeFirst()
+            if let source = work.source { state.queuedSources.remove(source) }
+            return .work(work)
         }
     }
 

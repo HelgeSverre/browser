@@ -155,6 +155,8 @@ public final class JSObject: CustomStringConvertible {
     var realm: JSRealm?
     var prototype: JSObject?
     private var hostProperties: HostProperties?
+    /// Internal data for a native wrapper, independent of its mutable JavaScript prototype.
+    package var hostState: AnyObject?
 
     private struct HostProperties {
         let keys: () -> [String]
@@ -202,6 +204,8 @@ public final class JSObject: CustomStringConvertible {
     var mappedParameters: [String: String] = [:]
     /// The internal slots of an Array Iterator or String Iterator.
     var iteration: JSIterationState?
+    /// The internal slots of a synchronous generator iterator.
+    var generator: JSGeneratorExecution?
     /// The `[[MapData]]` or `[[SetData]]` of a Map or Set.
     var collection: JSCollection?
     var weakCollection: JSWeakCollection?
@@ -527,6 +531,7 @@ public final class JSObject: CustomStringConvertible {
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
     func releaseReferences() {
         hostProperties = nil
+        hostState = nil
         storage = [:]
         symbolStorage = [:]
         privateElements = [:]
@@ -539,6 +544,7 @@ public final class JSObject: CustomStringConvertible {
         primitive = nil
         parameterScope = nil
         iteration = nil
+        generator = nil
         regExpIteration = nil
         arrayBuffer = nil
         typedArray = nil

@@ -401,7 +401,7 @@ extension JSInterpreter {
         case .taggedTemplate: return try evaluateTaggedTemplate(expression, in: scope)
         case .conditional, .binary, .sequence:
             return try evaluateControlExpression(expression, in: scope)
-        case .function, .await, .unary:
+        case .function, .await, .yield, .unary:
             return try evaluateFunctionExpression(expression, in: scope)
         case .dynamicImport(let specifier, let options):
             return try dynamicImport(
@@ -451,10 +451,7 @@ extension JSInterpreter {
             if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
             return try privateGet(base, try privateName(name, in: scope))
         case .privateIn(let name, let object):
-            guard case .object(let target) = try evaluate(object, in: scope) else {
-                throw JSError.type("the right-hand side of 'in' is not an object")
-            }
-            return .boolean(target.privateElements[try privateName(name, in: scope)] != nil)
+            return try hasPrivate(name, in: evaluate(object, in: scope), scope: scope)
         default: preconditionFailure("expression classification changed")
         }
     }
@@ -512,6 +509,7 @@ extension JSInterpreter {
         switch expression {
         case .function(let node): return .object(makeFunction(node, scope: scope))
         case .await: throw JSError.syntax("await outside an async function")
+        case .yield: throw JSError.syntax("yield outside a generator function")
         case .unary(let operation, let operand): return try evaluateUnary(operation, operand, in: scope)
         default: preconditionFailure("expression classification changed")
         }
