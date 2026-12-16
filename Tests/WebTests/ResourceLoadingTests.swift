@@ -6,18 +6,23 @@ import Web
 
 @Suite("Subresource loading", .serialized)
 struct ResourceLoadingTests {
-    @Test("Module entries share a document map across aliases, redirects, and cycles")
-    func moduleGraphLoadsEachRequestOnce() async throws {
+    private func moduleSession() -> BrowserSession {
         ModuleLoadingProtocol.reset()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ModuleLoadingProtocol.self]
+        return BrowserSession(configuration: configuration)
+    }
+
+    @Test("Module entries share a document map across aliases, redirects, and cycles")
+    func moduleGraphLoadsEachRequestOnce() async throws {
+        let session = moduleSession()
         let page = Page(
             html:
                 "<script type=module src='/entry.js'></script><script type=module src='/entry.js'></script>",
             url: URL(string: "https://modules.example.test/document")!
         )
 
-        try await page.prepare(session: BrowserSession(configuration: configuration))
+        try await page.prepare(session: session)
 
         #expect(page.title == "child/shared")
         #expect(page.diagnostics.isEmpty)
@@ -41,18 +46,167 @@ struct ResourceLoadingTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    private func drainImports(on page: Page, session: BrowserSession) async throws {
+        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(3))
+            wake.finish()
+        }
+        defer {
+            timeout.cancel()
+            wake.finish()
+        }
+        var iterator = signals.makeAsyncIterator()
+        while true {
+            let (deadline, pending) = page.observeTasks(wake)
+            if let deadline {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                _ = try await page.runDueTask(session: session)
+            } else if pending {
+                let signal: Void? = await iterator.next()
+                try #require(signal != nil, "Module loader did not wake the document")
+            } else {
+                return
+            }
+        }
+    }
+
+    @Test("A deferred import uses the final script URL and document cookies", arguments: ["", "type=module"])
+    func dynamicImportsUseDocumentModuleMap(_ attributes: String) async throws {
+        let session = moduleSession()
+        let page = Page(
+            html:
+                "<script \(attributes) src='/redirect.js'></script><script>document.cookie = 'key=value'</script>",
+            url: URL(string: "https://modules.example.test/document")!
+        )
+
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+
+        #expect(page.title == "key=value")
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            ModuleLoadingProtocol.requests.withLock { $0 }
+                == ["/redirect.js", "/dir/script.js", "/dir/cookie.js"]
+        )
+    }
+
+    @Test("Concurrent imports and a timer reuse a static namespace and its graph")
+    func dynamicImportsReuseStaticEntriesAndDependencies() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <script type=module>
+                import * as shared from './shared.js';
+                Promise.all([import('./middle.js'), import('./middle.js')]).then(([a, b]) => {
+                    if (a === b && a.leaf === shared) {
+                        setTimeout(() => import('./shared.js').then(c => {
+                            if (c === shared) document.title = c.shared;
+                        }), 0);
+                    }
+                });
+                </script>
+                """,
+            url: URL(string: "https://modules.example.test/document")!
+        )
+
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+
+        #expect(page.title == "shared")
+        #expect(page.diagnostics.isEmpty)
+        #expect(ModuleLoadingProtocol.requests.withLock { $0 } == ["/shared.js", "/middle.js", "/leaf.js"])
+    }
+
+    @Test("Deferred imports inherit credentials from the referring module even with identical base URLs")
+    func dynamicImportCredentials() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <script type=module crossorigin=use-credentials>
+                setTimeout(() => import('https://other.example.test/wildcard.js').catch(e => document.title = e.name), 0);
+                </script>
+                <script type=module>export const unused = 1;</script>
+                """,
+            url: URL(string: "https://modules.example.test/document")!
+        )
+
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+
+        #expect(page.title == "TypeError")
+        #expect(page.diagnostics.isEmpty)
+        #expect(ModuleLoadingProtocol.requests.withLock { $0 } == ["/wildcard.js"])
+    }
+
+    @Test(arguments: [
+        ("bare", "TypeError", []),
+        ("https://blocked.example.test/value.js", "TypeError", []),
+        ("./not-script.js", "TypeError", ["/not-script.js"]),
+        ("./throw.js", "custom", ["/throw.js"]),
+    ])
+    func dynamicImportFailuresRejectInOrderAndReuseTheModuleMap(
+        _ specifier: String,
+        _ name: String,
+        _ expectedRequests: [String]
+    ) async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <script>
+                import('\(specifier)').catch(e => {
+                    document.title += e.name;
+                    import('\(specifier)').catch(() => document.title += 'again');
+                });
+                document.title = 'sync';
+                </script>
+                """,
+            url: URL(string: "https://modules.example.test/document")!
+        )
+
+        try await page.prepare(session: session, policyHeaders: ["script-src 'self' 'unsafe-inline'"])
+        try await drainImports(on: page, session: session)
+
+        #expect(page.title == "sync\(name)again")
+        #expect(page.diagnostics.isEmpty)
+        #expect(ModuleLoadingProtocol.requests.withLock { $0 } == expectedRequests)
+    }
+
+    @Test("Closing the document cancels a dynamic import without blocking a timer")
+    func closingCancelsDynamicImport() async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <script>
+                import('./pending.js').then(() => document.title = 'late');
+                setTimeout(() => location.href = '/next', 0);
+                </script>
+                """,
+            url: URL(string: "https://resources.example.test/")!
+        )
+
+        try await page.prepare(session: session)
+        try await ResourceWindowProtocol.waitForRequests(1)
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.navigation == .navigate(URL(string: "https://resources.example.test/next")!))
+        page.close()
+        try await ResourceWindowProtocol.waitForRequests(0)
+        #expect(page.nextTaskDeadline == nil)
+    }
+
     @Test("A module dependency failure prevents its importer from running")
     func missingModuleDependencyStopsImporter() async throws {
-        ModuleLoadingProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ModuleLoadingProtocol.self]
+        let session = moduleSession()
         let page = Page(
             html:
                 "<script type=module src='/fails.js'></script><script type=module src='/fails.js'></script><script>document.title = 'later'</script>",
             url: URL(string: "https://modules.example.test/document")!
         )
 
-        try await page.prepare(session: BrowserSession(configuration: configuration))
+        try await page.prepare(session: session)
 
         #expect(page.title == "later")
         #expect(page.diagnostics == [.resourceLoadFailure])
@@ -231,6 +385,21 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
                     "import '../entry.js'; export const child = 'child'"
                 )
             case "/shared.js": (200, ["Content-Type": "text/javascript"], "export const shared = 'shared'")
+            case "/redirect.js": (302, ["Location": "/dir/script.js"], "")
+            case "/dir/script.js":
+                (200, ["Content-Type": "text/javascript"], "setTimeout(() => import('./cookie.js'), 0)")
+            case "/dir/cookie.js":
+                (200, ["Content-Type": "text/javascript"], "document.title = document.cookie")
+            case "/middle.js": (200, ["Content-Type": "text/javascript"], "export { leaf } from './leaf.js'")
+            case "/leaf.js":
+                (
+                    200, ["Content-Type": "text/javascript"],
+                    "import * as leaf from './shared.js'; export { leaf }"
+                )
+            case "/throw.js": (200, ["Content-Type": "text/javascript"], "throw { name: 'custom' }")
+            case "/wildcard.js":
+                (200, ["Content-Type": "text/javascript", "Access-Control-Allow-Origin": "*"], "")
+            case "/not-script.js": (200, ["Content-Type": "text/plain"], "export const value = 1")
             case "/fails.js":
                 (
                     200,
@@ -262,7 +431,7 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
 
     static func waitForRequests(_ count: Int) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
-        while pending.withLock({ $0.count }) < count, ContinuousClock.now < deadline {
+        while pending.withLock({ $0.count }) != count, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(2))
         }
         try #require(pending.withLock { $0.count } == count)

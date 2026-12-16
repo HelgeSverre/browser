@@ -11,6 +11,111 @@ import Web
 @Suite struct PageTests {
     let origin = URL(string: "https://example.org/start")!
 
+    @Test func mutationObserversBatchFilteredRecordsAtTheMicrotaskCheckpoint() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const target = document.createElement('section');
+                  document.body.appendChild(target);
+                  target.setAttribute('data-state', 'cold');
+                  let delivered = '';
+                  const observer = new MutationObserver((records, receiver) => {
+                    const added = records[0];
+                    const attribute = records[1];
+                    const characterData = records[2];
+                    delivered = [records.length, receiver === observer,
+                      added.type, added.target === target, added.addedNodes.length,
+                      added.addedNodes.item(0) === text, attribute.attributeName,
+                      attribute.oldValue, characterData.type, characterData.oldValue,
+                      added.constructor === MutationRecord].join('|');
+                  });
+                  observer.observe(target, {
+                    childList: true, attributes: true, characterData: true, subtree: true,
+                    attributeOldValue: true, characterDataOldValue: true,
+                    attributeFilter: ['data-state']
+                  });
+                  const text = document.createTextNode('before');
+                  target.appendChild(text);
+                  target.setAttribute('data-state', 'warm');
+                  target.setAttribute('ignored', 'value');
+                  text.textContent = 'after';
+                  Promise.resolve().then(() => { document.title = delivered; });
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "3|true|childList|true|1|true|data-state|cold|characterData|before|true")
+    }
+
+    @Test func mutationObserversKeepDetachedSubtreesObservableUntilDelivery() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const root = document.createElement('section');
+                  const branch = document.createElement('i');
+                  const text = document.createTextNode('before');
+                  branch.appendChild(text);
+                  root.appendChild(branch);
+                  document.body.appendChild(root);
+                  let delivered = '';
+                  const observer = new MutationObserver(records => {
+                    delivered = records[0].type + ',' + records[1].type;
+                    text.textContent = 'after-delivery';
+                  });
+                  observer.observe(root, { childList: true, characterData: true, subtree: true });
+                  root.removeChild(branch);
+                  text.textContent = 'before-delivery';
+                  Promise.resolve().then(() => { document.title = delivered; });
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "childList,characterData")
+    }
+
+    @Test func textEncodingUsesUint8ViewsAndStreamingUTF8State() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const encoder = new TextEncoder();
+                  const bytes = encoder.encode('A¢');
+                  const target = new Uint8Array(4);
+                  const into = encoder.encodeInto('A¢€', target);
+                  const emoji = encoder.encodeInto('😀', new Uint8Array(4));
+                  const decoder = new TextDecoder('UTF8');
+                  const bom = decoder.decode(new Uint8Array([239, 187, 191, 65]));
+                  const first = decoder.decode(new Uint8Array([226, 130]), { stream: true });
+                  const second = decoder.decode(new Uint8Array([172]));
+                  const incomplete = new TextDecoder().decode(new Uint8Array([226, 130]));
+                  const offset = new Uint8Array([0, 66, 0]).subarray(1, 2);
+                  let fatal = false;
+                  try { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([255])); }
+                  catch (error) { fatal = error instanceof TypeError; }
+                  let receiver = false;
+                  try { TextDecoder.prototype.decode.call({}); }
+                  catch (error) { receiver = error instanceof TypeError; }
+                  document.title = [encoder.encoding, bytes[0], bytes[1], bytes[2],
+                    into.read, into.written, emoji.read, emoji.written, target[0], target[1], target[2], bom,
+                    first.length, second, incomplete.length, new TextDecoder().decode(offset), fatal, receiver].join('|');
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "utf-8|65|194|162|2|3|2|4|65|194|162|A|0|€|1|B|true|true")
+    }
+
     @Test func domExceptionsExposeTheirWebIDLIdentity() async throws {
         let page = Page(
             html: """

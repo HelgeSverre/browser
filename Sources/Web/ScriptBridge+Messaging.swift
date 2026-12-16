@@ -52,6 +52,12 @@ final class ScriptMessageQueue {
     private var pending: [Pending] = []
     private var events: [ObjectIdentifier: MessageEvent] = [:]
 
+    let prototype: JSObject
+
+    init(context: JSContext) {
+        prototype = context.installHostInterface("MessageEvent")
+    }
+
     var hasPending: Bool { !pending.isEmpty }
 
     func enqueue(
@@ -110,6 +116,16 @@ final class ScriptMessageQueue {
     }
 }
 
+extension JSContext {
+    func cloneMessage(_ value: JSValue) throws -> JSStructuredClone {
+        do {
+            return try serializeStructuredClone(value)
+        } catch is JSStructuredCloneError {
+            throw JSHostException("DataCloneError", "The message could not be cloned")
+        }
+    }
+}
+
 extension ScriptBridge {
     func installMessaging() {
         window.defineHostFunction("postMessage") { [weak self] arguments in
@@ -125,7 +141,7 @@ extension ScriptBridge {
             )
             return .undefined
         }
-        installEventHandler("onmessage", on: window, target: windowTarget, type: "message")
+        eventListeners.installHandler("message", on: window, target: windowTarget)
     }
 
     func installMessageEventProperties(on object: JSObject, for event: DOMEvent) {

@@ -30,37 +30,18 @@ extension ScriptBridge {
             let list = ScriptMediaQueryList(source: source, viewportWidth: viewportWidth)
             appendMediaQueryList(list)
             register(list.object, for: list.target)
-            installListeners(on: list.object, target: list.target)
-            installEventHandler("onchange", on: list.object, target: list.target, type: "change")
+            eventListeners.install(on: list.object, target: list.target)
+            eventListeners.installHandler("change", on: list.object, target: list.target)
             list.object.defineAccessor("media", getter: { [weak list] in .string(list?.media ?? "") })
             list.object.defineAccessor("matches", getter: { [weak list] in .boolean(list?.matches ?? false) })
-            list.object.defineHostFunction("addListener") { [weak self, weak list] arguments in
-                guard let self, let list else { return .undefined }
-                guard let value = arguments.first, case .object = value else { return .undefined }
-                let callback = try context.callback(from: value)
-                let listener = Listener(
-                    target: ObjectIdentifier(list.target),
-                    type: "change",
-                    callback: callback,
-                    capture: false
-                )
-                try add(listener, to: list.target, options: .init())
-                return .undefined
-            }
-            list.object.defineHostFunction("removeListener") { [weak self, weak list] arguments in
-                guard let self, let list else { return .undefined }
-                guard let value = arguments.first, case .object = value else { return .undefined }
-                let callback = try context.callback(from: value)
-                let listener = Listener(
-                    target: ObjectIdentifier(list.target),
-                    type: "change",
-                    callback: callback,
-                    capture: false
-                )
-                if let registration = listeners.removeValue(forKey: listener) {
-                    registration.target.removeEventListener(listener.type, token: registration.token)
+            for (name, adding) in [("addListener", true), ("removeListener", false)] {
+                list.object.defineHostFunction(name) { [weak self, weak list] arguments in
+                    guard let self, let list, let value = arguments.first, case .object = value else {
+                        return .undefined
+                    }
+                    try eventListeners.update(value, for: "change", on: list.target, adding: adding)
+                    return .undefined
                 }
-                return .undefined
             }
             return .object(list.object)
         }

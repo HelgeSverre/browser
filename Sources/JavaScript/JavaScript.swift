@@ -286,6 +286,14 @@ public final class JSContext {
         return try interpreter.getValue(value, key)
     }
 
+    /// Checks an ordinary property, including inherited members, for Web IDL
+    /// dictionaries whose distinction between omitted and false is observable.
+    package func hasProperty(_ key: String, of value: JSValue) throws -> Bool {
+        try requireLive()
+        let object = try interpreter.toObject(value)
+        return try interpreter.hasProperty(object, key)
+    }
+
     package func string(_ value: JSValue) throws -> String {
         try requireLive()
         return try interpreter.toString(value)
@@ -310,14 +318,22 @@ public final class JSContext {
         this receiver: JSValue = .undefined,
         arguments: [JSValue] = []
     ) throws -> JSValue {
-        try perform {
-            guard callback.function.realm === interpreter.realm else {
-                throw JSError.type("callback belongs to a different context")
-            }
-            interpreter.realm.adopt(receiver)
-            for argument in arguments { interpreter.realm.adopt(argument) }
-            return try interpreter.invoke(callback.function, this: receiver, arguments)
+        try perform { try invokeCallback(callback, this: receiver, arguments: arguments) }
+    }
+
+    /// A host method returning to script must propagate the original thrown value.
+    package func invokeCallback(
+        _ callback: JSCallback,
+        this receiver: JSValue,
+        arguments: [JSValue]
+    ) throws -> JSValue {
+        try requireLive()
+        guard callback.function.realm === interpreter.realm else {
+            throw JSError.type("callback belongs to a different context")
         }
+        interpreter.realm.adopt(receiver)
+        for argument in arguments { interpreter.realm.adopt(argument) }
+        return try interpreter.invoke(callback.function, this: receiver, arguments)
     }
 
     /// Appends a host callback to this realm's language-job FIFO.
@@ -337,6 +353,14 @@ public final class JSContext {
         interpreter.realm.adopt(receiver)
         for argument in arguments { interpreter.realm.adopt(argument) }
         try interpreter.enqueueCallbackJob(callback.function, this: receiver, arguments: arguments)
+    }
+
+    /// Appends embedding work to the same FIFO as JavaScript Promise reactions.
+    /// This is package-only so a web embedding can preserve microtask ordering
+    /// without exposing native closures to script.
+    package func enqueueMicrotask(_ operation: @escaping () throws -> Void) throws {
+        try requireLive()
+        try interpreter.enqueueHostMicrotask(operation)
     }
 
     /// The handler should only update host bookkeeping. It runs during promise settlement.
@@ -447,21 +471,6 @@ public final class JSContext {
 
     package var globalObject: JSObject { interpreter.globalObject }
 
-    /// Register a host interface whose instances are supplied by the embedder.
-    /// Its intrinsic prototype remains valid if script replaces the global.
-    package func installHostInterface(_ name: String, inheriting parent: JSObject? = nil) -> JSObject {
-        let prototype = interpreter.makeObject(prototype: parent ?? interpreter.objectPrototype)
-        interpreter.defineTag(prototype, name)
-        interpreter.constructor(name, 0, prototype: prototype) { _, _, _, _ in
-            throw JSError.type("\(name) cannot be constructed directly")
-        }
-        return prototype
-    }
-
-    package func makeHostObject(prototype: JSObject) -> JSObject {
-        interpreter.makeObject(prototype: prototype)
-    }
-
     /// Publish a realm-local error type for native bindings. Treat the constructor
     /// as a public name only. Throwing must never execute script that replaced it.
     package func installHostException(
@@ -531,7 +540,7 @@ public final class JSContext {
         interpreter.globalObject.defineOwn(name, JSProperty(slot: .data(value)))
     }
 
-    private func requireLive() throws {
+    func requireLive() throws {
         guard !invalidated else { throw JSError.host("context is invalidated") }
     }
 
@@ -542,7 +551,7 @@ public final class JSContext {
         return promise.capability
     }
 
-    private func perform<Result>(_ operation: () throws -> Result) throws -> Result {
+    func perform<Result>(_ operation: () throws -> Result) throws -> Result {
         try requireLive()
         defer { settle() }
         do { return try operation() } catch { throw interpreter.hostError(for: error) }
