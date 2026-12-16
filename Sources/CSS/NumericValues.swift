@@ -83,6 +83,16 @@ enum CSSPropertyValue {
             }
             if name == "caret-color", lower == "auto" { return lower }
             return serializedCSSColor(input)
+        case "background-image":
+            if input.lowercased() == "none" { return "none" }
+            if input.lowercased().hasPrefix("url(") {
+                if let serialized = cssSerializedURL(input) { return serialized }
+                // The remaining image grammar is owned by the background
+                // parser. Preserve multi-layer input until that parser has
+                // validated each layer.
+                return input.contains(",") ? input : nil
+            }
+            return input
         case "transform":
             return normalizedTransform(input)
         default:
