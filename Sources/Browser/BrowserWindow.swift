@@ -61,7 +61,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
     /// The bookmarks bar, the star and the bookmark commands.
     private(set) lazy var bookmarks = BookmarkController(window: self, bookmarks: profile.bookmarks)
-    private var chrome: ChromeView?
+    private(set) var chrome: ChromeView?
     /// The view of each tab that shows an internal page.
     private var internalViews: [TabID: NSView] = [:]
     private(set) var strip = TabStrip()
@@ -420,6 +420,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     /// Hide a tab's viewport without telling its page: the document keeps its focused element.
     private func conceal(_ tab: BrowserTab) {
+        dismissFindBar()
         if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: content(of: tab)) {
             tab.focus = .page
         } else if address.isEditing {
@@ -512,6 +513,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if change == .title || change == .load { refreshStrip() }
         if change == .page { showContent(of: tab) }
         if change == .title || change == .history { browser?.windowSession.record(self) }
+        if tab === shown, change == .history { dismissFindBar() }
         guard tab === shown else { return }
         switch change {
         case .title: window?.title = tab.title
