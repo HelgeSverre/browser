@@ -41,6 +41,7 @@ public final class NetworkLog: Sendable {
         package let data: Data
         package let mediaType: String?
         package let truncated: Bool
+        package let charset: String?
     }
 
     package struct Milestones: Sendable {
@@ -275,7 +276,8 @@ public final class NetworkLog: Sendable {
                 storage.bodies[capture.id] = Body(
                     data: data,
                     mediaType: record.mediaType,
-                    truncated: data.count < response.data.count
+                    truncated: data.count < response.data.count,
+                    charset: response.charset
                 )
             }
         }
