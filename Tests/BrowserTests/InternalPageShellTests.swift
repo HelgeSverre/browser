@@ -199,9 +199,14 @@ extension ViewportTests {
         #expect(tab.current == InternalPage.settings(.appearance).url)
         #expect(tab.canGoBack)
 
+        // Automation sets the field's value without typing, and what it commits is what it set.
+        window.address.text = "about:settings/bookmarks"
+        window.address.onCommit()
+        #expect(tab.page == .settings(.bookmarks))
+
         try type("about:nothing")
         #expect(rejections == 1)
-        #expect(tab.page == .settings(.appearance))
+        #expect(tab.page == .settings(.bookmarks))
 
         try type("  ABOUT:Start ")
         #expect(tab.page == .start)

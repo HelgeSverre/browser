@@ -179,7 +179,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             button.target = self
         }
         address.onChange = { [weak self] text in self?.shown?.addressText = text }
-        address.onCommit = { [weak self] in self?.shown?.go() }
+        address.onCommit = { [weak self] in
+            guard let self, let shown else { return }
+            // A value set without typing, as assistive technology does, reports no change.
+            shown.addressText = address.text
+            shown.go()
+        }
         address.onLeave = { [weak self] direction in self?.moveFocusIntoPage(direction) ?? false }
         tabStrip.onSelect = { [weak self] id in self?.update { $0.select(id) } }
         tabStrip.onClose = { [weak self] id in
