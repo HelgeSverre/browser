@@ -494,7 +494,7 @@ struct ViewportTests {
                 )
             }
 
-            viewport.appearance = try #require(NSAppearance(named: .aqua))
+            viewport.appearance = NSAppearance(named: .aqua)
             viewport.selectAll(nil)
             await viewport.pageTasks?.value
             await viewport.drawing?.value
@@ -505,7 +505,7 @@ struct ViewportTests {
             try expectPixel(selected, initial, x: 18, y: 60, lightBackground)
             try expectPixel(selected, initial, x: 138, y: 20, lightBackground)
 
-            viewport.appearance = try #require(NSAppearance(named: .darkAqua))
+            viewport.appearance = NSAppearance(named: .darkAqua)
             await viewport.drawing?.value
             let (dark, appearanceChanged) = try await currentImage()
             let background = appearanceChanged.selectionPalette.background
