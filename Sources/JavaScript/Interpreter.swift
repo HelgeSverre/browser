@@ -434,6 +434,8 @@ final class JSInterpreter {
                     guard let getter else { return .undefined }
                     return try call(.object(getter), this: receiver, [])
                 case .host(let accessor): return realm.adopt(accessor.getter())
+                case .throwingHost(let accessor):
+                    return try callHost({ _ in try accessor.getter() }, arguments: [])
                 }
             }
             current = prototype(of: holder)
@@ -498,6 +500,8 @@ final class JSInterpreter {
                     guard let setter = accessor.setter else { return false }
                     setter(value)
                     return true
+                case .throwingHost:
+                    return false
                 case .data:
                     guard property.writable else { return false }
                     break search
@@ -584,6 +588,8 @@ final class JSInterpreter {
         case .data(let value): currentValue = value
         case .accessor(let getter, let setter): (currentGetter, currentSetter) = (getter, setter)
         case .host(let accessor): currentValue = realm.adopt(accessor.getter())
+        case .throwingHost(let accessor):
+            currentValue = try callHost({ _ in try accessor.getter() }, arguments: [])
         }
         let currentIsAccessor = current.isAccessor
 
@@ -989,7 +995,7 @@ final class JSInterpreter {
         }
     }
 
-    private func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
+    func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
         do {
             return realm.adopt(try body(arguments))
         } catch let exception as JSHostException {

@@ -98,6 +98,9 @@ extension JSInterpreter {
         case .host(let accessor):
             result.defineOwn("value", JSProperty(slot: .data(accessor.getter())))
             result.defineOwn("writable", JSProperty(slot: .data(.boolean(accessor.setter != nil))))
+        case .throwingHost:
+            result.defineOwn("value", JSProperty(slot: .data(.undefined)))
+            result.defineOwn("writable", JSProperty(slot: .data(.boolean(false))))
         case .accessor(let getter, let setter):
             result.defineOwn("get", JSProperty(slot: .data(getter.map(JSValue.object) ?? .undefined)))
             result.defineOwn("set", JSProperty(slot: .data(setter.map(JSValue.object) ?? .undefined)))

@@ -191,7 +191,7 @@ extension JSInterpreter {
             if current.writable { return true }
             if descriptor.writable == true { return false }
             if let proposed = descriptor.value, !JSInterpreter.sameValue(proposed, value) { return false }
-        case .host: return !descriptor.isAccessor
+        case .host, .throwingHost: return !descriptor.isAccessor
         }
         return true
     }

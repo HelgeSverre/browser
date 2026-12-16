@@ -42,6 +42,21 @@ struct JavaScriptTests {
         #expect(title == "Updated")
     }
 
+    @Test("a host accessor can report a native exception to JavaScript")
+    func throwingHostAccessor() throws {
+        let context = JSContext()
+        let sheet = JSObject()
+        sheet.defineThrowingAccessor("cssRules") {
+            throw JSHostException("SecurityError", "CSS rules are not origin-clean")
+        }
+        context.setGlobal("sheet", value: .object(sheet))
+
+        #expect(
+            try context.evaluate("try { sheet.cssRules } catch (error) { error.name }").description
+                == "SecurityError"
+        )
+    }
+
     @Test("undefined identifiers and malformed programs report engine errors")
     func errors() throws {
         let context = JSContext()

@@ -63,7 +63,8 @@ private final class RuleListBinding {
 }
 
 extension ScriptBridge {
-    /// Only inline sheets are exposed until the origin of linked sheets is tracked.
+    /// The document collection is live and contains every associated inline or
+    /// linked sheet whose load completed successfully.
     func installStyleSheets(on documentObject: JSObject) {
         let css = JSObject()
         css.defineHostFunction("supports") { arguments in
@@ -74,10 +75,10 @@ extension ScriptBridge {
         window["CSS"] = .object(css)
 
         let list = makeRuleList(
-            count: { [weak self] in self?.authorSheets.current.inline.count ?? 0 },
+            count: { [weak self] in self?.authorSheets.current.sheets.count ?? 0 },
             item: { [weak self] index in
                 guard let self else { return .null }
-                return styleSheet(for: authorSheets.current.inline[index])
+                return styleSheet(for: authorSheets.current.sheets[index].node)
             }
         )
         documentObject.defineAccessor("styleSheets", getter: { list })
@@ -87,7 +88,7 @@ extension ScriptBridge {
         object.defineAccessor(
             "sheet",
             getter: { [weak self, weak node] in
-                guard let self, let node, authorSheets.current.inline.contains(where: { $0 === node }) else {
+                guard let self, let node, authorSheets.current.sheet(for: node) != nil else {
                     return .null
                 }
                 return styleSheet(for: node)
@@ -97,17 +98,22 @@ extension ScriptBridge {
 
     private func styleSheet(for node: Node) -> JSValue {
         let identifier = ObjectIdentifier(node)
-        let source = node.textContent
-        if let cached = styleSheetObjects[identifier], cached.source == source {
+        guard let sheet = authorSheets.current.sheet(for: node) else { return .null }
+        let source = sheet.source
+        let href = sheet.href?.absoluteString
+        if let cached = styleSheetObjects[identifier], cached.source == source, cached.href == href,
+            cached.originClean == sheet.originClean
+        {
             return .object(cached.object)
         }
 
         let object = JSObject()
-        styleSheetObjects[identifier] = (source, object)
+        styleSheetObjects[identifier] = (source, href, sheet.originClean, object)
         let rules = StyleSheet.cssRules(in: source, viewportWidth: viewportWidth)
-        installRules(rules, on: object) { [weak self, weak node, weak object] rules in
+        installRules(rules, on: object, originClean: sheet.originClean) {
+            [weak self, weak node, weak object] rules in
             guard let self, let node, let object, styleSheetObjects[identifier]?.object === object,
-                node.textContent == source
+                authorSheets.current.sheet(for: node)?.source == source
             else { return }
             let text = rules.map(\.cssText).joined(separator: "\n")
             authorSheets.replaceRules(in: node, source: source, with: text)
@@ -119,7 +125,7 @@ extension ScriptBridge {
                 self?.wrap(node) ?? .null
             }
         )
-        object.defineAccessor("href", getter: { .null })
+        object.defineAccessor("href", getter: { href.map(JSValue.string) ?? .null })
         object.defineAccessor("disabled", getter: { .boolean(false) })
         return .object(object)
     }
@@ -128,8 +134,25 @@ extension ScriptBridge {
         _ rules: [CSSRule],
         on object: JSObject,
         parent: RuleBinding? = nil,
+        originClean: Bool,
         apply: @escaping ([CSSRule]) -> Void
     ) {
+        guard originClean else {
+            object.defineThrowingAccessor("cssRules") {
+                throw JSHostException("SecurityError", "CSS rules are not origin-clean")
+            }
+            if parent == nil {
+                object.defineThrowingAccessor("rules") {
+                    throw JSHostException("SecurityError", "CSS rules are not origin-clean")
+                }
+            }
+            for name in ["insertRule", "deleteRule"] {
+                object.defineHostFunction(name) { _ in
+                    throw JSHostException("SecurityError", "CSS rules are not origin-clean")
+                }
+            }
+            return
+        }
         let collection = RuleListBinding(object: object, parent: parent, apply: apply)
         collection.rules = rules.map { makeRule($0, in: collection) }
         let list = makeRuleList(
@@ -183,7 +206,9 @@ extension ScriptBridge {
             return .object(object)
         }
         if rule.kind == .style {
-            installRules(rule.children, on: object, parent: binding) { binding.rule.children = $0 }
+            installRules(rule.children, on: object, parent: binding, originClean: true) {
+                binding.rule.children = $0
+            }
             let nested = list.parent != nil
             object.defineAccessor(
                 "selectorText",
