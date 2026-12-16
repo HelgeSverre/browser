@@ -31,6 +31,12 @@ struct LanguageSemanticsTests {
             "class A { #x; m() { delete this.#x; } }", "class A { x = arguments; }",
             "class A { static { return; } }", "class A { constructor; }", "var object = {}; object.#x;",
             "async function invalid(await) {}", "async await => await await", "async (await) => await 1",
+            "if (true) async function value() {}", "if (false) ; else async function value() {}",
+            "label: async function value() {}",
+            "{ async function value() {} async function value() {} }",
+            "{ async function value() {} function value() {} }",
+            "{ function value() {} async function value() {} }",
+            "switch (0) { case 0: async function value() {} default: function value() {} }",
             "({ async value: 1 })", "({ async method(await) {} })", "class A { async method(await) {} }",
             "({ async method(value = await) {} })", "class A { async method(value = await) {} }",
             "({ async method() { await:; } })", "class A { async method() { await:; } }",
@@ -42,6 +48,12 @@ struct LanguageSemanticsTests {
             try JSContext().checkSyntax(source)
             Issue.record("Accepted invalid source: \(source)")
         } catch JSError.syntax {}
+    }
+
+    @Test("Sloppy block functions retain the Annex B declaration extension")
+    func sloppyBlockFunctionsRemainValid() throws {
+        try JSContext().checkSyntax("{ function value() {} function value() {} }")
+        try JSContext().checkSyntax("if (true) function value() {}")
     }
 
     @Test("regular expression compilation and searching observe execution limits")
