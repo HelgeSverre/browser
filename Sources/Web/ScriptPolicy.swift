@@ -77,7 +77,7 @@ struct ScriptPolicy: Sendable {
             checkResponse: { response in
                 if case .module = kind {
                     return !(200..<300).contains(response.status)
-                        || Self.javaScriptTypes.contains(Self.mimeType(of: response))
+                        || Self.javaScriptTypes.contains(response.mimeType ?? "")
                 }
                 let local = matchesCSPOrigin(response.url, documentURL)
                 guard local || allowsEmbedding(response) else { return false }
@@ -100,24 +100,15 @@ struct ScriptPolicy: Sendable {
         }
     }
 
-    private static func mimeType(of response: Response) -> String {
-        response.mimeType ?? response.headerValues(for: "Content-Type").last?
-            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
-            .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
-    }
-
     private static func allowsScriptType(_ response: Response, opaque: Bool) -> Bool {
-        let type = mimeType(of: response)
+        let type = response.mimeType ?? ""
         if javaScriptTypes.contains(type) { return true }
         // Only accept an explicitly recognized script type for opaque bodies
         // until the broader opaque response blocking algorithm is available.
         guard !opaque, !type.hasPrefix("image/"), !type.hasPrefix("audio/"),
             !type.hasPrefix("video/"), type != "text/csv"
         else { return false }
-        let option = response.headerValues(for: "X-Content-Type-Options").first?
-            .split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false).first?
-            .trimmingCharacters(in: .whitespaces).lowercased()
-        return option != "nosniff"
+        return !response.requiresNoSniff
     }
 
     /// Script elements and response checks use the JavaScript MIME type essences from MIME Sniffing.
