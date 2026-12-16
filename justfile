@@ -11,6 +11,12 @@ default:
     swift build --product Browser
     swift Tools/Bundle.swift debug
 
+# Remove the SwiftPM build directory and the development app bundle.
+[group('build')]
+@clean:
+    swift package reset
+    rm -rf dist
+
 # Launch a development window, optionally with a URL.
 [group('run')]
 @dev *args: build

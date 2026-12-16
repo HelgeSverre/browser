@@ -15,6 +15,7 @@ Use macOS 15 or later and Xcode. Swift 6.4.3 is the preferred toolchain. The pac
 | `just test` | Run the local tests, optionally passing SwiftPM test arguments |
 | `just acid` | Render Acid1 and Acid2 offline and open a side-by-side comparison in Preview |
 | `just build` | Build `dist/Browser.app` |
+| `just clean` | Remove `.build/` and `dist/`, keeping `agent/output/` and the installed app |
 | `just install` or `just reinstall` | Build an optimized app and replace `~/Applications/Browser.app` |
 | `just uninstall` | Remove only the installed app with bundle ID `no.helgesverre.browser` |
 
