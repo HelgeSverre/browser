@@ -79,6 +79,24 @@
      "dd841a084662637b32b7f064b1816ab0b35f89d1",
      []
     ]
+   },
+   "workers": {
+    "modules": {
+     "resources": {
+      "dynamic-import-given-url-worker.js": [
+       "55102759352c5564e832e37bb8c7f0e7bd007f4d",
+       []
+      ],
+      "import-meta-url-export.js": [
+       "5287b2e9e8492e23d082a43ceb588a331fa3c924",
+       []
+      ],
+      "import-meta-url-worker.js": [
+       "7887836a6cc1a5c321ebbe2efa0e5724796c281c",
+       []
+      ]
+     }
+    }
    }
   },
   "testharness": {
@@ -309,6 +327,17 @@
     "selectors": {
      "is-where-not.html": [
       "f3d27db317cee1316efaba3f89d8812f726f09c7",
+      [
+       null,
+       {}
+      ]
+     ]
+    }
+   },
+   "workers": {
+    "modules": {
+     "dedicated-worker-import-meta.html": [
+      "97a5da870f8d713287ace636660d759b9e61486b",
       [
        null,
        {}
