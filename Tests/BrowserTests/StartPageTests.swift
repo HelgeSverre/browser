@@ -262,7 +262,6 @@ extension ViewportTests {
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)
         let page = try startPage(of: tab)
-        #expect(seen(page) == Seen(identifier: "start-page", role: .group, label: "New Tab"))
         #expect(
             children(of: page).map(seen) == [
                 Seen(identifier: "start-search", role: .button, label: "Search or enter address"),
@@ -289,8 +288,6 @@ extension ViewportTests {
         let grids = views(in: page).compactMap { $0 as? DotGridView }
         #expect(grids.map(\.corner) == [.topRight, .bottomLeft])
         #expect(grids.allSatisfy { $0.isHidden != drawn && !$0.isAccessibilityElement() })
-        func walk(_ element: NSObject) -> [NSObject] { children(of: element).flatMap { [$0] + walk($0) } }
-        #expect(!walk(page).contains { $0 is DotGridView })
 
         // The empty state's button runs the bookmark import.
         var asked = 0

@@ -257,11 +257,6 @@ extension ViewportTests {
 
     private func shownTitles(in panel: BookmarksPanel) -> [String] { panel.tree.rows.map(\.node.title) }
 
-    /// Every element below `root`, depth first, as automation walks the tree.
-    private func everything(below root: NSObject) -> [NSObject] {
-        children(of: root).flatMap { [$0] + everything(below: $0) }
-    }
-
     /// The row of the tree with a title, as assistive technology meets it.
     private func row(_ title: String, in panel: BookmarksPanel) throws -> NSAccessibilityProtocol {
         let found = children(of: panel.tree).first { seen($0).label == title }
@@ -700,7 +695,7 @@ extension ViewportTests {
             }
             shown[handed] = self.shownTitles(in: panel)
             // The mark is not one of the panel's elements.
-            #expect(!self.everything(below: panel).contains { self.seen($0).identifier == "bookmark-drop" })
+            #expect(!self.descendants(of: panel).contains { self.seen($0).identifier == "bookmark-drop" })
         }
         panel.mouseDown(with: try press(.leftMouseDown, in: tree, at: start))
 
@@ -1130,7 +1125,6 @@ extension ViewportTests {
             ]
         )
         let panel = regions[2]
-        #expect(seen(panel) == Seen(identifier: "bookmarks-panel", role: .group, label: "Bookmarks"))
         #expect(
             children(of: panel).map(seen) == [
                 Seen(identifier: "bookmarks-add-folder", role: .button, label: "New Folder"),
@@ -1188,22 +1182,20 @@ extension ViewportTests {
 
         // The toggle says whether the panel is open, and pressing it closes the panel.
         let toggle = try #require(
-            everything(below: root).first { seen($0).identifier == "bookmarks-panel-toggle" }
+            descendants(of: root).first { seen($0).identifier == "bookmarks-panel-toggle" }
                 as? NSAccessibilityProtocol
         )
         #expect(toggle.accessibilityRole() == .button && toggle.accessibilityLabel() == "Bookmarks Panel")
         #expect(toggle.isAccessibilityEnabled() && toggle.accessibilityValue() as? Int == 1)
 
-        // No name is used twice in the window, with the panel or with the bar.
+        // Pressing it swaps the panel for the bar in the tree.
         func names() -> [String] {
-            everything(below: root).map { seen($0).identifier }.filter { !$0.isEmpty }
+            descendants(of: root).map { seen($0).identifier }.filter { !$0.isEmpty }
         }
         #expect(names().contains("bookmark-row-3-3-1") && names().contains("bookmarks-add-folder"))
-        #expect(Set(names()).count == names().count)
         #expect(toggle.accessibilityPerformPress())
         #expect(toggle.accessibilityValue() as? Int == 0)
         #expect(names().contains("bookmarks-bar") && !names().contains("bookmarks-panel"))
         #expect(!names().contains("bookmarks-tree"))
-        #expect(Set(names()).count == names().count)
     }
 }

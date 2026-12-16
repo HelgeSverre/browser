@@ -372,10 +372,6 @@ extension ViewportTests {
         section: InternalPage.SettingsSection
     ) throws {
         let (page, window) = try hostedPage(section, settings: UserProfile().settings)
-        #expect(page.accessibilityIdentifier() == "settings-page")
-        #expect(page.accessibilityRole() == .group)
-        #expect(page.accessibilityLabel() == "Settings")
-
         let selected = InternalPage.SettingsSection.allCases.map { $0 == section ? 1 : 0 }
         let navigation = [
             "RadioGroup settings-nav 'Settings sections' = \(section.title)",

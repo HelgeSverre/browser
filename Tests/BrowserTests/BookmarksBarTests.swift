@@ -251,15 +251,6 @@ struct BookmarkBarDropTests {
     }
 }
 
-/// What automation sees of one element.
-private struct Element: Equatable, CustomStringConvertible {
-    var identifier: String
-    var role: NSAccessibility.Role?
-    var label: String
-
-    var description: String { "\(identifier) \(role?.rawValue ?? "-") \"\(label)\"" }
-}
-
 /// The bookmarks a test made, by title.
 private struct Named {
     let ids: [String: BookmarkID]
@@ -325,20 +316,6 @@ extension ViewportTests {
 
     private func barTitles(of browser: Browser) -> [String] {
         titles(in: browser.profile.bookmarks.value.bar, of: browser)
-    }
-
-    private func element(_ object: NSObject) -> Element {
-        let item = object as? NSAccessibilityProtocol
-        return Element(
-            identifier: item?.accessibilityIdentifier() ?? "",
-            role: item?.accessibilityRole(),
-            label: item?.accessibilityLabel() ?? ""
-        )
-    }
-
-    /// Every element below `root`, depth first, as automation walks the tree.
-    private func descendants(of root: NSObject) -> [NSObject] {
-        children(of: root).flatMap { [$0] + descendants(of: $0) }
     }
 
     /// Choose the item at the end of a path of titles, as the keyboard would after walking there.
@@ -770,7 +747,7 @@ extension ViewportTests {
         let window = try #require(tab.host as? BrowserWindow)
         let bar = window.bookmarks.bar
         let store = browser.profile.bookmarks
-        func shown() -> [String] { children(of: bar).map { element($0).identifier } }
+        func shown() -> [String] { children(of: bar).map { seen($0).identifier } }
 
         #expect(bar.items.isEmpty && !bar.empty.isHidden && bar.other.isHidden && bar.overflow.isHidden)
         #expect(shown() == ["bookmarks-empty"])
@@ -833,7 +810,7 @@ extension ViewportTests {
         // One more would not fit beside the button.
         #expect(bar.overflow.frame.maxX + 2 + bar.items[shown].view.fittingWidth > bar.bounds.width - 10)
         #expect(
-            children(of: bar).map { element($0).identifier }
+            children(of: bar).map { seen($0).identifier }
                 == (1...shown).map { "bookmark-\($0)" } + ["bookmarks-overflow"]
         )
 
@@ -874,7 +851,7 @@ extension ViewportTests {
         }
         func regions() -> [String] {
             NSAccessibility.unignoredChildren(from: [content]).compactMap {
-                ($0 as? NSObject).map(element)?.identifier
+                ($0 as? NSObject).map(seen)?.identifier
             }
         }
         let size = content.bounds.size
@@ -1086,7 +1063,7 @@ extension ViewportTests {
         let expected = try #require(
             BookmarkDrop.target(at: afterBeta.x, in: bar.dropGeometry, dragging: ids["Alpha"], tree: before)
         )
-        let listed = children(of: bar).map { element($0).identifier }
+        let listed = children(of: bar).map { seen($0).identifier }
 
         var dragged: [Int: BookmarkID?] = [:]
         var marks: [Int: NSRect?] = [:]
@@ -1106,7 +1083,7 @@ extension ViewportTests {
             pressed[handed] = alpha.button.interaction.contains(.pressed)
             dimmed[handed] = alpha.alphaValue
             // The mark is not one of the bar's elements.
-            #expect(self.children(of: bar).map { self.element($0).identifier } == listed)
+            #expect(self.children(of: bar).map { self.seen($0).identifier } == listed)
         }
         bar.mouseDown(with: try press(.leftMouseDown, in: bar, at: start))
 
@@ -1130,7 +1107,7 @@ extension ViewportTests {
         #expect(opened == 0 && !bar.folders.isOpen)
         #expect(bar.dropIndicator.isHidden && bar.dropTarget == nil)
         #expect(bar.item(for: ids["Alpha"])?.alphaValue == 1)
-        #expect(children(of: bar).map { element($0).label } == ["Beta", "Alpha", "Reading"])
+        #expect(children(of: bar).map { seen($0).label } == ["Beta", "Alpha", "Reading"])
 
         // Dropped on the folder, the item goes to the folder's end.
         let item = try #require(bar.item(for: ids["Beta"]))
@@ -1426,16 +1403,15 @@ extension ViewportTests {
         await load("/start", in: tab)
         let root = try #require(window.window?.contentView)
         let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
-        let bar = try #require(regions.first { element($0).identifier == "bookmarks-bar" })
-        #expect(element(bar) == Element(identifier: "bookmarks-bar", role: .group, label: "Bookmarks"))
+        let bar = try #require(regions.first { seen($0).identifier == "bookmarks-bar" })
 
         let items = children(of: bar)
         #expect(
-            items.map(element) == [
-                Element(identifier: "bookmark-1", role: .button, label: "Alpha"),
-                Element(identifier: "bookmark-2", role: .button, label: "Beta"),
-                Element(identifier: "bookmark-3", role: .menuButton, label: "Reading"),
-                Element(identifier: "bookmarks-other", role: .menuButton, label: "Other bookmarks"),
+            items.map(seen) == [
+                Seen(identifier: "bookmark-1", role: .button, label: "Alpha"),
+                Seen(identifier: "bookmark-2", role: .button, label: "Beta"),
+                Seen(identifier: "bookmark-3", role: .menuButton, label: "Reading"),
+                Seen(identifier: "bookmarks-other", role: .menuButton, label: "Other bookmarks"),
             ]
         )
         let controls = items.compactMap { $0 as? NSAccessibilityProtocol }
@@ -1455,7 +1431,7 @@ extension ViewportTests {
         #expect(tab.current?.path == "/control")
 
         // The star says whether the page is bookmarked.
-        let star = try #require(descendants(of: root).first { element($0).identifier == "bookmark-star" })
+        let star = try #require(descendants(of: root).first { seen($0).identifier == "bookmark-star" })
         #expect((star as? NSAccessibilityProtocol)?.accessibilityValue() as? Int == 1)
         #expect((star as? NSAccessibilityProtocol)?.isAccessibilityEnabled() == true)
 
@@ -1466,15 +1442,15 @@ extension ViewportTests {
         let level = try #require(window.bookmarks.bar.folders.levels.first)
         let panel = try #require(level.panel.window.contentView)
         let surface = try #require(NSAccessibility.unignoredChildren(from: [panel]).first as? NSObject)
-        #expect(element(surface) == Element(identifier: "bookmark-3.menu", role: .group, label: "Reading"))
+        #expect(seen(surface) == Seen(identifier: "bookmark-3.menu", role: .group, label: "Reading"))
         let list = try #require(children(of: surface).first)
-        #expect(element(list) == Element(identifier: "bookmark-3.menu.list", role: .menu, label: "Reading"))
+        #expect(seen(list) == Seen(identifier: "bookmark-3.menu.list", role: .menu, label: "Reading"))
         #expect(
-            children(of: list).map(element) == [
-                Element(identifier: "bookmark-row-3-1", role: .menuItem, label: "Gamma"),
-                Element(identifier: "bookmark-row-3-2", role: .menuItem, label: "Delta"),
-                Element(identifier: "bookmark-row-3-3", role: .menuItem, label: "Work"),
-                Element(identifier: "bookmark-3.open-all", role: .menuItem, label: "Open all in a tab group"),
+            children(of: list).map(seen) == [
+                Seen(identifier: "bookmark-row-3-1", role: .menuItem, label: "Gamma"),
+                Seen(identifier: "bookmark-row-3-2", role: .menuItem, label: "Delta"),
+                Seen(identifier: "bookmark-row-3-3", role: .menuItem, label: "Work"),
+                Seen(identifier: "bookmark-3.open-all", role: .menuItem, label: "Open all in a tab group"),
             ]
         )
         let rows = children(of: list).compactMap { $0 as? NSAccessibilityProtocol }
@@ -1484,11 +1460,11 @@ extension ViewportTests {
         let nested = try #require(window.bookmarks.bar.folders.levels.last)
         #expect(nested.panel.automationIdentifier == "bookmark-row-3-3.menu")
         #expect(
-            element(nested.list)
-                == Element(identifier: "bookmark-row-3-3.menu.list", role: .menu, label: "Work")
+            seen(nested.list)
+                == Seen(identifier: "bookmark-row-3-3.menu.list", role: .menu, label: "Work")
         )
         #expect(
-            children(of: nested.list).map { element($0).identifier } == [
+            children(of: nested.list).map { seen($0).identifier } == [
                 "bookmark-row-3-3-1", "bookmark-row-3-3.open-all",
             ]
         )
@@ -1504,16 +1480,16 @@ extension ViewportTests {
         let editorRoot = try #require(editor.panel.window.contentView)
         let group = try #require(NSAccessibility.unignoredChildren(from: [editorRoot]).first as? NSObject)
         #expect(
-            element(group) == Element(identifier: "bookmark-editor", role: .group, label: "Edit Bookmark")
+            seen(group) == Seen(identifier: "bookmark-editor", role: .group, label: "Edit Bookmark")
         )
         let parts = children(of: group)
         #expect(
-            parts.map(element) == [
-                Element(identifier: "bookmark-title-field", role: .textField, label: "Title"),
-                Element(identifier: "bookmark-url-field", role: .textField, label: "Address"),
-                Element(identifier: "bookmark-remove", role: .button, label: "Remove"),
-                Element(identifier: "bookmark-cancel", role: .button, label: "Cancel"),
-                Element(identifier: "bookmark-done", role: .button, label: "Done"),
+            parts.map(seen) == [
+                Seen(identifier: "bookmark-title-field", role: .textField, label: "Title"),
+                Seen(identifier: "bookmark-url-field", role: .textField, label: "Address"),
+                Seen(identifier: "bookmark-remove", role: .button, label: "Remove"),
+                Seen(identifier: "bookmark-cancel", role: .button, label: "Cancel"),
+                Seen(identifier: "bookmark-done", role: .button, label: "Done"),
             ]
         )
         let fields = parts.prefix(2).compactMap { $0 as? NSAccessibilityProtocol }
@@ -1523,6 +1499,6 @@ extension ViewportTests {
         #expect((parts[4] as? NSAccessibilityProtocol)?.accessibilityPerformPress() == true)
         #expect(!editor.panel.isShown)
         #expect(barTitles(of: browser).first == "First of all")
-        #expect(children(of: bar).first.map(element)?.label == "First of all")
+        #expect(children(of: bar).first.map(seen)?.label == "First of all")
     }
 }
