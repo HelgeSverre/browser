@@ -134,6 +134,7 @@ public final class LayoutEngine {
     package func updateUserActions(_ changes: UserActionState) -> Bool {
         guard userActionMatcher.matchesChanged(for: changes) else { return false }
         engine.clearMatches()
+        if engine.updatePaintStyles(root) { return true }
         root = engine.build(root.node)
         engine.layout(root, width: engine.viewport.width, height: engine.viewport.height)
         return true
@@ -174,7 +175,9 @@ struct Edges {
 final class Box {
     let node: Node
     let isGenerated: Bool
-    let style: [String: String]
+    let pseudoElement: String?
+    var cascadedStyle: [String: String]
+    var style: [String: String]
     var children: [Box] = []
     var display: String
     var font: CTFont { fontCascade.primary }
@@ -288,10 +291,13 @@ final class Box {
         style: [String: String],
         parent: Box?,
         engine: Engine,
-        isGenerated: Bool = false
+        isGenerated: Bool = false,
+        pseudoElement: String? = nil
     ) {
         self.node = node
         self.isGenerated = isGenerated
+        self.pseudoElement = pseudoElement
+        cascadedStyle = style
         aspectRatio = style["aspect-ratio"].flatMap(CSSAspectRatio.init) ?? .auto()
         viewport = engine.viewport
         display = style["display"] ?? "inline"
@@ -413,53 +419,13 @@ final class Engine {
 
     func build(_ node: Node, parent: Box? = nil) -> Box {
         if parent == nil { inlineOutlines.removeAll(keepingCapacity: true) }
-        let inherited = parent?.style ?? [:]
-        var style: [String: String]
-        if node.tag == "#text" {
-            style = [:]
-            for property in [
-                "font-family", "font-size", "font-weight", "font-style", "color", "letter-spacing",
-                "word-spacing", "line-height",
-                "white-space-collapse", "text-wrap-mode", "text-wrap-style", "text-transform",
-                "text-decoration",
-                "text-decoration-line", "overflow-wrap", "word-break", "cursor", "pointer-events",
-                "visibility",
-            ] {
-                style[property] = inherited[property]
-            }
-        } else {
-            let id = ObjectIdentifier(node)
-            let rules = matched[id] ?? sheet.match(node)
-            matched[id] = rules
-            style = sheet.style(for: rules, inheriting: inherited)
-        }
-        if ["td", "th"].contains(node.tag) {
-            var ancestor = node.parent
-            while let current = ancestor, current.tag != "table" { ancestor = current.parent }
-            let padding = Double(ancestor?["cellpadding"] ?? "") ?? 1
-            for key in ["padding-left", "padding-top", "padding-right", "padding-bottom"] {
-                style[key] = style[key] ?? "\(padding)px"
-            }
-        }
-        if node.tag == "table", node["align"] == "center" {
-            style["margin-left"] = style["margin-left"] ?? "auto"
-            style["margin-right"] = style["margin-right"] ?? "auto"
-        }
+        let cascaded = cascadedStyle(for: node, parent: parent)
         let responsiveFont = ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
-            guard let value = style[key]?.lowercased() else { return false }
+            guard let value = cascaded[key]?.lowercased() else { return false }
             return value.contains("vw") || value.contains("vh") || value.contains("vmin")
                 || value.contains("vmax")
         }
-        if let size = style["font-size"],
-            let pixels = CSSLength(
-                fontSize: parent?.fontSize ?? 16,
-                viewport: viewport,
-                rootFontSize: parent?.rootFontSize ?? 16
-            )
-            .resolve(size, basis: parent?.fontSize ?? 16)
-        {
-            style["font-size"] = "\(pixels)px"
-        }
+        let style = resolvedFontSize(in: cascaded, parent: parent)
         let box = Box(node: node, style: style, parent: parent, engine: self)
         if box.display == "inline", box["outline-style"].lowercased() == "solid" {
             inlineOutlines.insert(ObjectIdentifier(node))
@@ -495,7 +461,7 @@ final class Engine {
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
         let rules = sheet.match(node, pseudoElement: pseudoElement)
         guard !rules.isEmpty else { return nil }
-        let style = sheet.style(for: rules, inheriting: parent.style)
+        let style = cascadedStyle(for: node, parent: parent, pseudoElement: pseudoElement)
         guard let content = GeneratedContent.text(from: style["content"], attributes: node.attributes) else {
             return nil
         }
@@ -509,7 +475,8 @@ final class Engine {
             style: style,
             parent: parent,
             engine: self,
-            isGenerated: true
+            isGenerated: true,
+            pseudoElement: pseudoElement
         )
         box.hasViewportTypography = ["font-size", "line-height", "letter-spacing", "word-spacing"].contains {
             key in
@@ -523,6 +490,111 @@ final class Engine {
         }
         return box.display == "none" ? nil : box
     }
+
+    private func cascadedStyle(
+        for node: Node,
+        parent: Box?,
+        pseudoElement: String? = nil
+    ) -> [String: String] {
+        let inherited = parent?.style ?? [:]
+        if node.tag == "#text" {
+            var style: [String: String] = [:]
+            for property in Self.textInheritedProperties {
+                style[property] = inherited[property]
+            }
+            return style
+        }
+
+        let source = node.tag == "#generated" ? node.parent ?? node : node
+        let rules: StyleSheet.MatchedRules
+        if let pseudoElement {
+            rules = sheet.match(source, pseudoElement: pseudoElement)
+        } else {
+            let id = ObjectIdentifier(source)
+            rules = matched[id] ?? sheet.match(source)
+            matched[id] = rules
+        }
+        var style = sheet.style(for: rules, inheriting: inherited)
+        if ["td", "th"].contains(source.tag) {
+            var ancestor = source.parent
+            while let current = ancestor, current.tag != "table" { ancestor = current.parent }
+            let padding = Double(ancestor?["cellpadding"] ?? "") ?? 1
+            for key in ["padding-left", "padding-top", "padding-right", "padding-bottom"] {
+                style[key] = style[key] ?? "\(padding)px"
+            }
+        }
+        if source.tag == "table", source["align"] == "center" {
+            style["margin-left"] = style["margin-left"] ?? "auto"
+            style["margin-right"] = style["margin-right"] ?? "auto"
+        }
+        return style
+    }
+
+    private func resolvedFontSize(in original: [String: String], parent: Box?) -> [String: String] {
+        var style = original
+        if let size = style["font-size"],
+            let pixels = CSSLength(
+                fontSize: parent?.fontSize ?? 16,
+                viewport: viewport,
+                rootFontSize: parent?.rootFontSize ?? 16
+            )
+            .resolve(size, basis: parent?.fontSize ?? 16)
+        {
+            style["font-size"] = "\(pixels)px"
+        }
+        return style
+    }
+
+    /// Re-cascades an existing tree without invoking block, flex, grid or inline
+    /// layout. Every changed value must be independently paint-only.
+    func updatePaintStyles(_ box: Box, parent: Box? = nil) -> Bool {
+        if !box.isGenerated, box.node.tag != "#text" {
+            let expectedGenerated = generatedPseudoElements(for: box.node, parent: parent)
+            let existingGenerated = Set(box.children.compactMap { $0.pseudoElement })
+            guard expectedGenerated == existingGenerated else { return false }
+        }
+        let cascaded = cascadedStyle(for: box.node, parent: parent, pseudoElement: box.pseudoElement)
+        let updated = box.isGenerated ? cascaded : resolvedFontSize(in: cascaded, parent: parent)
+        let changed = Set(box.cascadedStyle.keys).union(updated.keys).filter {
+            box.cascadedStyle[$0] != updated[$0]
+        }
+        guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
+
+        for property in changed {
+            box.style[property] = updated[property]
+            if updated[property] == nil { box.style.removeValue(forKey: property) }
+        }
+        box.cascadedStyle = updated
+        box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
+
+        for child in box.children where !updatePaintStyles(child, parent: box) { return false }
+        return true
+    }
+
+    private func generatedPseudoElements(for node: Node, parent: Box?) -> Set<String> {
+        Set(
+            ["before", "after"].filter { pseudoElement in
+                let style = cascadedStyle(for: node, parent: parent, pseudoElement: pseudoElement)
+                return GeneratedContent.text(from: style["content"], attributes: node.attributes) != nil
+                    && style["display"] != "none"
+            }
+        )
+    }
+
+    private static let textInheritedProperties = [
+        "font-family", "font-size", "font-weight", "font-style", "color", "letter-spacing",
+        "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
+        "text-transform", "text-decoration", "text-decoration-line", "overflow-wrap", "word-break",
+        "cursor", "pointer-events", "visibility",
+    ]
+
+    private static let paintOnlyProperties: Set<String> = [
+        "accent-color", "background-attachment", "background-blend-mode", "background-clip",
+        "background-color", "background-image", "background-origin", "background-position",
+        "background-repeat", "background-size", "border-bottom-color", "border-left-color",
+        "border-right-color", "border-top-color", "box-shadow", "caret-color", "cursor", "filter",
+        "mix-blend-mode", "opacity", "pointer-events", "visibility",
+    ]
 
     func prepare(_ box: Box, width: Double) {
         func edges(_ key: String) -> Edges {
