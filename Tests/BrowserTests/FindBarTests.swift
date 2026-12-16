@@ -80,7 +80,23 @@ extension ViewportTests {
         try await press("\u{F700}", kVK_UpArrow)
         #expect(bar.count.text == "4 of 4")
         #expect((viewport.frameData?.request.scroll ?? 0) > 0)
+        func checkLastMatchVisible() throws {
+            let frame = try #require(viewport.frameData)
+            let rect = try #require(frame.searchResults.current?.rects.first)
+            #expect(frame.searchResults.currentIndex == 3)
+            #expect(rect.minY >= frame.request.scroll)
+            #expect(rect.maxY <= frame.request.scroll + frame.request.cssSize.height)
+        }
+        let expanded = viewport.bounds.size
+        viewport.setFrameSize(CGSize(width: expanded.width, height: expanded.height / 2))
+        await viewport.drawing?.value
+        try checkLastMatchVisible()
+        window.zoomPageIn(nil)
+        await viewport.drawing?.value
+        try checkLastMatchVisible()
         viewport.scroll(by: -2000)
+        await viewport.drawing?.value
+        viewport.setFrameSize(expanded)
         await viewport.drawing?.value
         #expect(viewport.frameData?.request.scroll == 0)
         try await press("\r", kVK_Return)

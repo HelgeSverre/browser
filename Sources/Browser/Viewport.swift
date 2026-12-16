@@ -860,15 +860,15 @@ final class Viewport: NSView, NSMenuItemValidation {
     private func requestFrame() {
         let size = bounds.size
         guard hasPage, size.width > 0, size.height > 0 else { return }
-        let request = FrameRequest(
+        var request = FrameRequest(
             size: size,
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
             zoom: zoom,
             revision: revision,
-            search: search,
-            revealSearch: !search.query.isEmpty && search != frameData?.request.search
+            search: search
         )
+        request.revealSearch = request.shouldRevealSearch(after: frameData)
         if let active {
             pending = active == request ? nil : request
             return

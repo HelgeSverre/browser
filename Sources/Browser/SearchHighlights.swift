@@ -2,8 +2,20 @@ import Foundation
 import Layout
 import Web
 
+extension FrameRequest {
+    func shouldRevealSearch(after frame: Frame?) -> Bool {
+        guard !search.query.isEmpty else { return false }
+        guard let frame, search == frame.request.search else { return true }
+        // A reflow can move the active result. Keep it in view unless the user scrolled away.
+        guard cssSize != frame.request.cssSize, scroll == frame.request.scroll,
+            let match = frame.searchResults.current, !match.isFixed
+        else { return false }
+        let visible = CGRect(origin: CGPoint(x: 0, y: scroll), size: frame.request.cssSize)
+        return match.rects.contains { visible.intersects($0) }
+    }
+}
+
 extension ScrollRange {
-    /// Only a search action reveals the match. Subsequent scrolling stays under user control.
     func revealing(_ match: TextMatch?, from offset: Double) -> Double {
         guard let match, !match.isFixed, let first = match.rects.first else { return clamped(offset) }
         let bounds = match.rects.reduce(first) { $0.union($1) }
