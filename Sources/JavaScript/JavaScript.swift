@@ -333,6 +333,16 @@ public final class JSContext {
         }
     }
 
+    /// Creates a realm-owned fixed-length buffer with a copy of host-provided bytes.
+    package func makeArrayBuffer(copying bytes: [UInt8]) throws -> JSValue {
+        try perform { .object(try interpreter.makeArrayBuffer(copying: bytes)) }
+    }
+
+    /// Copies the bytes from a realm-owned `ArrayBuffer` for a host boundary.
+    package func copiedArrayBufferBytes(_ value: JSValue) throws -> [UInt8] {
+        try perform { try interpreter.copiedArrayBufferBytes(value) }
+    }
+
     /// Releases script references after the owning document has finished using its realm.
     public func invalidate() {
         guard !invalidated else { return }
