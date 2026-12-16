@@ -630,19 +630,20 @@ final class TabStripView: NSView {
         let grab = start.x - origin
         var isGivenUp = false
         var wasDragged = false
-        var destination = TabDrop.Destination.strip
-        defer { _ = self.destination(of: piece, heldAt: nil) }
+        defer { _ = destination(of: piece, heldAt: nil) }
         while let event = nextPointerEvent() {
             let point = convert(event.locationInWindow, from: nil)
             switch event.type {
             case .leftMouseUp:
                 guard drag != nil else { return isGivenUp || wasDragged ? nil : point }
-                endDrag(commit: destination == .strip)
+                let target = destination(of: piece, heldAt: event.locationInWindow)
+                if target == .strip { moveDrag(to: point.x) }
+                endDrag(commit: target == .strip)
                 guard case .tab(let id) = piece else { return nil }
-                switch destination {
+                switch target {
                 case .strip: break
                 case .outside: outsideDrop.drop(id, event.locationInWindow)
-                case .window, .newWindow: transfer.drop(id, destination)
+                case .window, .newWindow: transfer.drop(id, target)
                 }
                 return nil
             case .leftMouseDragged where !isGivenUp:
@@ -655,8 +656,7 @@ final class TabStripView: NSView {
                     }
                     wasDragged = true
                 }
-                destination = self.destination(of: piece, heldAt: event.locationInWindow)
-                switch destination {
+                switch destination(of: piece, heldAt: event.locationInWindow) {
                 case .strip: moveDrag(to: point.x)
                 // A tab held over a place that takes it waits in the strip where it was held last.
                 case .outside: if drag?.isAway == true { moveDrag(to: point.x) }
@@ -665,7 +665,7 @@ final class TabStripView: NSView {
             case .keyDown where event.keyCode == Self.escapeKey:
                 endDrag(commit: false)
                 isGivenUp = true
-                destination = self.destination(of: piece, heldAt: nil)
+                _ = destination(of: piece, heldAt: nil)
             default: continue
             }
         }
