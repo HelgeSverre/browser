@@ -27,6 +27,11 @@ final class TabStripView: NSView {
         didSet { if showsGroupLabels != oldValue { rebuild() } }
     }
 
+    /// False while the window is not the main window. The selected tab then has the quieter ink.
+    private(set) var isWindowActive = true {
+        didSet { for item in items.values { item.isWindowActive = isWindowActive } }
+    }
+
     /// Where a followed press reads its drags and its release. Tests supply their own.
     lazy var nextPointerEvent: () -> NSEvent? = { [weak self] in
         self?.window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged])
@@ -128,6 +133,7 @@ final class TabStripView: NSView {
             item.leading = .letter(title, Self.hue(for: title))
             item.isLoading = content[id]?.isLoading ?? false
             item.isSelected = id == selected
+            item.isWindowActive = isWindowActive
             item.setAccessibilityParent(self)
         }
         for (id, chip) in chips where !groups.contains(where: { $0.group.id == id }) {
@@ -184,6 +190,26 @@ final class TabStripView: NSView {
             }
         }
         return elements + [newTab, search]
+    }
+
+    // MARK: - Window
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        let names = [NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification]
+        for name in names { center.removeObserver(self, name: name, object: nil) }
+        guard let window else { return }
+        for name in names {
+            center.addObserver(self, selector: #selector(mainStatusChanged(_:)), name: name, object: window)
+        }
+        isWindowActive = window.isMainWindow
+    }
+
+    /// The strip follows main status and not key status, so it keeps its active look while a panel
+    /// opened from the window has the keyboard.
+    @objc private func mainStatusChanged(_ notification: Notification) {
+        isWindowActive = notification.name == NSWindow.didBecomeMainNotification
     }
 
     // MARK: - Accessibility

@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Interface
 import Testing
 
 @testable import Browser
@@ -472,6 +473,49 @@ extension ViewportTests {
         #expect(first.host !== window && first.host != nil)
         window.tabMenu(for: second.id).performActionForItem(at: 2)
         #expect(browser.tabs == [first])
+    }
+
+    @Test func theSelectedTabHasTheQuieterInkWhileItsWindowIsNotMain() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let first = browser.openTab()
+        let controller = try #require(first.host as? BrowserWindow)
+        let second = controller.openTab(beside: first, selected: false)
+        let other = browser.openWindow()
+        let strip = controller.tabStrip
+        let window = try #require(controller.window)
+        let center = NotificationCenter.default
+        let palette = strip.interfaceTheme.palette
+        func ink(_ tab: BrowserTab) throws -> RGBA {
+            var state = try #require(strip.item(for: tab.id)).state
+            // The pointer may happen to rest on the strip while the test runs.
+            state.interaction = []
+            return TabItemStyle.resolve(state, strip.interfaceTheme).ink
+        }
+
+        center.post(name: NSWindow.didBecomeMainNotification, object: window)
+        #expect(strip.isWindowActive)
+        #expect(try ink(first) == palette.text && ink(second) == palette.text2)
+
+        center.post(name: NSWindow.didResignMainNotification, object: window)
+        #expect(!strip.isWindowActive)
+        #expect(strip.item(for: first.id)?.state.isWindowActive == false)
+        #expect(try ink(first) == palette.text2 && ink(second) == palette.text2)
+        // A tab opened or selected meanwhile has the same look.
+        let third = controller.openTab(beside: first)
+        #expect(strip.item(for: third.id)?.state == TabItemState(isSelected: true, isWindowActive: false))
+        #expect(try ink(third) == palette.text2)
+
+        // Another window's status says nothing about this one.
+        center.post(name: NSWindow.didBecomeMainNotification, object: other.window)
+        #expect(!strip.isWindowActive)
+        center.post(name: NSWindow.didBecomeMainNotification, object: window)
+        #expect(strip.isWindowActive)
+        #expect(try ink(third) == palette.text)
+        // Losing the keyboard to a panel leaves the strip active: it follows main status only.
+        center.post(name: NSWindow.didResignKeyNotification, object: window)
+        #expect(strip.isWindowActive)
+        #expect(try ink(third) == palette.text)
     }
 
     @Test func theStripSitsInTheMeasuredTitleBarOfAWindowTheSystemCannotMoveByItself() throws {
