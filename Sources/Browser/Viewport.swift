@@ -324,6 +324,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         hoveredTargetID = nil
         pressedDocumentID = nil
         pressedViewportOrigin = .zero
+        if pointer != nil, window?.isKeyWindow == true { NSCursor.arrow.set() }
         pointer = nil
         retargetedPointer = false
     }
@@ -541,7 +542,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         guard let window, let frame = frameData else { return }
         updateFocusOverlay(in: frame)
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        guard bounds.contains(point), !scroller.trackEdge(at: point) else { return }
+        guard bounds.contains(point) else { return }
         var mouse = MouseEventDetails()
         mouse.clientX = point.x
         mouse.clientY = point.y
@@ -551,6 +552,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func mouseExited(with event: NSEvent) {
         scroller.trackEdge(at: nil)
+        NSCursor.arrow.set()
         let mouse = event.mouseDetails(at: convert(event.locationInWindow, from: nil))
         pointer = nil
         hoveredTargetID = nil
@@ -559,11 +561,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func cursorUpdate(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if scroller.trackEdge(at: point) {
-            NSCursor.arrow.set()
-            return
-        }
-        NSCursor.forCSS(frameData?.hit(at: point)?.cursor).set()
+        NSCursor.forCSS(pointerHit(at: point, in: frameData)?.cursor).set()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -592,12 +590,11 @@ final class Viewport: NSView, NSMenuItemValidation {
     private func track(_ event: NSEvent, phase: DocumentInput.PointerPhase) {
         let point = convert(event.locationInWindow, from: nil)
         let mouse = event.mouseDetails(at: point)
-        let overScroller = (phase == .move || phase == .boundary) && scroller.trackEdge(at: point)
-        if overScroller { NSCursor.arrow.set() }
-        pointer = bounds.contains(point) && !overScroller ? mouse : nil
+        pointer = bounds.contains(point) ? mouse : nil
         retargetedPointer = false
+        let hit = pointerHit(at: point, in: frameData)
+        NSCursor.forCSS(hit?.cursor).set()
         guard let frame = frameData else { return }
-        let hit = pointer == nil ? nil : frame.hit(at: point)
         let hitDocumentID = hit?.documentID ?? frame.documentID
         if phase == .down {
             pressedDocumentID = hitDocumentID
@@ -614,7 +611,6 @@ final class Viewport: NSView, NSMenuItemValidation {
             documentID == hitDocumentID
             ? hit.map { $0.mouse(mouse) } ?? mouse
             : translatedMouse(mouse, in: pressedViewportOrigin)
-        if pointer != nil { NSCursor.forCSS(hit?.cursor).set() }
         let scroll = frame.request.scroll
         let selection: ViewportSelection.Pointer? =
             switch event.type {
@@ -646,10 +642,16 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
     }
 
+    private func pointerHit(at point: CGPoint, in frame: Frame?) -> DocumentHitRegion? {
+        let inside = bounds.contains(point)
+        let overScroller = scroller.trackEdge(at: inside ? point : nil)
+        return inside && !overScroller ? frame?.hit(at: point) : nil
+    }
+
     private func updatePointer(in frame: Frame, previous: FrameRequest?) {
         guard let pointer else { return }
         let point = CGPoint(x: pointer.clientX, y: pointer.clientY)
-        let hit = bounds.contains(point) ? frame.hit(at: point) : nil
+        let hit = pointerHit(at: point, in: frame)
         if window?.isKeyWindow == true { NSCursor.forCSS(hit?.cursor).set() }
         if previous?.scroll != frame.request.scroll || previous?.size != frame.request.size {
             retargetedPointer = false

@@ -154,10 +154,19 @@ struct ViewportTests {
         let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
         defer { try? FileManager.default.removeItem(at: file) }
         try """
-        <style>body{margin:0}iframe{display:block;width:100px;height:24px;border:0}</style>
+        <style>
+          body { margin:0 }
+          iframe { display:block; width:100px; height:24px; border:0 }
+          section { position:relative; width:100px; overflow:hidden; border-top-left-radius:14px }
+          section i { position:absolute; inset:0 0 0 80px; cursor:crosshair }
+        </style>
         <a href="/before">Before</a>
-        <iframe srcdoc='<style>body{margin:0}a{display:block;height:12px}</style><a href="/inside">Inside</a><a href="/second">Second</a>'></iframe>
+        <section>
+          <iframe srcdoc='<style>body{margin:0}a{display:block;height:12px}</style><a href="/inside">Inside</a><a href="/second">Second</a>'></iframe>
+          <i></i>
+        </section>
         <a href="/after">After</a>
+        <iframe style="pointer-events:none" srcdoc='<body style="cursor:crosshair">Skipped'></iframe>
         """.write(to: file, atomically: true, encoding: .utf8)
         _ = try await viewport.content.navigate(to: file)
         var activated: [String] = []
@@ -171,10 +180,19 @@ struct ViewportTests {
         let inside = try #require(first.focusTargets.dropFirst().first)
         let second = try #require(first.focusTargets.dropFirst(2).first)
         let after = try #require(first.focusTargets.last)
+        let childDocument = try #require(first.documentID(forFocusTarget: inside.id))
+        let childViewport = try #require(first.documentViewports.first { $0.documentID == childDocument })
+        let childOrigin = childViewport.rect.origin
+        #expect(first.hit(at: CGPoint(x: childOrigin.x + 90, y: childOrigin.y + 5))?.cursor == "crosshair")
+        #expect(
+            first.hit(at: CGPoint(x: childOrigin.x + 1, y: childOrigin.y + 1))?.documentID == first.documentID
+        )
+        let skipped = try #require(first.documentViewports.first { $0.documentID != childDocument }).rect
+        #expect(first.hit(at: CGPoint(x: skipped.midX, y: skipped.midY))?.documentID == first.documentID)
         let childLink = try #require(
             first.inputRegions.filter {
-                $0.documentID != first.documentID && $0.focusID == inside.id
-                    && $0.rect.intersects(first.documentViewports.first!.rect)
+                $0.documentID == childDocument && $0.focusID == inside.id
+                    && $0.rect.intersects(childViewport.rect)
             }.min { $0.rect.minY < $1.rect.minY }
         )
         try click(viewport, at: childLink.rect)

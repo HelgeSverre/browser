@@ -80,9 +80,8 @@ extension Engine {
             at point: CGPoint,
             in parent: PaintSpace,
             clippingTo hitClip: HitClip = HitClip(bounds: canvas),
-            inheritedCursor: String = "",
-            inheritedPointerEvents: String = "",
             inheritedVisibility: String = "",
+            ancestorTextVisible: Bool = true,
             flow: FlowPaint? = nil
         ) {
             let space = parent.translated(by: box)
@@ -95,8 +94,8 @@ extension Engine {
             let rect = space.map(local)
             let bounds = space.snapped(local)
             if !box.isGenerated { result.frames[ObjectIdentifier(box.node)] = rect }
-            let cursor = box["cursor"].isEmpty ? inheritedCursor : box["cursor"]
-            let pointerEvents = box["pointer-events"].isEmpty ? inheritedPointerEvents : box["pointer-events"]
+            let cursor = box["cursor"]
+            let pointerEvents = box["pointer-events"]
             let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
             if !box.isGenerated {
                 interactions.record(
@@ -121,9 +120,11 @@ extension Engine {
                 )
             }
             let start = result.displayList.commands.count
+            let effects = box.groupEffects
+            let textVisible = ancestorTextVisible && effects?.opacity != 0
             // Transparent boxes retain their hit regions and focusability.
             defer {
-                if let effects = box.groupEffects {
+                if let effects {
                     result.displayList.commands.isolate(effects, from: start, clippedTo: canvas)
                 }
             }
@@ -244,9 +245,30 @@ extension Engine {
                     )
                 {
                     result.displayList.append(child, at: origin, clippedTo: contentClip.bounds)
+                    interactions.recordHit(
+                        box.node,
+                        bounds: space.map(content),
+                        clippingTo: contentClip,
+                        cursor: cursor,
+                        pointerEvents: pointerEvents,
+                        containsEmbeddedContent: true
+                    )
                 }
                 let clipLabel = box.select != nil && !box.lines.isEmpty
                 if clipLabel { result.displayList.commands.append(.clip(space.snapped(content), radius: 0)) }
+                if textVisible, !clipLabel {
+                    for source in box.textSources where source.isVisible {
+                        guard let owner = source.owner else { continue }
+                        interactions.recordHit(
+                            owner,
+                            bounds: source.bounds.offsetBy(dx: origin.x, dy: origin.y),
+                            clippingTo: contentClip,
+                            cursor: source.cursor,
+                            pointerEvents: source.pointerEvents,
+                            selectableText: source.selectable
+                        )
+                    }
+                }
                 for command in box.lines {
                     if case .text(let text, let font, _, let point, _) = command {
                         let outset = CTFontGetSize(font) * 2
@@ -269,9 +291,8 @@ extension Engine {
                     at: fixed ? .zero : content.origin,
                     in: fixed ? viewportSpace : space,
                     clippingTo: fixed ? HitClip(bounds: canvas) : contentClip,
-                    inheritedCursor: cursor,
-                    inheritedPointerEvents: pointerEvents,
                     inheritedVisibility: visibility,
+                    ancestorTextVisible: textVisible,
                     flow: flow
                 )
             }

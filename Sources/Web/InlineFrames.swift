@@ -268,26 +268,32 @@ extension Page {
     private func interactionRegions(
         in result: LayoutResult,
         origin: CGPoint,
-        clip: CGRect
+        clip: CGRect,
+        containingFrameBoundaries: [DocumentHitRegion.Boundary] = []
     ) -> [DocumentHitRegion] {
-        var regions = result.hitRegions.compactMap { region -> DocumentHitRegion? in
+        var regions: [DocumentHitRegion] = []
+        for region in result.hitRegions {
             let rect = region.rect.offsetBy(dx: origin.x, dy: origin.y).intersection(clip)
-            guard !rect.isEmpty else { return nil }
-            return DocumentHitRegion(
-                documentID: ObjectIdentifier(document),
-                nodeID: region.nodeID,
-                focusID: region.focusID,
-                rect: rect,
-                viewportOrigin: origin,
-                cursor: region.cursor
-            )
-        }
-        for id in result.embeddedViewportOrder {
-            guard let viewport = result.embeddedViewports[id] else { continue }
-            guard let frame = inlineFrames[id], let child = frame.paintedResult else { continue }
-            let rect = viewport.offsetBy(dx: origin.x, dy: origin.y).intersection(clip)
             guard !rect.isEmpty else { continue }
+            let boundary = DocumentHitRegion.Boundary(region: region, origin: origin)
+            regions.append(
+                DocumentHitRegion(
+                    documentID: ObjectIdentifier(document),
+                    nodeID: region.nodeID,
+                    focusID: region.focusID,
+                    rect: rect,
+                    viewportOrigin: origin,
+                    boundary: boundary,
+                    containingFrameBoundaries: containingFrameBoundaries
+                )
+            )
+            // Insert child hits where the child display list was painted, so a
+            // later parent overlay can win the same hit test as it does in paint.
+            guard region.containsEmbeddedContent, let viewport = result.embeddedViewports[region.nodeID],
+                let frame = inlineFrames[region.nodeID], let child = frame.paintedResult
+            else { continue }
             let childOrigin = viewport.origin.translated(by: origin)
+            let childBoundaries = containingFrameBoundaries + [boundary]
             regions.append(
                 DocumentHitRegion(
                     documentID: ObjectIdentifier(frame.page.document),
@@ -295,11 +301,17 @@ extension Page {
                     focusID: nil,
                     rect: rect,
                     viewportOrigin: childOrigin,
-                    cursor: "auto"
+                    boundary: nil,
+                    containingFrameBoundaries: childBoundaries
                 )
             )
             regions.append(
-                contentsOf: frame.page.interactionRegions(in: child, origin: childOrigin, clip: rect)
+                contentsOf: frame.page.interactionRegions(
+                    in: child,
+                    origin: childOrigin,
+                    clip: rect,
+                    containingFrameBoundaries: childBoundaries
+                )
             )
         }
         return regions
