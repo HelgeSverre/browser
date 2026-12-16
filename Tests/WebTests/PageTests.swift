@@ -1774,12 +1774,19 @@ import Web
     }
 
     @Test func inlineFramesResizeNestAndReleaseReplacedDocuments() async throws {
-        let nested = "<style>body{margin:0}div{width:100%;height:20px;background:#0000ff}</style><div></div>"
-        let child =
-            "<style>body{margin:0}section{width:50vw;height:10px;background:#ff0000}iframe{display:block;width:40px;height:20px;border:0}</style><section></section><iframe srcdoc='\(nested)'></iframe>"
+        let nested = """
+            <style>body{margin:0}div{width:100%;height:20px;background:#0000ff}</style>
+            <div></div><a href=/nested tabindex=1>Nested</a>
+            """
+        let child = """
+            <style>body{margin:0}section{width:50vw;height:10px;background:#ff0000}iframe{display:block;width:40px;height:20px;border:0}</style>
+            <section></section><a href=/child tabindex=-1>Child</a><iframe srcdoc='\(nested)'></iframe>
+            """
         let page = Page(
-            html:
-                "<style>body{margin:0}iframe{display:block;width:50%;height:50px;border:0}</style><iframe srcdoc=\"\(child)\"></iframe>",
+            html: """
+                <style>body{margin:0}iframe{display:block;width:50%;height:50px;border:0}</style>
+                <a href=/before tabindex=2>Before</a><iframe srcdoc="\(child)"></iframe><a href=/after>After</a>
+                """,
             url: origin
         )
         try await page.prepare(session: BrowserSession())
@@ -1798,16 +1805,41 @@ import Web
         #expect(fill(Color(1, 0, 0, 1), in: narrow)?.size == CGSize(width: 50, height: 10))
         #expect(fill(Color(1, 0, 0, 1), in: wide)?.size == CGSize(width: 75, height: 10))
         #expect(fill(Color(0, 0, 1, 1), in: wide)?.size == CGSize(width: 40, height: 20))
-        iframe.attributes["srcdoc"] =
-            "<style>body{margin:0}div{width:100%;height:20px;background:#00ff00}</style><div></div>"
+
+        let rootID = ObjectIdentifier(page.document)
+        let documents = page.documentViewports(in: wide)
+        let childID = try #require(documents.first?.documentID)
+        let nestedID = try #require(documents.dropFirst().first?.documentID)
+        let focus = page.compositedFocusTargets(in: wide)
+        #expect(focus.programmatic.map(\.href) == ["/before", "/child", "/nested", "/after"])
+        #expect(focus.focus.map(\.href) == ["/nested", "/before", "/after"])
         #expect(
-            page.layout(viewport: CGSize(width: 200, height: 100)).displayList.commands.contains { command in
-                if case .fill(_, let color, _) = command { return color == Color(0, 1, 0, 1) }
-                return false
-            }
+            focus.programmatic.map { focus.documentOwners[$0.id] } == [rootID, childID, nestedID, rootID]
+        )
+
+        iframe.attributes["srcdoc"] =
+            "<style>body{margin:0}div{width:100%;height:20px;background:#00ff00}</style><div></div><a href=/replacement>Replacement</a>"
+        let replaced = page.layout(viewport: CGSize(width: 200, height: 100))
+        #expect(fill(Color(0, 1, 0, 1), in: replaced) != nil)
+        let replacementID = try #require(page.documentViewports(in: replaced).first?.documentID)
+        let replacedFocus = page.compositedFocusTargets(in: replaced)
+        #expect(replacedFocus.programmatic.map(\.href) == ["/before", "/replacement", "/after"])
+        #expect(replacedFocus.focus.map(\.href) == ["/before", "/replacement", "/after"])
+        #expect(
+            replacedFocus.documentOwners
+                == Dictionary(
+                    uniqueKeysWithValues: zip(
+                        replacedFocus.programmatic.map(\.id),
+                        [rootID, replacementID, rootID]
+                    )
+                )
         )
         #expect(iframe.parent?.remove(iframe) == true)
-        _ = page.layout(viewport: CGSize(width: 200, height: 100))
+        let removed = page.layout(viewport: CGSize(width: 200, height: 100))
+        let remaining = page.compositedFocusTargets(in: removed)
+        #expect(remaining.programmatic.map(\.href) == ["/before", "/after"])
+        #expect(Set(remaining.documentOwners.values) == [rootID])
+        #expect(remaining.documentOwners.count == 2)
         #expect(page.inlineFrameCount == 0)
     }
 
