@@ -1,6 +1,6 @@
+import CSS
 import DOM
 import JavaScript
-import Layout
 
 extension ScriptBridge {
     func installComputedStyle() {

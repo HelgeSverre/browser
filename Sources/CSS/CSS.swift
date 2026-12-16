@@ -82,7 +82,22 @@ public struct StyleSheet: Sendable {
         guard let value = CSSComponentScanner.declarationValue(text, custom: custom), !value.important,
             !rejectsNonzeroUnitlessLength(property: name, value: value.text)
         else { return nil }
-        return value.text
+        return custom ? value.text : CSSPropertyValue.normalized(value.text, for: name)
+    }
+
+    /// The one-argument form of CSS.supports also accepts a bare declaration.
+    package static func supports(_ source: String) -> Bool {
+        var text = source.trimmingCharacters(in: .cssWhitespace)
+        if text.first == "(", matchingParen(in: text, from: text.startIndex) == text.indices.last {
+            text = text.dropFirst().dropLast().trimmingCharacters(in: .cssWhitespace)
+        }
+        if text.prefix(9).lowercased() == "selector(", text.last == ")" {
+            return ElementSelector(validating: String(text.dropFirst(9).dropLast())) != nil
+        }
+        guard let index = firstTopLevelColon(text) else { return false }
+        let property = text[..<index].trimmingCharacters(in: .cssWhitespace)
+        let value = String(text[text.index(after: index)...])
+        return propertyValue(value, for: property) != nil
     }
 
     /// Parses the declarations represented by an element's `style` attribute.
@@ -629,13 +644,17 @@ private struct CSSParser {
 
     static func specifiedDeclarations(_ text: String) -> [CSSSpecifiedDeclaration] {
         var output: [CSSSpecifiedDeclaration] = []
-        forEachDeclaration(in: text) { output.append($0) }
+        forEachDeclaration(in: text, serialize: true) { output.append($0) }
         return output
     }
 
     /// Both CSSOM and the cascade consume the same declarations. Only the
     /// cascade expands shorthand values into the properties used for layout.
-    private static func forEachDeclaration(in text: String, _ visit: (CSSSpecifiedDeclaration) -> Void) {
+    private static func forEachDeclaration(
+        in text: String,
+        serialize: Bool = false,
+        _ visit: (CSSSpecifiedDeclaration) -> Void
+    ) {
         for item in splitTopLevel(text, separator: ";") {
             guard let colon = firstTopLevelColon(item) else { continue }
             let rawName = item[..<colon].trimmingCharacters(in: .cssWhitespace)
@@ -647,7 +666,15 @@ private struct CSSParser {
             guard let value = CSSComponentScanner.declarationValue(rawValue, custom: custom),
                 !rejectsNonzeroUnitlessLength(property: name, value: value.text)
             else { continue }
-            visit(CSSSpecifiedDeclaration(name: name, value: value.text, important: value.important))
+            guard let normalized = custom ? value.text : CSSPropertyValue.normalized(value.text, for: name)
+            else { continue }
+            visit(
+                CSSSpecifiedDeclaration(
+                    name: name,
+                    value: serialize ? normalized : value.text,
+                    important: value.important
+                )
+            )
         }
     }
 

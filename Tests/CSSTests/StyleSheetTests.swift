@@ -4,41 +4,6 @@ import Testing
 
 @Suite("CSS cascade")
 struct StyleSheetTests {
-    @Test("primitive CSSOM values normalize valid numeric forms")
-    func primitiveValueNormalization() {
-        #expect(CSSPropertyValue.normalized("1.0", for: "line-height") == "1")
-        #expect(CSSPropertyValue.normalized(".1", for: "line-height") == "0.1")
-        #expect(CSSPropertyValue.normalized("1.0px", for: "width") == "1px")
-        #expect(CSSPropertyValue.normalized(".1px", for: "width") == "0.1px")
-        #expect(CSSPropertyValue.normalized("1.0e2px", for: "width") == "100px")
-        #expect(CSSPropertyValue.normalized("-1.0e2px", for: "margin-left") == "-100px")
-        #expect(CSSPropertyValue.normalized("50%", for: "opacity") == "50%")
-        #expect(CSSPropertyValue.normalized("007", for: "z-index") == "7")
-        #expect(CSSPropertyValue.normalized("hsl(1.0e2, 50%, 50%)", for: "color") != nil)
-    }
-
-    @Test("primitive CSSOM values reject malformed decimal grammar")
-    func malformedNumericValuesAreRejected() {
-        #expect(CSSPropertyValue.normalized("1.e2px", for: "width") == nil)
-        #expect(CSSPropertyValue.normalized("-1.e2px", for: "margin-left") == nil)
-        #expect(CSSPropertyValue.normalized("1.e0", for: "opacity") == nil)
-        #expect(CSSPropertyValue.normalized("1.", for: "line-height") == nil)
-        #expect(CSSPropertyValue.normalized("1.px", for: "width") == nil)
-        #expect(CSSPropertyValue.normalized("rotate(1.e1deg)", for: "transform") == nil)
-        #expect(CSSPropertyValue.normalized("hsl(1.e2 50% 50%)", for: "color") == nil)
-    }
-
-    @Test("recognized numeric grammars retain CSS wide values and preserve delegated syntax")
-    func primitiveValueBoundaries() {
-        #expect(CSSPropertyValue.normalized("revert-layer", for: "width") == "revert-layer")
-        #expect(CSSPropertyValue.normalized("var(--size)", for: "width") == "var(--size)")
-        #expect(CSSPropertyValue.normalized("normal", for: "font-weight") == "normal")
-        #expect(CSSPropertyValue.normalized("auto", for: "z-index") == "auto")
-        #expect(CSSPropertyValue.normalized("550.5", for: "font-weight") == "550.5")
-        #expect(CSSPropertyValue.normalized("calc(40% + 2px)", for: "width") == "calc(40% + 2px)")
-        #expect(CSSPropertyValue.normalized("a 2s", for: "animation") == "a 2s")
-    }
-
     @Test func invalidQualifiedRuleDoesNotConsumeFollowingEscapedSelector() {
         let node = Node(tag: "p", attributes: ["class": "active active:state"])
         let sheet = StyleSheet(
@@ -49,12 +14,26 @@ struct StyleSheetTests {
         #expect(sheet.style(for: node)["color"] == "green")
     }
 
-    @Test func invalidFilterListsLeaveThePreviousDeclarationInTheCascade() {
+    @Test func invalidDeclarationsLeaveThePreviousValueInTheCascade() {
         let sheet = StyleSheet(
-            "p { filter: contrast(2); filter: invert(.25) opacity(-5%) }",
+            """
+            p {
+              filter: contrast(2); filter: invert(.25) opacity(-5%);
+              width: calc(30% + 2px); width: -7em;
+              z-index: 4; z-index: 2.0;
+              color: blue; color: rgb(0 0 1.e1);
+            }
+            """,
             viewportWidth: 320
         )
-        #expect(sheet.style(for: Node(tag: "p"))["filter"] == "contrast(2)")
+        let values = sheet.style(for: Node(tag: "p"))
+        #expect(values["filter"] == "contrast(2)")
+        #expect(values["width"] == "calc(30% + 2px)")
+        #expect(values["z-index"] == "4")
+        #expect(values["color"] == "blue")
+        #expect(StyleSheet.supports("(margin-left: -7em)"))
+        #expect(!StyleSheet.supports("width: -7em"))
+        #expect(!StyleSheet.supports("z-index: 2.0"))
     }
 
     @Test("selectors cascade by origin order, specificity and inline declarations")

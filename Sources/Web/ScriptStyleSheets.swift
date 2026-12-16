@@ -34,6 +34,14 @@ private final class SheetBinding {
 extension ScriptBridge {
     /// Only inline sheets are exposed until the origin of linked sheets is tracked.
     func installStyleSheets(on documentObject: JSObject) {
+        let css = JSObject()
+        css.defineHostFunction("supports") { arguments in
+            guard let first = arguments.first else { throw JSError.type("Missing CSS condition") }
+            if arguments.count == 1 { return .boolean(StyleSheet.supports(first.description)) }
+            return .boolean(StyleSheet.propertyValue(arguments[1].description, for: first.description) != nil)
+        }
+        window["CSS"] = .object(css)
+
         let list = makeRuleList(
             count: { [weak self] in self?.authorSheets.current.inline.count ?? 0 },
             item: { [weak self] index in

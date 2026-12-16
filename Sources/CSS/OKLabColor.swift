@@ -1,11 +1,9 @@
-import CSS
 import Foundation
-import Graphics
 import simd
 
 /// Parses absolute `oklab()` components and converts them to the engine's
 /// gamma-encoded sRGB color representation.
-func parseOKLab(_ body: String) -> Color? {
+func parseOKLab(_ body: String) -> SIMD4<Float>? {
     guard let arguments = parseOKLabArguments(body),
         let lightness = oklabUnitInterval(arguments.components[0]),
         let a = oklabOpponent(arguments.components[1]),
@@ -17,7 +15,7 @@ func parseOKLab(_ body: String) -> Color? {
 
 /// Parses absolute `oklch()` components and converts polar chroma and hue to
 /// the rectangular OKLab components used by the conversion matrices.
-func parseOKLCH(_ body: String) -> Color? {
+func parseOKLCH(_ body: String) -> SIMD4<Float>? {
     guard let arguments = parseOKLabArguments(body),
         let lightness = oklabUnitInterval(arguments.components[0]),
         let chroma = oklabChroma(arguments.components[1]),
@@ -83,9 +81,9 @@ private func oklabComponent(_ text: String, percentageScale: Double) -> Double? 
     return isPercentage ? value * percentageScale : value
 }
 
-private func oklabColor(lightness: Double, a: Double, b: Double, alpha: Double) -> Color {
+private func oklabColor(lightness: Double, a: Double, b: Double, alpha: Double) -> SIMD4<Float> {
     let encodedSRGB = gamutMappedSRGB(for: SIMD3(lightness, a, b))
-    return Color(Float(encodedSRGB.x), Float(encodedSRGB.y), Float(encodedSRGB.z), Float(alpha))
+    return SIMD4<Float>(Float(encodedSRGB.x), Float(encodedSRGB.y), Float(encodedSRGB.z), Float(alpha))
 }
 
 private func gamutMappedSRGB(for source: SIMD3<Double>) -> SIMD3<Double> {
