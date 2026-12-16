@@ -128,12 +128,20 @@ extension ViewportTests {
         #expect(window.bookmarksPosition == .bottom)
     }
 
-    @Test func aProfileThatCannotSaveIsReportedOnceOnTheFirstWindow() throws {
+    @Test(arguments: [true, false])
+    func aProfileThatCannotSaveIsReportedOnceOnTheFirstWindow(lockHeld: Bool) throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let holder = UserProfile(location: .directory(directory))
-        holder.settings.update { $0.accent = .teal }
-        holder.flush()
+        let holder = lockHeld ? UserProfile(location: .directory(directory)) : nil
+        if let holder {
+            holder.settings.update { $0.accent = .teal }
+            holder.flush()
+        } else {
+            try FileManager.default.createDirectory(
+                at: directory.appending(path: "profile.lock"),
+                withIntermediateDirectories: true
+            )
+        }
 
         let browser = makeBrowser(profile: UserProfile(location: .directory(directory)))
         defer { for tab in browser.tabs { tab.close() } }
@@ -144,8 +152,8 @@ extension ViewportTests {
         let window = try #require(browser.openTab().host as? BrowserWindow)
         #expect(reports.map(\.0) == [.locked])
         #expect(reports.first?.1 === window.window)
-        // The other instance's settings are shown, and nothing more is said.
-        #expect(browser.profile.settings.value.accent == .teal)
+        // Stored settings are still shown when available.
+        #expect(browser.profile.settings.value.accent == (lockHeld ? .teal : Settings().accent))
         browser.openWindow()
         browser.profile.settings.update { $0.accent = .pink }
         browser.windows.last?.close()
@@ -155,6 +163,51 @@ extension ViewportTests {
             #expect(!text.title.isEmpty && !text.detail.isEmpty)
         }
         withExtendedLifetime(holder) {}
+    }
+
+    @Test(arguments: [false, true])
+    func aDelayedSaveFailureReachesTheOpenWindowOnce(afterRecovery: Bool) async throws {
+        let directory = temporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: directory) }
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        if afterRecovery {
+            try Data("broken".utf8).write(to: directory.appending(path: "favorites.json"))
+        }
+        let scheduler = ManualWriteScheduler()
+        let profile = UserProfile(location: .directory(directory), scheduler: scheduler)
+        let browser = makeBrowser(profile: profile)
+        defer { for tab in browser.tabs { tab.close() } }
+        var reports: [(StoreFailure, NSWindow)] = []
+        browser.onProfileProblem = { reports.append(($0, $1)) }
+        let window = try #require(browser.openTab().host as? BrowserWindow)
+        let initial: [StoreFailure] = afterRecovery ? [.corrupt] : []
+        let settings = profile.settings
+        settings.update { $0.accent = .teal }
+        profile.flush()
+        #expect(reports.map(\.0) == initial)
+
+        func runWrites() async {
+            _ = await Task.detached { scheduler.runPending() }.value
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        }
+
+        // Blocking rotation leaves the last saved settings in place, with the window still open.
+        let obstruction = directory.appending(path: "settings.json.bak", directoryHint: .isDirectory)
+        try manager.createDirectory(at: obstruction, withIntermediateDirectories: false)
+        for accent in [Settings.Accent.green, .pink] {
+            settings.update { $0.accent = accent }
+            await runWrites()
+            #expect(settings.failure == .write)
+            #expect(reports.map(\.0) == initial + [.write])
+            #expect(reports.last?.1 === window.window)
+        }
+        try manager.removeItem(at: obstruction)
+        settings.update { $0.accent = .purple }
+        await runWrites()
+        #expect(settings.failure == nil)
+        #expect(UserProfile(location: .directory(directory)).settings.value.accent == .purple)
+        #expect(reports.map(\.0) == initial + [.write])
     }
 
     @Test func colourModeAndAccentFollowTheSettingsInEveryOpenWindow() throws {

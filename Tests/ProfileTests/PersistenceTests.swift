@@ -71,8 +71,10 @@ let noteMigrations: [Migration] = [
         #expect(!exists("settings.json.bak"))
     }
 
-    @Test func aFailedWriteKeepsTheChangeAndTheNextChangeRetries() throws {
+    @Test func aFailedWriteKeepsTheChangeAndTheNextChangeRetries() async throws {
         let profile = launch()
+        var reported = false
+        profile.onWriteFailure = { reported = true }
         try setPermissions(0o555)
         profile.settings.update { $0.accent = .purple }
         scheduler.runPending()
@@ -86,6 +88,9 @@ let noteMigrations: [Migration] = [
         let saved = try stored(Settings.self, in: "settings.json")
         #expect(saved.accent == .purple)
         #expect(saved.compactTabs)
+        // A retry on the same turn resolved the problem before the main queue could show a warning.
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        #expect(!reported)
     }
 
     @Test(arguments: ["settings.json.tmp", "settings.json.bak", "settings.json"])
