@@ -316,6 +316,7 @@ extension JSParser {
     func arrowHead() throws -> ArrowHead? {
         if case .identifier("async") = current.kind, !tokens[min(index + 1, tokens.count - 1)].newlineBefore {
             if case .identifier(let name) = peek(), peek(2) == .punctuator("=>") {
+                try checkIdentifier(name, token: tokens[index + 1])
                 return .asyncIdentifier(name)
             }
             if peek() == .punctuator("(") {

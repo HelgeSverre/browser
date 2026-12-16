@@ -291,6 +291,9 @@ final class JSParser {
         if token.escaped, JSLexer.keywords.contains(name) {
             throw JSSyntaxFailure("the reserved word '\(name)' cannot be spelled with an escape")
         }
+        if state.isModule, !state.isFunction, name == "await" {
+            throw JSSyntaxFailure.unsupported("top-level await")
+        }
         if state.isAsync, name == "await" {
             throw JSSyntaxFailure("'await' cannot be used in an async function")
         }

@@ -69,6 +69,9 @@ struct LanguageSemanticsTests {
         #expect(throws: (any Error).self) {
             try context.evaluateModule("010", sourceName: "strict.js", importMeta: JSObject())
         }
+        #expect(throws: (any Error).self) {
+            try context.evaluateModule("await value", sourceName: "await.js", importMeta: JSObject())
+        }
     }
 
     @Test("module-only and unresolved module syntax is rejected explicitly")
