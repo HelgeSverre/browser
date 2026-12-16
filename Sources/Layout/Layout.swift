@@ -39,8 +39,9 @@ public final class LayoutEngine {
         scriptingEnabled: Bool = true, scale: Double = 1, scrollbarStyle: ScrollbarStyle = .overlay
     ) {
         let sheet = Self.styleSheet(css: css, scriptingEnabled: scriptingEnabled, viewportWidth: viewport.width)
-        self.init(document, sheet: sheet, viewport: viewport, images: images, fonts: fonts,
-                  scale: scale, scrollbarStyle: scrollbarStyle)
+        self.init(
+            document, sheet: sheet, viewport: viewport, images: images.mapValues(DecodedImage.init),
+            fonts: fonts, scale: scale, scrollbarStyle: scrollbarStyle)
     }
 
     package static func styleSheet(css: String, scriptingEnabled: Bool, viewportWidth: Double) -> StyleSheet {
@@ -49,7 +50,7 @@ public final class LayoutEngine {
     }
 
     package init(
-        _ document: Node, sheet: StyleSheet, viewport: CGSize, images: [String: CGImage], fonts: [String: [Data]],
+        _ document: Node, sheet: StyleSheet, viewport: CGSize, images: [String: DecodedImage], fonts: [String: [Data]],
         scale: Double, scrollbarStyle: ScrollbarStyle
     ) {
         engine = Engine(
@@ -134,7 +135,7 @@ final class Box {
     let lineHeight: Double
     let spacing: TextSpacing
     var color: Color
-    var image: CGImage?
+    var image: DecodedImage?
     var select: SelectControl?
     var isReplaced: Bool { image != nil || node.tag == "svg" }
     var frame = CGRect.zero
@@ -256,14 +257,14 @@ final class Engine {
     var scale: Double
     var scrollbarStyle: ScrollbarStyle = .overlay
     var sheet: StyleSheet
-    let images: [String: CGImage]
+    let images: [String: DecodedImage]
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
 
     func clearMatches() { matched.removeAll(keepingCapacity: true) }
 
-    init(viewport: CGSize, sheet: StyleSheet, images: [String: CGImage], fonts: FontBook, scale: Double = 1) {
+    init(viewport: CGSize, sheet: StyleSheet, images: [String: DecodedImage], fonts: FontBook, scale: Double = 1) {
         self.viewport = viewport
         self.scale = Self.validScale(scale)
         self.sheet = sheet
@@ -407,7 +408,7 @@ final class Engine {
         } else if box.node.tag == "svg" {
             preferred = SVGImage.intrinsicSize(box.node).width
         } else if let image = box.image {
-            preferred = Double(image.width)
+            preferred = image.naturalSize.width
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
         } else {
@@ -460,7 +461,7 @@ final class Engine {
             let intrinsic = SVGImage.intrinsicSize(box.node)
             natural = w * intrinsic.height / intrinsic.width
         } else if let image = box.image {
-            natural = w * Double(image.height) / Double(image.width)
+            natural = w * image.naturalSize.height / image.naturalSize.width
         } else if box.display.contains("grid") {
             natural = grid(box, width: w, height: h)
         } else if box.display.contains("flex") {

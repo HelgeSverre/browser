@@ -1,6 +1,7 @@
 import DOM
 import Foundation
 import Graphics
+import ImageIO
 import Layout
 import Networking
 import Synchronization
@@ -530,6 +531,33 @@ import Web
         })
         #expect(page.fonts["Test Data"] == [font])
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func replacedElementsAndBackgroundsUseOriginalImageDimensions() async throws {
+        let bitmap = try #require(CGContext(
+            data: nil, width: 3072, height: 5, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(bitmap.makeImage()), nil)
+        try #require(CGImageDestinationFinalize(destination))
+        let source = "data:image/png;base64,\(data.base64EncodedString())"
+        let page = Page(
+            html: """
+                <img src="\(source)" style="display:block">
+                <div style="height:10px;background-image:url(\(source))"></div>
+                """, url: origin)
+        try await page.prepare(session: BrowserSession())
+        let layout = page.layout(viewport: CGSize(width: 3200, height: 80))
+        let image = try #require(page.document.descendants.first { $0.tag == "img" })
+        let natural = CGSize(width: bitmap.width, height: bitmap.height)
+        let decoded = try #require(page.images[source])
+        #expect(decoded.bitmap.width < bitmap.width)
+        #expect(layout.frames[ObjectIdentifier(image)]?.size == natural)
+        #expect(layout.displayList.commands.contains {
+            if case .tile(_, _, let pattern) = $0 { return pattern.size == natural }
+            return false
+        })
     }
 
     @Test func binaryDataImagesReplaceFallbackContentAndPreserveTheStyleAttribute() async throws {

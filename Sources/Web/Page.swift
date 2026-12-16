@@ -30,7 +30,7 @@ public final class Page {
         parsedSheet = sheet
         return sheet
     }
-    public private(set) var images: [String: CGImage] = [:]
+    public private(set) var images: [String: DecodedImage] = [:]
     public private(set) var fonts: [String: [Data]] = [:]
     public var title: String {
         document.documentTitle ?? url.absoluteString
@@ -342,7 +342,7 @@ public final class Page {
         for (name, path) in faces {
             if let file = files[path] { fonts[name, default: []].append(file.data) }
         }
-        var decoded: [URL: CGImage] = [:]
+        var decoded: [URL: DecodedImage] = [:]
         for source in sources.sorted() {
             try Task.checkCancellation()
             guard let file = files[source] else { continue }
@@ -432,20 +432,25 @@ public final class Page {
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }
 
-    private static func decode(_ data: Data) -> CGImage? {
+    private static func decode(_ data: Data) -> DecodedImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = metadata[kCGImagePropertyPixelWidth] as? Int,
             let height = metadata[kCGImagePropertyPixelHeight] as? Int,
             width > 0, height > 0, width <= 67_108_864 / height
         else { return nil }
-        if width > 2048 || height > 2048 {
+        let bitmap: CGImage?
+        let maximumSide = 2048
+        if max(width, height) > maximumSide {
             let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 2048,
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maximumSide,
             ]
-            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        } else {
+            bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        return bitmap.map { DecodedImage(bitmap: $0, naturalSize: CGSize(width: width, height: height)) }
     }
 
     /// External styles resolve relative references against the sheet's final response URL.

@@ -60,17 +60,16 @@ extension Engine {
             let positioningBox = (root ?? box).backgroundBox(origins[index], in: rect)
             let area = attachments[index] == "fixed" ? canvas : space.snapped(positioningBox)
             let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }
-            let intrinsic = source.map { CGSize(width: $0.width, height: $0.height) }
             guard let geometry = BackgroundGeometry(
-                box: box, area: area, visible: bounds.intersection(canvas), intrinsic: intrinsic, scale: scale,
+                box: box, area: area, visible: bounds.intersection(canvas), intrinsic: source?.naturalSize, scale: scale,
                 size: sizes[index], position: positions[index], repeatValue: repeats[index]
             ) else { continue }
 
             let command: DrawCommand
             if let source {
                 command = repeats[index] == "no-repeat"
-                    ? .image(source, geometry.bounds)
-                    : .tile(source, geometry.bounds, pattern: geometry.pattern)
+                    ? .image(source.bitmap, geometry.bounds)
+                    : .tile(source.bitmap, geometry.bounds, pattern: geometry.pattern)
             } else if let gradient = Gradient(layer.lowercased(), box: box, geometry: geometry) {
                 command = .gradient(gradient, geometry.bounds)
             } else {
