@@ -47,7 +47,7 @@ struct AcidTests {
 
         // Separate regression limits from the zero-pixel conformance check.
         #expect(acid1.difference.count < 25_000)
-        #expect(acid2.difference.count < 9_000)
+        #expect(acid2.difference.count <= 16)
     }
 
     private func compareAcid1() async throws -> AcidComparison {
