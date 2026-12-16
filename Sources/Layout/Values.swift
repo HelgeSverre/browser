@@ -23,8 +23,36 @@ struct CSSLength {
             viewport: viewport,
             percentageBasis: basis
         )
-        guard let result = parser.parse(), result.isFinite else { return nil }
-        return min(33_554_431, max(-33_554_431, result))
+        guard let result = parser.parse() else { return nil }
+        switch result {
+        case .length(let value): return Self.bounded(value)
+        // CSS permits a unitless zero wherever a length is expected.
+        case .number(let value) where value == 0: return 0
+        case .number: return nil
+        }
+    }
+
+    /// Resolves a CSS `<number>` without turning it into a length.
+    ///
+    /// A number-valued `calc()` remains a multiplier for properties such as
+    /// `line-height`, whose inherited value keeps that distinction.
+    func number(_ value: String) -> Double? {
+        guard !value.isEmpty, value.utf8.count <= 65_536 else { return nil }
+        var parser = LengthExpressionParser(
+            value,
+            fontSize: fontSize,
+            rootFontSize: rootFontSize,
+            zeroAdvance: zeroAdvance,
+            viewport: viewport,
+            percentageBasis: 0
+        )
+        guard case .number(let result) = parser.parse() else { return nil }
+        return Self.bounded(result)
+    }
+
+    private static func bounded(_ value: Double) -> Double? {
+        guard value.isFinite else { return nil }
+        return min(33_554_431, max(-33_554_431, value))
     }
 }
 
@@ -190,6 +218,16 @@ private func clamp(_ value: Double) -> Double { min(1, max(0, value)) }
 
 private struct LengthExpressionParser {
     private var depth = 0
+    enum Value: Equatable {
+        case number(Double)
+        case length(Double)
+
+        var rawValue: Double {
+            switch self {
+            case .number(let value), .length(let value): return value
+            }
+        }
+    }
     private enum Token: Equatable {
         case number(Double, String)
         case symbol(Character)
@@ -220,7 +258,7 @@ private struct LengthExpressionParser {
         self.percentageBasis = percentageBasis
     }
 
-    mutating func parse() -> Double? {
+    mutating func parse() -> Value? {
         let result = expression()
         return peek == .end ? result : nil
     }
@@ -236,40 +274,45 @@ private struct LengthExpressionParser {
         return true
     }
 
-    private mutating func expression() -> Double? {
+    private mutating func expression() -> Value? {
         guard var value = term() else { return nil }
         while true {
             if accept("+") {
                 guard let right = term() else { return nil }
-                value += right
+                guard let result = add(value, right) else { return nil }
+                value = result
             } else if accept("-") {
                 guard let right = term() else { return nil }
-                value -= right
+                guard let result = subtract(value, right) else { return nil }
+                value = result
             } else {
                 return value
             }
         }
     }
-    private mutating func term() -> Double? {
+    private mutating func term() -> Value? {
         guard var value = primary() else { return nil }
         while true {
             if accept("*") {
                 guard let right = primary() else { return nil }
-                value *= right
+                guard let result = multiply(value, right) else { return nil }
+                value = result
             } else if accept("/") {
-                guard let right = primary(), right != 0 else { return nil }
-                value /= right
+                guard let right = primary(), case .number(let divisor) = right, divisor != 0 else {
+                    return nil
+                }
+                value = map(value) { $0 / divisor }
             } else {
                 return value
             }
         }
     }
-    private mutating func primary() -> Double? {
+    private mutating func primary() -> Value? {
         guard depth < 48 else { return nil }
         depth += 1
         defer { depth -= 1 }
         if accept("+") { return primary() }
-        if accept("-") { return primary().map { -$0 } }
+        if accept("-") { return primary().map { map($0) { -$0 } } }
         if accept("(") {
             let value = expression()
             return accept(")") ? value : nil
@@ -287,48 +330,86 @@ private struct LengthExpressionParser {
         default: return nil
         }
     }
-    private mutating func function(_ name: String) -> Double? {
+    private mutating func function(_ name: String) -> Value? {
         switch name {
         case "calc":
             let value = expression()
             return accept(")") ? value : nil
         case "min", "max":
-            var values: [Double] = []
+            var values: [Value] = []
             repeat {
                 guard let value = expression() else { return nil }
                 values.append(value)
                 if accept(")") { break }
                 guard accept(",") else { return nil }
             } while true
-            return name == "min" ? values.min() : values.max()
+            guard let first = values.first, values.allSatisfy({ sameType($0, first) }) else { return nil }
+            return name == "min"
+                ? values.min { $0.rawValue < $1.rawValue }
+                : values.max { $0.rawValue < $1.rawValue }
         case "clamp":
             guard let low = expression(), accept(","), let value = expression(), accept(","),
                 let high = expression(), accept(")")
             else { return nil }
-            return max(low, min(value, high))
+            guard sameType(low, value), sameType(value, high) else { return nil }
+            return map(value) { max(low.rawValue, min($0, high.rawValue)) }
         default: return nil
         }
     }
-    private func dimension(_ value: Double, unit: String) -> Double? {
+    private func dimension(_ value: Double, unit: String) -> Value? {
         switch unit.lowercased() {
-        case "", "px": return value
-        case "%": return value * percentageBasis / 100
-        case "em": return value * fontSize
-        case "rem": return value * rootFontSize
-        case "ex", "rex": return value * fontSize * 0.5
-        case "ch": return value * (zeroAdvance ?? fontSize * 0.5)
-        case "rch", "ic", "ric": return value * fontSize * 0.5
-        case "lh", "rlh": return value * fontSize * 1.2
-        case "vw": return value * viewport.width / 100
-        case "vh": return value * viewport.height / 100
-        case "vmin": return value * min(viewport.width, viewport.height) / 100
-        case "vmax": return value * max(viewport.width, viewport.height) / 100
-        case "cm": return value * 96 / 2.54
-        case "mm": return value * 96 / 25.4
-        case "q": return value * 96 / 101.6
-        case "in": return value * 96
-        case "pt": return value * 96 / 72
-        case "pc": return value * 16
+        case "": return .number(value)
+        case "px": return .length(value)
+        case "%": return .length(value * percentageBasis / 100)
+        case "em": return .length(value * fontSize)
+        case "rem": return .length(value * rootFontSize)
+        case "ex", "rex": return .length(value * fontSize * 0.5)
+        case "ch": return .length(value * (zeroAdvance ?? fontSize * 0.5))
+        case "rch", "ic", "ric": return .length(value * fontSize * 0.5)
+        case "lh", "rlh": return .length(value * fontSize * 1.2)
+        case "vw": return .length(value * viewport.width / 100)
+        case "vh": return .length(value * viewport.height / 100)
+        case "vmin": return .length(value * min(viewport.width, viewport.height) / 100)
+        case "vmax": return .length(value * max(viewport.width, viewport.height) / 100)
+        case "cm": return .length(value * 96 / 2.54)
+        case "mm": return .length(value * 96 / 25.4)
+        case "q": return .length(value * 96 / 101.6)
+        case "in": return .length(value * 96)
+        case "pt": return .length(value * 96 / 72)
+        case "pc": return .length(value * 16)
+        default: return nil
+        }
+    }
+
+    private func map(_ value: Value, _ transform: (Double) -> Double) -> Value {
+        switch value {
+        case .number(let raw): return .number(transform(raw))
+        case .length(let raw): return .length(transform(raw))
+        }
+    }
+
+    private func sameType(_ left: Value, _ right: Value) -> Bool {
+        switch (left, right) {
+        case (.number, .number), (.length, .length): return true
+        default: return false
+        }
+    }
+
+    private func add(_ left: Value, _ right: Value) -> Value? {
+        guard sameType(left, right) else { return nil }
+        return map(left) { $0 + right.rawValue }
+    }
+
+    private func subtract(_ left: Value, _ right: Value) -> Value? {
+        guard sameType(left, right) else { return nil }
+        return map(left) { $0 - right.rawValue }
+    }
+
+    private func multiply(_ left: Value, _ right: Value) -> Value? {
+        switch (left, right) {
+        case (.number(let left), .number(let right)): return .number(left * right)
+        case (.number(let factor), .length(let length)), (.length(let length), .number(let factor)):
+            return .length(length * factor)
         default: return nil
         }
     }

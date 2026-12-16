@@ -24,6 +24,15 @@ import Testing
         #expect(lengths.resolve("auto", basis: 1) == nil)
     }
 
+    @Test func distinguishesNumberMathFromLengthMath() {
+        #expect(lengths.number("calc(5 / 4)") == 1.25)
+        #expect(lengths.number("calc(2 * .75)") == 1.5)
+        #expect(lengths.number("calc(1px / 2)") == nil)
+        #expect(lengths.resolve("calc(5 / 4)", basis: 1) == nil)
+        #expect(lengths.resolve("calc(0)", basis: 1) == 0)
+        #expect(lengths.resolve("calc(4px + 2)", basis: 1) == nil)
+    }
+
     @Test func parsesHexFunctionalAndNamedColors() {
         #expect(parseColor("#f008") == Color(1, 0, 0, Float(136) / 255))
         #expect(parseColor("#102030") == Color(Float(16) / 255, Float(32) / 255, Float(48) / 255, 1))
