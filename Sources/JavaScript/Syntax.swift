@@ -42,6 +42,8 @@ final class JSFunctionNode {
     var strict = false
     var isArrow = false
     var isAsync = false
+    /// The script or module that supplied this function's source text.
+    var dynamicImportReferrer: JSDynamicImportReferrer?
     /// A named function expression binds its own name in a scope around its closure.
     var bindsOwnName = false
     /// Methods and accessors cannot be constructed and own no `prototype` property.
@@ -99,6 +101,7 @@ final class JSTemplateSite {
 
 final class JSProgramNode {
     var body: [JSStatement] = []
+    var sourceName: String?
     var strict = false
     var varNames: [String] = []
     var declarations = JSDeclarations()
@@ -205,6 +208,8 @@ indirect enum JSExpression {
     case unary(String, JSExpression)
     case `await`(JSExpression)
     case importMeta
+    /// `import(specifier[, options])`.
+    case dynamicImport(JSExpression, JSExpression?)
     case binary(JSExpression, String, JSExpression)
     case sequence([JSExpression])
     case assignment(JSExpression, String, JSExpression)

@@ -3,6 +3,7 @@ import Foundation
 final class JSParser {
     enum Goal { case script, module }
     let goal: Goal
+    let sourceReferrer: JSDynamicImportReferrer
 
     /// Declaration and control-flow state of the function, or script, that is being parsed.
     final class FunctionState {
@@ -158,6 +159,7 @@ final class JSParser {
         var allowsNewTarget = false
         var forbidsArguments = false
         var privateNames: Set<String> = []
+        var dynamicImportReferrer: JSDynamicImportReferrer?
     }
 
     init(
@@ -165,12 +167,16 @@ final class JSParser {
         maximumTokens: Int,
         strict: Bool = false,
         goal: Goal = .script,
+        sourceName: String? = nil,
         context: EvalContext = EvalContext()
     ) {
         self.stackLimit = JSStackLimit()
         self.tokens = tokens
         self.maximumTokens = maximumTokens
         self.goal = goal
+        self.sourceReferrer =
+            context.dynamicImportReferrer
+            ?? (goal == .module ? .module(sourceName) : .script(sourceName))
         self.state = FunctionState(strict: strict || goal == .module, isFunction: false)
         self.state.allowsSuperProperty = context.allowsSuperProperty
         self.state.allowsSuperCall = context.allowsSuperCall
@@ -187,6 +193,7 @@ final class JSParser {
         self.maximumTokens = parent.maximumTokens
         self.stackLimit = parent.stackLimit
         self.goal = parent.goal
+        self.sourceReferrer = parent.sourceReferrer
         self.state = parent.state
         self.privateNames = parent.privateNames
         self.nesting = parent.nesting

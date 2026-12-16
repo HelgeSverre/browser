@@ -102,6 +102,7 @@ final class JSInterpreter {
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     var makeHostException: ((JSInterpreter, JSHostException) -> JSObject)?
     var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
+    var dynamicImportHandler: JSDynamicImportHandler?
     /// A FIFO with a moving read index. Cleared slots release consumed callbacks and reactions eagerly;
     /// compaction only moves the remaining suffix after enough entries have been consumed.
     private var jobs: [JSJob?] = []
@@ -188,6 +189,7 @@ final class JSInterpreter {
         nativeErrorPrototypes = [:]
         makeHostException = nil
         hostFunctions = [:]
+        dynamicImportHandler = nil
         symbolRegistry = [:]
         discardJobs()
         evalFunction = nil
@@ -213,14 +215,17 @@ final class JSInterpreter {
             let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex(
                 recording: locations
             )
-            return try JSParser(
+            let program = try JSParser(
                 tokens: tokens,
                 maximumTokens: limits.maximumTokens,
                 strict: strict,
                 goal: goal,
+                sourceName: sourceName,
                 context: context
             )
             .parseProgram()
+            program.sourceName = sourceName
+            return program
         } catch let failure as JSSyntaxFailure {
             guard let locations else { throw failure }
             throw locations.diagnostic(failure, source: source)
@@ -236,6 +241,7 @@ final class JSInterpreter {
             activations -= 1
             strict = savedStrict
         }
+        globalScope.dynamicImportReferrer = .script(program.sourceName)
         try instantiateGlobalDeclarations(of: program)
         if case .normal(let value) = try executeList(program.body, in: globalScope) {
             return value ?? .undefined
@@ -258,6 +264,7 @@ final class JSInterpreter {
         scope.isVarScope = true
         scope.thisValue = .undefined
         scope.importMeta = importMeta
+        scope.dynamicImportReferrer = .module(program.sourceName)
         instantiateModuleDeclarations(of: program, in: scope)
         if case .normal(let value) = try executeList(program.body, in: scope) {
             return value ?? .undefined
@@ -1091,8 +1098,12 @@ final class JSInterpreter {
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
         let function = makeObject(prototype: functionPrototype, kind: .function)
         var closure = scope
+        if let referrer = node.dynamicImportReferrer {
+            closure = makeScope(parent: closure)
+            closure.dynamicImportReferrer = referrer
+        }
         if node.bindsOwnName, let name = node.name {
-            closure = makeScope(parent: scope)
+            closure = makeScope(parent: closure)
             closure.bindings[name] = JSScope.Binding(
                 value: .object(function),
                 mutable: false,
@@ -1502,6 +1513,15 @@ final class JSInterpreter {
         throw JSError.syntax("'import.meta' is only valid in modules")
     }
 
+    func dynamicImportReferrer(in scope: JSScope) -> JSDynamicImportReferrer {
+        var current: JSScope? = scope
+        while let candidate = current {
+            if let referrer = candidate.dynamicImportReferrer { return referrer }
+            current = candidate.parent
+        }
+        return .script(nil)
+    }
+
     func varScope(of scope: JSScope) -> JSScope {
         var current = scope
         while !current.isVarScope, let parent = current.parent { current = parent }
@@ -1517,6 +1537,7 @@ final class JSInterpreter {
         let program: JSProgramNode
         do {
             var context = JSParser.EvalContext()
+            if let callerScope { context.dynamicImportReferrer = dynamicImportReferrer(in: callerScope) }
             if let callerScope, let function = functionScope(of: callerScope)?.function {
                 context.allowsNewTarget = true
                 context.allowsSuperProperty = function.homeObject != nil

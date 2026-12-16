@@ -403,6 +403,12 @@ extension JSInterpreter {
             return try evaluateControlExpression(expression, in: scope)
         case .function, .await, .unary:
             return try evaluateFunctionExpression(expression, in: scope)
+        case .dynamicImport(let specifier, let options):
+            return try dynamicImport(
+                try evaluate(specifier, in: scope),
+                options: try options.map { try evaluate($0, in: scope) },
+                in: scope
+            )
         case .assignment(let target, let operation, let value):
             return try evaluateAssignment(target, operation, value, in: scope)
         case .update(let target, let delta, let prefix):
@@ -509,6 +515,35 @@ extension JSInterpreter {
         case .unary(let operation, let operand): return try evaluateUnary(operation, operand, in: scope)
         default: preconditionFailure("expression classification changed")
         }
+    }
+
+    func dynamicImport(
+        _ specifier: JSValue,
+        options: JSValue?,
+        in scope: JSScope
+    ) throws -> JSValue {
+        let capability = newPromiseCapability()
+        do {
+            let requested = try toString(specifier)
+            if options != nil {
+                throw JSError.type("dynamic import options are not supported")
+            }
+            guard let handler = dynamicImportHandler else {
+                throw JSError.type("dynamic import is not supported by this host")
+            }
+            try resolvePromise(
+                capability.promise,
+                with: handler(
+                    JSDynamicImportRequest(specifier: requested, referrer: dynamicImportReferrer(in: scope))
+                )
+            )
+        } catch {
+            let reason =
+                catchValue(for: error)
+                ?? .object(makeError("TypeError", "dynamic import failed: \(error)"))
+            try rejectPromise(capability.promise, reason: reason)
+        }
+        return .object(capability.promise)
     }
 
     private func evaluateMemberExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
