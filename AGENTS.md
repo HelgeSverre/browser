@@ -41,6 +41,7 @@ Every agent and reviewer must treat target sites, screenshots and conformance pa
 
 - Keep plans, research, standards snapshots, fixtures and decisions under `agent/`. Write transient output in `agent/output/`.
 - Preserve other contributors' edits. Coordinate shared files with the integrator, especially Package.swift and workflows.
+- After integration, verify the reviewed changes reached the default branch. Remove the clean task worktree and its local and remote source branches. Preserve unmerged commits, active work and unrelated files.
 - Use idiomatic Swift 6 and system frameworks. Keep the JavaScript engine independent of HTML, layout and rendering. Embed no third-party browser engines.
 - Refactor duplicated or needlessly complicated code in the area being changed. Share behavior at the layer that owns it, keep Swift interfaces idiomatic and avoid unrelated churn.
 - Run the affected suite and verify generated files after input changes.

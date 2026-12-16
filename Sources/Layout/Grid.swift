@@ -11,31 +11,16 @@ extension Engine {
     func grid(_ box: Box, width: Double, height: Double?) -> Double {
         let columnGap = gridGap(box, axis: .column, basis: width)
         let rowGap = gridGap(box, axis: .row, basis: height ?? width)
-        var columns = gridTracks(box["grid-template-columns"], basis: width, fallback: box["grid-auto-columns"], fontSize: box.fontSize)
-        var rows = gridTracks(box["grid-template-rows"], basis: height ?? width, fallback: box["grid-auto-rows"], fontSize: box.fontSize)
-        if columns.isEmpty { columns = [.auto] }
-        if rows.isEmpty { rows = [.auto] }
-
-        let items = box.flow.filter { $0.display != "contents" }
-        let explicitColumnCount = columns.count
-        let explicitRowCount = rows.count
-        let columnOffset = gridLeadingImplicitTracks(
-            items, property: "grid-column", explicitTrackCount: explicitColumnCount)
-        let rowOffset = gridLeadingImplicitTracks(
-            items, property: "grid-row", explicitTrackCount: explicitRowCount)
-        if columnOffset > 0 {
-            columns.insert(contentsOf: repeatElement(columns.last ?? .auto, count: columnOffset), at: 0)
-        }
-        if rowOffset > 0 {
-            rows.insert(contentsOf: repeatElement(rows.last ?? .auto, count: rowOffset), at: 0)
-        }
-        let areas = gridOffsetAreas(
-            gridAreas(box["grid-template-areas"]), columns: columnOffset, rows: rowOffset)
-        let axes = GridAxes(
-            columns: GridAxisContext(explicitTrackCount: explicitColumnCount, offset: columnOffset),
-            rows: GridAxisContext(explicitTrackCount: explicitRowCount, offset: rowOffset))
+        let items = Array(box.flow.lazy.filter { $0.display != "contents" }.prefix(Self.gridTrackLimit))
+        let areas = gridAreas(box["grid-template-areas"])
+        var columnAxis = gridAxis(.column, in: box, items: items, basis: width,
+                                  minimum: areas.values.map { $0.columns.upperBound }.max() ?? 0)
+        var rowAxis = gridAxis(.row, in: box, items: items, basis: height ?? width,
+                               minimum: areas.values.map { $0.rows.upperBound }.max() ?? 0)
         let placements = gridPlacements(
-            items, columns: &columns, rows: &rows, areas: areas, flow: box["grid-auto-flow"], axes: axes)
+            items, columns: &columnAxis, rows: &rowAxis, areas: areas, flow: box["grid-auto-flow"])
+        let columns = columnAxis.tracks
+        let rows = rowAxis.tracks
 
         // Resolve fixed bases before querying intrinsic widths. An intrinsic pass
         // gives automatic tracks their min-content-ish base. The full spec has a
@@ -127,32 +112,38 @@ private extension Engine {
     }
 
     struct GridAxisPlacement {
-        let start: Int?
-        let end: Int?
+        let range: Range<Int>?
         let span: Int
 
-        func range() -> Range<Int>? {
-            if let start {
-                let upperBound = end.map { max(start + 1, $0) }
-                    ?? min(Engine.gridTrackLimit, start + span)
-                return start..<upperBound
+        init(start: Int?, end: Int?, span: Int) {
+            self.span = span
+            switch (start, end) {
+            case let (start?, end?) where start != end:
+                range = min(start, end)..<max(start, end)
+            case let (start?, _):
+                range = start..<(start + span)
+            case let (nil, end?):
+                range = (end - span)..<end
+            case (nil, nil):
+                range = nil
             }
-            if let end {
-                let lowerBound = max(0, end - span)
-                return lowerBound < end ? lowerBound..<end : nil
-            }
-            return nil
         }
     }
 
-    struct GridAxisContext {
-        let explicitTrackCount: Int
+    struct GridTrackList {
+        var tracks: [GridTrack]
+        let implicit: GridTrack
         let offset: Int
-    }
+        let placements: [GridAxisPlacement]
 
-    struct GridAxes {
-        let columns: GridAxisContext
-        let rows: GridAxisContext
+        func shifted(_ range: Range<Int>) -> Range<Int> {
+            let start = min(Engine.gridTrackLimit - 1, max(0, range.lowerBound + offset))
+            return start..<min(Engine.gridTrackLimit, max(start + 1, range.upperBound + offset))
+        }
+
+        mutating func extend(to end: Int) {
+            while tracks.count < min(end, Engine.gridTrackLimit) { tracks.append(implicit) }
+        }
     }
 
     indirect enum GridTrack: Equatable {
@@ -187,30 +178,24 @@ private extension Engine {
         return box.length(token, basis) ?? 0
     }
 
-    func gridTracks(_ template: String, basis: Double, fallback: String, fontSize: Double, depth: Int = 0) -> [GridTrack] {
-        let source = template.isEmpty || template == "none" ? "" : template
-        let fallbackTrack = gridTrack(fallback.isEmpty ? "auto" : fallback, basis: basis, fontSize: fontSize)
-        // An empty explicit grid starts with an implicit track. Its size comes
-        // from grid-auto-{rows,columns}, rather than always using `auto`.
-        guard !source.isEmpty else { return [fallbackTrack] }
-        guard depth < Self.gridNestingLimit else { return [fallbackTrack] }
-        let tokens = gridTrackTokens(source)
+    func gridTracks(_ template: String, basis: Double, fontSize: Double, depth: Int = 0) -> [GridTrack] {
+        guard !template.isEmpty, template != "none", depth < Self.gridNestingLimit else { return [] }
+        let tokens = gridTrackTokens(template)
         var result: [GridTrack] = []
         for token in tokens where !token.hasPrefix("[") {
             if token.hasPrefix("repeat(") && token.hasSuffix(")") {
                 let inside = String(token.dropFirst(7).dropLast())
                 let pieces = gridCommaParts(inside)
                 guard pieces.count == 2 else { continue }
+                let repeated = gridTracks(pieces[1], basis: basis, fontSize: fontSize, depth: depth + 1)
+                guard !repeated.isEmpty else { continue }
                 let times: Int
                 if pieces[0] == "auto-fill" || pieces[0] == "auto-fit" {
-                    let child = gridTracks(pieces[1], basis: basis, fallback: "auto", fontSize: fontSize, depth: depth + 1)
-                    let lower = max(1, child.reduce(0) { $0 + gridMinimum($1, basis: basis) })
-                    times = min(Self.gridTrackLimit, max(1, Int(basis / lower)))
+                    let lower = max(1, repeated.reduce(0) { $0 + gridMinimum($1, basis: basis) })
+                    times = Int(min(Double(Self.gridTrackLimit), max(1, basis / lower)))
                 } else {
                     times = min(Self.gridTrackLimit, max(0, Int(pieces[0]) ?? 0))
                 }
-                let repeated = gridTracks(pieces[1], basis: basis, fallback: "auto", fontSize: fontSize, depth: depth + 1)
-                guard !repeated.isEmpty else { continue }
                 for _ in 0..<times {
                     guard result.count < Self.gridTrackLimit else { break }
                     result.append(contentsOf: repeated.prefix(Self.gridTrackLimit - result.count))
@@ -220,7 +205,7 @@ private extension Engine {
             }
             if result.count >= Self.gridTrackLimit { break }
         }
-        return result.isEmpty ? [fallbackTrack] : result
+        return result
     }
 
     func gridTrack(_ token: String, basis: Double, fontSize: Double) -> GridTrack {
@@ -331,46 +316,50 @@ private extension Engine {
         }
     }
 
-    func gridAxisValues(for item: Box, property: String) -> (start: String, end: String) {
-        let startValue = item["\(property)-start"].isEmpty ? gridPart(item[property], 0) : item["\(property)-start"]
-        let endValue = item["\(property)-end"].isEmpty ? gridPart(item[property], 1) : item["\(property)-end"]
-        return (startValue, endValue)
-    }
+    func gridAxis(
+        _ axis: GridAxis, in container: Box, items: [Box], basis: Double, minimum: Int
+    ) -> GridTrackList {
+        let name = axis == .column ? "column" : "row"
+        let auto = container["grid-auto-\(name)s"]
+        let implicit = gridTrack(auto.isEmpty ? "auto" : auto, basis: basis, fontSize: container.fontSize)
+        var tracks = gridTracks(container["grid-template-\(name)s"], basis: basis, fontSize: container.fontSize)
+        while tracks.count < minimum { tracks.append(implicit) }
 
-    func gridAxisPlacement(for item: Box, property: String, axis: GridAxisContext) -> GridAxisPlacement {
-        let values = gridAxisValues(for: item, property: property)
-        return GridAxisPlacement(
-            start: gridLine(values.start, axis: axis, allowsTerminalLine: false),
-            end: gridLine(values.end, axis: axis, allowsTerminalLine: true),
-            span: min(Self.gridTrackLimit, max(1, gridSpanValue(values.start) ?? gridSpanValue(values.end) ?? 1))
-        )
+        // Resolve all lines against the explicit grid before growing it in either direction.
+        let property = "grid-\(name)"
+        let placements = items.map { item in
+            let parts = item[property].split(separator: "/", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            let start = item["\(property)-start"].isEmpty ? parts.first ?? "" : item["\(property)-start"]
+            let end = item["\(property)-end"].isEmpty ? parts.dropFirst().first ?? "" : item["\(property)-end"]
+            return GridAxisPlacement(
+                start: gridLinePosition(start, explicitTrackCount: tracks.count),
+                end: gridLinePosition(end, explicitTrackCount: tracks.count),
+                span: gridSpanValue(start) ?? gridSpanValue(end) ?? 1)
+        }
+        let first = placements.compactMap { $0.range?.lowerBound }.min() ?? 0
+        let offset = min(Self.gridTrackLimit - tracks.count, max(0, -first))
+        if offset > 0 { tracks.insert(contentsOf: repeatElement(implicit, count: offset), at: 0) }
+        if tracks.isEmpty { tracks.append(implicit) }
+        return GridTrackList(tracks: tracks, implicit: implicit, offset: offset, placements: placements)
     }
 
     func gridPlacements(
-        _ items: [Box], columns: inout [GridTrack], rows: inout [GridTrack], areas: [String: GridPlacement], flow: String,
-        axes: GridAxes
+        _ items: [Box], columns: inout GridTrackList, rows: inout GridTrackList,
+        areas: [String: GridPlacement], flow: String
     ) -> [GridPlacement] {
-        let columnFallback = columns.last ?? .auto
-        let rowFallback = rows.last ?? .auto
         var used: Set<GridCell> = []
         var cursor = (row: 0, column: 0)
         let columnFlow = flow.contains("column")
         let dense = flow.contains("dense")
         var result: [GridPlacement] = []
-        for item in items.prefix(Self.gridTrackLimit) {
-            let areaName = item["grid-area"]
-            if let named = areas[areaName] {
-                gridEnsure(named, columns: &columns, rows: &rows, columnFallback: columnFallback, rowFallback: rowFallback)
-                gridOccupy(named, used: &used)
-                result.append(named)
-                continue
-            }
-            let columnAxis = gridAxisPlacement(for: item, property: "grid-column", axis: axes.columns)
-            let rowAxis = gridAxisPlacement(for: item, property: "grid-row", axis: axes.rows)
-            let columnSpan = columnAxis.span
-            let rowSpan = rowAxis.span
-            let columnRange = columnAxis.range()
-            let rowRange = rowAxis.range()
+        for (index, item) in items.enumerated() {
+            let area = areas[item["grid-area"]]
+            let column = columns.placements[index]
+            let row = rows.placements[index]
+            let columnSpan = column.span
+            let rowSpan = row.span
+            let columnRange = (area?.columns ?? column.range).map(columns.shifted)
+            let rowRange = (area?.rows ?? row.range).map(rows.shifted)
             var placement: GridPlacement
             if let rowRange, let columnRange {
                 placement = GridPlacement(columns: columnRange, rows: rowRange)
@@ -388,53 +377,28 @@ private extension Engine {
             } else {
                 let start = gridFind(used: used, rows: 0..<rowSpan, columnSpan: columnSpan, startColumn: dense ? 0 : cursor.column)
                 placement = GridPlacement(columns: start..<(start + columnSpan), rows: 0..<rowSpan)
-                if start + columnSpan > columns.count || gridIntersects(used, placement) {
-                    let nextRow = max(0, cursor.row + 1)
+                if start + columnSpan > columns.tracks.count || gridIntersects(used, placement) {
+                    let nextRow = min(Self.gridTrackLimit - rowSpan, cursor.row + 1)
                     let nextColumn = gridFind(used: used, rows: nextRow..<(nextRow + rowSpan), columnSpan: columnSpan, startColumn: 0)
                     placement = GridPlacement(columns: nextColumn..<(nextColumn + columnSpan), rows: nextRow..<(nextRow + rowSpan))
                 }
             }
-            gridEnsure(placement, columns: &columns, rows: &rows, columnFallback: columnFallback, rowFallback: rowFallback)
             // A cursor search above can land on a cell made occupied by earlier
             // source-order items. Advance rows until a free rectangular area exists.
-            var collisionAttempts = 0
-            while gridIntersects(used, placement), collisionAttempts < Self.gridTrackLimit {
-                collisionAttempts += 1
-                placement.rows = min(Self.gridTrackLimit - rowSpan, placement.rows.lowerBound + 1)..<min(Self.gridTrackLimit, placement.rows.upperBound + 1)
-                if !columnFlow {
-                    placement.columns = 0..<columnSpan
+            // Definite items may overlap. Only auto-placement searches for free space.
+            if rowRange == nil && columnRange == nil {
+                while gridIntersects(used, placement), placement.rows.upperBound < Self.gridTrackLimit {
+                    placement.rows = (placement.rows.lowerBound + 1)..<(placement.rows.upperBound + 1)
+                    if !columnFlow { placement.columns = 0..<columnSpan }
                 }
-                gridEnsure(placement, columns: &columns, rows: &rows, columnFallback: columnFallback, rowFallback: rowFallback)
             }
+            columns.extend(to: placement.columns.upperBound)
+            rows.extend(to: placement.rows.upperBound)
             gridOccupy(placement, used: &used)
             cursor = (placement.rows.lowerBound, placement.columns.upperBound)
             result.append(placement)
         }
         return result
-    }
-
-    func gridLeadingImplicitTracks(_ items: [Box], property: String, explicitTrackCount: Int) -> Int {
-        var earliest = 0
-        for item in items {
-            let values = gridAxisValues(for: item, property: property)
-            for value in [values.start, values.end] {
-                if let position = gridLinePosition(value, explicitTrackCount: explicitTrackCount) {
-                    earliest = min(earliest, position)
-                }
-            }
-        }
-        return min(Self.gridTrackLimit - explicitTrackCount, max(0, -earliest))
-    }
-
-    func gridOffsetAreas(_ areas: [String: GridPlacement], columns: Int, rows: Int) -> [String: GridPlacement] {
-        guard columns > 0 || rows > 0 else { return areas }
-        return areas.mapValues { placement in
-            let columnStart = min(Self.gridTrackLimit - 1, placement.columns.lowerBound + columns)
-            let rowStart = min(Self.gridTrackLimit - 1, placement.rows.lowerBound + rows)
-            return GridPlacement(
-                columns: columnStart..<min(Self.gridTrackLimit, placement.columns.upperBound + columns),
-                rows: rowStart..<min(Self.gridTrackLimit, placement.rows.upperBound + rows))
-        }
     }
 
     func gridLinePosition(_ value: String, explicitTrackCount: Int) -> Int? {
@@ -447,21 +411,10 @@ private extension Engine {
         return max(-Self.gridTrackLimit, explicitTrackCount + line + 1)
     }
 
-    func gridLine(_ value: String, axis: GridAxisContext, allowsTerminalLine: Bool) -> Int? {
-        guard let position = gridLinePosition(value, explicitTrackCount: axis.explicitTrackCount) else { return nil }
-        let maximum = allowsTerminalLine ? Self.gridTrackLimit : Self.gridTrackLimit - 1
-        return min(maximum, max(0, position + axis.offset))
-    }
-
     func gridSpanValue(_ value: String) -> Int? {
         let pieces = value.split(whereSeparator: \.isWhitespace)
         guard pieces.first == "span" else { return nil }
         return pieces.dropFirst().first.flatMap { Int($0) }.map { min(Self.gridTrackLimit, max(1, $0)) }
-    }
-
-    func gridPart(_ value: String, _ index: Int) -> String {
-        let parts = value.split(separator: "/", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-        return parts.indices.contains(index) ? parts[index] : ""
     }
 
     func gridFind(used: Set<GridCell>, rows: Range<Int>, columnSpan: Int, startColumn: Int) -> Int {
@@ -478,11 +431,6 @@ private extension Engine {
         while row + span <= Self.gridTrackLimit,
               (0..<span).contains(where: { offset in columns.contains { used.contains(GridCell(row: row + offset, column: $0)) } }) { row += 1 }
         return min(Self.gridTrackLimit - span, row)
-    }
-
-    func gridEnsure(_ placement: GridPlacement, columns: inout [GridTrack], rows: inout [GridTrack], columnFallback: GridTrack, rowFallback: GridTrack) {
-        while columns.count < min(Self.gridTrackLimit, placement.columns.upperBound) { columns.append(columnFallback) }
-        while rows.count < min(Self.gridTrackLimit, placement.rows.upperBound) { rows.append(rowFallback) }
     }
 
     func gridIntersects(_ used: Set<GridCell>, _ placement: GridPlacement) -> Bool {

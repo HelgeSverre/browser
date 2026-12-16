@@ -43,13 +43,13 @@ struct GridTests {
         #expect(children[2].frame.minY == 25)
     }
 
-    @Test("spans reserve all selected tracks")
-    func honorsSpanningPlacement() {
+    @Test("spans reserve all selected tracks", arguments: ["1 / span 2", "1 / -2", "-2 / 1", "span 2 / -2"])
+    func honorsSpanningPlacement(_ lines: String) {
         let engine = makeEngine()
         let grid = box("div", style: [
             "display": "grid", "grid-template-columns": "repeat(3, 40px)", "column-gap": "2px", "grid-auto-rows": "20px",
         ], engine: engine)
-        let span = box("div", style: ["grid-column": "1 / span 2"], engine: engine, parent: grid)
+        let span = box("div", style: ["grid-column": lines], engine: engine, parent: grid)
         let next = box("div", engine: engine, parent: grid)
         grid.children = [span, next]
 
@@ -92,32 +92,16 @@ struct GridTests {
         #expect(span.frame == CGRect(x: 0, y: 30, width: 370, height: 20))
     }
 
-    @Test("an end line creates a definite range when its start is automatic")
-    func placesRangeFromEndLine() {
+    @Test("a lone grid line defaults to one track")
+    func placesRangeFromOneLine() {
         let engine = makeEngine()
         let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "20px 20px 20px",
+            "display": "grid", "grid-template-columns": "repeat(3, 20px)", "grid-auto-rows": "15px",
         ], engine: engine)
-        let item = box("div", style: ["grid-column-end": "-1"], engine: engine, parent: grid)
+        let item = box("div", style: ["grid-column-end": "-1", "grid-row-start": "2"], engine: engine, parent: grid)
         grid.children = [item]
-
         _ = engine.grid(grid, width: 60, height: nil)
-
-        #expect(item.frame == CGRect(x: 40, y: 0, width: 20, height: 0))
-    }
-
-    @Test("a start line creates a definite range when its end is automatic")
-    func placesRangeFromStartLine() {
-        let engine = makeEngine()
-        let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "20px 20px 20px",
-        ], engine: engine)
-        let item = box("div", style: ["grid-row-start": "2"], engine: engine, parent: grid)
-        grid.children = [item]
-
-        _ = engine.grid(grid, width: 60, height: 40)
-
-        #expect(item.frame == CGRect(x: 0, y: 20, width: 20, height: 20))
+        #expect(item.frame == CGRect(x: 40, y: 15, width: 20, height: 15))
     }
 
     @Test("negative lines can add tracks before the explicit grid")
@@ -125,6 +109,7 @@ struct GridTests {
         let engine = makeEngine()
         let grid = box("div", style: [
             "display": "grid", "grid-template-columns": "20px 20px", "grid-template-rows": "20px",
+            "grid-auto-columns": "12px",
         ], engine: engine)
         let before = box("div", style: ["grid-column": "-4 / -3"], engine: engine, parent: grid)
         let firstExplicit = box("div", style: ["grid-column": "1 / 2"], engine: engine, parent: grid)
@@ -132,8 +117,8 @@ struct GridTests {
 
         _ = engine.grid(grid, width: 60, height: nil)
 
-        #expect(before.frame == CGRect(x: 0, y: 0, width: 20, height: 20))
-        #expect(firstExplicit.frame == CGRect(x: 20, y: 0, width: 20, height: 20))
+        #expect(before.frame == CGRect(x: 0, y: 0, width: 12, height: 20))
+        #expect(firstExplicit.frame == CGRect(x: 12, y: 0, width: 20, height: 20))
     }
 
     @Test("repeat and minmax are expanded before flexible space distributes")
