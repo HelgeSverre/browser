@@ -1,5 +1,9 @@
 import Foundation
 
+extension CharacterSet {
+    static let cssWhitespace = CharacterSet(charactersIn: " \t\n\r\u{c}")
+}
+
 /// Scans CSS component values while preserving nested blocks, strings, and
 /// escapes. Declaration parsing, selector values, and custom-property
 /// substitution share this small structural layer.
@@ -14,13 +18,13 @@ enum CSSComponentScanner {
             let character = text[index]
             let atTopLevel = state.consume(character)
             if atTopLevel, character == separator {
-                values.append(String(text[start..<index]).trimmingCharacters(in: .whitespacesAndNewlines))
+                values.append(String(text[start..<index]).trimmingCharacters(in: .cssWhitespace))
                 start = text.index(after: index)
             }
             index = text.index(after: index)
         }
 
-        let final = String(text[start...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let final = String(text[start...]).trimmingCharacters(in: .cssWhitespace)
         if !final.isEmpty { values.append(final) }
         return values
     }
@@ -60,17 +64,28 @@ enum CSSComponentScanner {
         return nil
     }
 
-    static func topLevelExclamation(in text: String) -> String.Index? {
-        var result: String.Index?
+    /// CSS Syntax, consume a declaration. Only custom properties may combine
+    /// a top-level curly block with other component values.
+    static func declarationValue(_ text: String, custom: Bool) -> (text: String, important: Bool)? {
         var state = State()
+        let startsWithBlock = !custom && text.first == "{"
         for index in text.indices {
             let character = text[index]
-            if state.consume(character), character == "!" {
-                guard result == nil else { return nil }
-                result = index
+            guard state.consume(character) else { continue }
+            if character == "!" {
+                let suffix = text[text.index(after: index)...].trimmingCharacters(in: .cssWhitespace)
+                guard cssUnescapeIdentifier(suffix)?.lowercased() == "important" else { return nil }
+                let value = text[..<index].trimmingCharacters(in: .cssWhitespace)
+                return custom || !value.isEmpty ? (value, true) : nil
             }
+            if !custom && index != text.startIndex
+                && (character == "{" || (startsWithBlock && !isCSSWhitespace(character)))
+            {
+                return nil
+            }
+            if character == ")" || character == "]" || character == "}" { return nil }
         }
-        return result
+        return custom || !text.isEmpty ? (text, false) : nil
     }
 
     private struct State {
@@ -113,6 +128,7 @@ enum CSSComponentScanner {
 /// Decodes CSS escapes in an identifier. Callers validate the resulting name
 /// for the grammar that owns it.
 func cssUnescapeIdentifier(_ source: String) -> String? {
+    guard source.utf8.contains(0x5C) else { return source }
     var output = ""
     var index = source.startIndex
     while index < source.endIndex {
@@ -137,7 +153,7 @@ func cssUnescapeIdentifier(_ source: String) -> String? {
             if cursor < source.endIndex, isCSSWhitespace(source[cursor]) {
                 cursor = source.index(after: cursor)
             }
-            let scalar = value == 0 || value > 0x10FFFF ? UnicodeScalar(0xFFFD)! : UnicodeScalar(value)!
+            let scalar = Unicode.Scalar(value == 0 ? 0xFFFD : value) ?? "\u{FFFD}"
             output.unicodeScalars.append(scalar)
             index = cursor
         } else {

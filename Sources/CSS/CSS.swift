@@ -60,12 +60,7 @@ public struct StyleSheet: Sendable {
     /// from cascade output because CSSOM exposes author input before matching,
     /// inheritance, shorthand expansion, and value resolution.
     package static func cssRules(in source: String, viewportWidth: Double) -> [CSSStyleRule] {
-        CSSParser(source, viewportWidth: viewportWidth).parse().rules.filter(\.isTopLevel).map { rule in
-            CSSStyleRule(
-                selectorText: rule.selectorText,
-                style: CSSStyleDeclaration(rule.specifiedDeclarations)
-            )
-        }
+        CSSParser(source, viewportWidth: viewportWidth, purpose: .cssOM).parse().styleRules
     }
 
     /// Returns computed textual values. Custom properties are included so a caller can inherit them.
@@ -344,11 +339,8 @@ private struct LayerRegistry {
 }
 
 private struct Rule: Sendable {
-    let selectorText: String
     let selectors: [Selector]
     let declarations: [Declaration]
-    let specifiedDeclarations: [CSSSpecifiedDeclaration]
-    let isTopLevel: Bool
     let layer: Layer
     let media: MediaQuery?
     let origin: Origin
@@ -369,6 +361,7 @@ private struct RegisteredPropertyRule: Sendable {
 }
 
 private struct ParsedStyleSheet: Sendable {
+    var styleRules: [CSSStyleRule] = []
     var rules: [Rule] = []
     var registrations: [RegisteredPropertyRule] = []
     var fontFaces: [FontFaceRule] = []
@@ -414,11 +407,14 @@ private struct Candidate {
 }
 
 private struct CSSParser {
+    enum Purpose { case cascade, cssOM }
+    let purpose: Purpose
     let input: String
     let viewportWidth: Double
     private static let maximumRuleNesting = 64
 
-    init(_ input: String, viewportWidth: Double) {
+    init(_ input: String, viewportWidth: Double, purpose: Purpose = .cascade) {
+        self.purpose = purpose
         self.input = CSSParser.stripComments(input)
         self.viewportWidth = viewportWidth
     }
@@ -463,6 +459,7 @@ private struct CSSParser {
             guard let close = matchingBrace(in: source, from: boundary) else { break }
             let body = String(source[index..<close])
             index = source.index(after: close)
+            if purpose == .cssOM && prelude.hasPrefix("@") { continue }
             if keyword == "@media" {
                 let query = MediaQuery(String(suffix))
                 let combined = media.map { $0.combined(with: query) } ?? query
@@ -494,16 +491,19 @@ private struct CSSParser {
                     )
                 }
             } else if !prelude.hasPrefix("@") {
-                let declarations = Self.declarations(body)
                 let selectors = Selector.list(prelude)
-                if !selectors.isEmpty && !declarations.isEmpty {
+                guard !selectors.isEmpty else { continue }
+                switch purpose {
+                case .cssOM:
+                    let style = CSSStyleDeclaration(Self.specifiedDeclarations(body))
+                    parsed.styleRules.append(CSSStyleRule(selectorText: prelude, style: style))
+                case .cascade:
+                    let declarations = Self.declarations(body)
+                    guard !declarations.isEmpty else { continue }
                     parsed.rules.append(
                         Rule(
-                            selectorText: String(prelude),
                             selectors: selectors,
                             declarations: declarations,
-                            specifiedDeclarations: Self.specifiedDeclarations(body),
-                            isTopLevel: depth == 0,
                             layer: layer,
                             media: media,
                             origin: origin
@@ -559,35 +559,37 @@ private struct CSSParser {
 
     static func declarations(_ text: String) -> [Declaration] {
         var output: [Declaration] = []
-        for item in splitTopLevel(text, separator: ";") {
-            guard let colon = firstTopLevelColon(item) else { continue }
-            let rawName = item[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let unescapedName = cssUnescapeIdentifier(String(rawName)) else { continue }
-            let name = unescapedName.hasPrefix("--") ? unescapedName : unescapedName.lowercased()
-            var value = item[item.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard isSupportedProperty(name), !value.isEmpty else { continue }
-            guard let priority = extractImportant(from: value) else { continue }
-            value = priority.value
-            output += expand(name: name, value: value, important: priority.important)
+        forEachDeclaration(in: text) { declaration in
+            output += expand(
+                name: declaration.name,
+                value: declaration.value,
+                important: declaration.important
+            )
         }
         return output
     }
 
-    /// Parses declarations once for CSSOM's specified-value view. Rendering
-    /// intentionally uses `declarations(_:)`, which expands shorthands into
-    /// the properties the layout engine understands.
     static func specifiedDeclarations(_ text: String) -> [CSSSpecifiedDeclaration] {
-        splitTopLevel(text, separator: ";").compactMap { item in
-            guard let colon = firstTopLevelColon(item) else { return nil }
-            let rawName = item[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = rawName.hasPrefix("--") ? String(rawName) : rawName.lowercased()
-            var value = String(
-                item[item.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-            guard isSupportedProperty(name), !value.isEmpty, let priority = extractImportant(from: value)
-            else { return nil }
-            value = priority.value
-            return CSSSpecifiedDeclaration(name: name, value: value, important: priority.important)
+        var output: [CSSSpecifiedDeclaration] = []
+        forEachDeclaration(in: text) { output.append($0) }
+        return output
+    }
+
+    /// Both CSSOM and the cascade consume the same declarations. Only the
+    /// cascade expands shorthand values into the properties used for layout.
+    private static func forEachDeclaration(in text: String, _ visit: (CSSSpecifiedDeclaration) -> Void) {
+        for item in splitTopLevel(text, separator: ";") {
+            guard let colon = firstTopLevelColon(item) else { continue }
+            let rawName = item[..<colon].trimmingCharacters(in: .cssWhitespace)
+            guard let unescaped = cssUnescapeIdentifier(rawName) else { continue }
+            let custom = unescaped.hasPrefix("--")
+            let name = custom ? unescaped : unescaped.lowercased()
+            guard isSupportedProperty(name) else { continue }
+            let rawValue = item[item.index(after: colon)...].trimmingCharacters(in: .cssWhitespace)
+            guard let value = CSSComponentScanner.declarationValue(rawValue, custom: custom),
+                !rejectsNonzeroUnitlessLength(property: name, value: value.text)
+            else { continue }
+            visit(CSSSpecifiedDeclaration(name: name, value: value.text, important: value.important))
         }
     }
 
@@ -826,28 +828,6 @@ private func twoAxis(
     return inline
         ? [make("\(before)left", first), make("\(before)right", second)]
         : [make("\(before)top", first), make("\(before)bottom", second)]
-}
-
-private struct DeclarationPriority {
-    let value: String
-    let important: Bool
-}
-
-private func extractImportant(from value: String) -> DeclarationPriority? {
-    let importantIndex = CSSComponentScanner.topLevelExclamation(in: value)
-    guard let importantIndex else {
-        return DeclarationPriority(
-            value: value.trimmingCharacters(in: .whitespacesAndNewlines),
-            important: false
-        )
-    }
-    let suffix = String(
-        value[value.index(after: importantIndex)...].trimmingCharacters(in: .whitespacesAndNewlines)
-    )
-    guard cssUnescapeIdentifier(suffix)?.lowercased() == "important" else { return nil }
-    let ordinaryValue = value[..<importantIndex].trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !ordinaryValue.isEmpty else { return nil }
-    return DeclarationPriority(value: ordinaryValue, important: true)
 }
 
 private func isSupportedProperty(_ name: String) -> Bool {
