@@ -145,7 +145,7 @@ public final class NetworkLog: Sendable {
         private let kind: Kind
         private let initiator: URL?
         private let line: Int?
-        private let failure: (@Sendable (String, Int?) -> Void)?
+        private let failure: (@Sendable (String, String, Int?) -> Void)?
         private let policy: String
 
         package init(
@@ -154,7 +154,7 @@ public final class NetworkLog: Sendable {
             initiator: URL? = nil,
             line: Int? = nil,
             policy: String = "Resource policy",
-            failure: (@Sendable (String, Int?) -> Void)? = nil
+            failure: (@Sendable (String, String, Int?) -> Void)? = nil
         ) {
             self.navigation = navigation
             self.kind = kind
@@ -164,7 +164,7 @@ public final class NetworkLog: Sendable {
             self.failure = failure
         }
 
-        package func begin(_ url: URL) -> Hop {
+        package func begin(_ url: URL, method: String = "GET") -> Hop {
             let capture: Capture? = navigation.flatMap { navigation in
                 guard navigation.log.isRecording else { return nil }
                 return navigation.log.update { storage -> Capture? in
@@ -180,7 +180,7 @@ public final class NetworkLog: Sendable {
                             id: id,
                             navigationID: navigation.id,
                             address: address(url),
-                            method: "GET",
+                            method: method,
                             initiator: initiator.map(address) ?? "Address field",
                             line: line,
                             kind: kind,
@@ -190,7 +190,7 @@ public final class NetworkLog: Sendable {
                     return Capture(log: navigation.log, id: id, start: now, bypass: storage.bypass)
                 }
             }
-            return Hop(url: url, capture: capture, failure: failure, policy: policy)
+            return Hop(url: url, method: method, capture: capture, failure: failure, policy: policy)
         }
     }
 
@@ -210,8 +210,9 @@ public final class NetworkLog: Sendable {
 
     package struct Hop: Sendable {
         fileprivate let url: URL
+        fileprivate let method: String
         fileprivate let capture: Capture?
-        fileprivate let failure: (@Sendable (String, Int?) -> Void)?
+        fileprivate let failure: (@Sendable (String, String, Int?) -> Void)?
         fileprivate let policy: String
 
         var isRecording: Bool { capture != nil }
@@ -226,7 +227,7 @@ public final class NetworkLog: Sendable {
 
         package func finish(_ response: Response) {
             let failed = response.status >= 400
-            if failed { failure?(address(url), response.status) }
+            if failed { failure?(method, address(url), response.status) }
             complete(failed ? .failed("HTTP error") : .finished, response: response)
         }
 
@@ -247,7 +248,7 @@ public final class NetworkLog: Sendable {
                 case URLError.dataLengthExceedsMaximum: .failed("Resource limit")
                 default: .failed("Network error")
                 }
-            if state != .failed("Canceled") { failure?(address(url), response?.status) }
+            if state != .failed("Canceled") { failure?(method, address(url), response?.status) }
             complete(state, response: response, allowBody: false)
         }
 
