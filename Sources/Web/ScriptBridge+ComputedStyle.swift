@@ -57,6 +57,7 @@ extension ScriptBridge {
 
 private let cssOMInitialValues = [
     "background-color": "transparent",
+    "image-rendering": "auto",
     "color": "black",
     "float": "none",
     "opacity": "1",

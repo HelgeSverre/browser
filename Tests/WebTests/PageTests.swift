@@ -1613,7 +1613,7 @@ import Web
             #expect(
                 result.displayList.commands.contains { command in
                     switch command {
-                    case .image(_, let rect), .tile(_, let rect, _): return rect.origin == frame.origin
+                    case .image(_, let rect, _), .tile(_, let rect, _): return rect.origin == frame.origin
                     default: return false
                     }
                 }

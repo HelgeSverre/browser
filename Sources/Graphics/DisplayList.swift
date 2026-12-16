@@ -48,13 +48,20 @@ public struct GroupEffects: Sendable {
     }
 }
 
+/// Sampling for a raster image as it is painted into its destination rectangle.
+public enum BitmapSampling: Sendable {
+    case auto
+    case crispEdges
+    case pixelated
+}
+
 /// CSS pixels from the top left. Text origins specify the baseline.
 public enum DrawCommand {
     case fill(CGRect, Color, radii: CornerRadii)
     case stroke(CGRect, Color, width: Double, radii: CornerRadii)
     case shadow(BoxShadow)
     case text(String, CTFont, Color, origin: CGPoint, spacing: TextSpacing)
-    case image(CGImage, CGRect)
+    case image(CGImage, CGRect, sampling: BitmapSampling = .auto)
     case tile(CGImage, CGRect, pattern: TilePattern)
     case gradient(Gradient, CGRect)
     case clip(CGRect, radii: CornerRadii)
@@ -81,7 +88,7 @@ extension DrawCommand {
     /// Conservative ink bounds used to limit transient compositing surfaces.
     private var paintBounds: CGRect? {
         switch self {
-        case .fill(let rect, _, _), .stroke(let rect, _, _, _), .image(_, let rect),
+        case .fill(let rect, _, _), .stroke(let rect, _, _, _), .image(_, let rect, _),
             .tile(_, let rect, _), .gradient(_, let rect):
             return rect
         case .shadow(let shadow):
@@ -131,7 +138,7 @@ extension DrawCommand {
         case .shadow(var shadow):
             shadow.box = move(shadow.box)
             return .shadow(shadow)
-        case .image(let image, let rect): return .image(image, move(rect))
+        case .image(let image, let rect, let sampling): return .image(image, move(rect), sampling: sampling)
         case .tile(let image, let rect, let pattern): return .tile(image, move(rect), pattern: pattern)
         case .gradient(let gradient, let rect): return .gradient(gradient, move(rect))
         case .text(let text, let font, let color, let origin, let spacing):
