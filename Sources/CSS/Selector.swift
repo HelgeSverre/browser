@@ -320,6 +320,17 @@ private struct SelectorParser {
                             for selector in list { userActions.formUnion(selector.userActions) }
                             part.conditions.append(.alternatives(list, negated: name == "not"))
                             if name != "where" { part.specificity += list.map(\.specificity).max() ?? 0 }
+                        } else if name == "host" || name == "host-context" {
+                            var nested = SelectorParser(
+                                input: Array(argument),
+                                depth: depth + 1,
+                                allowsHas: allowsHas
+                            )
+                            let parts = nested.parse(relative: false)
+                            guard parts.count == 1 else { return [] }
+                            // Host selectors are valid in a document stylesheet but only match in shadow trees.
+                            part.conditions.append(.never)
+                            part.specificity += 100 + parts[0].specificity
                         } else if name == "has" {
                             guard allowsHas else { return [] }
                             let list = Selector.list(
@@ -345,6 +356,7 @@ private struct SelectorParser {
                         }
                     } else {
                         switch name {
+                        case "host": part.conditions.append(.never)
                         case "first-child", "last-child", "first-of-type", "last-of-type":
                             part.conditions.append(
                                 .nth(0, 1, reversed: name.hasPrefix("last"), sameType: name.hasSuffix("type"))

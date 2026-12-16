@@ -23,6 +23,28 @@ import Testing
         #expect(!ElementSelector(":not(span, p)").matches(target))
     }
 
+    @Test func hostSelectorsAreValidButNeverMatchInDocumentScope() throws {
+        let document = Node(tag: "#document")
+        let root = Node(tag: "html", attributes: ["class": "active"])
+        let child = Node(tag: "p")
+        document.append(root)
+        root.append(child)
+        let sheet = StyleSheet(
+            ":root, :host { --unit: 3px } p { margin-top: var(--unit) }",
+            viewportWidth: 320
+        )
+        let style = sheet.style(for: child, inheriting: sheet.style(for: root))
+        #expect(style["margin-top"] == "3px")
+        let host = try #require(
+            ElementSelector(validating: ":host, :host(html.active), :host-context(.active)")
+        )
+        #expect(!host.matches(root))
+        #expect(ElementSelector(":host(.active), p").matches(child))
+        for source in [":host()", ":host(p, q)", ":host(div p)", ":host(::before)", "p, :unknown"] {
+            #expect(ElementSelector(validating: source) == nil, "\(source)")
+        }
+    }
+
     @Test func userActionsMatchOnTheAppropriateElement() {
         let group = Node(tag: "section")
         let button = Node(tag: "button")
