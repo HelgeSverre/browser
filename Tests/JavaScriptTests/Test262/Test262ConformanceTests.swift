@@ -21,7 +21,10 @@ struct Test262ConformanceTests {
     /// Runs every pinned test in each of its modes. `TEST262_FILTER` restricts the run to paths that
     /// contain its value and prints each outcome.
     private func runCorpus(filter: String?) throws -> [Test262Corpus.Result] {
-        let paths = try corpus.testPaths().filter {
+        let environment = ProcessInfo.processInfo.environment
+        let moduleOnly = environment["TEST262_MODULES"] != nil
+        let candidates = try moduleOnly ? corpus.moduleTestPaths() : corpus.testPaths()
+        let paths = candidates.filter {
             filter == nil || filter?.isEmpty == true || $0.contains(filter ?? "")
         }
         let collector = ResultCollector()
@@ -45,11 +48,11 @@ struct Test262ConformanceTests {
         let results = try runCorpus(filter: filter)
         #expect(!results.isEmpty)
 
-        if let filter {
+        if filter != nil || environment["TEST262_MODULES"] != nil {
             for result in results {
                 print("\(result.scenario.path) [\(result.scenario.mode.rawValue)] \(result.outcome)")
             }
-            print("TEST262_FILTER=\(filter): expectations and status are not checked")
+            print("Test262 diagnostic selection: expectations and status are not checked")
             return
         }
         if environment["TEST262_RECORD"] != nil {
@@ -139,6 +142,7 @@ struct Test262ConformanceTests {
         #expect(modes("onlyStrict") == [.strict])
         #expect(modes("noStrict") == [.sloppy])
         #expect(modes("raw") == [.sloppy])
+        #expect(modes("module") == [.strict])
     }
 
     @Test("outcomes follow the negative phase, error type, mode and feature rules")
@@ -176,11 +180,51 @@ struct Test262ConformanceTests {
         #expect(outcome(parseError, "with ({}) {}", .strict) == .pass)
 
         #expect(outcome("features: [Atomics]", "Atomics;") == .skip("feature: Atomics"))
-        #expect(outcome("flags: [module]", "export default 1;") == .skip("flag: module"))
+        #expect(outcome("flags: [module]", "export default 1;") == .skip("module: test path unavailable"))
         #expect(outcome("includes: [missing.js]", "") == .skip("include: missing.js"))
         #expect(outcome("includes: [compareArray.js]", "assert.compareArray([1, 2], [1, 2]);") == .pass)
         #expect(category(outcome("flags: [raw]", "assert(true);")) == "exception: ReferenceError")
         #expect(category(outcome("", "while (true) {}")) == "limit")
+    }
+
+    @Test("module scenarios use strict parsing and root-confined graph resolution")
+    func moduleScenarios() throws {
+        let runner = Test262Runner(
+            harnessDirectory: corpus.harnessDirectory,
+            testDirectory: corpus.testDirectory
+        )
+        func outcome(_ path: String) throws -> Test262Outcome {
+            let file = corpus.testDirectory.appending(path: path)
+            let source = try String(contentsOf: file, encoding: .utf8)
+            return runner.run(
+                source: source,
+                metadata: Test262Metadata(source: source),
+                mode: .strict,
+                path: path
+            )
+        }
+        func category(_ outcome: Test262Outcome) -> String? {
+            if case .fail(let category, _) = outcome { return category }
+            return nil
+        }
+
+        #expect(try outcome("language/comments/hashbang/module.js") == .pass)
+        #expect(category(try outcome("language/reserved-words/await-module.js")) == "unsupported-syntax")
+        #expect(
+            try outcome("built-ins/Proxy/preventExtensions/trap-is-undefined-target-is-proxy.js") == .pass
+        )
+
+        let escaping = "/*---\nflags: [module]\n---*/\nimport '../../../harness/assert.js';"
+        #expect(
+            category(
+                runner.run(
+                    source: escaping,
+                    metadata: Test262Metadata(source: escaping),
+                    mode: .strict,
+                    path: "language/comments/hashbang/module.js"
+                )
+            ) == "exception: SyntaxError"
+        )
     }
 
     @Test("async scenarios require one successful completion after draining Promise jobs")
