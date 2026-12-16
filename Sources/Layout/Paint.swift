@@ -455,9 +455,10 @@ extension Box {
 
 extension Box {
     var groupEffects: GroupEffects? {
-        let opacity = normalizedComponent(self["opacity"]) ?? 1
+        let value = self["opacity"]
+        let opacity = value.isEmpty || value == "1" ? 1 : normalizedComponent(value) ?? 1
         let filter = self["filter"]
-        let transforms = filter.isEmpty ? [] : colorFilters(filter) ?? []
+        let transforms = filter.isEmpty || filter == "none" ? [] : colorFilters(filter) ?? []
         guard opacity < 1 || !transforms.isEmpty else { return nil }
         return GroupEffects(opacity: opacity, filters: transforms)
     }
