@@ -77,61 +77,35 @@ private final class WorkerMailbox: Sendable {
     }
 }
 
-/// One listener registry per worker endpoint, confined to its own JS realm.
+/// Worker-specific handlers use the same listener registry as the rest of their realm.
 final class WorkerEvents {
-    private let context: JSContext
     private let object: JSObject
-    private let target = DOMEventTarget()
-    private let messagePrototype: JSObject
-    private var current: JSObject?
-    private var exception: Error?
-    private lazy var listeners = ScriptEventListeners(context: context) { [weak self] callback, _ in
-        guard let self, let current else { return }
-        do {
-            try context.invoke(callback, this: .object(object), arguments: [.object(current)])
-        } catch {
-            if exception == nil { exception = error }
-        }
-    }
+    private let events: EventInterfaces
 
-    init(context: JSContext, object: JSObject, messagePrototype: JSObject) {
-        self.context = context
+    init(object: JSObject, events: EventInterfaces) {
         self.object = object
-        self.messagePrototype = messagePrototype
-        listeners.install(on: object, target: target)
+        self.events = events
+        let target = DOMEventTarget()
+        object.hostState = target
         for type in ["message", "messageerror", "error"] {
-            listeners.installHandler(type, on: object, target: target)
+            events.listeners.installHandler(type, on: object, target: target)
         }
     }
 
     func dispatch(_ type: String, data: JSValue) throws {
-        let event = DOMEvent(type: type)
-        let value: JSObject
-        if type == "error" {
-            value = try context.makeObject()
-            value["message"] = data
-        } else {
-            value = context.makeHostObject(prototype: messagePrototype)
-            value["data"] = data
-            value["origin"] = .string("")
-            value["source"] = .null
+        var exception: Error?
+        let report = events.reportException
+        events.reportException = { if exception == nil { exception = $0 } }
+        defer { events.reportException = report }
+        try events.dispatchMessage(DOMEvent(type: type), on: object) { value in
+            if type == "error" {
+                value["message"] = data
+            } else {
+                value["data"] = data
+                value["origin"] = .string("")
+                value["source"] = .null
+            }
         }
-        value["type"] = .string(type)
-        value["target"] = .object(object)
-        value.defineAccessor("currentTarget") { [weak object] in
-            guard let object, event.currentTarget != nil else { return .null }
-            return .object(object)
-        }
-        value.defineHostFunction("stopImmediatePropagation") { _ in
-            event.stopImmediatePropagation()
-            return .undefined
-        }
-        current = value
-        defer {
-            current = nil
-            exception = nil
-        }
-        try target.dispatchEvent(event)
         if let exception { throw exception }
     }
 }
@@ -147,7 +121,7 @@ private final class WorkerEndpoint {
     init(
         context: JSContext,
         object: JSObject,
-        messagePrototype: JSObject,
+        interfaces: EventInterfaces,
         request: WorkerRequest
     ) {
         let limits = DedicatedWorkerLimits()
@@ -159,7 +133,7 @@ private final class WorkerEndpoint {
             emit: { mailbox.append($0) }
         )
         self.runtime = runtime
-        events = WorkerEvents(context: context, object: object, messagePrototype: messagePrototype)
+        events = WorkerEvents(object: object, events: interfaces)
         pending = request
         object.defineHostFunction("postMessage") { [weak self, weak context] arguments in
             guard let self, let context else { return .undefined }
@@ -224,18 +198,20 @@ private final class WorkerEndpoint {
 
 final class WorkerHost {
     private let context: JSContext
+    private let events: EventInterfaces
     private var endpoints: [WorkerEndpoint] = []
 
     init(
         context: JSContext,
         base: URL,
-        messagePrototype: JSObject? = nil,
+        events: EventInterfaces? = nil,
         policy: (() -> ScriptPolicy)? = nil,
         loader: WorkerScriptLoader? = nil
     ) {
         self.context = context
-        let prototype = messagePrototype ?? context.installHostInterface("MessageEvent")
-        _ = context.installHostInterface("Worker", length: 1) { [weak self] object, arguments in
+        self.events = events ?? EventInterfaces(context: context)
+        _ = context.installHostInterface("Worker", length: 1, inheriting: self.events.targetPrototype) {
+            [weak self] object, arguments in
             guard let self, let argument = arguments.first else {
                 throw JSError.type("Worker requires a URL")
             }
@@ -250,7 +226,7 @@ final class WorkerHost {
                 WorkerEndpoint(
                     context: self.context,
                     object: object,
-                    messagePrototype: prototype,
+                    interfaces: self.events,
                     request: WorkerRequest(
                         url: url,
                         owner: base,

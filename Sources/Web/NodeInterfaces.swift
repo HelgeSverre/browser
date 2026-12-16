@@ -12,13 +12,22 @@ struct NodeInterfaces {
 
     init(_ bridge: ScriptBridge) {
         let context = bridge.context
-        let target = context.installHostInterface("EventTarget")
+        let target = bridge.events.targetPrototype
         let node = context.installHostInterface(
             "Node",
             inheriting: target,
             configure: bridge.installNodePrototype
         )
-        document = context.installHostInterface("Document", inheriting: node)
+        document = context.installHostInterface("Document", inheriting: node) { interface in
+            interface.method("createEvent", length: 1) { [weak bridge] receiver, arguments in
+                guard let bridge, case .object(let object) = receiver,
+                    bridge.nodes[ObjectIdentifier(object)] === bridge.document, let argument = arguments.first
+                else {
+                    throw JSError.type("Expected a Document and event interface")
+                }
+                return try bridge.events.createEvent(bridge.context.string(argument))
+            }
+        }
         let characterData = context.installHostInterface("CharacterData", inheriting: node)
         text = context.installHostInterface("Text", inheriting: characterData)
         comment = context.installHostInterface("Comment", inheriting: characterData)
