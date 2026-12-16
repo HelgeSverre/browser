@@ -809,6 +809,7 @@ import Web
                     node.setAttribute('class', 'later');
                     node.appendChild(document.createTextNode('later'));
                     document.body.appendChild(node);
+                    setTimeout(() => document.body.replaceChildren('now'), 0);
                   }, 0);
                 </script>
                 """,
@@ -816,10 +817,20 @@ import Web
         )
         try await page.prepare(session: session)
         #expect(try await page.runDueTask(session: session)?.needsLayout == true)
-        let node = try #require(page.document.descendants.first { $0.textContent == "later" })
+        let node = try #require(page.document.descendants.first { $0.tag == "p" })
+        #expect(node.textContent == "later")
+        let viewport = CGSize(width: 120, height: 80)
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(node)]?.height == 19)
+        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
+        let replaced = page.layout(viewport: viewport)
+        #expect(replaced.frames[ObjectIdentifier(node)] == nil)
         #expect(
-            page.layout(viewport: CGSize(width: 120, height: 80)).frames[ObjectIdentifier(node)]?.height == 19
+            replaced.displayList.commands.contains {
+                if case .text("now", _, _, _, _) = $0 { return true }
+                return false
+            }
         )
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test(arguments: [

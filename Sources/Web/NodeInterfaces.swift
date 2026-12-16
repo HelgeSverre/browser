@@ -19,6 +19,7 @@ struct NodeInterfaces {
             configure: bridge.installNodePrototype
         )
         document = context.installHostInterface("Document", inheriting: node) { interface in
+            bridge.installParentNodeMethods(on: interface, forDocument: true)
             interface.method("createEvent", length: 1) { [weak bridge] receiver, arguments in
                 guard let bridge, case .object(let object) = receiver,
                     bridge.nodes[ObjectIdentifier(object)] === bridge.document, let argument = arguments.first
