@@ -211,8 +211,8 @@ extension ViewportTests {
         #expect(entries(of: menu.elements) == described)
         #expect(
             described.map(\.title) == [
-                "New Tab", "", "Reload Tab", "Duplicate Tab", "", "Add to New Group", "Add to Group",
-                "Move Tab to New Window", "", "Close Tab", "Close Other Tabs",
+                "New Tab", "", "Reload Tab", "Duplicate Tab", "Pin Tab", "", "Add to New Group",
+                "Add to Group", "Move Tab to New Window", "", "Close Tab", "Close Other Tabs",
             ]
         )
         // No panel took the keyboard from the window.
@@ -229,6 +229,7 @@ extension ViewportTests {
                 Seen(identifier: "tab-menu.new-tab", role: .menuItem, label: "New Tab"),
                 Seen(identifier: "tab-menu.reload-tab", role: .menuItem, label: "Reload Tab"),
                 Seen(identifier: "tab-menu.duplicate-tab", role: .menuItem, label: "Duplicate Tab"),
+                Seen(identifier: "tab-menu.pin-tab", role: .menuItem, label: "Pin Tab"),
                 Seen(identifier: "tab-menu.add-to-new-group", role: .menuItem, label: "Add to New Group"),
                 Seen(identifier: "tab-menu.add-to-group", role: .menuItem, label: "Add to Group"),
                 Seen(
