@@ -64,12 +64,7 @@ struct CustomPropertyResolver {
             guard count <= 128, let close = matchingParen(in: value, from: open) else { return nil }
             let arguments = value[value.index(after: open)..<close]
             let comma = arguments.firstIndex(of: ",")
-            let rawName = String(
-                arguments[..<(comma ?? close)].trimmingCharacters(in: .cssWhitespace)
-            )
-            guard let name = cssUnescapeIdentifier(rawName), isCustomPropertyReference(name) else {
-                return nil
-            }
+            guard let name = customPropertyName(arguments[..<(comma ?? close)]) else { return nil }
 
             var replacement = resolve(name, depth: depth + 1, cycleStart: &cycleStart)
             // Only a selected fallback creates dependencies. Keep all commas
@@ -287,14 +282,28 @@ private func isCSSBoundaryWhitespace(_ character: Character) -> Bool {
     character == " " || character == "\t" || character == "\n" || character == "\r" || character == "\u{000C}"
 }
 
-private func isCustomPropertyReference(_ name: String) -> Bool {
-    name.count > 2 && name.hasPrefix("--")
-        && name.unicodeScalars.allSatisfy {
-            !Character(String($0)).isWhitespace && $0.value >= 0x20
-        }
+private func customPropertyName(_ raw: Substring) -> String? {
+    guard let name = cssUnescapeIdentifier(raw.trimmingCharacters(in: .cssWhitespace)),
+        name.count > 2, name.hasPrefix("--"),
+        name.unicodeScalars.allSatisfy({ !Character(String($0)).isWhitespace && $0.value >= 0x20 })
+    else { return nil }
+    return name
 }
 
 extension String {
+    /// Include references inside fallback values. Resource discovery runs before
+    /// the cascade determines which of the possible substitutions is active.
+    var referencedCustomProperties: Set<String> {
+        var names = Set<String>()
+        var cursor = startIndex
+        while let variable = nextVariable(from: cursor) {
+            cursor = index(variable, offsetBy: 4)
+            let token = self[cursor...].prefix { $0 != "," && $0 != ")" && $0 != "(" }
+            if let name = customPropertyName(token) { names.insert(name) }
+        }
+        return names
+    }
+
     fileprivate func nextVariable(from start: Index) -> Index? {
         var quote: Character?
         var escaped = false
@@ -316,6 +325,7 @@ extension String {
                 if index != startIndex {
                     let previous = self[self.index(before: index)]
                     if previous.isLetter || previous.isNumber || previous == "_" || previous == "-" {
+                        index = self.index(after: index)
                         continue
                     }
                 }

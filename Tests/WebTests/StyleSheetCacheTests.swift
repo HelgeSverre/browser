@@ -1,0 +1,79 @@
+import Foundation
+import Graphics
+import Networking
+import Testing
+
+@testable import Web
+
+@Suite struct StyleSheetCacheTests {
+    private let origin = URL(string: "https://example.test/document")!
+
+    @Test("Author sheets reuse unchanged parses across CSSOM edits, moves, and media changes")
+    func reusesIndependentAuthorSheets() async throws {
+        let page = Page(
+            html: """
+                <style id=first>p { color: red; height: 13px }</style>
+                <style id=second>p { color: blue; height: 17px }</style>
+                <p id=target>sample</p>
+                <script>
+                  const target = document.getElementById('target');
+                  const first = document.getElementById('first');
+                  const second = document.getElementById('second');
+                  const computed = getComputedStyle(target);
+                  const before = computed.color;
+                  second.sheet.insertRule('p { height: 19px }', second.sheet.cssRules.length);
+                  const edited = computed.height;
+                  document.head.appendChild(first);
+                  const reordered = computed.color;
+                  first.setAttribute('media', '(min-width: 400px)');
+                  document.title = [before, edited, reordered, computed.color].join('|');
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "rgb(0, 0, 255)|19px|rgb(255, 0, 0)|rgb(0, 0, 255)")
+        #expect(page.authorSheetParseCount == 4)
+
+        let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+        let narrow = page.layout(viewport: CGSize(width: 320, height: 100))
+        let wide = page.layout(viewport: CGSize(width: 500, height: 100))
+        #expect(narrow.frames[ObjectIdentifier(target)]?.height == 19)
+        #expect(wide.frames[ObjectIdentifier(target)]?.height == 13)
+        #expect(page.authorSheetParseCount == 4)
+    }
+
+    @Test("Malformed EOF in one sheet cannot consume the following sheet")
+    func isolatesMalformedSheetEOF() async throws {
+        let page = Page(
+            html: "<style>p { color: red</style><style>p { height: 23px }</style><p id=target>sample</p>",
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+
+        let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+        let result = page.layout(viewport: CGSize(width: 320, height: 100))
+        #expect(result.frames[ObjectIdentifier(target)]?.height == 23)
+    }
+
+    @Test("Layer order and property registrations remain shared across author sheets")
+    func preservesLayerOrderAcrossAuthorSheets() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  @property --height { syntax: "*"; inherits: false; initial-value: 31px; }
+                  @layer base, theme; @layer theme { p { height: var(--height) } }
+                </style>
+                <style>@layer base { p { height: 11px } }</style><p id=target>sample</p>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+
+        let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+        let result = page.layout(viewport: CGSize(width: 320, height: 100))
+        #expect(result.frames[ObjectIdentifier(target)]?.height == 31)
+    }
+}

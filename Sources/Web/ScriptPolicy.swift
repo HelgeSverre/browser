@@ -8,11 +8,13 @@ import Networking
 /// It deliberately declines nonce, hash and `strict-dynamic` policies because
 /// this engine does not yet validate element nonces or script digests.
 struct ScriptPolicy: Sendable {
+    var network: DocumentNetwork?
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
     private var attributeLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
     private var workerLists: [CSPSourceList] = []
+    private(set) var frameSources: [CSPSourceList] = []
     var referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin
     private let embedderPolicy: String?
 
@@ -25,6 +27,9 @@ struct ScriptPolicy: Sendable {
 
     mutating func enforce(meta value: String) {
         let directives = cspDirectives(in: value)
+        if let frames = directives["frame-src"] ?? directives["child-src"] ?? directives["default-src"] {
+            frameSources.append(CSPSourceList(tokens: frames))
+        }
         if let workers = directives["worker-src"] ?? directives["child-src"]
             ?? directives["script-src"] ?? directives["default-src"]
         {

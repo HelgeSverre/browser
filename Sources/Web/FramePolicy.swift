@@ -26,28 +26,44 @@ struct FrameSandbox: Equatable, Sendable {
 struct FramePolicy: Sendable {
     let embedderURL: URL
     let ancestorURLs: [URL]
+    let topLevelURL: URL
     let sandbox: FrameSandbox?
+    let referrerPolicy: ReferrerPolicy
     private let sourceLists: [CSPSourceList]
+    let network: DocumentNetwork?
 
     init(
         embedderURL: URL,
         ancestorURLs: [URL] = [],
-        policyHeaders: [String] = [],
-        sandbox: String? = nil
+        policy: ScriptPolicy? = nil,
+        sandbox: String? = nil,
+        topLevelURL: URL? = nil,
+        referrerPolicy: ReferrerPolicy? = nil
     ) {
         self.embedderURL = embedderURL
         self.ancestorURLs = ancestorURLs
+        self.topLevelURL = topLevelURL ?? ancestorURLs.last ?? embedderURL
         self.sandbox = FrameSandbox.parse(sandbox)
-        sourceLists = policyHeaders.flatMap(splitCSPPolicies).compactMap { policy in
-            let directives = cspDirectives(in: policy)
-            return (directives["frame-src"] ?? directives["child-src"] ?? directives["default-src"])
-                .map(CSPSourceList.init(tokens:))
-        }
+        self.referrerPolicy = referrerPolicy ?? policy?.referrerPolicy ?? .strictOriginWhenCrossOrigin
+        network = policy?.network
+        sourceLists = policy?.frameSources ?? []
     }
 
     func load(_ url: URL, using session: BrowserSession) async throws -> Response {
-        guard sandbox != nil else { throw FrameLoadError.unsupportedSandbox }
-        return try await session.fetch(url, topLevel: embedderURL, requestPolicy: requestPolicy)
+        let inspector = network?.source(.document, from: embedderURL, policy: "Frame policy")
+        guard sandbox != nil else {
+            inspector?.begin(url).fail(BrowserSessionError.policyRejected)
+            throw FrameLoadError.unsupportedSandbox
+        }
+        return try await session.fetch(
+            url,
+            topLevel: topLevelURL,
+            requestPolicy: requestPolicy,
+            referrer: embedderURL,
+            referrerPolicy: referrerPolicy,
+            secureContext: embedderURL,
+            inspector: inspector
+        )
     }
 
     var requestPolicy: ResourceRequestPolicy {

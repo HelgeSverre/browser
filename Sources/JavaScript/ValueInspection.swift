@@ -1,0 +1,192 @@
+/// These operations read interpreter storage only. In particular, ordinary host
+/// property lookup may call a live property provider even for a missing key.
+extension JSContext {
+    /// Preserve thrown values for inspection without converting them to host errors.
+    package func evaluateForInspection(_ source: String) throws -> (value: JSValue, thrown: Bool) {
+        try perform {
+            do {
+                return (try interpreter.run(interpreter.parse(source)), false)
+            } catch {
+                guard let value = interpreter.catchValue(for: error) else { throw error }
+                return (value, true)
+            }
+        }
+    }
+
+    package func withInterruptionCheck<T>(
+        _ check: @escaping @Sendable () -> Bool,
+        operation: () -> T
+    ) -> T {
+        let previous = interpreter.interruptionRequested
+        interpreter.interruptionRequested = { check() || previous?() == true }
+        defer { interpreter.interruptionRequested = previous }
+        return operation()
+    }
+
+    /// Resolve only dotted paths through stored data. Never parse or execute
+    /// partial source, and stop at shadowing accessors and proxy boundaries.
+    package func completions(for expression: String) -> [String] {
+        guard expression.utf8.count <= 512 else { return [] }
+        var path = expression.split(separator: ".", omittingEmptySubsequences: false)
+        guard let last = path.popLast(), path.count <= 8 else { return [] }
+        var target = globalObject
+        for (index, part) in path.enumerated() {
+            let name = String(part)
+            guard !name.isEmpty else { return [] }
+            if index == 0, let binding = interpreter.globalScope.bindings[name] {
+                guard binding.initialized, case .object(let object) = binding.value else { return [] }
+                target = object
+            } else {
+                guard case .object(let object) = target.storedValue(name) else { return [] }
+                target = object
+            }
+        }
+
+        var matches = Set<String>()
+        func collect(_ names: some Sequence<String>) {
+            for name in names.prefix(512)
+            where name.utf8.count <= 128 && name.hasPrefix(last) {
+                matches.insert(name)
+            }
+        }
+        if path.isEmpty { collect(interpreter.globalScope.bindings.keys) }
+        var cursor: JSObject? = target
+        for _ in 0..<8 {
+            guard let object = cursor, object.proxy == nil else { break }
+            collect(object.storage.keys)
+            if object.kind == .array, "length".hasPrefix(last) { matches.insert("length") }
+            cursor = object.prototype
+        }
+        return Array(matches.sorted().prefix(64))
+    }
+}
+
+extension JSValue {
+    package enum Inspection {
+        case undefined, null
+        case boolean(Bool)
+        case number(String)
+        case string(String)
+        case symbol(String)
+        case function(String)
+        case array(Int)
+        case object(String)
+        case error(String, String?)
+        case proxy
+    }
+
+    package var inspection: Inspection {
+        switch self {
+        case .undefined: .undefined
+        case .null: .null
+        case .boolean(let flag): .boolean(flag)
+        case .number(let n): .number(n == 0 && n.sign == .minus ? "-0" : JSNumber.string(from: n))
+        case .string(let text): .string(text)
+        case .symbol(let symbol): .symbol(symbol.label ?? "")
+        case .object(let object): object.inspection
+        }
+    }
+}
+
+extension JSObject {
+    fileprivate func storedValue(_ name: String) -> JSValue? {
+        var cursor: JSObject? = self
+        for _ in 0..<8 {
+            guard let object = cursor, object.proxy == nil else { return nil }
+            if let property = object.storage[name] {
+                guard case .data(let value) = property.slot else { return nil }
+                return value
+            }
+            cursor = object.prototype
+        }
+        return nil
+    }
+
+    fileprivate var inspection: JSValue.Inspection {
+        if proxy != nil { return .proxy }
+        switch kind {
+        case .function: return .function(dataString("name") ?? "")
+        case .array: return .array(arrayLength)
+        case .error: return .error(nativeError?.rawValue ?? "Error", dataString("message"))
+        case .ordinary:
+            if let collection { return .object(collection.isSet ? "Set" : "Map") }
+            if weakCollection != nil { return .object(weakCollectionIsSet ? "WeakSet" : "WeakMap") }
+            if case .data(.object(let constructor)) = prototype?.storage["constructor"]?.slot,
+                constructor.proxy == nil, let name = constructor.dataString("name"), !name.isEmpty
+            {
+                return .object(name)
+            }
+            return .object("Object")
+        case .boolean: return .object("Boolean")
+        case .number: return .object("Number")
+        case .string: return .object("String")
+        case .arguments: return .object("Arguments")
+        case .symbol: return .object("Symbol")
+        case .date: return .object("Date")
+        case .promise: return .object("Promise")
+        case .regExp: return .object("RegExp")
+        case .arrayBuffer: return .object("ArrayBuffer")
+        case .typedArray: return .object("Uint8Array")
+        case .dataView: return .object("DataView")
+        }
+    }
+
+    /// A nil value marks an accessor. Bound the scan before ordering keys,
+    /// including for sparse arrays and objects with very large property tables.
+    package func inspectProperties(limit: Int) -> [(name: String, value: JSValue?)] {
+        guard proxy == nil else { return [] }
+        let count = max(0, min(limit, 64))
+        var result: [(String, JSValue?)] = []
+        for (i, value) in elements.prefix(count).enumerated() {
+            result.append((String(i), value))
+        }
+        if kind == .string, case .string(let text) = primitive {
+            for (i, unit) in text.utf16.prefix(count).enumerated() {
+                let character = String(decoding: [unit], as: UTF16.self)
+                result.append((String(i), .string(character)))
+            }
+            if result.count < count {
+                result.append(("length", .number(Double(result.count))))
+            }
+        }
+        if let view = typedArray, !view.isDetached {
+            for index in 0..<min(view.length, count) {
+                if let n = try? view.element(at: index) { result.append((String(index), .number(n))) }
+            }
+        }
+        if result.count >= count { return result }
+
+        func append(_ name: String, _ property: JSProperty) {
+            if case .data(let value) = property.slot {
+                result.append((name, value))
+            } else {
+                result.append((name, nil))
+            }
+        }
+        let fields = storage.prefix(256).sorted {
+            let lhs = Self.arrayIndex($0.key) ?? Int.max
+            let rhs = Self.arrayIndex($1.key) ?? Int.max
+            return (lhs, $0.value.sequence) < (rhs, $1.value.sequence)
+        }
+        var needsLength = kind == .array
+        for (name, property) in fields {
+            if needsLength, Self.arrayIndex(name) == nil {
+                result.append(("length", .number(Double(arrayLength))))
+                if result.count == count { return result }
+                needsLength = false
+            }
+            if kind == .arguments, let binding = mappedParameters[name], let scope = parameterScope {
+                result.append((name, scope.bindings[binding]?.value))
+            } else {
+                append(name, property)
+            }
+            if result.count == count { return result }
+        }
+        if needsLength { result.append(("length", .number(Double(arrayLength)))) }
+        let symbols = symbolStorage.prefix(64).sorted { $0.value.sequence < $1.value.sequence }
+        for (symbol, property) in symbols.prefix(count - result.count) {
+            append("Symbol(\(jsDisplayText(symbol.label ?? "", limit: 96)))", property)
+        }
+        return result
+    }
+}

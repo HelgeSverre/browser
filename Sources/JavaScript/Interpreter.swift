@@ -65,6 +65,8 @@ final class JSInterpreter {
     let realm = JSRealm()
     var stepsRemaining = 0
     var interruptionRequested: (@Sendable () -> Bool)?
+    var redactThrownValues = false
+    var sourceStack: JSSourceStack?
     var activations = 0
     private var stackLimit = JSStackLimit()
     var callDepth = 0
@@ -181,6 +183,7 @@ final class JSInterpreter {
 
     func makeError(_ type: String, _ message: String) -> JSObject {
         let error = makeObject(prototype: nativeErrorPrototypes[type] ?? errorPrototype, kind: .error)
+        error.nativeError = JSObject.NativeError(rawValue: type)
         error.defineOwn("message", .hidden(.string(message)))
         return error
     }
@@ -206,6 +209,7 @@ final class JSInterpreter {
     func parse(
         _ source: String,
         sourceName: String? = nil,
+        sourceStart: JSSourcePosition? = nil,
         goal: JSParser.Goal = .script,
         strict: Bool = false,
         context: JSParser.EvalContext = JSParser.EvalContext()
@@ -213,14 +217,14 @@ final class JSInterpreter {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
-        let locations = sourceName.map(JSParseLocations.init)
+        let locations = sourceName.map { JSParseLocations(sourceStart ?? JSSourcePosition(address: $0)) }
         do {
             let tokens = try JSLexer(
                 source: source,
                 maximumTokens: limits.maximumTokens,
                 isModule: goal == .module
             ).lex(recording: locations)
-            let program = try JSParser(
+            let parser = JSParser(
                 tokens: tokens,
                 maximumTokens: limits.maximumTokens,
                 strict: strict,
@@ -228,7 +232,8 @@ final class JSInterpreter {
                 sourceName: sourceName,
                 context: context
             )
-            .parseProgram()
+            if sourceStack != nil { parser.sourcePositions = locations?.positions(in: source) }
+            let program = try parser.parseProgram()
             program.sourceName = sourceName
             return program
         } catch let failure as JSSyntaxFailure {
@@ -291,8 +296,20 @@ final class JSInterpreter {
 
     /// Converts an internal failure into the public error type.
     func hostError(for error: Error) -> Error {
+        sourceStack?.report(error)
         if let failure = error as? JSSyntaxFailure { return JSError.syntax(failure.message) }
         guard let thrown = error as? JSThrow else { return error }
+        if redactThrownValues {
+            // No conversion, reflection, or prototype lookup on an uncaught value.
+            guard case .object(let object) = thrown.value else { return JSError.host("") }
+            switch object.nativeError {
+            case .syntax: return JSError.syntax("")
+            case .reference: return JSError.reference("")
+            case .type: return JSError.type("")
+            case .range: return JSError.range("")
+            case .eval, .uri, .aggregate, nil: return JSError.host("")
+            }
+        }
         if case .object(let object) = thrown.value, object.kind == .error,
             case .string(let name)? = try? get(object, "name"),
             case .string(let message)? = try? get(object, "message")
@@ -326,6 +343,8 @@ final class JSInterpreter {
 
     private func beginActivation() {
         if activations == 0 {
+            sourceStack?.unwinding = nil
+            sourceStack?.lastException = nil
             stepsRemaining = limits.maximumSteps
             stackLimit = JSStackLimit()
         }
@@ -387,7 +406,7 @@ final class JSInterpreter {
         return job
     }
 
-    func performMicrotaskCheckpoint() -> JSJobCheckpoint {
+    func performMicrotaskCheckpoint(onUncaught: (JSError) -> Void) -> JSJobCheckpoint {
         guard !isPerformingMicrotaskCheckpoint else {
             return JSJobCheckpoint(
                 jobsRun: 0,
@@ -415,6 +434,7 @@ final class JSInterpreter {
                     hostError(for: error) as? JSError
                     ?? JSError.host(String(describing: error))
                 uncaughtErrors.append(publicError)
+                onUncaught(publicError)
                 // A budget breach cannot safely resume the interrupted job. Keep every later job for
                 // the next host checkpoint, which receives a fresh shared execution budget.
                 if case .budgetExceeded = publicError { break }
@@ -1224,8 +1244,10 @@ final class JSInterpreter {
             return capability.promise
         }
         callDepth += 1
+        sourceStack?.push(node.name ?? node.inferredName)
         let savedStrict = strict
         defer {
+            sourceStack?.pop()
             callDepth -= 1
             strict = savedStrict
         }
@@ -1266,8 +1288,10 @@ final class JSInterpreter {
     ) throws -> (JSValue, JSScope) {
         guard callDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
         callDepth += 1
+        sourceStack?.push(node.name ?? node.inferredName)
         let savedStrict = strict
         defer {
+            sourceStack?.pop()
             callDepth -= 1
             strict = savedStrict
         }

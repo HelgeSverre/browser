@@ -6,6 +6,69 @@ import Web
 
 @Suite("Subresource loading", .serialized)
 struct ResourceLoadingTests {
+    @Test func networkErrorsReachConsoleWithoutRecording() async throws {
+        let session = moduleSession()
+        let url = URL(string: "https://example.test/document")!
+        let page = try await Page.load(url, session: session)
+        try await drainImports(on: page, session: session)
+        let entries = page.console.snapshot.filter { $0.category == .network }
+        let missing = try #require(entries.first { $0.network?.status == 404 })
+        #expect(missing.network?.method == "GET")
+        #expect(missing.network?.address == "https://example.test/missing")
+        #expect(
+            entries.contains {
+                $0.network?.address == "https://other.test/blocked" && $0.network?.status == nil
+            }
+        )
+    }
+
+    @Test func networkRecordingFollowsDocumentRequests() async throws {
+        let session = moduleSession()
+        let log = NetworkLog()
+        let url = URL(string: "https://example.test/document")!
+        log.isRecording = true
+        let page = try await Page.load(url, session: session, networkLog: log)
+        try await drainImports(on: page, session: session)
+        let records = log.snapshot
+        #expect(records.count == 7)
+        #expect(records.map(\.id) == records.map(\.id).sorted())
+        #expect(records.map(\.start) == records.map(\.start).sorted())
+        #expect(records.allSatisfy { ($0.duration ?? .seconds(-1)) >= .zero })
+        let interactive = try #require(log.milestones.domContentLoaded)
+        #expect(try #require(log.milestones.load) >= interactive)
+        for kind in [NetworkLog.Kind.document, .styleSheet, .script, .image] {
+            let row = try #require(records.first { $0.kind == kind })
+            #expect(row.state == .finished)
+            #expect(row.decodedSize > 0)
+        }
+        let requests = records.filter { $0.kind == .fetch }
+        let ok = try #require(requests.first { $0.status == 200 })
+        #expect(ok.state == .finished)
+        #expect(ok.decodedSize == 5)
+        #expect(ok.transferredSize == 5)
+        #expect(log.body(for: ok.id)?.data == Data("hello".utf8))
+        let missing = try #require(requests.first { $0.status == 404 })
+        #expect(missing.state == .failed("HTTP error"))
+        #expect(missing.initiator == "https://example.test/script")
+        #expect(missing.line == 2)
+        let message = try #require(page.console.snapshot.first { $0.network?.status == 404 })
+        #expect(message.network?.address == missing.address)
+        #expect(message.position?.line == missing.line)
+        #expect(message.offset >= missing.start)
+        let refused = try #require(requests.first { $0.status == nil })
+        #expect(refused.state == .blocked("Content Security Policy"))
+        #expect(!ModuleLoadingProtocol.paths.contains("/blocked"))
+        log.preserveLog = true
+        _ = try await Page.load(url.appendingPathComponent("next"), session: session, networkLog: log)
+        #expect(log.snapshot.count == records.count + 1)
+        log.preserveLog = false
+        _ = try await Page.load(url.appendingPathComponent("last"), session: session, networkLog: log)
+        #expect(log.snapshot.count == 1)
+        #expect(log.body(for: ok.id) == nil)
+        log.clear()
+        #expect(log.snapshot.isEmpty)
+    }
+
     private func moduleSession() -> BrowserSession {
         ModuleLoadingProtocol.reset()
         let configuration = URLSessionConfiguration.ephemeral
@@ -282,7 +345,7 @@ struct ResourceLoadingTests {
         let page = Page(
             html: """
                 <style>
-                :root { --selected-image: url(custom.png) }
+                :root { --selected-image: var(--asset); --asset: url(custom.png); --unused: url(unused.png) }
                 .visible { background-image: url(visible.png) }
                 .variable { background-image: var(--selected-image) }
                 .absent { background-image: url(absent.png) }
@@ -408,6 +471,25 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
         Self.requests.withLock { $0.append(request) }
         let result: (status: Int, headers: [String: String], source: String) =
             switch url.path {
+            case "/document":
+                (
+                    200, ["Content-Type": "text/html", "Content-Security-Policy": "connect-src 'self'"],
+                    """
+                    <link rel=stylesheet href="/style"><img src="/image"><script src="/script"></script>
+                    """
+                )
+            case "/style": (200, ["Content-Type": "text/css"], "body{color:blue}")
+            case "/image": (200, ["Content-Type": "image/png"], "image")
+            case "/script":
+                (
+                    200, ["Content-Type": "text/javascript"],
+                    """
+                    fetch('/text');
+                    fetch('/missing');
+                    fetch('https://other.test/blocked').catch(()=>{});
+                    """
+                )
+            case "/text": (200, ["Content-Type": "text/plain"], "hello")
             case "/entry.js": (302, ["Location": "/rewritten/main.js"], "")
             case "/rewritten/main.js":
                 (

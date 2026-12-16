@@ -1,6 +1,7 @@
 import AppKit
 import Interface
 import Layout
+import Web
 
 /// A link's address split as the pill that shows it draws it: the scheme, the host and the rest.
 struct LinkAddress: Equatable, Sendable {
@@ -51,9 +52,14 @@ struct LinkHover: Equatable {
 }
 
 extension Frame {
-    /// The link the pointer at `point` is over, when the region it hit belongs to one.
-    func linkHover(over hit: HitRegion?, at point: CGPoint) -> LinkHover? {
-        guard let id = hit?.linkID, let link = links.first(where: { $0.nodeID == id }) else { return nil }
+    /// The link the pointer at `point` is over, when the region it hit belongs to one. A link
+    /// inside an embedded document is not reported: its regions stay with that document.
+    func linkHover(over hit: DocumentHitRegion?, at point: CGPoint) -> LinkHover? {
+        guard
+            hit?.documentID == documentID,
+            let id = hitRegions.last(where: { $0.contains(point) })?.linkID,
+            let link = links.first(where: { $0.nodeID == id })
+        else { return nil }
         return LinkHover(href: link.href, point: point)
     }
 }

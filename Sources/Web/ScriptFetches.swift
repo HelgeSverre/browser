@@ -10,9 +10,10 @@ final class ScriptFetches {
         let id: Int
         let url: URL
         let client: URL
-        let referrer: ScriptReferrer?
+        let referrer: RequestReferrer?
         let credentials: ScriptCredentials
         let policy: ResourceRequestPolicy
+        let inspector: NetworkLog.Source?
     }
 
     private struct Reply: Sendable {
@@ -67,11 +68,15 @@ final class ScriptFetches {
         _ promise: JSHostPromise,
         url: URL,
         client: URL,
-        referrer: ScriptReferrer?,
+        referrer: RequestReferrer?,
         credentials: ScriptCredentials,
-        policy: ResourceRequestPolicy
+        policy: ResourceRequestPolicy,
+        inspector: NetworkLog.Source? = nil
     ) throws {
-        guard promises.count < 32, remainingBytes > 0 else { throw JSError.type("Fetch capacity exceeded") }
+        guard promises.count < 32, remainingBytes > 0 else {
+            inspector?.begin(url).fail(URLError(.dataLengthExceedsMaximum))
+            throw JSError.type("Fetch capacity exceeded")
+        }
         nextID &+= 1
         promises[nextID] = promise
         pending.append(
@@ -81,7 +86,8 @@ final class ScriptFetches {
                 client: client,
                 referrer: referrer,
                 credentials: credentials,
-                policy: policy
+                policy: policy,
+                inspector: inspector
             )
         )
     }
@@ -96,7 +102,8 @@ final class ScriptFetches {
                     from: request.client,
                     credentials: request.credentials,
                     referrer: request.referrer,
-                    requestPolicy: request.policy
+                    requestPolicy: request.policy,
+                    inspector: request.inspector
                 )
                 guard !Task.isCancelled else { return }
                 inbox.post(Reply(id: request.id, response: response, ready: now()))

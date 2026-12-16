@@ -15,28 +15,97 @@ public final class Page {
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
+    // Native observers can subscribe before script and frame loads start dispatching events.
+    private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
+    private var promptResources: Resources?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
+    package private(set) var console = PageConsole()
+    private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
     let authorSheets: DocumentStyleSheets
     public var styles: String { authorSheets.current.text }
-    private var parsedSheet: (source: String, sheet: StyleSheet)?
+    private struct SheetCacheKey: Equatable {
+        let identifier: ObjectIdentifier
+        let css: String
+    }
+
+    private var parsedAuthorSheets: [ObjectIdentifier: (css: String, sheet: ParsedAuthorStyleSheet)] = [:]
+    private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
+    private var layeredSheet: (source: String, sheet: StyleSheet)?
+    package private(set) var authorSheetParseCount = 0
     package var viewportWidth: Double = 0
     package var workerScriptLoader: WorkerScriptLoader?
+    private(set) var framePolicy: ScriptPolicy?
+    private(set) var permitsScripting = false
+    private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
     let inlineFrameContext: InlineFrameContext
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
 
     private var styleSheet: StyleSheet {
-        let source = styles
-        if let parsedSheet, parsedSheet.source == source {
-            return parsedSheet.sheet.resized(to: viewportWidth)
+        let snapshot = authorSheets.current
+        let inputs = snapshot.inputs.map { SheetCacheKey(identifier: $0.identifier, css: $0.css) }
+        var active = Set<ObjectIdentifier>()
+        let parsed = zip(snapshot.inputs, snapshot.sheets).map { input, source -> ParsedAuthorStyleSheet in
+            active.insert(input.identifier)
+            if let cached = parsedAuthorSheets[input.identifier], cached.css == input.css {
+                return cached.sheet
+            }
+            let hasSourceMap = input.css == source.source && !source.rebased
+            var warnings = 0
+            let sheet = StyleSheet.parseAuthorSheet(input.css, viewportWidth: viewportWidth) {
+                [console, url] name, line, column in
+                // Media wrappers, rewritten URLs and CSSOM edits have no source map.
+                var position: PageConsole.Position?
+                guard warnings < 32 else { return }
+                warnings += 1
+                if hasSourceMap {
+                    if let href = source.href {
+                        position = .init(address: href.absoluteString, line: line, column: column)
+                    } else if let start = source.node.sourceStart {
+                        position = .init(
+                            address: url.absoluteString,
+                            line: start.line + line - 1,
+                            column: line == 1 ? start.column + column - 1 : column
+                        )
+                    }
+                }
+                console.append(
+                    .warn,
+                    .diagnostic,
+                    "Unsupported CSS property: \(jsDisplayText(name, limit: 128))",
+                    category: .css,
+                    position: position
+                )
+            }
+            parsedAuthorSheets[input.identifier] = (input.css, sheet)
+            authorSheetParseCount += 1
+            return sheet
+        }
+        parsedAuthorSheets = parsedAuthorSheets.filter { active.contains($0.key) }
+
+        if parsed.contains(where: \.hasLayers) {
+            let source = snapshot.text
+            if let layeredSheet, layeredSheet.source == source {
+                return layeredSheet.sheet.resized(to: viewportWidth)
+            }
+            let sheet = LayoutEngine.styleSheet(
+                authorSources: snapshot.inputs.map(\.css),
+                scriptingEnabled: scriptingEnabled,
+                viewportWidth: viewportWidth
+            )
+            layeredSheet = (source, sheet)
+            return sheet
+        }
+        if let composedSheet, composedSheet.inputs == inputs {
+            return composedSheet.sheet.resized(to: viewportWidth)
         }
         let sheet = LayoutEngine.styleSheet(
-            css: source,
+            authorSheets: parsed,
             scriptingEnabled: scriptingEnabled,
             viewportWidth: viewportWidth
         )
-        parsedSheet = (source, sheet)
+        composedSheet = (inputs, sheet)
         return sheet
     }
 
@@ -64,6 +133,16 @@ public final class Page {
     public var diagnosticSummary: String? {
         guard !diagnostics.isEmpty else { return nil }
         return diagnostics.map(\.summary).joined(separator: ", ")
+    }
+
+    /// Only explicitly requested diagnostics include the runtime error classes.
+    package var detailedDiagnosticSummary: String? {
+        guard !runtimeFailures.isEmpty else { return diagnosticSummary }
+        return diagnostics.map { diagnostic in
+            guard diagnostic == .scriptRuntimeFailure else { return diagnostic.summary }
+            let names = runtimeFailures.map(\.rawValue).joined(separator: ", ")
+            return "\(diagnostic.summary) (\(names))"
+        }.joined(separator: ", ")
     }
 
     public convenience init(
@@ -114,6 +193,8 @@ public final class Page {
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
+        console.close()
+        promptResources = nil
         scripts?.close()
         scripts = nil
         closeInlineFrames()
@@ -164,7 +245,8 @@ public final class Page {
         source: NavigationSource = .direct,
         session: BrowserSession = BrowserSession(),
         scripting: Bool = true,
-        viewportWidth: Double = 0
+        viewportWidth: Double = 0,
+        networkLog: NetworkLog? = nil
     ) async throws -> sending Page {
         var target = url
         var navigationSource = source
@@ -176,7 +258,8 @@ public final class Page {
                 source: navigationSource,
                 session: session,
                 scripting: scripting,
-                viewportWidth: viewportWidth
+                viewportWidth: viewportWidth,
+                navigation: networkLog?.navigate()
             )
             try Task.checkCancellation()
             switch page.navigation {
@@ -203,13 +286,29 @@ public final class Page {
         source: NavigationSource,
         session: BrowserSession,
         scripting: Bool,
-        viewportWidth: Double
+        viewportWidth: Double,
+        navigation: NetworkLog.Navigation?
     ) async throws -> sending Page {
+        let network = DocumentNetwork(navigation: navigation)
+        let initiator: URL? = if case .initiatedBy(let origin) = source { origin } else { nil }
+        let inspector = network.source(.document, from: initiator)
         let response: Response
         if url.isFileURL {
-            response = Response(data: try Data(contentsOf: url), url: url, status: 200, mimeType: "text/html")
+            let hop = inspector.begin(url)
+            do {
+                response = Response(
+                    data: try Data(contentsOf: url),
+                    url: url,
+                    status: 200,
+                    mimeType: "text/html"
+                )
+                hop.finish(response)
+            } catch {
+                hop.fail(error)
+                throw error
+            }
         } else {
-            response = try await session.navigate(to: url, source: source)
+            response = try await session.navigate(to: url, source: source, inspector: inspector)
         }
         try Task.checkCancellation()
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
@@ -225,7 +324,8 @@ public final class Page {
             scripting: scripting,
             policyHeaders: response.headerValues(for: "Content-Security-Policy"),
             referrerHeaders: response.headerValues(for: "Referrer-Policy"),
-            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
+            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
+            network: network
         )
         return page
     }
@@ -236,14 +336,40 @@ public final class Page {
         policyHeaders: [String] = [],
         referrerHeaders: [String] = [],
         embedderPolicy: String? = nil,
+        networkLog: NetworkLog? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    ) async throws {
+        try await prepare(
+            session: session,
+            scripting: scripting,
+            policyHeaders: policyHeaders,
+            referrerHeaders: referrerHeaders,
+            embedderPolicy: embedderPolicy,
+            network: DocumentNetwork(navigation: networkLog?.navigate()),
+            now: now
+        )
+    }
+
+    func prepare(
+        session: BrowserSession,
+        scripting: Bool,
+        policyHeaders: [String],
+        referrerHeaders: [String],
+        embedderPolicy: String?,
+        network: DocumentNetwork,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
-        var resources = Resources(base: url, session: session)
+        console = network.console
+        permitsScripting = scriptingEnabled && scripting
+        frameClock = now
+        var resources = Resources(base: url, session: session, network: network)
         let elements = document.descendants
+        // A fresh console must see warnings even when preparing the same DOM again.
+        parsedAuthorSheets.removeAll()
         authorSheets.begin(elements)
-        let scripting =
-            scripting
+        let needsScripts =
+            permitsScripting
             && elements.contains {
                 ($0.tag == "script" && $0.scriptKind != nil) || ($0.tag == "body" && $0["onload"] != nil)
             }
@@ -252,30 +378,18 @@ public final class Page {
                 DocumentStyleSheets.isStyleSheet(node) ? node["href"] : nil
             }
         )
-        let fetched = try await resources.fetch(sheets).filter { Self.supportsStyleSheet($0.value) }
+        let fetched = try await resources.fetch(sheets, kind: { _ in .styleSheet }).filter {
+            Self.supportsStyleSheet($0.value)
+        }
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(
             documentURL: url,
             headerValues: policyHeaders,
             embedderPolicy: embedderPolicy
         )
+        policy.network = network
         if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
-        let bridge =
-            scripting && scriptingEnabled
-            ? ScriptBridge(
-                document: document,
-                authorSheets: authorSheets,
-                url: url,
-                policy: policy,
-                now: now,
-                focus: interaction.focus,
-                viewportWidth: viewportWidth,
-                computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
-                workerScriptLoader: workerScriptLoader
-            )
-            : nil
-        scripts = bridge
-        bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
+        let bridge = needsScripts ? try installScripts(policy: policy) : nil
         var deferred: [(DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
         var inserted: [Node] = []
@@ -289,10 +403,8 @@ public final class Page {
                 if DocumentStyleSheets.isStyleSheet(node), let path = node["href"],
                     let response = fetched[path]
                 {
-                    let source = try Self.rebaseStyleSheet(
-                        String(decoding: response.data, as: UTF8.self),
-                        at: response.url
-                    )
+                    let original = String(decoding: response.data, as: UTF8.self)
+                    let source = try Self.rebaseStyleSheet(original, at: response.url)
                     externalSheet = DocumentStyleSheets.Sheet(
                         node: node,
                         source: source,
@@ -300,12 +412,17 @@ public final class Page {
                         originClean: !response.crossedOrigin
                             && (url.isFileURL
                                 ? response.url.isFileURL && response.url.host == url.host
-                                : HTTPOrigin(url).map { $0 == HTTPOrigin(response.url) } ?? false)
+                                : HTTPOrigin(url).map { $0 == HTTPOrigin(response.url) } ?? false),
+                        rebased: source != original
                     )
                 }
                 authorSheets.activate(node, externalSheet: externalSheet)
             case "meta":
-                bridge?.applyParserPolicy(node)
+                if let bridge {
+                    bridge.policy.applyParserPolicy(node)
+                } else {
+                    policy.applyParserPolicy(node)
+                }
             case "script":
                 guard let bridge, let script = DocumentScript(node) else { break }
                 if script.deferred {
@@ -351,18 +468,60 @@ public final class Page {
             }
         }
         try await runTask(using: bridge, session: session) {
+            if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markDOMContentLoaded() }
             try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
         }
+        // Frame load events are observable by the embedding document and must
+        // precede its final load event. Meta CSP above has already updated the
+        // policy supplied to each child loader.
+        framePolicy = bridge?.policy ?? policy
+        try await loadExternalFrames(using: session)
         try await loadAssets(using: &resources)
         try await runTask(using: bridge, session: session) {
             bridge?.readyState = .complete
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
+            if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markLoad() }
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
         }
+        startFrameNavigations(using: session)
         navigation = bridge?.location.takeRequest()
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
+        if permitsScripting && bridge == nil { promptResources = resources }
         bridge?.modules.resources = resources
         if let bridge { bridge.modules.startPending(policy: bridge.policy, now: bridge.timers.now) }
+    }
+
+    private func installScripts(policy: ScriptPolicy) throws -> ScriptBridge {
+        let bridge = ScriptBridge(
+            document: document,
+            windowTarget: windowTarget,
+            authorSheets: authorSheets,
+            url: url,
+            policy: policy,
+            now: frameClock,
+            focus: interaction.focus,
+            viewportWidth: viewportWidth,
+            computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
+            workerScriptLoader: workerScriptLoader
+        )
+        try console.install(in: bridge.context)
+        bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
+        scripts = bridge
+        return bridge
+    }
+
+    /// A document without author scripts still has a realm for explicit console
+    /// input. Reuse the prepared policy and remaining resource budget without
+    /// replaying the parser or dispatching load events a second time.
+    func consoleBridge(for console: PageConsole) throws -> ScriptBridge? {
+        guard self.console === console else { return nil }
+        if let scripts { return scripts }
+        guard let resources = promptResources, let framePolicy else { return nil }
+        let bridge = try installScripts(policy: framePolicy)
+        bridge.readyState = .complete
+        bridge.modules.resources = resources
+        promptResources = nil
+        return bridge
     }
 
     package struct TaskUpdate: Sendable {
@@ -390,21 +549,63 @@ public final class Page {
         interaction.focus.takeChange()
     }
 
-    package var nextTaskDeadline: ContinuousClock.Instant? { scripts?.nextTaskDeadline }
+    private enum TaskSource {
+        case document
+        case frame(InlineFrameDocument)
+        case descendant(InlineFrameDocument)
+    }
+
+    /// Network replies and child timers compete with the document's timers.
+    /// Evaluate the next event from each source without keeping a second queue.
+    private var nextTask: (source: TaskSource, deadline: ContinuousClock.Instant)? {
+        var next = scripts?.nextTaskDeadline.map { (source: TaskSource.document, deadline: $0) }
+        for child in inlineFrames.values {
+            if let ready = child.ready, next.map({ ready < $0.deadline }) ?? true {
+                next = (.frame(child), ready)
+            }
+            if let time = child.page.nextTaskDeadline, next.map({ time < $0.deadline }) ?? true {
+                next = (.descendant(child), time)
+            }
+        }
+        return next
+    }
+
+    package var nextTaskDeadline: ContinuousClock.Instant? { nextTask?.deadline }
 
     /// Register before reading deadlines so even a reply racing with sleep
     /// either appears in the snapshot or wakes the waiting event loop.
     package func observeTasks(_ wake: AsyncStream<Void>.Continuation)
         -> (deadline: ContinuousClock.Instant?, fetching: Bool)
     {
-        guard let scripts else { return (nil, false) }
-        scripts.fetches.observe(wake)
-        scripts.workers?.observe(wake)
-        scripts.modules.observe(wake)
-        let fetching =
-            scripts.fetches.hasPending || scripts.modules.hasPendingDynamicImport
-            || scripts.workers?.hasPending == true
-        return (scripts.nextTaskDeadline, fetching)
+        let fetching = observePendingWork(wake)
+        return (nextTaskDeadline, fetching)
+    }
+
+    private func observePendingWork(_ wake: AsyncStream<Void>.Continuation) -> Bool {
+        var fetching = false
+        if let scripts {
+            scripts.fetches.observe(wake)
+            scripts.workers?.observe(wake)
+            scripts.modules.observe(wake)
+            fetching =
+                scripts.fetches.hasPending || scripts.modules.hasPendingDynamicImport
+                || scripts.workers?.hasPending == true
+        }
+        for child in inlineFrames.values {
+            child.navigation?.observe(wake)
+            if child.page.observePendingWork(wake) || child.isLoading { fetching = true }
+        }
+        return fetching
+    }
+
+    package func evaluateConsole(
+        _ source: String,
+        in console: PageConsole,
+        session: BrowserSession,
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws -> TaskUpdate? {
+        try Task.checkCancellation()
+        return try await runDocumentTask(session: session, prompt: (source, console), isolation: isolation)
     }
 
     /// User input and timers share the cookie view and microtask checkpoint.
@@ -414,12 +615,47 @@ public final class Page {
         input: DocumentInput? = nil,
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
+        var arrival: InlineFrameDocument?
         if let input {
-            guard input.documentID == ObjectIdentifier(document) else { return nil }
-        } else if scripts?.hasDueTask != true {
-            return nil
+            if input.documentID != ObjectIdentifier(document) {
+                for child in inlineFrames.values {
+                    if let update = try await runChildTask(
+                        child,
+                        session: session,
+                        input: input,
+                        isolation: isolation
+                    ) {
+                        return update
+                    }
+                }
+                return nil
+            }
+        } else {
+            guard let task = nextTask, task.deadline <= frameClock() else { return nil }
+            switch task.source {
+            case .document: break
+            case .frame(let child): arrival = child
+            case .descendant(let child):
+                return try await runChildTask(child, session: session, input: nil, isolation: isolation)
+            }
         }
 
+        return try await runDocumentTask(
+            session: session,
+            input: input,
+            arrival: arrival,
+            isolation: isolation
+        )
+    }
+
+    private func runDocumentTask(
+        session: BrowserSession,
+        input: DocumentInput? = nil,
+        arrival: InlineFrameDocument? = nil,
+        prompt: (source: String, console: PageConsole)? = nil,
+        isolation: isolated (any Actor)?
+    ) async throws -> TaskUpdate? {
+        if let prompt, try consoleBridge(for: prompt.console) == nil { return nil }
         var outcome = DocumentInteraction.Result()
         var focus: FocusChange?
         if let bridge = scripts {
@@ -428,11 +664,24 @@ public final class Page {
             guard scripts === bridge else { return nil }
             bridge.needsLayout = false
             bridge.titleChanged = false
-            let writes = performTask(using: bridge, cookies: cookies) {
-                if let input {
-                    outcome = try interaction.handle(input.action)
-                } else {
-                    try bridge.runNextTask()
+            let writes: [String]
+            if let prompt {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+                let interrupted: @Sendable () -> Bool = { Task.isCancelled || .now >= deadline }
+                writes = bridge.context.withInterruptionCheck(interrupted) {
+                    performTask(using: bridge, cookies: cookies) {
+                        bridge.evaluatePrompt(prompt.source, in: prompt.console)
+                    }
+                }
+            } else {
+                writes = performTask(using: bridge, cookies: cookies) {
+                    if let input {
+                        outcome = try interaction.handle(input)
+                    } else if let arrival {
+                        try arrival.finishNavigation()
+                    } else {
+                        try bridge.runNextTask()
+                    }
                 }
             }
             focus = interaction.focus.takeChange()
@@ -440,13 +689,16 @@ public final class Page {
             try await commit(writes, using: bridge, session: session)
             guard scripts === bridge else { return nil }
         } else if let input {
-            outcome = try interaction.handle(input.action)
+            outcome = try interaction.handle(input)
             focus = interaction.focus.takeChange()
+        } else if let arrival {
+            try arrival.finishNavigation()
         }
+        if scripts?.needsLayout == true { startFrameNavigations(using: session) }
         outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         return TaskUpdate(
-            needsLayout: scripts?.needsLayout == true,
+            needsLayout: arrival != nil || scripts?.needsLayout == true,
             userActions: outcome.changes,
             focus: focus,
             canceled: outcome.canceled,
@@ -454,6 +706,32 @@ public final class Page {
             title: scripts?.titleChanged == true ? title : nil,
             navigation: scripts?.location.takeRequest(),
             link: outcome.link
+        )
+    }
+
+    private func runChildTask(
+        _ child: InlineFrameDocument,
+        session: BrowserSession,
+        input: DocumentInput?,
+        isolation: isolated (any Actor)?
+    ) async throws -> TaskUpdate? {
+        guard
+            let update = try await child.page.runDueTask(
+                session: session,
+                input: input,
+                isolation: isolation
+            ),
+            inlineFrames[ObjectIdentifier(child.element)] === child
+        else { return nil }
+        return TaskUpdate(
+            needsLayout: child.updateAfterTask(update),
+            userActions: [],
+            focus: update.focus,
+            canceled: update.canceled,
+            handledKeyboardActivation: update.handledKeyboardActivation,
+            title: nil,
+            navigation: nil,
+            link: update.link
         )
     }
 
@@ -468,7 +746,7 @@ public final class Page {
         let (cssImages, faces) = styleSheet.referencedResources(in: nodes)
         let sources = cssImages.union(nodes.compactMap(\.imageSource))
         let requested = sources.union(faces.map(\.source))
-        let files = try await resources.fetch(requested)
+        let files = try await resources.fetch(requested) { sources.contains($0) ? .image : .font }
         if files.count != requested.count { record(.resourceLoadFailure) }
         loadedFonts = faces.compactMap { rule in
             guard let file = files[rule.source] else { return nil }
@@ -526,7 +804,7 @@ public final class Page {
         case "style":
             authorSheets.activate(node)
         case "meta":
-            bridge.applyParserPolicy(node)
+            bridge.policy.applyParserPolicy(node)
         case "script":
             guard let script = DocumentScript(node) else { return true }
             guard case .classic = script.kind, case .inline(let source) = script.source else { return false }
@@ -562,10 +840,6 @@ public final class Page {
         let sourceName: String
         switch script.source {
         case .external(let path):
-            guard !script.requiresIntegrityCheck else {
-                record(.scriptPolicyRejected)
-                return
-            }
             do {
                 let response = try await resources.script(path, kind: script.kind, policy: policy)
                 source = String(decoding: response.data, as: UTF8.self)
@@ -592,7 +866,10 @@ public final class Page {
                 insertion?.write("", final: true)
                 bridge.parserInsertion = nil
             }
-            try bridge.evaluate(source, sourceName: sourceName)
+            let start = script.sourceStart.map {
+                JSSourcePosition(address: sourceName, line: $0.line, column: $0.column)
+            }
+            try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
         }
     }
 
@@ -605,6 +882,12 @@ public final class Page {
     ) async throws {
         let moduleLoader = bridge.modules
         guard !script.requiresIntegrityCheck else {
+            if case .external(let path) = script.source,
+                let target = URL(string: path, relativeTo: url)?.absoluteURL
+            {
+                policy.network?.source(.script, from: url, policy: "Subresource integrity")
+                    .begin(target).fail(BrowserSessionError.policyRejected)
+            }
             record(.scriptPolicyRejected)
             return
         }
@@ -623,6 +906,7 @@ public final class Page {
                 entry = try moduleLoader.prepareInline(
                     source,
                     at: url,
+                    sourceStart: script.sourceStart,
                     credentials: credentials,
                     policy: policy
                 )
@@ -639,7 +923,7 @@ public final class Page {
         } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
             record(.scriptPolicyRejected)
         } catch let diagnostic as JSSyntaxDiagnostic {
-            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure)
+            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure, syntax: diagnostic)
         } catch JSError.syntax {
             record(.scriptSyntaxFailure)
         } catch JSError.budgetExceeded {
@@ -702,17 +986,25 @@ public final class Page {
         do {
             try operation()
         } catch let diagnostic as JSSyntaxDiagnostic {
-            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure)
+            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure, syntax: diagnostic)
         } catch JSError.syntax {
             record(.scriptSyntaxFailure)
         } catch JSError.budgetExceeded {
             record(.scriptResourceLimit)
         } catch {
-            record(.scriptRuntimeFailure)
+            recordRuntimeFailure(error)
         }
     }
 
-    private func record(_ diagnostic: PageDiagnostic) {
+    private func recordRuntimeFailure(_ error: Error) {
+        record(.scriptRuntimeFailure)
+        let failure = PageDiagnostic.RuntimeFailure(error)
+        console.record(failure, details: scripts?.context.takeExceptionDetails())
+        if !runtimeFailures.contains(failure) { runtimeFailures.append(failure) }
+    }
+
+    private func record(_ diagnostic: PageDiagnostic, syntax: JSSyntaxDiagnostic? = nil) {
+        if diagnostic != .scriptRuntimeFailure { console.record(diagnostic, syntax: syntax) }
         // Retain the first occurrence of each category, in encounter order.
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }

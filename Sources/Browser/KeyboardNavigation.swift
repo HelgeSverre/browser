@@ -32,6 +32,7 @@ enum KeyboardNavigation {
     enum Command: Equatable {
         case focus(FocusDirection)
         case back, forward
+        case selectAll, copy
         case scroll(ScrollCommand)
     }
 
@@ -39,6 +40,11 @@ enum KeyboardNavigation {
         let modifiers = event.modifierFlags.intersection([.control, .option, .command, .shift])
         let key = Int(event.keyCode)
         if modifiers == .command {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "a": return .selectAll
+            case "c": return .copy
+            default: break
+            }
             switch key {
             case kVK_LeftArrow, kVK_ANSI_LeftBracket: return .back
             case kVK_RightArrow, kVK_ANSI_RightBracket: return .forward

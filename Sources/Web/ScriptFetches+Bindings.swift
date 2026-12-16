@@ -26,10 +26,17 @@ extension ScriptFetches {
                     url: url,
                     client: client,
                     referrer: (options.referrerPolicy ?? referrerPolicy).map {
-                        ScriptReferrer(client, policy: $0)
+                        RequestReferrer(client, policy: $0)
                     },
                     credentials: options.credentials,
-                    policy: policy.connectionPolicy(sameOriginOnly: options.sameOriginOnly)
+                    policy: policy.connectionPolicy(sameOriginOnly: options.sameOriginOnly),
+                    inspector: policy.network?.source(
+                        .fetch,
+                        from: client,
+                        position: PageConsole.position(in: context),
+                        policy: options.sameOriginOnly && !matchesCSPOrigin(url, client)
+                            ? "Same-origin policy" : "Content Security Policy"
+                    )
                 )
             } catch {
                 try context.reject(promise, because: error)

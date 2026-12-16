@@ -9,11 +9,18 @@ final class DocumentStyleSheets {
         let source: String
         let href: URL?
         let originClean: Bool
+        var rebased = false
+    }
+
+    struct Input {
+        let identifier: ObjectIdentifier
+        let css: String
     }
 
     struct Snapshot {
         var text = ""
         var sheets: [Sheet] = []
+        var inputs: [Input] = []
         var exceededLimit = false
 
         func sheet(for node: Node) -> Sheet? {
@@ -96,11 +103,11 @@ final class DocumentStyleSheets {
             }
 
             let media = node["media"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if media.isEmpty || media.lowercased() == "all" {
-                result.text += css + "\n"
-            } else {
-                result.text += "@media \(media) {\n\(css)\n}\n"
-            }
+            let input =
+                media.isEmpty || media.lowercased() == "all"
+                ? css : "@media \(media) {\n\(css)\n}"
+            result.inputs.append(Input(identifier: id, css: input))
+            result.text += input + "\n"
             guard result.text.utf8.count <= 8_388_608 else {
                 result = Snapshot(exceededLimit: true)
                 break

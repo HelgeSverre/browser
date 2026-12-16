@@ -1,4 +1,6 @@
+import CoreGraphics
 import DOM
+import Layout
 
 /// Only identities and input data cross the window/document actor boundary.
 package struct DocumentInput: Sendable {
@@ -17,13 +19,60 @@ package struct DocumentInput: Sendable {
         case key(KeyboardEventDetails, down: Bool)
     }
 
-    let documentID: ObjectIdentifier
+    package let documentID: ObjectIdentifier
     package let action: Action
+    package var suppressesClick = false
+    package var selectionStartTarget: ObjectIdentifier?
 
     package init(documentID: ObjectIdentifier, action: Action) {
         self.documentID = documentID
         self.action = action
     }
+}
+
+/// A painted input target translated into the embedding viewport. The owning
+/// document remains an opaque identity to the window process.
+package struct DocumentHitRegion: Sendable {
+    struct Boundary: Sendable {
+        let region: HitRegion
+        let origin: CGPoint
+
+        func contains(_ point: CGPoint) -> Bool {
+            region.contains(CGPoint(x: point.x - origin.x, y: point.y - origin.y))
+        }
+    }
+
+    package let documentID: ObjectIdentifier
+    package let nodeID: ObjectIdentifier?
+    package let focusID: ObjectIdentifier?
+    package let rect: CGRect
+    package let viewportOrigin: CGPoint
+    let boundary: Boundary?
+    let containingFrameBoundaries: [Boundary]
+
+    package var cursor: String { boundary?.region.cursor ?? "auto" }
+
+    package func contains(_ point: CGPoint) -> Bool {
+        rect.contains(point)
+            && (boundary?.contains(point) ?? true)
+            && containingFrameBoundaries.allSatisfy { $0.contains(point) }
+    }
+
+    package func mouse(_ mouse: MouseEventDetails) -> MouseEventDetails {
+        var result = mouse
+        result.clientX -= viewportOrigin.x
+        result.clientY -= viewportOrigin.y
+        return result
+    }
+}
+
+/// A document viewport is enough to route wheel input; no child DOM object or
+/// layout object leaves the web process.
+package struct DocumentViewport: Sendable {
+    package let documentID: ObjectIdentifier
+    package let rect: CGRect
+
+    package func contains(_ point: CGPoint) -> Bool { rect.contains(point) }
 }
 
 /// Owns the pointer paths, including the original press while dragging. A
@@ -73,7 +122,19 @@ final class DocumentInteraction {
         focusDidChange()
     }
 
-    func handle(_ action: DocumentInput.Action) throws -> Result {
+    func handle(_ input: DocumentInput) throws -> Result {
+        try handle(
+            input.action,
+            suppressesClick: input.suppressesClick,
+            selectionStartTarget: input.selectionStartTarget
+        )
+    }
+
+    func handle(
+        _ action: DocumentInput.Action,
+        suppressesClick: Bool = false,
+        selectionStartTarget: ObjectIdentifier? = nil
+    ) throws -> Result {
         var result = Result()
         switch action {
         case .focus(let id):
@@ -118,6 +179,7 @@ final class DocumentInteraction {
                     result.changes.insert(.active)
                 }
                 let allowed = try target.map { try send("mousedown", to: $0, mouse: mouse) } ?? true
+                result.canceled = !allowed
                 if allowed, mouse.button == 0 {
                     focus.focusFromPointer(element(focusID))
                 }
@@ -129,7 +191,7 @@ final class DocumentInteraction {
                 try send("mouseup", to: target, mouse: mouse)
                 // When down and up hit different descendants, click their
                 // nearest common inclusive ancestor, never an unrelated link.
-                if let original, original.button == mouse.button,
+                if !suppressesClick, let original, original.button == mouse.button,
                     let common = commonAncestor(of: original.path, and: path),
                     !common.excludedFromInteraction, common.elementAncestors.last?.parent === document
                 {
@@ -139,6 +201,10 @@ final class DocumentInteraction {
                 if press?.button == 0 { result.changes.insert(.active) }
                 releasePress()
             }
+        }
+        if !result.canceled, let element = element(selectionStartTarget) {
+            let event = DOMEvent(type: "selectstart", bubbles: true, cancelable: true)
+            result.canceled = try !element.dispatchEvent(event)
         }
         result.changes.formUnion(takePendingChanges())
         return result

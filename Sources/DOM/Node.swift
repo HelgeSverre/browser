@@ -23,6 +23,8 @@ public final class Node: DOMEventTarget {
     package var mutationRegistrations: [DOMMutationRegistration] = []
     package var userActionState: UserActionState = []
     package weak var documentWindow: DOMEventTarget?
+    /// First character after the opening tag of a parser-inserted raw text element.
+    package var sourceStart: (line: Int, column: Int)?
 
     override func eventParent(for event: DOMEvent) -> DOMEventTarget? {
         if let parent { return parent }
