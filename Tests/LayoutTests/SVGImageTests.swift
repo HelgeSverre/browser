@@ -109,6 +109,25 @@ struct SVGImageTests {
         #expect(pixel(image, 4, 15) == [128, 0, 0, 128])
     }
 
+    @Test func compositesOverlappingShapesBeforeApplyingGroupOpacity() throws {
+        let svg = Node(tag: "svg", attributes: ["viewbox": "0 0 2 2"])
+        let group = Node(tag: "g", attributes: ["opacity": "0.5"])
+        group.append(Node(tag: "rect", attributes: ["width": "2", "height": "2", "fill": "#f00"]))
+        group.append(Node(tag: "rect", attributes: ["x": "1", "width": "1", "height": "2", "fill": "#00f"]))
+        svg.append(group)
+        let image = try #require(
+            SVGImage.rasterize(
+                svg,
+                size: CGSize(width: 20, height: 20),
+                currentColor: Color(0, 0, 0, 1),
+                sheet: sheet
+            )
+        )
+
+        #expect(pixel(image, 5, 10) == [128, 0, 0, 128])
+        #expect(pixel(image, 15, 10) == [0, 0, 128, 128])
+    }
+
     @Test func reportsIntrinsicSizeAndRejectsHostileInput() {
         let svg = Node(tag: "svg", attributes: ["width": "16", "height": "8", "viewbox": "0 0 100 100"])
         #expect(SVGImage.intrinsicSize(svg) == CGSize(width: 16, height: 8))

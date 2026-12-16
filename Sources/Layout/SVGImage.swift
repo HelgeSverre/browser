@@ -57,11 +57,8 @@ enum SVGImage {
             preserveAspectRatio: node["preserveaspectratio"],
             context: context
         )
-        let root = PaintStyle.root(
-            currentColor: currentColor,
-            style: style(for: node, inherited: [:], sheet: sheet)
-        )
-        render(node, in: context, style: root, sheet: sheet, depth: 0)
+        let root = PaintStyle.root(currentColor: currentColor, style: [:])
+        render(node, in: context, style: root, sheet: sheet, depth: 0, isRoot: true)
         return context.makeImage()
     }
 
@@ -70,22 +67,40 @@ enum SVGImage {
         in context: CGContext,
         style parent: PaintStyle,
         sheet: StyleSheet,
-        depth: Int
+        depth: Int,
+        isRoot: Bool = false
     ) {
         guard depth < 48 else { return }
-        let style = parent.applying(style(for: node, inherited: parent.inheritedProperties, sheet: sheet))
+        var properties = style(for: node, inherited: parent.inheritedProperties, sheet: sheet)
+        // The HTML box composites CSS opacity after SVG has been rasterized.
+        // Root presentation attributes remain in the SVG image because they
+        // have no counterpart in the HTML box style.
+        if isRoot, sheet.style(for: node)["opacity"] != nil { properties.removeValue(forKey: "opacity") }
+        let style = parent.applying(properties)
         guard style.visible else { return }
         context.saveGState()
         defer { context.restoreGState() }
         if let transform = Transform(node["transform"]) { context.concatenate(transform.affine) }
-        context.setAlpha(CGFloat(style.opacity))
 
+        if style.opacity < 1 {
+            context.setAlpha(CGFloat(style.opacity))
+            context.beginTransparencyLayer(auxiliaryInfo: nil)
+            drawContents(node, in: context, style: style, sheet: sheet, depth: depth)
+            context.endTransparencyLayer()
+        } else {
+            drawContents(node, in: context, style: style, sheet: sheet, depth: depth)
+        }
+    }
+
+    private static func drawContents(
+        _ node: Node,
+        in context: CGContext,
+        style: PaintStyle,
+        sheet: StyleSheet,
+        depth: Int
+    ) {
         switch node.tag {
-        case "svg":
-            for child in node.children where child.tag != "#text" && child.tag != "#comment" {
-                render(child, in: context, style: style, sheet: sheet, depth: depth + 1)
-            }
-        case "g", "a", "switch":
+        case "svg", "g", "a", "switch":
             for child in node.children where child.tag != "#text" && child.tag != "#comment" {
                 render(child, in: context, style: style, sheet: sheet, depth: depth + 1)
             }
@@ -297,7 +312,7 @@ private struct PaintStyle {
             currentColor: output.currentColor,
             fallback: output.stroke
         )
-        output.opacity = svgOpacity(properties["opacity"], default: output.opacity)
+        output.opacity = svgOpacity(properties["opacity"], default: 1)
         output.fillOpacity = svgOpacity(properties["fill-opacity"], default: output.fillOpacity)
         output.strokeOpacity = svgOpacity(properties["stroke-opacity"], default: output.strokeOpacity)
         output.strokeWidth = max(0, svgNumber(properties["stroke-width"]) ?? output.strokeWidth)

@@ -56,6 +56,31 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
 
+    func testInlineSVGRootOpacityIsCompositedOnce() throws {
+        let list = LayoutEngine.render(
+            HTMLParser.parse(
+                """
+                <svg id='css' viewBox='0 0 2 2'><rect width='2' height='2' fill='red'/></svg>
+                <svg opacity='.5' viewBox='0 0 2 2'><rect width='2' height='2' fill='red'/></svg>
+                <svg id='override' opacity='.7' viewBox='0 0 2 2'><rect width='2' height='2' fill='red'/></svg>
+                """
+            ),
+            css: """
+                body { margin:0; background:white }
+                svg { display:block; width:2px; height:2px }
+                #css, #override { opacity:.5 }
+                """,
+            viewport: CGSize(width: 2, height: 6)
+        ).displayList
+
+        let software = try SoftwareRenderer.render(list)
+        XCTAssertEqual(pixel(software, x: 1, y: 1), [255, 127, 127, 255])
+        XCTAssertEqual(pixel(software, x: 1, y: 3), [255, 127, 127, 255])
+        XCTAssertEqual(pixel(software, x: 1, y: 5), [255, 127, 127, 255])
+        try requireMetal()
+        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(software))
+    }
+
     func testRepeatingRadialAndLinearGradients() throws {
         let stops = [
             (0.0, color(1, 0, 0)), (1.0, color(1, 0, 0)), (1.0, color(0, 0, 1)), (2.0, color(0, 0, 1)),
