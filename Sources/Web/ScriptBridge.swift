@@ -115,6 +115,7 @@ final class ScriptBridge {
         window["document"] = .object(host)
         DOMException.install(in: context)
         Navigator.window.install(in: context)
+        URLBindings.install(in: context)
         _ = mutationObservers
         for name in ["window", "self", "frames", "parent", "top"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }

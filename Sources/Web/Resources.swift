@@ -176,7 +176,9 @@ struct Resources: Sendable {
         else { throw URLError(.unsupportedURL) }
         let encoded = input[input.index(after: comma)...]
         guard encoded.utf8.count <= 12_582_912 else { throw URLError(.dataLengthExceedsMaximum) }
-        guard let decoded = percentDecodedData(encoded) else { throw URLError(.cannotDecodeContentData) }
+        let decoded = try URLCoding.percentDecode(Array(encoded.utf8)[...]) {
+            throw URLError(.cannotDecodeContentData)
+        }
         let data: Data
         if base64 {
             guard let binary = forgivingBase64(decoded) else {
@@ -198,37 +200,6 @@ private func removeBase64Flag(from mimeType: inout String) -> Bool {
     else { return false }
     mimeType = String(mimeType[..<separator]).trimmingCharacters(in: asciiSpaces)
     return true
-}
-
-private func percentDecodedData(_ text: Substring) -> Data? {
-    let bytes = Array(text.utf8)
-    var decoded = Data()
-    decoded.reserveCapacity(bytes.count)
-    var index = 0
-    while index < bytes.count {
-        if bytes[index] == 37 {
-            guard index + 2 < bytes.count, let high = hexadecimal(bytes[index + 1]),
-                let low = hexadecimal(bytes[index + 2])
-            else {
-                return nil
-            }
-            decoded.append(high << 4 | low)
-            index += 3
-        } else {
-            decoded.append(bytes[index])
-            index += 1
-        }
-    }
-    return decoded
-}
-
-private func hexadecimal(_ byte: UInt8) -> UInt8? {
-    switch byte {
-    case 48...57: return byte - 48
-    case 65...70: return byte - 65 + 10
-    case 97...102: return byte - 97 + 10
-    default: return nil
-    }
 }
 
 private func isASCIIWhitespace(_ byte: UInt8) -> Bool {
