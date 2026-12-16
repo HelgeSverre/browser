@@ -132,7 +132,7 @@ extension ViewportTests {
         // A page the shell draws has no console, and a closed tab has none either.
         page.tab.show(.settings(.appearance))
         #expect(page.tab.console == nil && page.model.feed == nil)
-        #expect(page.view.prompt.disabledReason == "This page has no console.")
+        #expect(page.view.prompt.disabledReason == "Open a web page to run JavaScript")
         await page.open("https://example.org/console")
         #expect(page.tab.console != nil)
         let tab = page.tab
