@@ -435,6 +435,8 @@ extension JSInterpreter {
             return JSInterpreter.toBoolean(try evaluate(condition, in: scope))
                 ? try evaluate(consequent, in: scope) : try evaluate(alternative, in: scope)
         case .function(let node): return .object(makeFunction(node, scope: scope))
+        case .await:
+            throw JSError.syntax("await outside an async function")
         case .unary(let operation, let operand): return try evaluateUnary(operation, operand, in: scope)
         case .binary(let left, let operation, let right):
             let leftValue = try evaluate(left, in: scope)
@@ -529,7 +531,7 @@ extension JSInterpreter {
     }
 
     /// Converts a member key after checking that the base can have properties.
-    private func propertyKey(_ key: JSValue, of base: JSValue) throws -> JSPropertyKey {
+    func propertyKey(_ key: JSValue, of base: JSValue) throws -> JSPropertyKey {
         if JSInterpreter.isNullish(base) {
             let name = (try? toPropertyKey(key))?.description ?? "?"
             throw JSError.type("cannot read property '\(name)' of \(base.description)")
@@ -731,7 +733,7 @@ extension JSInterpreter {
         }
     }
 
-    private func evaluateAssignment(
+    func evaluateAssignment(
         _ target: JSExpression,
         _ operation: String,
         _ expression: JSExpression,

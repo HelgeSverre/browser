@@ -1099,7 +1099,43 @@ final class JSInterpreter {
         this: JSValue,
         _ arguments: [JSValue]
     ) throws -> JSValue {
-        try runUser(node, closure: closure, function: function, this: this, arguments, newTarget: nil).0
+        if node.isAsync {
+            return .object(try startAsyncUser(node, closure: closure, function: function, this: this, arguments))
+        }
+        return try runUser(node, closure: closure, function: function, this: this, arguments, newTarget: nil).0
+    }
+
+    /// Async functions allocate their Promise before evaluating their body. The
+    /// body scope survives its suspended jobs, while native call depth only
+    /// covers the synchronous prefix that creates that scope.
+    private func startAsyncUser(
+        _ node: JSFunctionNode, closure: JSScope, function: JSObject, this: JSValue, _ arguments: [JSValue]
+    ) throws -> JSObject {
+        let capability = newPromiseCapability()
+        guard callDepth < limits.maximumCallDepth else {
+            try rejectPromise(capability.promise, reason: .object(makeError("RangeError", "maximumCallDepth reached")))
+            return capability.promise
+        }
+        callDepth += 1
+        let savedStrict = strict
+        defer {
+            callDepth -= 1
+            strict = savedStrict
+        }
+
+        strict = node.strict
+        do {
+            let environments = try prepareUser(
+                node, closure: closure, function: function, this: this, arguments, newTarget: nil
+            )
+            JSAsyncExecution(
+                interpreter: self, statements: node.body, scope: environments.body, capability: capability, strict: node.strict
+            ).start()
+        } catch {
+            let reason = catchValue(for: error) ?? .object(makeError("Error", String(describing: error)))
+            try rejectPromise(capability.promise, reason: reason)
+        }
+        return capability.promise
     }
 
     /// Calls a function defined by a script. A nil `this` leaves it unbound until `super` returns.
@@ -1120,6 +1156,28 @@ final class JSInterpreter {
             strict = savedStrict
         }
 
+        strict = node.strict
+        let environments = try prepareUser(
+            node, closure: closure, function: function, this: this, arguments, newTarget: newTarget
+        )
+
+        for statement in node.body {
+            if case .returned(let value) = try execute(statement, in: environments.body) {
+                return (value, environments.function)
+            }
+        }
+        return (.undefined, environments.function)
+    }
+
+    /// Performs FunctionDeclarationInstantiation for synchronous and async user functions.
+    private func prepareUser(
+        _ node: JSFunctionNode,
+        closure: JSScope,
+        function: JSObject,
+        this: JSValue?,
+        _ arguments: [JSValue],
+        newTarget: JSObject?
+    ) throws -> (body: JSScope, function: JSScope) {
         let functionScope = makeScope(parent: closure)
         var scope = functionScope
         scope.isVarScope = true
@@ -1133,7 +1191,7 @@ final class JSInterpreter {
             case .some(let value): scope.thisValue = node.strict ? value : .object(try toObject(value))
             }
         }
-        strict = node.strict
+
         // The environment of the parameters. With parameter expressions in non-strict code it is nested
         // in the function environment, which then only receives variables declared by `eval`.
         if node.formals == nil {
@@ -1200,13 +1258,7 @@ final class JSInterpreter {
             for name in node.varNames where scope.bindings[name] == nil { scope.declare(name, .undefined) }
         }
         instantiate(node.declarations, in: bodyScope)
-
-        for statement in node.body {
-            if case .returned(let value) = try execute(statement, in: bodyScope) {
-                return (value, functionScope)
-            }
-        }
-        return (.undefined, functionScope)
+        return (bodyScope, functionScope)
     }
 
     // MARK: Declarations

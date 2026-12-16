@@ -41,6 +41,7 @@ final class JSFunctionNode {
     var body: [JSStatement] = []
     var strict = false
     var isArrow = false
+    var isAsync = false
     /// A named function expression binds its own name in a scope around its closure.
     var bindsOwnName = false
     /// Methods and accessors cannot be constructed and own no `prototype` property.
@@ -199,6 +200,7 @@ indirect enum JSExpression {
     case conditional(JSExpression, JSExpression, JSExpression)
     case function(JSFunctionNode)
     case unary(String, JSExpression)
+    case `await`(JSExpression)
     case binary(JSExpression, String, JSExpression)
     case sequence([JSExpression])
     case assignment(JSExpression, String, JSExpression)

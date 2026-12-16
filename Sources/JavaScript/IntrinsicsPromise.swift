@@ -548,7 +548,7 @@ extension JSInterpreter {
         }
     }
 
-    private func promiseResolve(_ value: JSValue) throws -> JSObject {
+    func promiseResolve(_ value: JSValue) throws -> JSObject {
         if case .object(let promise) = value, promise.kind == .promise { return promise }
         let capability = newPromiseCapability()
         try resolvePromise(capability.promise, with: value)
