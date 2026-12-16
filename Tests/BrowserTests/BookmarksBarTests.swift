@@ -154,11 +154,6 @@ extension ViewportTests {
         titles(in: browser.profile.bookmarks.value.bar, of: browser)
     }
 
-    private func children(of element: NSObject) -> [NSObject] {
-        let all = (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []
-        return NSAccessibility.unignoredChildren(from: all).compactMap { $0 as? NSObject }
-    }
-
     private func element(_ object: NSObject) -> Element {
         let item = object as? NSAccessibilityProtocol
         return Element(
