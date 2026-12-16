@@ -40,6 +40,12 @@ package struct HitRegion: Sendable {
 /// when the line breaks change on resize. Paint order is retained separately
 /// for pointer targeting and link activation.
 struct InteractionGeometry {
+    private let inlineOutlines: Set<ObjectIdentifier>
+
+    init(inlineOutlines: Set<ObjectIdentifier>) {
+        self.inlineOutlines = inlineOutlines
+    }
+
     private struct Rendered {
         let rect: CGRect
         let usesOwnBounds: Bool
@@ -83,12 +89,12 @@ struct InteractionGeometry {
     mutating func record(_ node: Node, fragment: CGRect) {
         guard !fragment.isEmpty else { return }
         // The inline formatter supplies the real element, including for
-        // generated text. Only actionable ancestors need a focus rectangle.
+        // generated text. Outlines and keyboard focus use the same line boxes.
         var current: Node? = node
         while let owner = current {
             current = owner.parent
-            guard owner.canReceiveInteraction else { continue }
             let id = ObjectIdentifier(owner)
+            guard owner.canReceiveInteraction || inlineOutlines.contains(id) else { continue }
             fragments[id, default: []].appendFragment(fragment)
             if painted.insert(id).inserted { paintOrder.append(id) }
         }
@@ -150,6 +156,11 @@ struct InteractionGeometry {
             return [rendered.rect]
         }
         return fragments
+    }
+
+    func outlineRects(for box: Box, bounds: CGRect) -> [CGRect] {
+        if box.display == "inline", let runs = fragments[ObjectIdentifier(box.node)] { return runs }
+        return [bounds]
     }
 
     private func action(for node: Node) -> (linkID: ObjectIdentifier?, focusID: ObjectIdentifier?)? {

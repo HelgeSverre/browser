@@ -252,6 +252,7 @@ final class Engine {
     let images: [String: CGImage]
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
+    private(set) var inlineOutlines = Set<ObjectIdentifier>()
 
     func clearMatches() { matched.removeAll(keepingCapacity: true) }
 
@@ -280,6 +281,7 @@ final class Engine {
     }
 
     func build(_ node: Node, parent: Box? = nil) -> Box {
+        if parent == nil { inlineOutlines.removeAll(keepingCapacity: true) }
         let inherited = parent?.style ?? [:]
         var style: [String:String]
         if node.tag == "#text" {
@@ -318,6 +320,9 @@ final class Engine {
             style["font-size"] = "\(pixels)px"
         }
         let box = Box(node: node, style: style, parent: parent, engine: self)
+        if box.display == "inline", box["outline-style"].lowercased() == "solid" {
+            inlineOutlines.insert(ObjectIdentifier(node))
+        }
         box.hasViewportTypography = responsiveFont
         if node.tag == "select" {
             let control = SelectControl(box, engine: self)

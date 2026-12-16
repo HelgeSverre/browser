@@ -19,6 +19,7 @@ struct Frame: Sendable {
     let links: [LinkRegion]
     let focusTargets: [FocusTarget]
     let programmaticFocusTargets: [FocusTarget]
+    let overridesNativeFocus: Set<ObjectIdentifier>
     let hitRegions: [HitRegion]
     let documentID: ObjectIdentifier
     let hasScripts: Bool
@@ -127,7 +128,8 @@ actor Content {
         completed.scroll = offset
         return Frame(
             image: image, links: result.links, focusTargets: result.focusTargets,
-            programmaticFocusTargets: result.programmaticFocusTargets, hitRegions: result.hitRegions,
+            programmaticFocusTargets: result.programmaticFocusTargets, overridesNativeFocus: result.overridesNativeFocus,
+            hitRegions: result.hitRegions,
             documentID: ObjectIdentifier(page.document), hasScripts: page.hasScripts, focus: page.takeFocusChange(),
             height: result.contentHeight,
             request: completed)
@@ -632,7 +634,7 @@ final class Viewport: NSView {
             // Use the scroll position that produced the target's rectangles.
             scroll(to: scrollRange.clamped(frame.request.scroll + delta))
         }
-        guard focusVisible, window?.isKeyWindow == true else {
+        guard focusVisible, window?.isKeyWindow == true, !frame.overridesNativeFocus.contains(id) else {
             focusOverlay.isHidden = true
             return
         }

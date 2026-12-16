@@ -23,8 +23,27 @@ struct OutlineTests {
             return false
         })
         guard case let .stroke(rect, _, _, _) = outline else { Issue.record(); return }
-        #expect(rect.minX < 8 && rect.minY < 3)
-        #expect(rect.width > 37 && rect.height > 15)
+        let button = try #require(document.descendants.first { $0.tag == "button" })
+        let buttonRect = try #require(ordinary.frames[ObjectIdentifier(button)])
+        #expect(rect == buttonRect.insetBy(dx: -5, dy: -5))
+    }
+
+    @Test func blockOutlineFollowsBorderBoxAndAncestorOpacity() throws {
+        let document = HTMLParser.parse("<section><a href='/path'>Text</a></section>")
+        let result = LayoutEngine.render(document, css: """
+            body { margin:10px }
+            section { opacity:0.5 }
+            a { display:block; height:32px; width:105px; outline:2px solid red }
+            """, viewport: CGSize(width: 170, height: 90))
+        let link = try #require(result.links.first)
+        let children = try #require(result.displayList.commands.compactMap { command -> [DrawCommand]? in
+            if case let .opacityGroup(_, _, children) = command { return children }
+            return nil
+        }.first)
+        #expect(children.contains {
+            if case .stroke(let rect, _, 2, _) = $0 { return rect == link.rect.insetBy(dx: -2, dy: -2) }
+            return false
+        })
     }
 
     @Test func longhandsAndWrappedInlineFragmentsProduceSeparateSolidOutlines() throws {
