@@ -31,7 +31,7 @@ final class BrowserTab: Hashable {
     }
 
     enum Change: Equatable {
-        case title, load, address, history, focus, page
+        case title, load, address, history, focus, page, audio
     }
 
     let id: TabID
@@ -44,6 +44,11 @@ final class BrowserTab: Hashable {
     private(set) var diagnostics: String?
     private(set) var icon: NSImage?
     private(set) var progress = Page.LoadProgress.requesting
+    private var audioTask: Task<Void, Never>?
+    private var audioDocument: ObjectIdentifier?
+    private(set) var audio = TabAudio.silent {
+        didSet { if audio != oldValue { host?.tab(self, changed: .audio) } }
+    }
     var current: URL? { history.current?.url }
     var canGoBack: Bool { history.previous != nil }
     var canGoForward: Bool { history.next != nil }
@@ -89,6 +94,8 @@ final class BrowserTab: Hashable {
         viewport.onFocusExit = { [weak self] in self?.request(.address) }
     }
 
+    deinit { audioTask?.cancel() }
+
     var showsSettings: Bool {
         if case .settings = page { true } else { false }
     }
@@ -127,7 +134,27 @@ final class BrowserTab: Hashable {
         loading?.cancel()
         loading = nil
         if load == .loading { load = .idle }
+        observeAudio(nil)
         viewport.stop()
+    }
+
+    private func observeAudio(_ updates: AudioUpdates?) {
+        audioTask?.cancel()
+        audioTask = nil
+        audioDocument = updates?.document
+        audio = .silent
+        guard let updates else { return }
+        audioTask = Task { [weak self] in
+            for await state in updates.states {
+                guard let self, !Task.isCancelled else { return }
+                audio = state
+            }
+        }
+    }
+
+    func toggleAudioMute() {
+        guard let audioDocument, audio != .silent else { return }
+        Task { [content = viewport.content] in await content.toggleAudioMute(for: audioDocument) }
     }
 
     private func request(_ focus: Focus) {
@@ -210,6 +237,7 @@ final class BrowserTab: Hashable {
         loading = nil
         awaitsRestoredLoad = false
         // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
+        observeAudio(nil)
         viewport.stop()
         diagnostics = nil
         icon = nil
@@ -275,6 +303,7 @@ final class BrowserTab: Hashable {
                 history.commit(page.url, replacing: entry)
                 diagnostics = page.diagnostics
                 icon = page.icon.map { NSImage(cgImage: $0, size: .zero) }
+                observeAudio(page.audio)
                 if self.page != nil {
                     self.page = nil
                     request(.page)

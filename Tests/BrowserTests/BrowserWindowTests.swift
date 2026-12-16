@@ -7,6 +7,43 @@ import Testing
 
 /// Window cases share the viewport suite, so every AppKit test in the target runs in one series.
 extension ViewportTests {
+    @Test func muteButtonTracksTheOwningDocumentWithoutSelectingItsTab() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        await load("/control", in: tab)
+        let document = try #require(tab.viewport.frameData?.documentID)
+        let front = window.openTab(beside: tab)
+        let strip = window.tabStrip
+        let item = try #require(strip.item(for: tab.id))
+        #expect(item.accessibilityChildren()?.isEmpty == true)
+
+        func wait(for state: TabAudio) async throws {
+            let end = ContinuousClock.now.advanced(by: .seconds(2))
+            while tab.audio != state && ContinuousClock.now < end { await Task.yield() }
+            try #require(tab.audio == state)
+        }
+        // Exercise a real document's mute setting without starting a system audio device.
+        await tab.viewport.content.toggleAudioMute(for: document)
+        try await wait(for: .muted)
+        let button = try #require(item.accessibilityChildren()?.first as? NSView)
+        #expect(button.accessibilityLabel() == "Unmute Tab")
+        strip.layoutSubtreeIfNeeded()
+        let center = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
+        #expect(strip.hitTest(button.convert(center, to: strip.superview)) === button)
+        button.mouseDown(with: try press(.leftMouseDown, in: button, at: center))
+        button.mouseUp(with: try press(.leftMouseUp, in: button, at: center))
+        try await wait(for: .silent)
+        #expect(window.selectedTab === front)
+        #expect(item.accessibilityChildren()?.isEmpty == true)
+
+        await tab.viewport.content.toggleAudioMute(for: document)
+        try await wait(for: .muted)
+        await load("/start", in: tab)
+        #expect(tab.audio == .silent)
+    }
+
     @Test func loadingTabRevealsItsPageIconOrRestoresItsLetter() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }

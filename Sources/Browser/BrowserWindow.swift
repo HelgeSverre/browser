@@ -235,6 +235,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             if history.visits.isEmpty { self?.address.suggestions.close() }
         }
         tabStrip.onSelect = { [weak self] id in self?.update { $0.select(id) } }
+        tabStrip.onToggleMute = { [weak self] id in self?.tabs[id]?.toggleAudioMute() }
         tabStrip.onClose = { [weak self] id in
             if let tab = self?.tabs[id] { self?.close(tab) }
         }
@@ -467,7 +468,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                     title: tab.title,
                     isLoading: tab.load == .loading,
                     progress: tab.load == .loading ? tab.progress.fraction : nil,
-                    icon: tab.icon
+                    icon: tab.icon,
+                    audio: tab.audio
                 )
             }
         )
@@ -515,7 +517,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 for case let page as StartPage in window.internalViews.values { page.refreshIcons() }
             }
         }
-        if change == .title || change == .load { refreshStrip() }
+        if change == .title || change == .load || change == .audio { refreshStrip() }
         if change == .page { showContent(of: tab) }
         if change == .title || change == .history { browser?.windowSession.record(self) }
         if tab === shown, change == .history { dismissFindBar() }
@@ -526,7 +528,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             address.text = tab.addressText
         case .focus: applyFocus(of: tab)
         case .history, .load: refreshControls()
-        case .page: break
+        case .page, .audio: break
         }
     }
 

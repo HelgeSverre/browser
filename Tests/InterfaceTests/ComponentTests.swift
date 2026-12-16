@@ -349,12 +349,17 @@ struct ComponentTests {
             leading: .letter("A", .blue)
         )
         tab.isAudible = true
+        tab.setAccessibilityIdentifier("tab-1")
         tab.isSelected = true
         tab.frame = NSRect(x: 0, y: 0, width: 140, height: 28)
         tab.layoutSubtreeIfNeeded()
         tab.refresh()
+        let audio = try #require(tab.accessibilityChildren()?.first as? NSView)
+        #expect(audio.accessibilityIdentifier() == "tab-1.audio")
+        #expect(audio.accessibilityRole() == .button)
+        #expect(audio.accessibilityLabel() == "Mute Tab")
+        #expect(audio.accessibilityValue() as? Int == 0)
         let label = try #require(tab.subviews.compactMap { $0 as? Label }.first)
-        let audio = try #require(tab.subviews.compactMap { $0 as? IconView }.first)
         // Padding 8, a 16 point mark and a gap of 8 come before the title.
         #expect(label.frame.minX + Label.inset == 32)
         #expect(label.frame.maxX - Label.inset <= audio.frame.minX - 8)
@@ -364,6 +369,22 @@ struct ComponentTests {
         for view in tab.subviews where !view.isHidden {
             #expect(tab.bounds.contains(view.frame), "\(type(of: view)) \(view.frame)")
         }
+        var presses = 0
+        tab.onToggleMute = { presses += 1 }
+        #expect(audio.accessibilityPerformPress())
+        #expect(presses == 1)
+        tab.isAudible = false
+        tab.isMuted = true
+        tab.isPinned = true
+        tab.frame.size = tab.intrinsicContentSize
+        tab.layoutSubtreeIfNeeded()
+        #expect(tab.bounds.contains(audio.frame))
+        #expect(audio.accessibilityLabel() == "Unmute Tab")
+        #expect(audio.accessibilityValue() as? Int == 1)
+        #expect(audio.accessibilityPerformPress())
+        #expect(presses == 2)
+        tab.isMuted = false
+        #expect(tab.accessibilityChildren()?.isEmpty == true)
     }
 
     @Test func pillPressAndLabel() {
