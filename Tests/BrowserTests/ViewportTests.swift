@@ -769,6 +769,22 @@ final class TabPages: URLProtocol, @unchecked Sendable {
         let cookie = request.value(forHTTPHeaderField: "Cookie") ?? "missing"
         let body: String =
             switch url.path {
+            case "/ticking":
+                """
+                <title>Ticking</title>
+                <script>
+                  function tick(count) {
+                    document.title = "tick " + count;
+                    if (count < 40) setTimeout(() => tick(count + 1), 1);
+                  }
+                  setTimeout(() => tick(1), 1);
+                </script>
+                """
+            case "/escape":
+                """
+                <title>Escape</title><a href="about:settings">Settings</a>
+                <script>setTimeout(() => { location.href = "about:settings"; }, 0)</script>
+                """
             case "/start":
                 "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
             case "/redirect":

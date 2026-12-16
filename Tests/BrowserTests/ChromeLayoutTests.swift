@@ -166,11 +166,11 @@ struct ThemeBridgeTests {
     }
 
     @Test func aLaunchArgumentChoosesTheColourMode() {
-        #expect(ThemeBridge.colorMode(in: ["Browser"]) == .system)
+        #expect(ThemeBridge.colorMode(in: ["Browser"]) == nil)
         #expect(
             ThemeBridge.colorMode(in: ["Browser", "--appearance=light", "https://example.test"]) == .light
         )
         #expect(ThemeBridge.colorMode(in: ["Browser", "--appearance=dark"]) == .dark)
-        #expect(ThemeBridge.colorMode(in: ["Browser", "--appearance=sepia"]) == .system)
+        #expect(ThemeBridge.colorMode(in: ["Browser", "--appearance=sepia"]) == nil)
     }
 }

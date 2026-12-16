@@ -32,15 +32,18 @@ struct MenuCommand {
 /// its own file; this file names the lists and holds the items that only AppKit answers.
 @MainActor
 enum MenuCommands {
-    static let all = standard + Browser.commands + BrowserWindow.commands
+    static let all = about + Browser.commands + BrowserWindow.commands + standard
 
-    private static let standard = [
+    private static let about = [
         MenuCommand(
             menu: .app,
             title: "About Browser",
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:))
         ),
         .separator(in: .app),
+    ]
+
+    private static let standard = [
         MenuCommand(
             menu: .app,
             title: "Quit Browser",

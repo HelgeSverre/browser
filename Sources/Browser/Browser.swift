@@ -1,32 +1,92 @@
 import AppKit
 import Networking
+import Profile
 
 @main
 @MainActor
 final class Browser: NSObject, NSApplicationDelegate {
     private let session: BrowserSession
+    /// The user's settings, bookmarks and favorites. It is in memory unless `main()` chose a directory.
+    let profile: UserProfile
     private(set) var windows: [BrowserWindow] = []
     var tabs: Set<BrowserTab> { Set(windows.flatMap(\.tabs.values)) }
+    private var themeObservation: Profile.Observation?
+    private var reportedProfileProblem = false
+    /// How the user learns that the profile is not saving normally. Called at most once per launch.
+    var onProfileProblem: @MainActor (StoreFailure, NSWindow) -> Void = {
+        Browser.showProfileProblem($0, in: $1)
+    }
 
     static let commands = [
-        MenuCommand(menu: .file, title: "New Window", action: #selector(newBrowserWindow(_:)), key: "n")
+        MenuCommand(menu: .app, title: "Settings…", action: #selector(showSettings(_:)), key: ","),
+        .separator(in: .app),
+        MenuCommand(menu: .file, title: "New Window", action: #selector(newBrowserWindow(_:)), key: "n"),
     ]
 
-    init(session: BrowserSession = BrowserSession()) {
+    /// - Parameter appearance: A colour mode that replaces the profile's setting, for debugging.
+    init(
+        session: BrowserSession = BrowserSession(),
+        profile: UserProfile = UserProfile(),
+        appearance: Settings.ColorMode? = nil
+    ) {
         self.session = session
+        self.profile = profile
+        super.init()
+        themeObservation = ThemeBridge.follow(profile.settings, override: appearance) { [weak self] in
+            self?.windows.compactMap(\.window) ?? []
+        }
     }
 
     static func main() {
         let app = NSApplication.shared
-        let delegate = Browser()
+        let arguments = CommandLine.arguments
+        let location = profileLocation(
+            arguments: arguments,
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            applicationSupport: FileManager.default.urls(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask
+            )
+            .first
+        )
+        let delegate = Browser(
+            profile: UserProfile(location: location),
+            appearance: ThemeBridge.colorMode(in: arguments)
+        )
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate) { app.run() }
     }
 
+    /// Development builds keep their own profile, apart from the installed build's.
+    #if DEBUG
+        nonisolated static let profileSuffix = "-dev"
+    #else
+        nonisolated static let profileSuffix = ""
+    #endif
+
+    /// Where the profile lives: the `--profile=<directory>` launch argument, else a directory named
+    /// after the bundle in Application Support, else memory for a build that runs outside a bundle.
+    nonisolated static func profileLocation(
+        arguments: [String],
+        bundleIdentifier: String?,
+        applicationSupport: URL?,
+        suffix: String = profileSuffix
+    ) -> ProfileLocation {
+        let prefix = "--profile="
+        if let path = arguments.dropFirst().last(where: { $0.hasPrefix(prefix) })?.dropFirst(prefix.count),
+            !path.isEmpty
+        {
+            let expanded = NSString(string: String(path)).expandingTildeInPath
+            return .directory(URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL)
+        }
+        guard let bundleIdentifier, let applicationSupport else { return .memory }
+        return .directory(
+            applicationSupport.appending(path: bundleIdentifier + suffix, directoryHint: .isDirectory)
+        )
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Until the profile supplies the colour mode, a launch argument may choose it.
-        ThemeBridge.apply(ThemeBridge.colorMode(in: CommandLine.arguments))
         let menus = MenuCommands.mainMenu()
         NSApp.mainMenu = menus.main
         NSApp.windowsMenu = menus.window
@@ -43,6 +103,10 @@ final class Browser: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        profile.flush()
+    }
 
     /// Open a tab in the window showing `source`, else in the front window, else in a new one.
     @discardableResult
@@ -80,12 +144,77 @@ final class Browser: NSObject, NSApplicationDelegate {
         return window
     }
 
+    /// Show the settings page in the front window, opening a window when there is none.
+    @objc func showSettings(_ sender: Any?) {
+        let front = windows.first { $0.window?.isMainWindow == true } ?? windows.last
+        guard let front else {
+            let window = makeWindow()
+            window.openTab(showing: .settings(.appearance))
+            show(window)
+            return
+        }
+        front.showSettings()
+    }
+
     func didClose(_ window: BrowserWindow) {
         windows.removeAll { $0 === window }
+        profile.flush()
+        reportProfileProblem()
+    }
+
+    /// The most important problem among the profile's stores: read-only states first.
+    var profileProblem: StoreFailure? {
+        let failures = [profile.settings.failure, profile.bookmarks.failure, profile.favorites.failure]
+        let order: [StoreFailure] = [.locked, .newerVersion, .write, .corrupt]
+        return order.first { failures.contains($0) }
+    }
+
+    /// Tell the user once when the profile is read-only or a store could not be read or written.
+    private func reportProfileProblem() {
+        guard !reportedProfileProblem, let problem = profileProblem,
+            let window = (windows.first { $0.window?.isMainWindow == true } ?? windows.last)?.window
+        else { return }
+        reportedProfileProblem = true
+        onProfileProblem(problem, window)
+    }
+
+    nonisolated static func profileProblemText(_ problem: StoreFailure) -> (title: String, detail: String) {
+        switch problem {
+        case .locked:
+            (
+                "This profile is open in another Browser",
+                "Bookmarks and settings are shown, and changes made in this window are not saved."
+            )
+        case .newerVersion:
+            (
+                "This profile was saved by a newer Browser",
+                "Bookmarks and settings are shown, and changes made here are not saved."
+            )
+        case .write:
+            (
+                "The profile could not be saved",
+                "Changes are kept until you quit, and saving is tried again at the next change."
+            )
+        case .corrupt:
+            (
+                "Part of the profile could not be read",
+                "The unreadable file was set aside, and a backup or the defaults were loaded instead."
+            )
+        }
+    }
+
+    /// A sheet on the window, which leaves the window and the application running.
+    private static func showProfileProblem(_ problem: StoreFailure, in window: NSWindow) {
+        let text = profileProblemText(problem)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = text.title
+        alert.informativeText = text.detail
+        alert.beginSheetModal(for: window)
     }
 
     private func makeWindow() -> BrowserWindow {
-        let window = BrowserWindow(browser: self, session: session)
+        let window = BrowserWindow(browser: self, session: session, profile: profile)
         windows.append(window)
         return window
     }
@@ -98,5 +227,6 @@ final class Browser: NSObject, NSApplicationDelegate {
             window.center()
         }
         window.makeKeyAndOrderFront(nil)
+        reportProfileProblem()
     }
 }

@@ -1,10 +1,12 @@
 import AppKit
 import Interface
 import Networking
+import Profile
 import Workspace
 
-/// Holds every tab's viewport at the page size. Only the selected one is visible, so a
-/// background tab still loads and lays out at the real width.
+/// Holds every tab's viewport at the page size, and the view of every tab that shows an internal
+/// page. Only the selected tab's content is visible, so a background tab still loads and lays out
+/// at the real width.
 @MainActor
 final class PageContainer: NSView {
     override init(frame: NSRect) {
@@ -19,12 +21,13 @@ final class PageContainer: NSView {
     override func accessibilityLabel() -> String? { "Page" }
     override func isAccessibilityEnabled() -> Bool { true }
 
-    func add(_ viewport: Viewport) {
-        viewport.translatesAutoresizingMaskIntoConstraints = true
-        viewport.autoresizingMask = [.width, .height]
-        viewport.frame = bounds
-        viewport.isHidden = true
-        addSubview(viewport)
+    /// Add a tab's viewport or internal page view, hidden and filling the page.
+    func add(_ content: NSView) {
+        content.translatesAutoresizingMaskIntoConstraints = true
+        content.autoresizingMask = [.width, .height]
+        content.frame = bounds
+        content.isHidden = true
+        addSubview(content)
     }
 }
 
@@ -37,6 +40,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 {
     private weak var browser: Browser?
     private let session: BrowserSession
+    private let profile: UserProfile
+    private var settingsObservation: Profile.Observation?
+    /// Where the profile wants the bookmarks, limited to the places the window can show them.
+    private(set) var bookmarksPosition: ChromeLayout.Position
+    /// The view of each tab that shows an internal page.
+    private var internalViews: [TabID: NSView] = [:]
     private(set) var strip = TabStrip()
     private(set) var tabs: [TabID: BrowserTab] = [:]
     var selectedTab: BrowserTab? { strip.selected.flatMap { tabs[$0] } }
@@ -147,15 +156,20 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             )
         }
 
-    init(browser: Browser, session: BrowserSession) {
+    init(browser: Browser, session: BrowserSession, profile: UserProfile) {
         self.browser = browser
         self.session = session
+        self.profile = profile
+        bookmarksPosition = ChromeLayout.supported(profile.settings.value.bookmarksPosition)
         let window = WindowChrome.makeWindow(size: NSSize(width: 1280, height: 900))
         super.init(window: window)
         window.delegate = self
         window.title = "New Tab"
         configureControls(in: window)
         window.initialFirstResponder = address.keyView
+        settingsObservation = profile.settings.observe { [weak self] _, settings in
+            self?.bookmarksPosition = ChromeLayout.supported(settings.bookmarksPosition)
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -176,7 +190,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             NSMenu.popUpContextMenu(tabMenu(for: id), with: event, for: tabStrip)
         }
         window.rightClickTarget = tabStrip
-        let root = ThemeBridge.installRoot(in: window)
+        let root = ThemeBridge.installRoot(in: window, accent: profile.settings.value.accent)
+        // No bookmarks bar exists yet, so the layout keeps its place closed whatever
+        // `bookmarksPosition` says.
         let chrome = ChromeView(strip: tabStrip, toolbar: toolbar, pages: pages)
         chrome.frame = root.bounds
         chrome.autoresizingMask = [.width, .height]
@@ -187,9 +203,16 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     // MARK: - Tabs
 
+    /// - Parameter page: What the tab shows first. Nil leaves it empty for a caller that loads an
+    ///   address at once.
     @discardableResult
-    func openTab(beside source: BrowserTab? = nil, selected: Bool = true) -> BrowserTab {
-        let tab = BrowserTab(session: session)
+    func openTab(
+        beside source: BrowserTab? = nil,
+        selected: Bool = true,
+        showing page: InternalPage? = .start
+    ) -> BrowserTab {
+        let tab = BrowserTab(session: session, settings: profile.settings)
+        if let page { tab.show(page) }
         install(tab)
         update { $0.insert(tab.id, after: source?.id, select: selected, placement: .sameGroup) }
         return tab
@@ -217,6 +240,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         tabs[tab.id] = nil
         tab.host = nil
         tab.viewport.removeFromSuperview()
+        internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
         update { _ = $0.remove(tab.id) }
         if tabs.isEmpty { close() }
         return tab
@@ -238,6 +262,27 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // Every viewport but the shown one is hidden with its page focus suspended.
         tab.viewport.suspendFocus()
         pages.add(tab.viewport)
+        showContent(of: tab)
+    }
+
+    /// Give the tab the view of its internal page, or take it away for a document. A shown tab
+    /// swaps what is visible; the viewport stays in the container so the next load has a real width.
+    private func showContent(of tab: BrowserTab) {
+        internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
+        if let page = tab.page {
+            let view = InternalPageView.make(page)
+            internalViews[tab.id] = view
+            pages.add(view)
+        }
+        guard tab === shown else { return }
+        if tab.page == nil {
+            tab.viewport.isHidden = false
+            tab.viewport.resumeFocus()
+        } else {
+            tab.viewport.suspendFocus()
+            tab.viewport.isHidden = true
+            internalViews[tab.id]?.isHidden = false
+        }
     }
 
     /// Every change to the strip goes through here, so the screen always follows the model.
@@ -254,9 +299,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if let shown { conceal(shown) }
         shown = next
         guard let next else { return }
-        next.viewport.isHidden = false
-        if window?.isKeyWindow == true { next.viewport.windowDidBecomeKey() }
-        next.viewport.resumeFocus()
+        if let view = internalViews[next.id] {
+            view.isHidden = false
+        } else {
+            next.viewport.isHidden = false
+            if window?.isKeyWindow == true { next.viewport.windowDidBecomeKey() }
+            next.viewport.resumeFocus()
+        }
         address.text = next.addressText
         window?.title = next.title
         refreshControls()
@@ -273,13 +322,26 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         tab.viewport.suspendFocus()
         tab.viewport.windowDidResignKey()
         tab.viewport.isHidden = true
+        internalViews[tab.id]?.isHidden = true
     }
 
     private func applyFocus(of tab: BrowserTab) {
         switch tab.focus {
-        case .page: window?.makeFirstResponder(tab.viewport)
+        case .page:
+            let content = content(of: tab)
+            // A page with nothing to focus leaves the keyboard in the address field.
+            if content.acceptsFirstResponder {
+                window?.makeFirstResponder(content)
+            } else {
+                address.selectAll()
+            }
         case .address: address.selectAll()
         }
+    }
+
+    /// The view that shows the tab's page: its internal page view, or its viewport for a document.
+    func content(of tab: BrowserTab) -> NSView {
+        internalViews[tab.id] ?? tab.viewport
     }
 
     private func refreshStrip() {
@@ -319,6 +381,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change) {
         guard tabs[tab.id] === tab else { return }
         if change == .title || change == .load { refreshStrip() }
+        if change == .page { showContent(of: tab) }
         guard tab === shown else { return }
         switch change {
         case .title: window?.title = tab.title
@@ -326,11 +389,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             address.text = tab.addressText
         case .focus: applyFocus(of: tab)
         case .history, .load: refreshControls()
+        case .page: break
         }
     }
 
     func tab(_ tab: BrowserTab, opensTabFor url: URL, from source: URL, selected: Bool) {
-        openTab(beside: tab, selected: selected).open(url, from: source)
+        openTab(beside: tab, selected: selected, showing: nil).open(url, from: source)
     }
 
     func tabRejectedInput(_ tab: BrowserTab) {
@@ -344,6 +408,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         tabs = [:]
         strip = TabStrip()
         shown = nil
+        internalViews = [:]
+        settingsObservation?.cancel()
         for tab in closing {
             tab.host = nil
             tab.close()
@@ -353,7 +419,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     func windowDidResignKey(_ notification: Notification) { shown?.viewport.windowDidResignKey() }
 
-    func windowDidBecomeKey(_ notification: Notification) { shown?.viewport.windowDidBecomeKey() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        if let shown, shown.page == nil { shown.viewport.windowDidBecomeKey() }
+    }
 
     func window(
         _ window: NSWindow,
@@ -392,6 +460,16 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 
     @objc func newTab(_ sender: Any?) { openTab(beside: shown) }
+
+    /// Select this window's settings tab, opening one when it has none.
+    func showSettings() {
+        if let open = strip.tabs.lazy.compactMap({ self.tabs[$0.id] }).first(where: \.showsSettings) {
+            select(open)
+        } else {
+            openTab(beside: shown, showing: .settings(.appearance))
+        }
+        window?.makeKeyAndOrderFront(nil)
+    }
     @objc func closeTab(_ sender: Any?) {
         if let shown { close(shown) }
     }

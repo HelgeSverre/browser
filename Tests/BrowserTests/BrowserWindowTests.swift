@@ -98,7 +98,7 @@ extension ViewportTests {
         let (window, first, control) = try await windowWithAFocusedControl(in: browser)
         let second = window.openTab(beside: first)
         #expect(window.strip.selected == second.id)
-        #expect(first.viewport.isHidden && !second.viewport.isHidden)
+        #expect(first.viewport.isHidden && !window.content(of: second).isHidden)
         #expect(first.viewport.focusOverlay.isHidden)
         #expect(window.window?.firstResponder is NSTextView)
         await load("/next", in: second)
@@ -158,6 +158,9 @@ extension ViewportTests {
         #expect(window.address.text == "second draft")
 
         // Focus the user moved by hand, as a click on the page does, returns with the tab.
+        await load("/next", in: second)
+        window.openLocation(nil)
+        #expect(window.window?.firstResponder is NSTextView)
         #expect(window.window?.makeFirstResponder(second.viewport) == true)
         window.showPreviousTab(nil)
         #expect(window.window?.firstResponder is NSTextView)
@@ -243,7 +246,7 @@ extension ViewportTests {
         await settle(tab)
         #expect(source.strip.tabs.map(\.id) == [stays.id])
         #expect(source.strip.selected == stays.id)
-        #expect(!stays.viewport.isHidden)
+        #expect(!source.content(of: stays).isHidden)
         #expect(target.strip.tabs.first?.id == tab.id)
         #expect(target.strip.selected == tab.id)
         #expect(tab.host === target)

@@ -1,5 +1,6 @@
 import AppKit
 import Networking
+import Profile
 import Web
 import Workspace
 
@@ -30,12 +31,13 @@ final class BrowserTab: Hashable {
     }
 
     enum Change: Equatable {
-        case title, load, address, history, focus
+        case title, load, address, history, focus, page
     }
 
     let id: TabID
     let viewport: Viewport
     weak var host: (any TabHost)?
+    private let settings: Store<Settings>
     private var history = NavigationHistory()
     private(set) var loading: Task<Void, Never>?
     private(set) var diagnostics: String?
@@ -56,18 +58,32 @@ final class BrowserTab: Hashable {
     /// The host records the user's own focus moves here without being told back.
     /// The tab's requests go through `request(_:)`.
     var focus = Focus.address
+    /// The page the shell draws in place of a document. Nil while the tab shows the web.
+    private(set) var page: InternalPage? {
+        didSet { if page != oldValue { host?.tab(self, changed: .page) } }
+    }
 
-    init(id: TabID = TabID(), session: BrowserSession) {
+    init(id: TabID = TabID(), session: BrowserSession, settings: Store<Settings>) {
         self.id = id
+        self.settings = settings
         viewport = Viewport(session: session)
-        viewport.onError = { [weak self] error in self?.fail(error) }
+        // A document that was unloaded for an internal page may still report; it no longer owns the tab.
+        viewport.onError = { [weak self] error in
+            if let self, page == nil { fail(error) }
+        }
         viewport.onLink = { [weak self] href, disposition in
             self?.follow(href, disposition: disposition)
         }
-        viewport.onDocumentUpdate = { [weak self] update in self?.apply(update) }
+        viewport.onDocumentUpdate = { [weak self] update in
+            if let self, page == nil { apply(update) }
+        }
         viewport.onBack = { [weak self] in self?.previous() }
         viewport.onForward = { [weak self] in self?.next() }
         viewport.onFocusExit = { [weak self] in self?.request(.address) }
+    }
+
+    var showsSettings: Bool {
+        if case .settings = page { true } else { false }
     }
 
     nonisolated static func == (lhs: BrowserTab, rhs: BrowserTab) -> Bool { lhs === rhs }
@@ -128,20 +144,59 @@ final class BrowserTab: Hashable {
         navigate(url, action: source.map(NavigationAction.initiatedBy) ?? .direct)
     }
 
+    /// Open what the user typed in the address field. Empty text is ignored.
     func go() {
         let input = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
-        guard let url = URL(string: input.contains("://") ? input : "https://" + input) else { return }
-        navigate(url)
+        switch AddressInput.resolve(input, searchTemplate: settings.value.searchTemplate) {
+        case .internal(let page): show(page)
+        case .web(let url), .search(let url): navigate(url)
+        case .invalid: host?.tabRejectedInput(self)
+        }
     }
     func previous() {
-        if let entry = history.previous { navigate(entry.url, replacing: entry) }
+        if let entry = history.previous { visit(entry) }
     }
     func next() {
-        if let entry = history.next { navigate(entry.url, replacing: entry) }
+        if let entry = history.next { visit(entry) }
     }
     func reload() {
-        if let entry = history.current { navigate(entry.url, action: .userReload, replacing: entry) }
+        if let entry = history.current { visit(entry, action: .userReload) }
+    }
+
+    /// Return to a history entry. A web entry loads again; its earlier page state is gone.
+    private func visit(_ entry: NavigationHistory.Entry, action: NavigationAction = .direct) {
+        if let page = InternalPage(url: entry.url) {
+            show(page, replacing: entry)
+        } else {
+            navigate(entry.url, action: action, replacing: entry)
+        }
+    }
+
+    /// Show a page the shell draws itself. Only the user's own actions reach this: the address
+    /// field, commands and history. Documents navigate through `navigate`, which accepts the web only.
+    func show(_ page: InternalPage) {
+        show(page, replacing: nil)
+    }
+
+    private func show(_ page: InternalPage, replacing entry: NavigationHistory.Entry?) {
+        loading?.cancel()
+        loading = nil
+        // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
+        viewport.stop()
+        diagnostics = nil
+        request(.address)
+        self.page = page
+        history.commit(page.url, replacing: entry)
+        host?.tab(self, changed: .history)
+        load = .idle
+        title = page.title
+        addressText = Self.addressText(for: page.url)
+    }
+
+    /// What the address field shows for a committed address. The start page shows an empty field.
+    private static func addressText(for url: URL) -> String {
+        InternalPage(url: url) == .start ? "" : url.absoluteString
     }
 
     private func navigate(
@@ -155,7 +210,8 @@ final class BrowserTab: Hashable {
         }
         loading?.cancel()
         viewport.pausePageTasks()
-        request(.page)
+        // An internal page stays in front, with the keyboard, until the document has loaded.
+        if page == nil { request(.page) }
         load = .loading
         title = "Loading…"
         addressText = url.absoluteString
@@ -166,6 +222,10 @@ final class BrowserTab: Hashable {
                 guard let self, !Task.isCancelled else { return }
                 history.commit(page.url, replacing: entry)
                 diagnostics = page.diagnostics
+                if self.page != nil {
+                    self.page = nil
+                    request(.page)
+                }
                 host?.tab(self, changed: .history)
                 load = .idle
                 title = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
@@ -173,10 +233,11 @@ final class BrowserTab: Hashable {
                 viewport.startPage()
             } catch {
                 guard let self, !Task.isCancelled else { return }
-                viewport.resumePageTasks()
+                // The page that stays in place is a document unless an internal page is shown.
+                if self.page == nil { viewport.resumePageTasks() }
                 fail(error)
                 if let current, addressText == url.absoluteString {
-                    addressText = current.absoluteString
+                    addressText = Self.addressText(for: current)
                 }
             }
         }
