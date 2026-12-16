@@ -224,6 +224,7 @@ public final class Page {
             session: session,
             scripting: scripting,
             policyHeaders: response.headerValues(for: "Content-Security-Policy"),
+            referrerHeaders: response.headerValues(for: "Referrer-Policy"),
             embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
         )
         return page
@@ -233,6 +234,7 @@ public final class Page {
         session: BrowserSession,
         scripting: Bool = true,
         policyHeaders: [String] = [],
+        referrerHeaders: [String] = [],
         embedderPolicy: String? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
@@ -252,11 +254,12 @@ public final class Page {
         )
         let fetched = try await resources.fetch(sheets).filter { Self.supportsStyleSheet($0.value) }
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
-        let policy = ScriptPolicy(
+        var policy = ScriptPolicy(
             documentURL: url,
             headerValues: policyHeaders,
             embedderPolicy: embedderPolicy
         )
+        if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
         let bridge =
             scripting && scriptingEnabled
             ? ScriptBridge(
@@ -673,6 +676,7 @@ public final class Page {
         guard scripts === bridge else { return }
         bridge.fetches.startPending(session: session, now: bridge.timers.now)
         bridge.modules.startPending(policy: bridge.policy, now: bridge.timers.now)
+        bridge.workers?.startPending(session: session)
     }
 
     private func performTask(

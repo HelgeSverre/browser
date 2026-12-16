@@ -64,8 +64,13 @@ extension JSContext {
             let instance = interpreter.makeObject(
                 prototype: try interpreter.prototype(forNew: newTarget, default: prototype)
             )
-            try initialize(instance, arguments)
-            return .object(instance)
+            return try interpreter.callHost(
+                { arguments in
+                    try initialize(instance, arguments)
+                    return .object(instance)
+                },
+                arguments: arguments
+            )
         }
         return JSHostInterface(prototype: prototype, interpreter: interpreter)
     }

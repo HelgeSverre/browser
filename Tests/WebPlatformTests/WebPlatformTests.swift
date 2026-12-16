@@ -83,12 +83,28 @@ struct WebPlatformTests {
 
     private func completion(of page: Page, session: BrowserSession) async throws -> Report {
         let deadline = ContinuousClock.now + .seconds(4)
+        let (stream, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        var signals = stream.makeAsyncIterator()
         repeat {
             if let report = try? JSONDecoder().decode(Report.self, from: Data(page.title.utf8)) {
                 return report
             }
-            guard let next = page.nextTaskDeadline, next <= deadline else { break }
-            try await Task.sleep(until: next, clock: .continuous)
+            let (next, fetching) = page.observeTasks(wake)
+            if fetching {
+                let until = min(next ?? deadline, deadline)
+                if until > .now {
+                    let alarm = Task {
+                        try await Task.sleep(until: until, clock: .continuous)
+                        wake.yield()
+                    }
+                    defer { alarm.cancel() }
+                    guard await signals.next() != nil else { break }
+                }
+            } else {
+                guard let next, next <= deadline else { break }
+                try await Task.sleep(until: next, clock: .continuous)
+            }
             _ = try await page.runDueTask(session: session)
         } while ContinuousClock.now < deadline
         throw NoCompletion(url: page.url)

@@ -1,5 +1,6 @@
 import Foundation
 import JavaScript
+import Networking
 import Testing
 
 @testable import Web
@@ -43,6 +44,7 @@ struct WorkerMessagingTests {
             """
         )
 
+        host.startPending(session: BrowserSession())
         for _ in 0..<200 {
             while try host.deliverNext() {
                 _ = try context.performMicrotaskCheckpoint()
@@ -78,6 +80,7 @@ struct WorkerMessagingTests {
             """
         )
 
+        host.startPending(session: BrowserSession())
         for _ in 0..<200 {
             while try host.deliverNext() {
                 _ = try context.performMicrotaskCheckpoint()
@@ -105,6 +108,7 @@ struct WorkerMessagingTests {
             """
         )
 
+        host.startPending(session: BrowserSession())
         for _ in 0..<20 {
             while try host.deliverNext() {}
             try await Task.sleep(for: .milliseconds(1))
@@ -129,6 +133,7 @@ struct WorkerMessagingTests {
             """
         )
 
+        host.startPending(session: BrowserSession())
         for _ in 0..<200 {
             while try host.deliverNext() {
                 _ = try context.performMicrotaskCheckpoint()

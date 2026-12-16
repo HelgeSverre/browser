@@ -127,14 +127,13 @@ final class ScriptBridge {
         installTimers()
         installMessaging()
         installFetch()
-        if let workerScriptLoader {
-            workers = WorkerHost(
-                context: context,
-                base: url,
-                messagePrototype: messages.prototype,
-                loader: workerScriptLoader
-            )
-        }
+        workers = WorkerHost(
+            context: context,
+            base: url,
+            messagePrototype: messages.prototype,
+            policy: { [weak self] in self?.policy ?? policy },
+            loader: workerScriptLoader
+        )
         window.defineHostFunction("queueMicrotask") { [weak self] arguments in
             guard let self else { return .undefined }
             let callback = try context.callback(from: arguments.first ?? .undefined)

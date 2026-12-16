@@ -1,6 +1,7 @@
 import DOM
 import Foundation
 import JavaScript
+import Networking
 import Synchronization
 
 package typealias WorkerScriptLoader = @Sendable (URL) async throws -> String
@@ -139,14 +140,15 @@ private final class WorkerEndpoint {
     let mailbox: WorkerMailbox
     private let runtime: DedicatedWorkerRuntime
     private let events: WorkerEvents
-    private let loading: Task<Void, Never>
+    private var pending: WorkerRequest?
+    private var loading: Task<Void, Never>?
+    private let imports = WorkerScriptFetch()
 
     init(
         context: JSContext,
         object: JSObject,
         messagePrototype: JSObject,
-        source: URL,
-        loader: @escaping WorkerScriptLoader
+        request: WorkerRequest
     ) {
         let limits = DedicatedWorkerLimits()
         let mailbox = WorkerMailbox(capacity: limits.maximumPendingTasks)
@@ -158,11 +160,27 @@ private final class WorkerEndpoint {
         )
         self.runtime = runtime
         events = WorkerEvents(context: context, object: object, messagePrototype: messagePrototype)
-        loading = Task {
+        pending = request
+        object.defineHostFunction("postMessage") { [weak self, weak context] arguments in
+            guard let self, let context else { return .undefined }
+            let clone = try context.cloneMessage(arguments.first ?? .undefined)
+            try self.mailbox.post(clone, to: self.runtime)
+            return .undefined
+        }
+        object.defineHostFunction("terminate") { [weak self] _ in
+            self?.terminate()
+            return .undefined
+        }
+    }
+
+    func start(session: BrowserSession) {
+        guard let request = pending else { return }
+        pending = nil
+        loading = Task { [imports, runtime, mailbox] in
             do {
-                let text = try await loader(source)
+                let script = try await request.load(session: session, imports: imports)
                 try Task.checkCancellation()
-                switch await runtime.run(text) {
+                switch await runtime.run(script) {
                 case .value: try mailbox.start(runtime)
                 case .failure(let error): throw error
                 case .terminated: return
@@ -176,20 +194,12 @@ private final class WorkerEndpoint {
                 runtime.terminate()
             }
         }
-        object.defineHostFunction("postMessage") { [weak self, weak context] arguments in
-            guard let self, let context else { return .undefined }
-            let clone = try context.cloneMessage(arguments.first ?? .undefined)
-            try self.mailbox.post(clone, to: self.runtime)
-            return .undefined
-        }
-        object.defineHostFunction("terminate") { [weak self] _ in
-            self?.terminate()
-            return .undefined
-        }
     }
 
     func terminate() {
-        loading.cancel()
+        pending = nil
+        loading?.cancel()
+        imports.cancel()
         mailbox.close(discardEvents: true)
         runtime.terminate()
     }
@@ -219,7 +229,8 @@ final class WorkerHost {
         context: JSContext,
         base: URL,
         messagePrototype: JSObject? = nil,
-        loader: @escaping WorkerScriptLoader
+        policy: (() -> ScriptPolicy)? = nil,
+        loader: WorkerScriptLoader? = nil
     ) {
         self.context = context
         let prototype = messagePrototype ?? context.installHostInterface("MessageEvent")
@@ -228,7 +239,8 @@ final class WorkerHost {
                 throw JSError.type("Worker requires a URL")
             }
             let text = try self.context.string(argument)
-            guard let url = URL(string: text, relativeTo: base)?.absoluteURL else {
+            let options = try WorkerOptions(arguments.dropFirst().first, in: self.context)
+            guard text.utf8.count <= 65_536, let url = URL(string: text, relativeTo: base)?.absoluteURL else {
                 throw JSHostException("SyntaxError", "Invalid worker URL")
             }
             endpoints.removeAll { $0.mailbox.finished }
@@ -238,11 +250,21 @@ final class WorkerHost {
                     context: self.context,
                     object: object,
                     messagePrototype: prototype,
-                    source: url,
-                    loader: loader
+                    request: WorkerRequest(
+                        url: url,
+                        owner: base,
+                        options: options,
+                        policy: policy?() ?? ScriptPolicy(documentURL: base, headerValues: []),
+                        loader: loader
+                    )
                 )
             )
         }
+    }
+
+    /// Start after the owner task commits its synchronous cookie writes.
+    func startPending(session: BrowserSession) {
+        for endpoint in endpoints { endpoint.start(session: session) }
     }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
