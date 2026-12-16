@@ -110,7 +110,7 @@ extension WebAssemblyModule {
         var functions: [WebAssemblyValidatedFunction] = []
         functions.reserveCapacity(bodies.functions.count)
         for (body, type) in zip(bodies.functions, declarations.definedFunctionTypeIndices) {
-            for run in body.locals { try run.type.checkSupported() }
+            for run in body.locals { try run.type.checkSupported(typeCount: context.types.count) }
             var validator = InstructionValidator(
                 context: context,
                 body: body,
@@ -155,11 +155,13 @@ struct ValidationContext {
         dataCount = module.sections.contains { $0.id == .dataCount } ? segments.data.count : nil
 
         for type in types {
-            for value in type.parameters { try value.checkSupported() }
-            for value in type.results { try value.checkSupported() }
+            for value in type.parameters { try value.checkSupported(typeCount: types.count) }
+            for value in type.results { try value.checkSupported(typeCount: types.count) }
         }
-        for table in tables { try WebAssemblyValueType.reference(table.element).checkSupported() }
-        for global in globals { try global.value.checkSupported() }
+        for table in tables {
+            try WebAssemblyValueType.reference(table.element).checkSupported(typeCount: types.count)
+        }
+        for global in globals { try global.value.checkSupported(typeCount: types.count) }
 
         var references: Set<UInt32> = []
         for item in declarations.exports {
@@ -169,7 +171,7 @@ struct ValidationContext {
             if case .refFunction(let index) = global.initializer { references.insert(index) }
         }
         for element in elements {
-            try WebAssemblyValueType.reference(element.type).checkSupported()
+            try WebAssemblyValueType.reference(element.type).checkSupported(typeCount: types.count)
             for case .refFunction(let index) in element.initializers { references.insert(index) }
         }
         declaredFunctions = references
@@ -200,7 +202,16 @@ extension WebAssemblyValueType {
         .reference(.init(isNullable: true, heapType: heap))
     }
 
-    func checkSupported() throws {
+    func checkTypeIndex(count: Int) throws {
+        if case .reference(let reference) = self, case .indexed(let index) = reference.heapType,
+            index >= count
+        {
+            throw WebAssemblyBinaryError.invalidTypeIndex(index)
+        }
+    }
+
+    func checkSupported(typeCount: Int) throws {
+        try checkTypeIndex(count: typeCount)
         switch self {
         case .i32, .i64, .f32, .f64: return
         case .reference(let type)

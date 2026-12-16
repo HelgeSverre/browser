@@ -88,7 +88,7 @@ extension InstructionValidator {
         case .globalGet(let index): try push(context.global(index).value)
         case .refNull(let heap):
             let type = Value.nullable(heap)
-            try type.checkSupported()
+            try type.checkSupported(typeCount: context.types.count)
             try push(type)
         case .refFunction(let index):
             guard index < context.functions.count else {
@@ -115,7 +115,7 @@ extension InstructionValidator {
         if typed {
             guard try reader.readUnsignedLEB32() == 1 else { throw Failure.invalidSelectArity }
             let type = try reader.readValueType()
-            try type.checkSupported()
+            try type.checkSupported(typeCount: context.types.count)
             try pop(.i32)
             try pop(type)
             try pop(type)

@@ -32,21 +32,16 @@ struct WebAssemblySpecTests {
                     coverage.malformedPayload += 1
                 }
             case .invalid(let message):
-                // The sole invalid module requires indexed heap types. Check s33 decoding
-                // without counting an unsupported proposal as an "unknown type" diagnosis.
                 #expect(message == "unknown type", context)
-                let type = WebAssemblyValueType.reference(
-                    .init(isNullable: true, heapType: .indexed(0x8000_0000))
-                )
-                #expect(result == .validation(.unsupportedType(type)), context)
-                coverage.unsupported += 1
+                #expect(result == .payload(.invalidTypeIndex(0x8000_0000)), context)
+                coverage.invalid += 1
             }
         }
 
         let expected =
             file == "binary.wast"
-            ? Coverage(valid: 20, framing: 57, malformedPayload: 51, unsupported: 1)
-            : Coverage(valid: 33, framing: 15, malformedPayload: 43, unsupported: 0)
+            ? Coverage(valid: 20, framing: 57, malformedPayload: 51, invalid: 1)
+            : Coverage(valid: 33, framing: 15, malformedPayload: 43, invalid: 0)
         #expect(coverage == expected)
     }
 
@@ -54,7 +49,7 @@ struct WebAssemblySpecTests {
         var valid = 0
         var framing = 0
         var malformedPayload = 0
-        var unsupported = 0
+        var invalid = 0
     }
 
     @Test("pinned Core inputs retain their upstream digests")

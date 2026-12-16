@@ -96,7 +96,7 @@ struct InstructionValidator {
         if first == 0x40 { return .init(parameters: [], results: []) }
         if first & 0xc0 == 0x40 {
             let value = try reader.readValueType(firstByte: first)
-            try value.checkSupported()
+            try value.checkSupported(typeCount: context.types.count)
             return .init(parameters: [], results: [value])
         }
         let index = try reader.readSignedLEB33(firstByte: first)

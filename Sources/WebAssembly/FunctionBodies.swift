@@ -143,9 +143,7 @@ extension BinaryReader {
         let locals = try body.readVector(limits: limits) { reader in
             let count = try reader.readUnsignedLEB32(or: .truncatedSectionContents)
             let type = try reader.readValueType()
-            if case .reference(let reference) = type, case .indexed(let index) = reference.heapType {
-                guard index < typeCount else { throw WebAssemblyBinaryError.invalidTypeIndex(index) }
-            }
+            try type.checkTypeIndex(count: typeCount)
             return WebAssemblyLocalRun(count: count, type: type)
         }
 
