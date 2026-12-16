@@ -196,7 +196,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         configureControls(in: window)
         window.initialFirstResponder = address.keyView
         tabStripPreferences = TabStripPreferences(profile.settings.value)
+        address.showsFullAddress = profile.settings.value.showsFullAddress
         settingsObservation = profile.settings.observe { [weak self] _, settings in
+            self?.address.showsFullAddress = settings.showsFullAddress
             self?.bookmarksPosition = ChromeLayout.supported(settings.bookmarksPosition)
             self?.panelWidth = ChromeLayout.panelWidth(for: settings.sidePanelWidth)
             self?.tabStripPreferences = TabStripPreferences(settings)

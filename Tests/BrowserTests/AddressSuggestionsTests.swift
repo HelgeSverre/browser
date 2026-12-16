@@ -410,4 +410,104 @@ extension ViewportTests {
         #expect(field.accessibilitySharedFocusElements()?.isEmpty ?? true)
         #expect(children(of: suggestions.list).isEmpty)
     }
+
+    @Test func theFieldShowsOnlyTheSiteWithoutTheKeyboardWhenTheFullAddressIsOff() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let host = try #require(window.window)
+        let address = window.address
+        let bar = try #require(children(of: window.toolbar).first { seen($0).identifier == "address-bar" })
+        let element = try #require(children(of: bar).first as? NSAccessibilityProtocol)
+        #expect(element.accessibilityIdentifier() == "address-field")
+        let full = "https://example.test/links?sort=name#top"
+        tab.addressText = full
+        tab.go()
+        await settle(tab)
+        #expect(host.firstResponder === tab.viewport)
+
+        // The setting is on at first: the field shows the address whole with and without the keyboard.
+        #expect(address.displayedText == full)
+        window.openLocation(nil)
+        #expect(address.displayedText == full)
+        #expect(host.makeFirstResponder(tab.viewport))
+
+        // Turned off, it applies at once: the site alone, with the whole address kept everywhere else.
+        browser.profile.settings.update { $0.showsFullAddress = false }
+        #expect(address.displayedText == "example.test")
+        #expect(address.text == full)
+        #expect(tab.addressText == full)
+        #expect(element.accessibilityValue() as? String == full)
+
+        // A window opened while it is off starts that way.
+        let later = browser.openWindow()
+        let other = try #require(later.selectedTab)
+        await load("/start", in: other)
+        #expect(later.address.displayedText == "example.test")
+        #expect(later.address.text == "https://example.test/start")
+
+        // Taking the keyboard shows the whole address, selected; giving it up shows the site again.
+        window.openLocation(nil)
+        var editor = try #require(host.firstResponder as? NSTextView)
+        #expect(editor.string == full)
+        #expect(editor.selectedRange() == NSRange(location: 0, length: full.utf16.count))
+        #expect(address.displayedText == full)
+        #expect(element.accessibilityValue() as? String == full)
+        #expect(host.makeFirstResponder(tab.viewport))
+        #expect(address.displayedText == "example.test")
+
+        // A press on the shortened address goes to the bar, which selects the whole address.
+        let inField = address.convert(NSPoint(x: address.keyView.bounds.midX, y: 2), from: address.keyView)
+        let inBar = try #require(address.superview).convert(inField, from: address)
+        #expect(address.hitTest(inBar) === address)
+        let press = try #require(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: address.convert(inField, to: nil),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: host.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            )
+        )
+        address.mouseDown(with: press)
+        editor = try #require(host.firstResponder as? NSTextView)
+        #expect(editor.selectedRange() == NSRange(location: 0, length: full.utf16.count))
+        // With the keyboard in the field a press is the field's own, to place the caret.
+        #expect(address.hitTest(inBar) !== address)
+
+        // A draft is no address and stays as typed; automation sets and reads the whole address.
+        editor.insertText("exam", replacementRange: editor.selectedRange())
+        #expect(host.makeFirstResponder(tab.viewport))
+        #expect(address.displayedText == "exam")
+        element.setAccessibilityValue("https://docs.example:8080/a/b")
+        #expect(address.text == "https://docs.example:8080/a/b")
+        #expect(address.displayedText == "docs.example")
+        #expect(element.accessibilityValue() as? String == "https://docs.example:8080/a/b")
+        tab.revertAddress()
+        #expect(address.displayedText == "example.test")
+
+        // An internal page shows its address either way.
+        tab.show(.settings(.tabs))
+        #expect(host.makeFirstResponder(nil))
+        #expect(address.displayedText == "about:settings/tabs")
+        #expect(element.accessibilityValue() as? String == "about:settings/tabs")
+        window.openLocation(nil)
+        #expect(address.displayedText == "about:settings/tabs")
+
+        // Turned on again, the whole web address is back without the keyboard.
+        tab.addressText = full
+        tab.go()
+        await settle(tab)
+        #expect(host.firstResponder === tab.viewport)
+        #expect(address.displayedText == "example.test")
+        browser.profile.settings.update { $0.showsFullAddress = true }
+        #expect(address.displayedText == full)
+        #expect(address.hitTest(inBar) !== address)
+        #expect(element.accessibilityValue() as? String == full)
+    }
 }

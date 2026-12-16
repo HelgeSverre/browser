@@ -1,5 +1,6 @@
 import AppKit
 import Interface
+import Web
 
 /// The window's address field: a borderless text field in a container drawn from the kit tokens.
 // The container is drawn here until the kit has its field chrome; switch to `FieldChrome` then.
@@ -18,7 +19,12 @@ final class AddressField: NSView, NSTextFieldDelegate {
     let suggestions = AddressSuggestions()
 
     let star = IconButton(.star, label: "Bookmark This Page", size: .field)
-    private let field = NSTextField()
+    /// Off shows only the site of a web address while the field is without the keyboard.
+    var showsFullAddress = true {
+        didSet { if showsFullAddress != oldValue { render() } }
+    }
+
+    private let field = Field()
     private var responderWatch: NSKeyValueObservation?
     private let icon = IconView(.search, side: 15)
     private let glow = NSView()
@@ -51,6 +57,9 @@ final class AddressField: NSView, NSTextFieldDelegate {
         field.cell?.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.delegate = self
+        // Assistive technology reads and sets the whole address, whatever the field shows.
+        (field.cell as? Cell)?.value = { [weak self] in self.flatMap { $0.isFocused ? nil : $0.typed } }
+        (field.cell as? Cell)?.setValue = { [weak self] in self?.text = $0 }
         field.target = self
         field.action = #selector(commit)
         // The window enables the star for a page that can be bookmarked.
@@ -96,13 +105,22 @@ final class AddressField: NSView, NSTextFieldDelegate {
 
     /// Bring the field's text in line with the draft and the highlighted suggestion.
     private func render() {
-        let shown = isFocused ? suggestions.preview ?? typed : typed
+        let shown =
+            isFocused ? suggestions.preview ?? typed : showsFullAddress ? typed : Self.site(of: typed)
         guard field.stringValue != shown else { return }
         field.stringValue = shown
         // A suggestion's address is not selected, so typing adds to it.
         if let editor = field.currentEditor() {
             editor.selectedRange = NSRange(location: (shown as NSString).length, length: 0)
         }
+    }
+
+    /// The host of a web address. Any other text, such as an internal page's address or a draft,
+    /// is shown as it is.
+    static func site(of address: String) -> String {
+        guard let url = URL(string: address), url.isWebAddress, let host = url.host(percentEncoded: false)
+        else { return address }
+        return host
     }
 
     private func suggestionsChanged() {
@@ -183,6 +201,13 @@ final class AddressField: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// A press on a shortened address cannot place a caret in the whole one, so it goes to
+    /// `mouseDown`, which selects it all.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === field && !isFocused && !showsFullAddress ? self : hit
+    }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(field)
     }
@@ -218,4 +243,24 @@ final class AddressField: NSView, NSTextFieldDelegate {
 /// The border and the glow of a focused field use the accent, which the window's theme root announces.
 extension AddressField: ThemeFollowing {
     func themeDidChange() { needsDisplay = true }
+}
+
+/// The text field, with a cell that speaks for the whole address.
+private final class Field: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { Cell.self }
+        set {}
+    }
+}
+
+private final class Cell: NSTextFieldCell {
+    /// The value in place of the text shown, or nil to give the text shown.
+    var value: () -> String? = { nil }
+    var setValue: (String) -> Void = { _ in }
+
+    override func accessibilityValue() -> Any? { value() ?? super.accessibilityValue() }
+
+    override func setAccessibilityValue(_ accessibilityValue: Any?) {
+        if let text = accessibilityValue as? String { setValue(text) }
+    }
 }
