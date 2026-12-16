@@ -11,6 +11,37 @@ import Web
 @Suite struct PageTests {
     let origin = URL(string: "https://example.org/start")!
 
+    @Test func computedStyleUsesTheCascadeAndUpdatesLive() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  .ancestor { color: #010203; }
+                  .sample { color: green; background-color: blue; --tone: calm; --Tone: sharp; }
+                </style>
+                <div class=ancestor><span id=inherited></span><span id=sample class=sample></span></div>
+                <script>
+                  const node = document.getElementById('sample');
+                  const style = getComputedStyle(node);
+                  const inherited = getComputedStyle(document.getElementById('inherited')).color;
+                  const before = inherited + ':' + style.color + ':' + style.backgroundColor + ':' +
+                    style.getPropertyValue('--tone') + ':' + style.getPropertyValue('--Tone');
+                  node.setAttribute('style', 'color: red; --tone: warm');
+                  document.title = before + ':' + style.color + ':' + style.getPropertyValue('--tone') +
+                    ':' + getComputedStyle(node).color;
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "rgb(1, 2, 3):rgb(0, 128, 0):rgb(0, 0, 255):calm:sharp:rgb(255, 0, 0):warm:rgb(255, 0, 0)"
+        )
+    }
+
     @Test func scriptMutatesLayoutAndCookies() async throws {
         let session = BrowserSession()
         let page = Page(

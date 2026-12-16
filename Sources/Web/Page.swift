@@ -34,6 +34,18 @@ public final class Page {
         parsedSheet = sheet
         return sheet
     }
+
+    /// Resolves the element's author and user-agent cascade at the current
+    /// viewport. Script-visible computed style reads the same cascade that
+    /// layout will use for its next paint.
+    private func computedStyle(for node: Node) -> [String: String] {
+        var inherited: [String: String] = [:]
+        let sheet = styleSheet
+        for ancestor in node.elementAncestors.reversed() {
+            inherited = sheet.style(for: ancestor, inheriting: inherited)
+        }
+        return inherited
+    }
     public private(set) var images: [String: DecodedImage] = [:]
     private var loadedFonts: [LoadedFont] = []
     public var fonts: [String: [Data]] {
@@ -216,7 +228,8 @@ public final class Page {
                 policy: policy,
                 now: now,
                 focus: interaction.focus,
-                viewportWidth: viewportWidth
+                viewportWidth: viewportWidth,
+                computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] }
             )
             : nil
         scripts = bridge

@@ -43,6 +43,7 @@ final class ScriptBridge {
     let location: DocumentLocation
     let focus: DocumentFocus
     var viewportWidth: Double
+    let computedStyle: (Node) -> [String: String]
     var cookies: CookieView?
     var writes: [String] = []
 
@@ -52,13 +53,15 @@ final class ScriptBridge {
         policy: ScriptPolicy,
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         focus: DocumentFocus,
-        viewportWidth: Double
+        viewportWidth: Double,
+        computedStyle: @escaping (Node) -> [String: String]
     ) {
         self.policy = policy
         timers = DocumentTimers(now: now)
         self.document = document
         self.focus = focus
         self.viewportWidth = viewportWidth
+        self.computedStyle = computedStyle
         location = DocumentLocation(url: url)
         let host = JSObject()
         document.documentWindow = windowTarget
@@ -74,6 +77,7 @@ final class ScriptBridge {
         installDocumentFocus(on: host)
         installListeners(on: window, target: windowTarget)
         installMediaQueries()
+        installComputedStyle()
         installTimers()
         installFetch()
         defineMethod("queueMicrotask", on: window) { [weak self] arguments in

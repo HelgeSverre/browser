@@ -97,6 +97,20 @@ func parseColor(_ source: String) -> Color? {
     }
 }
 
+/// Serializes a parsed CSS color in the legacy CSSOM form used by computed
+/// style declarations. Keeping it beside the parser makes script reads agree
+/// with the colors that layout and paint consume.
+public func serializedCSSColor(_ source: String) -> String? {
+    guard let color = parseColor(source) else { return nil }
+    let red = Int((Double(color.x) * 255).rounded())
+    let green = Int((Double(color.y) * 255).rounded())
+    let blue = Int((Double(color.z) * 255).rounded())
+    let alpha = Double(color.w)
+    guard alpha < 1 else { return "rgb(\(red), \(green), \(blue))" }
+    let opacity = String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), alpha)
+    return "rgba(\(red), \(green), \(blue), \(opacity))"
+}
+
 private func parseHexColor(_ text: String) -> Color? {
     let scalars = Array(text.utf8)
     guard [3, 4, 6, 8].contains(scalars.count) else { return nil }
