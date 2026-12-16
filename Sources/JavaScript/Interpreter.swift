@@ -65,6 +65,7 @@ final class JSInterpreter {
     let realm = JSRealm()
     var stepsRemaining = 0
     var activations = 0
+    private var stackLimit = JSStackLimit()
     var callDepth = 0
     var nativeDepth = 0
     var statementDepth = 0
@@ -224,8 +225,7 @@ final class JSInterpreter {
 
     /// Runs a script in the global scope. Uncaught exceptions surface as `JSThrow` or `JSError`.
     func run(_ program: JSProgramNode) throws -> JSValue {
-        if activations == 0 { stepsRemaining = limits.maximumSteps }
-        activations += 1
+        beginActivation()
         let savedStrict = strict
         strict = program.strict
         defer {
@@ -242,8 +242,7 @@ final class JSInterpreter {
     /// Calls a host-retained callback. The outermost invocation starts an execution
     /// budget while nested invocations deliberately retain the existing one.
     func invoke(_ function: JSObject, this receiver: JSValue, _ arguments: [JSValue]) throws -> JSValue {
-        if activations == 0 { stepsRemaining = limits.maximumSteps }
-        activations += 1
+        beginActivation()
         defer { activations -= 1 }
         return try call(.object(function), this: receiver, arguments)
     }
@@ -283,7 +282,16 @@ final class JSInterpreter {
         }
     }
 
+    private func beginActivation() {
+        if activations == 0 {
+            stepsRemaining = limits.maximumSteps
+            stackLimit = JSStackLimit()
+        }
+        activations += 1
+    }
+
     func step() throws {
+        guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
         guard stepsRemaining > 0 else { throw JSError.budgetExceeded("maximumSteps reached") }
         stepsRemaining -= 1
     }
@@ -340,8 +348,7 @@ final class JSInterpreter {
         }
 
         isPerformingMicrotaskCheckpoint = true
-        if activations == 0 { stepsRemaining = limits.maximumSteps }
-        activations += 1
+        beginActivation()
         defer {
             activations -= 1
             isPerformingMicrotaskCheckpoint = false
@@ -923,6 +930,7 @@ final class JSInterpreter {
     // MARK: Calls
 
     func call(_ function: JSValue, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+        guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
         guard case .object(let object) = function, let callable = object.callable else {
             throw JSError.type("value is not a function")
         }

@@ -55,6 +55,18 @@ struct JavaScriptTests {
         #expect(throws: JSError.self) {
             try limited.evaluate("function recurse() { return recurse(); } recurse()")
         }
+
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            function run(n) {
+                if (n > 0) { for (let i = 0; i < 1; i++) { try { return run(n - 1); } finally {} } }
+            }
+            try { run(500); } catch (error) { error.name; }
+            """
+        )
+        #expect(result.description == "RangeError")
+        #expect(try context.evaluate("3 + 4").description == "7")
     }
 
     @Test("large numeric literals, cyclic arrays, and sparse indexes remain safe")

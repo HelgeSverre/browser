@@ -44,7 +44,7 @@ struct WebPlatformTests {
                 <script src="/resources/testharnessreport.js"></script>
                 <script>
                   test(() => assert_equals(2, 3), "failing assertion");
-                  async_test(t => setTimeout(t.step_func_done(() => assert_true(true)), 0), "timer");
+                  async_test(t => { setTimeout(t.step_func_done(() => assert_true(true)), 0); }, "timer");
                 </script>
                 """,
             url: OfflineTransport.origin

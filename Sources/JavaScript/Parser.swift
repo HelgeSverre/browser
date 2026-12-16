@@ -134,7 +134,7 @@ final class JSParser {
     private let maximumNesting = 32
     private var recursion: Int
     private let maximumRecursion = 96
-    private let stackLimit: UInt
+    private let stackLimit: JSStackLimit
     private var lastParenthesized = (start: -1, end: -1)
     /// Errors in an object literal that do not apply if the literal turns out to be an assignment pattern.
     private var deferredErrors: [(index: Int, message: String)] = []
@@ -152,11 +152,7 @@ final class JSParser {
     }
 
     init(tokens: [JSToken], maximumTokens: Int, strict: Bool = false, context: EvalContext = EvalContext()) {
-        let thread = pthread_self()
-        let stackTop = UInt(bitPattern: pthread_get_stackaddr_np(thread))
-        // A script can run on a small worker stack or inside an existing eval.
-        // Reserve room for the next production, diagnostics and unwinding.
-        self.stackLimit = stackTop - UInt(pthread_get_stacksize_np(thread)) + 96 * 1024
+        self.stackLimit = JSStackLimit()
         self.tokens = tokens
         self.maximumTokens = maximumTokens
         self.state = FunctionState(strict: strict, isFunction: false)
@@ -252,8 +248,7 @@ final class JSParser {
     }
 
     private func checkDepth(_ depth: Int, limit: Int) throws {
-        var marker: UInt8 = 0
-        guard depth < limit, withUnsafePointer(to: &marker, { UInt(bitPattern: $0) > stackLimit }) else {
+        guard depth < limit, stackLimit.hasSpace else {
             throw JSError.range("parser nesting is too deep")
         }
     }
