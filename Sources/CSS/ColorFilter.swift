@@ -60,28 +60,3 @@ package enum CSSColorFilter: Sendable {
         }
     }
 }
-
-/// CSS Syntax §4.3.12. Swift floating-point initializers also accept non-CSS spellings.
-private func cssNumber(_ text: String) -> Double? {
-    guard text.wholeMatch(of: /[+-]?(?:[0-9]*\.)?[0-9]+(?:[eE][+-]?[0-9]+)?/) != nil,
-        let value = Double(text), value.isFinite
-    else { return nil }
-    return value
-}
-
-/// Return normalized degrees. Hue values also accept unitless numbers.
-package func cssAngle(_ text: String, allowingUnitless: Bool = false) -> Double? {
-    let lower = text.lowercased()
-    let multipliers: [(String, Double)] = [("deg", 1), ("grad", 0.9), ("turn", 360), ("rad", 180 / .pi)]
-    let degrees: Double
-    if let (unit, multiplier) = multipliers.first(where: { lower.hasSuffix($0.0) }) {
-        guard let value = cssNumber(String(lower.dropLast(unit.count))) else { return nil }
-        degrees = value * multiplier
-    } else {
-        guard let value = cssNumber(lower), allowingUnitless || value == 0 else { return nil }
-        degrees = value
-    }
-    guard degrees.isFinite else { return nil }
-    let result = degrees.truncatingRemainder(dividingBy: 360)
-    return result < 0 ? result + 360 : result
-}

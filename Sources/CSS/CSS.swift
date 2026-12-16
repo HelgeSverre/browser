@@ -694,12 +694,12 @@ private struct CSSParser {
             ]
         }
         switch name {
-        case "filter":
+        case "filter", "aspect-ratio":
             let lower = value.lowercased()
             guard
                 lower.contains("var(")
                     || ["inherit", "initial", "unset", "revert", "revert-layer"].contains(lower)
-                    || CSSColorFilter.parse(value) != nil
+                    || (name == "filter" ? CSSColorFilter.parse(value) != nil : CSSAspectRatio(value) != nil)
             else { return [] }
             return [declaration(name, value)]
         case "outline":

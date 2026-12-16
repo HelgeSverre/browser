@@ -170,6 +170,36 @@ final class Box {
     var image: DecodedImage?
     var select: SelectControl?
     var isReplaced: Bool { image != nil || node.tag == "svg" }
+    private let aspectRatio: CSSAspectRatio
+    var naturalSize: CGSize? {
+        node.tag == "svg" ? SVGImage.intrinsicSize(node) : image?.naturalSize
+    }
+
+    /// Only a standalone author ratio can use the border box. Natural ratios
+    /// and fallback ratios specified alongside auto use the content box.
+    var preferredRatio: PreferredRatio? {
+        switch aspectRatio {
+        case .auto(let fallback):
+            if let size = naturalSize, size.width > 0, size.height > 0 {
+                return PreferredRatio(value: size.width / size.height, insets: extras)
+            }
+            return fallback.map { PreferredRatio(value: $0, insets: extras) }
+        case .ratio(let value):
+            return PreferredRatio(value: value, insets: self["box-sizing"] == "border-box" ? .zero : extras)
+        }
+    }
+
+    struct PreferredRatio {
+        let value: Double
+        let insets: CGSize
+
+        func width(forHeight height: Double) -> Double {
+            min(33_554_431, max(0, height - insets.height) * value + insets.width)
+        }
+        func height(forWidth width: Double) -> Double {
+            min(33_554_431, max(0, width - insets.width) / value + insets.height)
+        }
+    }
     var frame = CGRect.zero
     /// First baseline exported by a flex formatting context for inline layout.
     var firstFlexBaseline: Double?
@@ -238,6 +268,7 @@ final class Box {
     ) {
         self.node = node
         self.isGenerated = isGenerated
+        aspectRatio = style["aspect-ratio"].flatMap(CSSAspectRatio.init) ?? .auto()
         viewport = engine.viewport
         display = style["display"] ?? "inline"
         let parentSize = parent?.fontSize ?? 16
@@ -479,12 +510,12 @@ final class Engine {
         if box.node.tag == "#text" { return textWidth(box.node.data, box: box) }
         let avail = max(0, width - box.extras.width)
         var preferred = 0.0
-        if let control = box.select {
+        if let ratio = box.preferredRatio, let height = box.dimension("height", 0, percentagesAreAuto: true) {
+            preferred = max(0, ratio.width(forHeight: height) - box.extras.width)
+        } else if let control = box.select {
             preferred = control.widestLabel
-        } else if box.node.tag == "svg" {
-            preferred = SVGImage.intrinsicSize(box.node).width
-        } else if let image = box.image {
-            preferred = image.naturalSize.width
+        } else if let size = box.naturalSize {
+            preferred = size.width
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
         } else {
@@ -532,9 +563,13 @@ final class Engine {
         let shrinkToFit =
             box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
             || box.select != nil || box.node.tag == "img"
+        let ratio = box.preferredRatio
+        let specifiedHeight =
+            forcedHeight ?? box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
+        let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
         var outer =
             forcedWidth ?? preferred ?? box.dimension("width", width)
-            ?? (shrinkToFit ? intrinsic(box, width: available) : available)
+            ?? transferredWidth ?? (shrinkToFit ? intrinsic(box, width: available) : available)
         if forcedWidth == nil {
             outer = max(
                 box.dimension("min-width", width) ?? 0,
@@ -542,20 +577,13 @@ final class Engine {
             )
         }
         let w = max(0, outer - extra.width)
-        var fixed = forcedHeight ?? box.dimension("height", height ?? 0)
-        if box["height"].hasSuffix("%") && height == nil && forcedHeight == nil { fixed = nil }
-        if fixed == nil, let ratio = Double(box["aspect-ratio"]), ratio > 0 {
-            fixed = w / ratio + extra.height
-        }
+        let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
         let h = fixed.map { max(0, $0 - extra.height) }
         var natural = 0.0
         if box.node.tag == "#text" {
             natural = inline([box], in: box, y: 0, width: w)
-        } else if box.node.tag == "svg" {
-            let intrinsic = SVGImage.intrinsicSize(box.node)
-            natural = w * intrinsic.height / intrinsic.width
-        } else if let image = box.image {
-            natural = w * image.naturalSize.height / image.naturalSize.width
+        } else if box.isReplaced {
+            natural = h ?? 0
         } else if box.display.contains("grid") {
             natural = grid(box, width: w, height: h)
         } else if box.display.contains("flex") {
@@ -569,6 +597,12 @@ final class Engine {
             }
         }
         var used = h ?? natural
+        if specifiedHeight == nil, ratio != nil, !box.isReplaced,
+            box["min-height"].isEmpty || box["min-height"] == "auto",
+            !["auto", "scroll", "hidden"].contains(box["overflow"])
+        {
+            used = max(used, natural)
+        }
         if forcedHeight == nil {
             used = max(
                 (box.dimension("min-height", height ?? 0) ?? 0) - extra.height,
