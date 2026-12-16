@@ -48,4 +48,39 @@ import Testing
         #expect(parseColor("rgb(300 -2 10)") == Color(1, 0, Float(10) / 255, 1))
         #expect(parseColor("color(srgb 100% 0 0 / .5)") == Color(1, 0, 0, 0.5))
     }
+
+    @Test func convertsOklabAndOklchToSRGB() {
+        #expect(color(parseColor("oklab(0 0 0)"), is: Color(0, 0, 0, 1)))
+        #expect(color(parseColor("oklab(100% 0 0 / 25%)"), is: Color(1, 1, 1, 0.25)))
+        #expect(color(parseColor("oklab(.62795536 .22486306 .1258463)"), is: Color(1, 0, 0, 1)))
+        #expect(color(parseColor("oklch(62.795536% 0.2576833 29.2339deg)"), is: Color(1, 0, 0, 1)))
+        guard let clipped = parseColor("oklab(.7 .5 0)") else {
+            Issue.record("Expected an out-of-gamut OKLab color to parse")
+            return
+        }
+        #expect([clipped.x, clipped.y, clipped.z].allSatisfy { (0...1).contains($0) })
+    }
+
+    @Test func normalizesOklabComponentRanges() {
+        #expect(parseColor("oklab(120% 0 0)") == parseColor("oklab(100% 0 0)"))
+        #expect(parseColor("oklch(50% -1 10deg)") == parseColor("oklch(50% 0 10deg)"))
+        #expect(
+            parseColor("oklab(50% none none / none)") == parseColor("oklab(50% 0 0 / 0)")
+        )
+    }
+
+    @Test func rejectsMalformedOklabAndOklchComponents() {
+        for source in [
+            "oklab(.5 0)", "oklab(50% 0 0 / .5 .4)", "oklab(nan 0 0)",
+            "oklch(50% .2 1px)", "oklch(50% .2)", "oklch(50% .2 infinity)",
+        ] {
+            #expect(parseColor(source) == nil)
+        }
+    }
+
+    private func color(_ actual: Color?, is expected: Color, accuracy: Float = 0.0001) -> Bool {
+        guard let actual else { return false }
+        return zip([actual.x, actual.y, actual.z, actual.w], [expected.x, expected.y, expected.z, expected.w])
+            .allSatisfy { abs($0 - $1) <= accuracy }
+    }
 }

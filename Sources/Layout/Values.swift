@@ -45,6 +45,8 @@ func parseColor(_ source: String) -> Color? {
     case "rgb", "rgba": return parseRGB(body)
     case "hsl", "hsla": return parseHSL(body)
     case "hwb": return parseHWB(body)
+    case "oklab": return parseOKLab(body)
+    case "oklch": return parseOKLCH(body)
     case "color": return parseColorFunction(body)
     default: return nil
     }
