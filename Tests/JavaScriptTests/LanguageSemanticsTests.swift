@@ -32,6 +32,8 @@ struct LanguageSemanticsTests {
             "class A { static { return; } }", "class A { constructor; }", "var object = {}; object.#x;",
             "async function invalid(await) {}", "async await => await await", "async (await) => await 1",
             "({ async value: 1 })", "({ async method(await) {} })", "class A { async method(await) {} }",
+            "({ async method(value = await) {} })", "class A { async method(value = await) {} }",
+            "({ async method() { await:; } })", "class A { async method() { await:; } }",
             "class A { async constructor() {} }",
         ]
     )
