@@ -64,7 +64,7 @@ extension Engine {
                 collapsingSpace = false
                 return
             }
-            let childContext = item.display == "inline" ? .inline(item, parent: context) : context
+            let childContext = item.display == "inline" ? InlineContext(item, parent: context) : context
             for child in item.children where child.display != "none" {
                 visit(child, context: childContext)
             }
@@ -158,8 +158,25 @@ private enum InlinePiece {
     case `break`
 }
 
-private indirect enum InlineContext {
-    case inline(Box, parent: InlineContext?)
+private final class InlineContext {
+    struct Group {
+        let box: Box
+        let opacity: Double
+    }
+
+    let box: Box
+    let parent: InlineContext?
+    let groups: [Group]
+
+    init(_ box: Box, parent: InlineContext?) {
+        self.box = box
+        self.parent = parent
+        var groups = parent?.groups ?? []
+        if let value = normalizedComponent(box["opacity"]), value < 1 {
+            groups.append(Group(box: box, opacity: value))
+        }
+        self.groups = groups
+    }
 }
 
 private final class AlignedSubtree {
@@ -227,6 +244,7 @@ private struct InlineLineAccumulator {
     let prefersEvenEnding: Bool
     var items: [InlineItem] = []
     private var pending: InlineLine?
+    private var openGroups: [(group: InlineContext.Group, start: Int)] = []
     /// The measured advance of `items`. Keeping this incrementally avoids
     /// rescanning and reshaping every preceding run when adding a word.
     var used = 0.0
@@ -310,6 +328,24 @@ private struct InlineLineAccumulator {
         } else if reason == .forced || !items.isEmpty {
             paintCurrentLine()
         }
+        if reason == .end { transition(to: []) }
+    }
+
+    // Adjacent words and wrapped lines of one inline share the same surface.
+    // Close only the groups that are no longer ancestors of the next run.
+    private mutating func transition(to groups: [InlineContext.Group]) {
+        var shared = 0
+        while shared < min(openGroups.count, groups.count),
+              openGroups[shared].group.box === groups[shared].box {
+            shared += 1
+        }
+        while openGroups.count > shared {
+            let (group, start) = openGroups.removeLast()
+            container.lines.groupOpacity(group.opacity, from: start)
+        }
+        for group in groups.dropFirst(shared) {
+            openGroups.append((group, container.lines.count))
+        }
     }
 
     private mutating func improveEnding(after previous: inout InlineLine) {
@@ -337,7 +373,10 @@ private struct InlineLineAccumulator {
         for (item, position) in zip(items, positions) {
             let box = item.box
             switch item {
-            case let .text(string, _, _, _):
+            case let .text(string, _, _, context):
+                if !openGroups.isEmpty || context?.groups.isEmpty == false {
+                    transition(to: context?.groups ?? [])
+                }
                 let baseline = position.group.offset + position.baseline
                 container.lines.append(.text(string, box.font, box.color, origin: CGPoint(x: x, y: baseline), spacing: box.spacing))
                 let itemWidth = measure(item)
@@ -415,9 +454,9 @@ private struct InlineLineAccumulator {
 
             let parent: Box
             let parentPosition: InlinePosition
-            if case let .inline(ancestor, parentContext) = context {
-                parent = ancestor
-                parentPosition = place(ancestor, context: parentContext, atomic: false)
+            if let context {
+                parent = context.box
+                parentPosition = place(parent, context: context.parent, atomic: false)
             } else {
                 parent = container
                 parentPosition = InlinePosition(group: root, top: -strut, baseline: 0)
@@ -475,10 +514,8 @@ private struct InlineLineAccumulator {
             return box.margin.top + first
         }
         if box.display == "inline-block", box["overflow"].isEmpty || box["overflow"] == "visible" {
-            for command in box.lines.reversed() {
-                if case let .text(_,_,_,point,_) = command {
-                    return box.margin.top + box.padding.top + box.border.top + point.y
-                }
+            if let baseline = box.lines.textBaseline(last: true) {
+                return box.margin.top + box.padding.top + box.border.top + baseline
             }
         }
         return height + box.margin.vertical

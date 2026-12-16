@@ -101,9 +101,7 @@ final class Box {
     var firstBaseline: Double? {
         if let firstFlexBaseline { return firstFlexBaseline }
         let top = border.top + padding.top
-        for command in lines {
-            if case let .text(_, _, _, point, _) = command { return top + point.y }
-        }
+        if let baseline = lines.textBaseline() { return top + baseline }
         for child in children where !child.outOfFlow {
             if let baseline = child.firstBaseline { return top + child.frame.minY + baseline }
         }
@@ -186,6 +184,20 @@ final class Box {
         self.style = computed
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0,0,0,1)
         if let source = node.imageSource { image = engine.images[source] }
+    }
+}
+
+extension Array where Element == DrawCommand {
+    func textBaseline(last: Bool = false) -> Double? {
+        for index in indices {
+            switch self[last ? count - index - 1 : index] {
+            case let .text(_, _, _, point, _): return point.y
+            case let .opacityGroup(_, _, children):
+                if let baseline = children.textBaseline(last: last) { return baseline }
+            default: continue
+            }
+        }
+        return nil
     }
 }
 

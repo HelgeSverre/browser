@@ -69,12 +69,7 @@ extension Engine {
                 if value == 0 {
                     commands.removeSubrange(start...)
                 } else if value < 1 {
-                    let contents = Array(commands[start...])
-                    commands.removeSubrange(start...)
-                    if let bounds = DrawCommand.paintBounds(of: contents)?
-                        .intersection(canvas), !bounds.isEmpty, !bounds.isNull {
-                        commands.append(.opacityGroup(bounds: bounds, value: value, commands: contents))
-                    }
+                    commands.groupOpacity(value, from: start, clippedTo: canvas)
                 }
             }
             let radius = min(min(rect.width,rect.height)/2,
@@ -188,6 +183,15 @@ private extension Box {
 }
 
 extension Array where Element == DrawCommand {
+    mutating func groupOpacity(_ value: Double, from start: Int, clippedTo clip: CGRect = .infinite) {
+        guard start < count else { return }
+        let contents = Array(self[start...])
+        removeSubrange(start...)
+        guard let bounds = DrawCommand.paintBounds(of: contents)?.intersection(clip),
+              !bounds.isNull, !bounds.isEmpty else { return }
+        append(.opacityGroup(bounds: bounds, value: value, commands: contents))
+    }
+
     /// A second clip along the same fractional boundary would square its coverage.
     mutating func append(_ command: DrawCommand, bounds: CGRect, clippedTo clip: CGRect, radius: Double = 0) {
         guard clip.intersects(bounds) else { return }

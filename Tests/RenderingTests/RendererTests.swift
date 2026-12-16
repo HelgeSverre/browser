@@ -213,6 +213,28 @@ final class RendererTests: XCTestCase {
     XCTAssertTrue(ink.allSatisfy { abs(2 * Int(translucent[$0]) - Int(solid[$0]) - 255) <= 2 })
   }
 
+  func testNestedInlineOpacityBlendsOverlappingLinesOnceAndKeepsLinks() throws {
+    let document = HTMLParser.parse("<a href='#next'><span>HH HH HH</span></a>")
+    func layout(_ alpha: Double) -> LayoutResult {
+      LayoutEngine.render(document, css: """
+        body { margin:0; background:white; font:20px/10px Helvetica }
+        a, span { opacity:\(alpha); color:black; text-decoration:line-through; text-decoration-thickness:6px }
+        """, viewport: CGSize(width: 40, height: 40))
+    }
+    let faded = layout(0.5)
+    XCTAssertGreaterThan(faded.links.count, 1)
+    XCTAssertEqual(faded.links, layout(1).links)
+    func check(_ image: CGImage) {
+      let pixels = rgbaBytes(image)
+      let darkest = stride(from: 0, to: pixels.count, by: 4).map { pixels[$0] }.min()
+      XCTAssertEqual(darkest, 191)
+    }
+    check(try SoftwareRenderer.render(faded.displayList))
+    if MTLCreateSystemDefaultDevice() != nil {
+      check(try MetalRenderer().render(faded.displayList))
+    }
+  }
+
   func testOpacityGroupHonorsItsInternalClip() throws {
     let document = HTMLParser.parse("<div><i></i></div>")
     let list = LayoutEngine.render(document, css: """
