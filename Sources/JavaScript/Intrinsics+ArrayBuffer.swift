@@ -38,12 +38,26 @@ final class JSArrayBuffer {
         return Array(storage[range])
     }
 
+    func byte(at index: Int) throws -> UInt8 {
+        guard let storage else { throw JSError.type("ArrayBuffer is detached") }
+        guard storage.indices.contains(index) else {
+            throw JSError.range("ArrayBuffer range is out of bounds")
+        }
+        return storage[index]
+    }
+
     func replaceBytes(_ bytes: [UInt8], at offset: Int) throws {
         guard let count = storage?.count else { throw JSError.type("ArrayBuffer is detached") }
         guard offset >= 0, offset <= count, bytes.count <= count - offset else {
             throw JSError.range("ArrayBuffer range is out of bounds")
         }
         storage!.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
+    }
+
+    func replaceByte(_ byte: UInt8, at index: Int) throws {
+        guard let count = storage?.count else { throw JSError.type("ArrayBuffer is detached") }
+        guard index >= 0, index < count else { throw JSError.range("ArrayBuffer range is out of bounds") }
+        storage![index] = byte
     }
 
     func detach() { storage = nil }
@@ -71,7 +85,7 @@ extension JSInterpreter {
         try arrayBufferStorage(of: value, operation: "ArrayBuffer detachment").detach()
     }
 
-    private func arrayBufferStorage(of value: JSValue, operation: String) throws -> JSArrayBuffer {
+    func arrayBufferStorage(of value: JSValue, operation: String) throws -> JSArrayBuffer {
         let object = try requireObject(value, operation)
         guard object.kind == .arrayBuffer, let storage = object.arrayBuffer else {
             throw JSError.type("\(operation) requires an ArrayBuffer")
@@ -79,7 +93,7 @@ extension JSInterpreter {
         return storage
     }
 
-    private func attachedArrayBuffer(of value: JSValue, operation: String) throws -> JSArrayBuffer {
+    func attachedArrayBuffer(of value: JSValue, operation: String) throws -> JSArrayBuffer {
         let storage = try arrayBufferStorage(of: value, operation: operation)
         guard !storage.isDetached else { throw JSError.type("ArrayBuffer is detached") }
         return storage
@@ -161,7 +175,10 @@ extension JSInterpreter {
             try destination.replaceBytes(source.copiedBytes(in: Int(first)..<Int(final)), at: 0)
             return .object(target)
         }
-        method(constructor, "isView", 1) { _, _, _, _ in .boolean(false) }
+        method(constructor, "isView", 1) { _, _, arguments, _ in
+            guard case .object(let object) = arguments.at(0) else { return .boolean(false) }
+            return .boolean(object.typedArray != nil || object.dataView != nil)
+        }
         let species = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
         constructor.defineOwn(
             JSPropertyKey.symbol(symbols.species),
