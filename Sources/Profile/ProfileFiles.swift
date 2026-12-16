@@ -24,6 +24,7 @@ final class ProfileFiles: @unchecked Sendable {
     let directory: URL
     /// Only the owner of an exclusive lock may change the profile.
     var isReadOnly: Bool { lockDescriptor < 0 }
+    @MainActor var onWriteFailure: (@MainActor () -> Void)?
     private let lockDescriptor: Int32
     /// Files whose old contents must never be kept in backups or quarantined copies.
     private let unarchived: Set<String>
@@ -192,9 +193,9 @@ final class ProfileFiles: @unchecked Sendable {
     /// Replaces `name`'s file with `data`, unless the profile is read-only or a write of this generation or
     /// a newer one already succeeded.
     func write(_ data: Data, to name: String, generation: UInt64) {
-        lock.withLock {
+        let failed = lock.withLock {
             var state = states[name, default: FileState()]
-            guard !isReadOnly, generation > state.written else { return }
+            guard !isReadOnly, generation > state.written else { return false }
             do {
                 try replace(name, with: data)
                 state.written = generation
@@ -203,6 +204,13 @@ final class ProfileFiles: @unchecked Sendable {
                 state.failed = true
             }
             states[name] = state
+            return state.failed
+        }
+        guard failed else { return }
+        // A flush or retry may have succeeded before the main queue gets to the notice.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, writeFailed(name) else { return }
+            onWriteFailure?()
         }
     }
 
