@@ -23,7 +23,9 @@ public struct ElementSelector: Sendable {
 }
 
 private struct MatchContext {
-    let scope: Node?
+    var scope: Node?
+    var boundary: Node?
+    var relativeRelation: RelativeRelation?
     var remaining = 8_192
 }
 
@@ -31,17 +33,20 @@ private struct MatchContext {
 /// against tree nodes, without reparsing pseudo-classes or attribute expressions.
 struct Selector: Sendable {
     private let components: [Compound]
-    private var isValid: Bool { !components.isEmpty }
+    fileprivate var isValid: Bool { !components.isEmpty }
     let specificity: Int
     let indexKey: String
     let pseudoElement: String?
     let userActions: UserActionState
+    let containsHas: Bool
 
-    init(_ source: String) { self.init(source, depth: 0) }
+    init(_ source: String) { self.init(source, depth: 0, allowsHas: true) }
 
     static func list(_ source: String, forgiving: Bool = false, depth: Int = 0) -> [Selector] {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        var selectors = splitTopLevel(trimmed, separator: ",").map { Selector($0, depth: depth) }
+        var selectors = splitTopLevel(trimmed, separator: ",").map {
+            Selector($0, depth: depth, allowsHas: true)
+        }
         if !forgiving, trimmed.last == "," { return [] }
         if forgiving {
             selectors.removeAll { !$0.isValid }
@@ -51,12 +56,13 @@ struct Selector: Sendable {
         return selectors
     }
 
-    fileprivate init(_ source: String, depth: Int) {
-        var parser = SelectorParser(input: Array(source), depth: depth)
+    fileprivate init(_ source: String, depth: Int, allowsHas: Bool) {
+        var parser = SelectorParser(input: Array(source), depth: depth, allowsHas: allowsHas)
         let parts = parser.parse()
         components = parts
         pseudoElement = parser.pseudoElement
         userActions = parser.userActions
+        containsHas = parser.containsHas
         indexKey = parts.last?.key ?? "*"
         specificity = parts.reduce(0) { $0 + $1.specificity }
     }
@@ -68,7 +74,7 @@ struct Selector: Sendable {
 
     func matchesOriginating(_ node: Node, scope: Node? = nil) -> Bool {
         guard !components.isEmpty else { return false }
-        var context = MatchContext(scope: scope)
+        var context = MatchContext(scope: scope, boundary: nil, relativeRelation: nil)
         return matches(node, index: components.count - 1, context: &context)
     }
 
@@ -77,10 +83,14 @@ struct Selector: Sendable {
         context.remaining -= 1
         let component = components[index]
         guard component.matches(node, context: &context) else { return false }
-        if index == 0 { return true }
+        if index == 0 {
+            guard let anchor = context.boundary, let relation = context.relativeRelation else { return true }
+            return relation.containsStart(node, for: anchor)
+        }
         guard let parent = node.parent else { return false }
         switch component.relation {
         case ">":
+            guard parent !== context.boundary else { return false }
             return matches(parent, index: index - 1, context: &context)
         case "+", "~":
             guard let i = parent.children.firstIndex(where: { $0 === node }) else { return false }
@@ -91,6 +101,9 @@ struct Selector: Sendable {
         default:
             var ancestor: Node? = parent
             while let current = ancestor, context.remaining > 0 {
+                if current === context.boundary {
+                    return false
+                }
                 if matches(current, index: index - 1, context: &context) { return true }
                 ancestor = current.parent
             }
@@ -100,6 +113,135 @@ struct Selector: Sendable {
 
     fileprivate func matches(_ node: Node, context: inout MatchContext) -> Bool {
         !components.isEmpty && matches(node, index: components.count - 1, context: &context)
+    }
+
+    fileprivate func matchesRelative(
+        _ node: Node, anchor: Node, relation: RelativeRelation, context: inout MatchContext
+    ) -> Bool {
+        let previous = context.boundary
+        let previousScope = context.scope
+        let previousRelation = context.relativeRelation
+        context.boundary = anchor
+        context.scope = anchor
+        context.relativeRelation = relation
+        defer {
+            context.boundary = previous
+            context.scope = previousScope
+            context.relativeRelation = previousRelation
+        }
+        return matches(node, context: &context)
+    }
+}
+
+/// A selector evaluated from the element carrying `:has()`. Its leading
+/// combinator chooses the candidates while the compiled selector keeps the
+/// ordinary relationship matching and selector budget.
+private enum RelativeRelation: Sendable {
+    case descendant, child, adjacent, subsequent
+
+    func containsStart(_ node: Node, for anchor: Node) -> Bool {
+        switch self {
+        case .descendant:
+            return node.elementAncestors.dropFirst().contains { $0 === anchor }
+        case .child:
+            return node.parent === anchor
+        case .adjacent, .subsequent:
+            guard let parent = anchor.parent,
+                  let start = parent.children.firstIndex(where: { $0 === anchor }),
+                  node.parent === parent
+            else { return false }
+            let following = parent.children[parent.children.index(after: start)...]
+            for sibling in following where !sibling.tag.hasPrefix("#") {
+                if sibling === node { return true }
+                if self == .adjacent { return false }
+            }
+            return false
+        }
+    }
+}
+
+private struct RelativeSelector: Sendable {
+
+    private let relation: RelativeRelation
+    private let selector: Selector
+
+    var specificity: Int { selector.specificity }
+    var userActions: UserActionState { selector.userActions }
+
+    static func list(_ source: String, depth: Int) -> [RelativeSelector] {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.last != "," else { return [] }
+        let entries = splitTopLevel(trimmed, separator: ",")
+        guard !entries.isEmpty, entries.allSatisfy({ !$0.isEmpty }) else { return [] }
+        let result = entries.map { RelativeSelector($0, depth: depth + 1) }
+        return result.allSatisfy(\.isValid) ? result : []
+    }
+
+    private let isValid: Bool
+
+    private init(_ source: String, depth: Int) {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let first = trimmed.first
+        switch first {
+        case ">": relation = .child
+        case "+": relation = .adjacent
+        case "~": relation = .subsequent
+        default: relation = .descendant
+        }
+        let remainder: String
+        if first == ">" || first == "+" || first == "~" {
+            remainder = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            remainder = trimmed
+        }
+        selector = Selector(remainder, depth: depth, allowsHas: false)
+        isValid = !remainder.isEmpty && selector.isValid && selector.pseudoElement == nil && !selector.containsHas
+    }
+
+    func matches(anchor: Node, context: inout MatchContext) -> Bool {
+        switch relation {
+        case .child, .descendant:
+            return matchesDescendants(of: anchor, anchor: anchor, context: &context)
+        case .adjacent, .subsequent:
+            guard let parent = anchor.parent,
+                  let start = parent.children.firstIndex(where: { $0 === anchor })
+            else { return false }
+            let siblings = parent.children[parent.children.index(after: start)...]
+            for sibling in siblings where !sibling.tag.hasPrefix("#") {
+                if matchesTree(sibling, anchor: anchor, context: &context) { return true }
+                if context.remaining == 0 { return false }
+            }
+            return false
+        }
+    }
+
+    private func matchesDescendants(of root: Node, anchor: Node, context: inout MatchContext) -> Bool {
+        matchesTree(root, anchor: anchor, context: &context, includeRoot: false)
+    }
+
+    private func matchesTree(
+        _ root: Node, anchor: Node, context: inout MatchContext, includeRoot: Bool = true
+    ) -> Bool {
+        // Keep only the current ancestor path. DOM depth is independently
+        // bounded, unlike a flat stack of every sibling in a large tree.
+        var path: [(node: Node, child: Int, entered: Bool)] = [(root, 0, !includeRoot)]
+        while let frame = path.last {
+            if !frame.entered {
+                path[path.endIndex - 1].entered = true
+                if !frame.node.tag.hasPrefix("#"), selector.matchesRelative(
+                    frame.node, anchor: anchor, relation: relation, context: &context)
+                { return true }
+                if context.remaining == 0 { return false }
+                continue
+            }
+            guard frame.child < frame.node.children.count else {
+                path.removeLast()
+                continue
+            }
+            path[path.endIndex - 1].child += 1
+            path.append((frame.node.children[frame.child], 0, false))
+        }
+        return false
     }
 }
 
@@ -137,6 +279,7 @@ private enum Condition: Sendable {
     case action(UserActionState)
     case attribute(String, String, String, insensitive: Bool)
     case alternatives([Selector], negated: Bool)
+    case has([RelativeSelector])
     case nth(Int, Int, reversed: Bool, sameType: Bool)
     case pseudo(String)
     case never
@@ -161,6 +304,8 @@ private enum Condition: Sendable {
         case let .alternatives(selectors, negated):
             for selector in selectors where selector.matches(node, context: &context) { return !negated }
             return negated && context.remaining > 0
+        case let .has(selectors):
+            return selectors.contains { $0.matches(anchor: node, context: &context) }
         case let .nth(a, b, reversed, sameType):
             guard let parent = node.parent else { return false }
             var count = 0
@@ -200,9 +345,11 @@ private enum Condition: Sendable {
 private struct SelectorParser {
     let input: [Character]
     let depth: Int
+    let allowsHas: Bool
     var index = 0
     var pseudoElement: String?
     var userActions: UserActionState = []
+    var containsHas = false
     var next: Character? { index < input.count ? input[index] : nil }
 
     mutating func parse() -> [Compound] {
@@ -251,7 +398,15 @@ private struct SelectorParser {
                             for selector in list { userActions.formUnion(selector.userActions) }
                             part.conditions.append(.alternatives(list, negated: name == "not"))
                             if name != "where" { part.specificity += list.map(\.specificity).max() ?? 0 }
-                        } else if ["has", "lang", "dir", "state", "nth-col", "nth-last-col"].contains(name) {
+                        } else if name == "has" {
+                            guard allowsHas else { return [] }
+                            let list = RelativeSelector.list(argument, depth: depth)
+                            guard !list.isEmpty else { return [] }
+                            containsHas = true
+                            for selector in list { userActions.formUnion(selector.userActions) }
+                            part.conditions.append(.has(list))
+                            part.specificity += list.map(\.specificity).max() ?? 0
+                        } else if ["lang", "dir", "state", "nth-col", "nth-last-col"].contains(name) {
                             guard !argument.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
                             part.conditions.append(.never)
                             part.specificity += 100

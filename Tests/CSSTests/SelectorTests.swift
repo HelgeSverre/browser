@@ -38,6 +38,57 @@ import Testing
         #expect(!ElementSelector(":focus").matches(group))
     }
 
+    @Test func relationalSelectorsMatchRelativeElementListsAndState() {
+        let root = Node(tag: "main")
+        let group = Node(tag: "section")
+        let toggle = Node(tag: "button")
+        let label = Node(tag: "label")
+        let follow = Node(tag: "aside")
+        let later = Node(tag: "aside")
+        root.append(group)
+        group.append(toggle)
+        group.append(label)
+        root.append(Node(tag: "#text", data: " "))
+        root.append(follow)
+        root.append(later)
+
+        #expect(ElementSelector("section:has(> button + label)").matches(group))
+        #expect(ElementSelector("main:has(> section button)").matches(root))
+        #expect(ElementSelector("section:has(+ aside > button)").matches(group) == false)
+        #expect(ElementSelector("section:has(button)").matches(group))
+        #expect(!ElementSelector("section:has(:scope > button)").matches(group))
+        #expect(ElementSelector("section:has(+ aside)").matches(group))
+        #expect(ElementSelector("section:has(~ aside)").matches(group))
+        #expect(!ElementSelector("section:has(> aside)").matches(group))
+
+        let siblingButton = Node(tag: "button")
+        follow.append(siblingButton)
+        #expect(ElementSelector("section:has(+ aside > button)").matches(group))
+        #expect(ElementSelector("section:has(+ aside + aside)").matches(group))
+
+        let sheet = StyleSheet("section:has(> :hover), section:has(:focus-visible) { color: red }", viewportWidth: 100)
+        #expect(sheet.style(for: group)["color"] == nil)
+        toggle.userActionState = [.hover]
+        #expect(sheet.style(for: group)["color"] == "red")
+        toggle.userActionState = [.focusVisible]
+        #expect(sheet.style(for: group)["color"] == "red")
+
+        let precedence = StyleSheet(
+            "section:has(.hot){color:red} section{color:blue}", viewportWidth: 100)
+        toggle.setAttribute("class", value: "hot")
+        #expect(precedence.style(for: group)["color"] == "red")
+
+        for source in ["section:has()", "section:has(:has(button))", "section:has(::before)", "section:has(, button)", "section:has(button,)"] {
+            #expect(ElementSelector(validating: source) == nil)
+        }
+    }
+
+    @Test func relationalSelectorTraversalStopsAtTheSharedMatchBudget() {
+        let root = Node(tag: "section")
+        for _ in 0..<9_000 { root.append(Node(tag: "span")) }
+        #expect(!ElementSelector("section:has(.missing)").matches(root))
+    }
+
     @Test func chainedDescendantAfterChild() {
         let a = Node(tag: "article")
         let b = Node(tag: "div")
