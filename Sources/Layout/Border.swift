@@ -62,16 +62,16 @@ extension Box {
                         }
                         continue
                     }
-                    // Direct the normal downward so samples on a shared edge
-                    // always belong to the region below it (top-left fill rule).
+                    // An upward normal gives the upper side a pixel-center
+                    // tie, matching half-pixel snapping toward increasing y.
                     let fromLeft = isTop == isLeft
                     let above = isTop ? horizontal.color : vertical.color
                     let below = isTop ? vertical.color : horizontal.color
                     if let join = Gradient(
                         origin: SIMD2(fromLeft ? 0 : corner.width, 0),
-                        direction: SIMD2(fromLeft ? -corner.height : corner.height, corner.width),
+                        direction: SIMD2(fromLeft ? corner.height : -corner.height, -corner.width),
                         repeating: false,
-                        stops: [(0, above.premultiplied), (0, below.premultiplied)]
+                        stops: [(0, below.premultiplied), (0, above.premultiplied)]
                     ) {
                         commands.append(.gradient(join, corner))
                     }

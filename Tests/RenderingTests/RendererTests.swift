@@ -509,7 +509,7 @@ final class RendererTests: XCTestCase {
         let css = """
             body { margin:0 }
             div { width:4px; height:3px; border:4px solid blue;
-                  border-left:8px solid #80000080; border-bottom-color:transparent }
+                  border-left:8px solid #80000080; border-right-color:lime; border-bottom-color:transparent }
             """
         for scale in [1, 2] {
             let list = LayoutEngine.render(
@@ -522,6 +522,10 @@ final class RendererTests: XCTestCase {
                 XCTAssertEqual(pixel(image, x: 5 * scale, y: 1 * scale), [0, 0, 255, 255])
                 XCTAssertEqual(pixel(image, x: 5 * scale, y: 3 * scale), [191, 127, 127, 255])
                 XCTAssertEqual(pixel(image, x: 6 * scale, y: 9 * scale), [255, 255, 255, 255])
+                // Both right-hand joins cross pixel centers. A half-pixel
+                // boundary snaps down the screen, keeping the upper color.
+                XCTAssertEqual(pixel(image, x: 14 * scale - 1, y: 2 * scale), [0, 0, 255, 255])
+                XCTAssertEqual(pixel(image, x: 14 * scale, y: 9 * scale), [0, 255, 0, 255])
             }
             check(try SoftwareRenderer.render(list, scale: Double(scale)))
             if MTLCreateSystemDefaultDevice() != nil {
