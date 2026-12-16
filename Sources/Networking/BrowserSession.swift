@@ -21,6 +21,7 @@ public struct Response: Sendable {
     public let url: URL
     public let status: Int
     public let mimeType: String?
+    let charset: String?
     /// Fetch's internal response policy applies even when CORS does not expose the header to script.
     package let referrerPolicy: ReferrerPolicy?
     public let navigationContext: NavigationContext
@@ -45,9 +46,10 @@ public struct Response: Sendable {
         }
         referrerPolicy = ReferrerPolicy.last(in: self.headers["referrer-policy"] ?? [])
         if let types = self.headers["content-type"] {
-            self.mimeType = Self.mediaTypeEssence(types)
+            (self.mimeType, charset) = Self.mediaType(types)
         } else {
             self.mimeType = mimeType
+            charset = nil
         }
         self.navigationContext = navigationContext
     }

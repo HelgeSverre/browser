@@ -37,7 +37,10 @@ final class BrowserSessionTests: XCTestCase {
             return response(
                 request.url!,
                 200,
-                ["X-Large": String(repeating: "a", count: 9000)],
+                [
+                    "X-Large": String(repeating: "a", count: 9000),
+                    "Content-Type": "text/plain; charset=iso-8859-1",
+                ],
                 Data(repeating: 1, count: bypassed ? 100_000 : 1)
             )
         }
@@ -54,6 +57,7 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(row.decodedSize, result.data.count)
         XCTAssertNil(row.responseHeaders["x-large"])
         let body = try XCTUnwrap(log.body(for: row.id))
+        XCTAssertEqual(body.charset, "iso-8859-1")
         XCTAssertTrue(body.truncated)
         XCTAssertEqual(body.data.count, 65_536)
 
@@ -67,6 +71,32 @@ final class BrowserSessionTests: XCTestCase {
         log.clear()
         pending.finish(result)
         XCTAssertTrue(log.snapshot.isEmpty)
+    }
+
+    func testInspectorUsesTheSelectedContentTypesCharset() throws {
+        let log = NetworkLog()
+        log.isRecording = true
+        let url = URL(string: "https://example.test/data")!
+        let source = NetworkLog.Source(log.navigate(), kind: .fetch)
+        let fields: [(String, String?)] = [
+            (#"text/plain; param="x;charset=bad,y"; Charset="UTF-8""#, "utf-8"),
+            ("text/plain; charset=latin1, text/plain", "latin1"),
+            ("text/plain; charset=latin1, text/css", nil),
+            ("text/plain; charset=first; charset=second", "first"),
+        ]
+        for (field, expected) in fields {
+            source.begin(url).finish(
+                Response(
+                    data: Data(),
+                    url: url,
+                    status: 200,
+                    mimeType: nil,
+                    headers: ["Content-Type": [field]]
+                )
+            )
+            let row = try XCTUnwrap(log.snapshot.last)
+            XCTAssertEqual(try XCTUnwrap(log.body(for: row.id)).charset, expected)
+        }
     }
 
     func testDocumentCookiesRespectHostPathSecureExpiryAndHttpOnly() async throws {
