@@ -105,6 +105,37 @@ struct LanguageSemanticsTests {
         #expect(record.requestedSpecifiers == ["first", "second"])
     }
 
+    @Test("module graphs link live exports, reject missing names, and evaluate cycles once")
+    func moduleGraphLinking() throws {
+        let context = JSContext()
+        func record(_ source: String) throws -> JSModuleRecord {
+            try context.parseModule(source, sourceName: "module.js", importMeta: JSObject())
+        }
+        let shared = try record("export let value = 1; export function raise() { value = 2; }")
+        let entry = try record("import { value, raise } from 'shared'; raise(); value")
+        let graph = try context.makeModuleGraph(records: ["shared": shared, "entry": entry]) { _, request in
+            request
+        }
+        #expect(try graph.evaluate("entry").description == "2")
+
+        let missing = try record("import { absent } from 'shared'; absent")
+        let missingGraph = try context.makeModuleGraph(records: ["shared": shared, "missing": missing]) {
+            _,
+            request in request
+        }
+        #expect(throws: JSError.self) { try missingGraph.evaluate("missing") }
+
+        context.setGlobal("count", value: .number(0))
+        let first = try record("import { second } from 'second'; count = count + 1; export const first = 1;")
+        let second = try record("import { first } from 'first'; count = count + 1; export const second = 2;")
+        let cycle = try context.makeModuleGraph(records: ["first": first, "second": second]) { _, request in
+            request
+        }
+        _ = try cycle.evaluate("first")
+        _ = try cycle.evaluate("first")
+        #expect(try context.evaluate("count").description == "2")
+    }
+
     @Test("Sloppy block functions retain the Annex B declaration extension")
     func sloppyBlockFunctionsRemainValid() throws {
         try JSContext().checkSyntax("{ function value() {} function value() {} }")

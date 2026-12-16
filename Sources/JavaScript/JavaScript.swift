@@ -199,6 +199,28 @@ public final class JSContext {
         }
     }
 
+    /// Creates a reusable linked-module graph. The host owns both identities and request resolution.
+    package func makeModuleGraph(
+        records: [String: JSModuleRecord],
+        resolve: @escaping (String, String) throws -> String
+    ) throws -> JSModuleGraph {
+        try requireLive()
+        return JSModuleGraph(context: self, records: records, resolve: resolve)
+    }
+
+    func performModuleGraph(_ graph: JSModuleGraph, entry: String) throws -> JSValue {
+        try perform {
+            interpreter.beginActivation()
+            let savedStrict = interpreter.strict
+            interpreter.strict = true
+            defer {
+                interpreter.activations -= 1
+                interpreter.strict = savedStrict
+            }
+            return try graph.run(entry, depth: 0)
+        }
+    }
+
     /// Parse without instantiating declarations or executing any statements.
     package func checkSyntax(_ source: String, sourceName: String? = nil) throws {
         _ = try perform { try interpreter.parse(source, sourceName: sourceName) }

@@ -25,6 +25,10 @@ package final class JSModuleRecord {
     fileprivate let exports: [JSExportEntry]
     fileprivate let importMeta: JSObject
     fileprivate weak var context: JSContext?
+    fileprivate var scope: JSScope?
+    fileprivate var state = State.new
+
+    fileprivate enum State { case new, linking, linked, evaluating, evaluated }
 
     init(
         program: JSProgramNode,
@@ -40,5 +44,100 @@ package final class JSModuleRecord {
         self.exports = exports
         self.importMeta = importMeta
         self.context = context
+    }
+}
+
+/// Links records supplied by an embedding host. Module identities and request resolution stay host-defined.
+package final class JSModuleGraph {
+    private unowned let context: JSContext
+    private let records: [String: JSModuleRecord]
+    private let resolve: (String, String) throws -> String
+
+    init(
+        context: JSContext,
+        records: [String: JSModuleRecord],
+        resolve: @escaping (String, String) throws -> String
+    ) {
+        self.context = context
+        self.records = records
+        self.resolve = resolve
+    }
+
+    @discardableResult package func evaluate(_ entry: String) throws -> JSValue {
+        try context.performModuleGraph(self, entry: entry)
+    }
+
+    func run(_ identity: String, depth: Int) throws -> JSValue {
+        guard depth < 128 else { throw JSError.range("module graph is too deep") }
+        let record = try link(identity, depth: depth)
+        if record.state == .evaluated || record.state == .evaluating { return .undefined }
+        record.state = .evaluating
+        for request in record.program.moduleRequests {
+            _ = try run(resolve(identity, request), depth: depth + 1)
+        }
+        guard let scope = record.scope else { throw JSError.reference("module environment is unavailable") }
+        let completion = try context.interpreter.executeList(record.program.body, in: scope)
+        record.state = .evaluated
+        if case .normal(let value) = completion { return value ?? .undefined }
+        return .undefined
+    }
+
+    private func link(_ identity: String, depth: Int) throws -> JSModuleRecord {
+        guard depth < 128 else { throw JSError.range("module graph is too deep") }
+        guard let record = records[identity], record.context === context else {
+            throw JSError.reference("module record is unavailable")
+        }
+        if record.state == .linked || record.state == .evaluating || record.state == .evaluated {
+            return record
+        }
+        if record.state == .linking { return record }
+        record.state = .linking
+        let scope = context.interpreter.makeScope(parent: context.interpreter.globalScope)
+        scope.isVarScope = true
+        scope.thisValue = .undefined
+        scope.importMeta = record.importMeta
+        context.interpreter.instantiateModuleDeclarations(of: record.program, in: scope)
+        scope.bindings["*default*"] = JSScope.Binding(value: .undefined, initialized: false)
+        record.scope = scope
+        for entry in record.imports {
+            let target = try link(resolve(identity, entry.specifier), depth: depth + 1)
+            guard case .named(let importedName) = entry.importedName else {
+                throw JSError.syntax("module namespace imports are not supported")
+            }
+            guard
+                let targetName = try resolvedName(
+                    importedName,
+                    from: target,
+                    referrer: identity,
+                    depth: depth + 1
+                ),
+                let targetScope = target.scope
+            else { throw JSError.syntax("module does not export '\(importedName)'") }
+            scope.bindings[entry.localName] = JSScope.Binding(
+                value: .undefined,
+                mutable: false,
+                imported: (scope: targetScope, name: targetName)
+            )
+        }
+        record.state = .linked
+        return record
+    }
+
+    private func resolvedName(
+        _ name: String,
+        from record: JSModuleRecord,
+        referrer: String,
+        depth: Int
+    ) throws -> String? {
+        for entry in record.exports {
+            if case .local(let exportedName, let localName) = entry, exportedName == name { return localName }
+            if case .indirect(let exportedName, let request, let importedName) = entry, exportedName == name,
+                case .named(let name) = importedName
+            {
+                let target = try link(resolve(referrer, request), depth: depth + 1)
+                return try resolvedName(name, from: target, referrer: referrer, depth: depth + 1)
+            }
+        }
+        return nil
     }
 }
