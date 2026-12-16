@@ -24,7 +24,9 @@ See the [board commands](agent/board.md) and [engineering notes](agent/README.md
 
 Every agent and reviewer must treat target sites, screenshots and conformance pages as test inputs only.
 
-- Keep site names, domains and identifying examples out of production code, comments, identifiers, diagnostics, user-agent styles and launch defaults. Describe the web-platform behavior involved. Site-specific material belongs in test fixtures, comparison tools, issue reports and documentation.
+- Keep site names, domains and identifying examples out of production code, comments, identifiers, diagnostics, user-agent styles and launch defaults. Describe the web-platform behavior involved. Keep target metadata in comparison tools, issue reports and documentation.
+- Never commit captured sites or their assets, screenshots, archives or response data. Keep whole-page inputs in ignored `agent/output/sites/` or outside the checkout. Prefer one local MHTML file when the capture tool supports it. Never force-add ignored fixtures. A site milestone does not authorize checking in a copy of the site.
+- Prefer a tiny self-authored example inline in the owning test. If a separate input is necessary, keep it small, self-contained and in one file. Official standards and conformance corpora such as Acid and Test262 use their dedicated harnesses and provenance rules.
 - Never branch on a site's identity or fingerprint. This includes hosts, URL fragments, distinctive selectors, text, asset names, hashes, tree shapes and unique combinations of styles or viewport sizes. Do not introduce hardcoded offsets, colors, metrics, fallback fonts or exceptions to match a screenshot. Engine code must never read fixtures, captured geometry or reference pixels.
 - Run `swift test --filter SourceIndependenceTests` and the affected tests. Add distinctive markers to `agent/fixtures/site-markers.txt` when introducing a target. CI scans engine code and behavior tests, including comments. Review the diff for indirect special cases even when the scan passes.
 

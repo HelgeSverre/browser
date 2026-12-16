@@ -38,7 +38,7 @@ Use Page Up, Page Down, Home, End, ↑, ↓, Space or Shift-Space to scroll. In 
 | Browser | AppKit window and navigation |
 | SpecGen, Snapshot, PixelTest | Offline generation, headless rendering and exact image comparisons |
 
-Browser uses system HTTP/TLS, ImageIO, CoreText, Core Graphics, AppKit and Metal. It embeds no WebKit, Chromium or system JavaScript engine. Chrome is an external reference for development only. Script support includes simple classic scripts, lexical scopes, functions and objects. Modules, the complete Web API surface, hydration, most events and WebAssembly remain open.
+Browser uses system HTTP/TLS, ImageIO, CoreText, Core Graphics, AppKit and Metal. It embeds no WebKit, Chromium or system JavaScript engine. Chrome is an external reference for development only. Classic scripts can register DOM listeners and respond to document lifecycle events. The JavaScript engine implements lexical scopes, functions, objects, collections and bounded Promise jobs. Modules, hydration, many Web APIs and WebAssembly remain open.
 
 Classic scripts can load from other HTTP(S) origins when the page and the response allow it. Browser checks [Content Security Policy](https://www.w3.org/TR/CSP3/) across redirects, [Cross-Origin-Resource-Policy](https://fetch.spec.whatwg.org/#cross-origin-resource-policy-header), and script MIME types. Cross-origin scripts with `crossorigin` or `integrity` remain unsupported. Nonces, hashes, `strict-dynamic`, full CORS and policies for other resource types remain open.
 
@@ -57,12 +57,17 @@ Follow the [project board](https://github.com/users/HelgeSverre/projects/3) and 
 
 The [Acid fixtures](agent/fixtures/acid) have two independent checks. The regular suite verifies the pinned files and guards against visual regressions. `BROWSER_STRICT_ACID=1 swift test --filter AcidTests` requires zero differing pixels for both pages. `just acid` writes the full-size renders, references, differences and a progress report to `agent/output/acid/`.
 
-Run `swift run SpecGen --check` to verify pinned inputs and generated Swift. Use `swift run SpecGen` to regenerate after an intentional standards refresh. Generated names are an inventory, not a conformance score.
+Run `swift run SpecGen --check` to verify pinned inputs and generated Swift. Use `swift run SpecGen` to regenerate after an intentional standards refresh. Use `swift test --filter Test262ConformanceTests` for the [pinned JavaScript suite](agent/specs/ecma/test262/STATUS.md) or `swift test --skip Test262ConformanceTests` for a faster local loop.
+
+A fresh checkout can run the self-contained responsive paint and script checks offline.
 
 ```sh
-mkdir -p agent/output
-swift run -c release Snapshot agent/fixtures/homepage/index.html agent/output/browser.png 1280 900 \
-  --compare agent/fixtures/homepage/reference/*.png agent/output/diff.png
+swift build -c release --product Snapshot
+swift Tools/Acceptance.swift
 ```
 
-The comparison exits with status 3 on any pixel mismatch. `--scale 2` renders a Retina image at twice the pixel dimensions while keeping the CSS viewport size. Add `--metal` to use the GPU, `--trace` to print box geometry, or `--scripts` to enable supported scripts on a trusted input. Use `--diagnostics` for fixed error categories. It suppresses the title, font names and raw trace. In development builds, hover over the address field to see the same summary after a page loads. The [fixture](agent/fixtures/homepage) isolates the server-rendered state with pinned assets and scripts removed. See [research](agent/research), [engineering notes](agent/README.md) and the [release procedure](agent/release.md).
+Whole-site captures, screenshots and assets stay outside Git. With the local inputs in `agent/output/sites/`, run `swift Tools/Acceptance.swift --sites` to check the pinned references. Use `ACCEPTANCE_FIXTURES` for another capture directory. The [release procedure](agent/release.md) describes the input format and strict tag gate.
+
+For a single page, run `swift run Snapshot input.html output.png 1280 900`. Add `--compare reference.png diff.png` for a zero-tolerance RGBA comparison. Any changed pixel returns status 3. Use `--scale 2` for Retina, `--metal` for GPU rendering, `--trace` for geometry and `--scripts` for trusted scripts. Use `--diagnostics` for fixed error categories without page titles, font names or raw traces. In development builds, hover over the address field for the same summary.
+
+See the [research](agent/research) and [engineering notes](agent/README.md).

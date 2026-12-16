@@ -13,13 +13,13 @@ Unlike the table-based `helgesver.re` baseline, `crescat.io` exercises modern re
 The live unauthenticated GET request to `https://crescat.io/` returned two transient response artifacts that must not be committed:
 
 1. **HTTP `Set-Cookie` headers**: `XSRF-TOKEN` and `crescat_session` (ephemeral Laravel session cookies). Discarded immediately and never written to disk.
-2. **Inline Livewire CSRF token**: `window.livewireScriptConfig = {"csrf":"<40-char token>",...}` inside `<script data-navigate-once="true">`. Redacted to `"csrf":"[REDACTED]"` in `agent/fixtures/crescat/source.html` (raw response SHA-256 `154755d965267d4882311ecd359d128e264c7e90733b308e9f34b80aad71bea3`; sanitized `source.html` SHA-256 `9e1e76ddf368fac8547b825f69b15d2eb95bad3bb5824837ace35284e120b591`).
+2. **Inline Livewire CSRF token**: `window.livewireScriptConfig = {"csrf":"<40-char token>",...}` inside `<script data-navigate-once="true">`. Redacted to `"csrf":"[REDACTED]"` in `agent/output/sites/crescat/source.html` (raw response SHA-256 `154755d965267d4882311ecd359d128e264c7e90733b308e9f34b80aad71bea3`; sanitized `source.html` SHA-256 `9e1e76ddf368fac8547b825f69b15d2eb95bad3bb5824837ace35284e120b591`).
 
-In `agent/fixtures/crescat/index.html`, all 11 `<script>` elements (including Livewire config, GTM, PostHog, Paddle, OpenAI ads pixel, Storylane, and HubSpot) and the `openai-ads-pixel-id` meta tag are stripped. No user credentials, session tokens, or private data exist in the committed fixture. The only email address in the document is the public company contact `contact@crescat.no` in the `source.html` JSON-LD block (removed with `<script>` tags in `index.html`).
+In `agent/output/sites/crescat/index.html`, all 11 `<script>` elements (including Livewire config, GTM, PostHog, Paddle, OpenAI ads pixel, Storylane, and HubSpot) and the `openai-ads-pixel-id` meta tag are stripped. No user credentials, session tokens, or private data exist in the local capture. The only email address in the document is the public company contact `contact@crescat.no` in the `source.html` JSON-LD block (removed with `<script>` tags in `index.html`).
 
 ## Pinned assets and licenses 🟢
 
-Forty-five local assets are pinned under `agent/fixtures/crescat/assets/` with full SHA-256 digests and MIME types in `agent/fixtures/crescat/provenance.json`:
+Forty-five local assets are pinned under `agent/output/sites/crescat/assets/` with full SHA-256 digests and MIME types in `agent/output/sites/crescat/provenance.json`:
 
 | Category | Count | Details | License |
 | --- | --- | --- | --- |

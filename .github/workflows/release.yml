@@ -36,8 +36,27 @@ jobs:
           swift agent/specs/public-suffix/generate.swift \
             --input agent/specs/public-suffix/public_suffix_list.dat \
             --output Sources/Networking/PublicSuffixRules.generated.swift --check
+      - name: Prepare optional private comparison inputs
+        env:
+          CAPTURE_URL: ${{ secrets.ACCEPTANCE_FIXTURES_URL }}
+          CAPTURE_SHA256: ${{ vars.ACCEPTANCE_FIXTURES_SHA256 }}
+        run: |
+          if [[ -z "$CAPTURE_URL" && -z "$CAPTURE_SHA256" ]]; then exit 0; fi
+          test -n "$CAPTURE_URL" && [[ "$CAPTURE_SHA256" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          archive="$RUNNER_TEMP/sites.tar.gz"
+          curl --fail --silent --show-error --proto '=https' --location --max-time 120 \
+            --output "$archive" -- "$CAPTURE_URL"
+          printf '%s  %s\n' "$CAPTURE_SHA256" "$archive" | shasum -a 256 -c -
+          mkdir -p agent/output/sites
+          tar -xzf "$archive" -C agent/output/sites
       - name: Run offline loading and visual tests
-        run: swift Tools/Acceptance.swift
+        run: |
+          swiftc Tools/Acceptance.swift -o "$RUNNER_TEMP/acceptance"
+          if [[ "$GITHUB_EVENT_NAME" == push || -d agent/output/sites ]]; then
+            "$RUNNER_TEMP/acceptance" --sites
+          else
+            "$RUNNER_TEMP/acceptance"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

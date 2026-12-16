@@ -5,6 +5,7 @@ import Metal
 
 private struct FixturePlan: Decodable {
     let directory: String
+    let manifestSHA256: String
     let exact: Set<String>
     let smoke: [String: [Int]]
 }
@@ -50,9 +51,10 @@ private struct Viewport {
 }
 
 private let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-private let fixtures = ProcessInfo.processInfo.environment["ACCEPTANCE_FIXTURES"].map {
+private let configuredFixtures = ProcessInfo.processInfo.environment["ACCEPTANCE_FIXTURES"]
+private let fixtures = configuredFixtures.map {
     URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL
-} ?? root.appending(path: "agent/fixtures")
+} ?? root.appending(path: "agent/output/sites")
 private let output = root.appending(path: "agent/output/acceptance")
 private let snapshot = root.appending(path: ".build/release/Snapshot")
 
@@ -146,50 +148,73 @@ private func viewports(for plan: FixturePlan, manifest: Manifest, fixture: URL) 
     return viewports
 }
 
-private func runScriptSmokeTest() {
+private func runScriptSmokeTest(metal: Bool) {
     let document = output.appending(path: "script.html")
     do {
         try """
-        <!doctype html><style>body {margin:0} .done {width:100%;height:64px;background:#137348}</style>
+        <!doctype html><style>
+        body {margin:0}
+        .done {width:100%;height:64px;background:#137348}
+        @media (min-width:96px) { .done {background:#195aa7} }
+        </style>
         <div id="result"></div><script>
         let el = document.getElementById("result");
         el.className = "done";
         </script>
         """.write(to: document, atomically: true, encoding: .utf8)
     } catch { fail("Could not write script smoke test: \(error.localizedDescription)") }
-    let viewport = Viewport(name: "script", size: [64, 64])
-    let image = render(viewport, input: document, name: "script", flags: ["--scripts"]).image
+    for width in [64, 128] {
+        let viewport = Viewport(name: "script", size: [width, 64])
+        let expected: [UInt8] = width == 64 ? [19, 115, 72, 255] : [25, 90, 167, 255]
+        for useGPU in metal ? [false, true] : [false] {
+            let name = "script-\(width)-\(useGPU ? "metal" : "cpu")"
+            let flags = useGPU ? ["--scripts", "--metal"] : ["--scripts"]
+            let image = render(viewport, input: document, name: name, flags: flags).image
+            checkPaint(image, expected: expected)
+        }
+    }
+}
+
+private func checkPaint(_ image: URL, expected: [UInt8]) {
     guard let source = CGImageSourceCreateWithURL(image as CFURL, nil),
           let outputImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          let space = CGColorSpace(name: CGColorSpace.sRGB),
           let context = CGContext(
-              data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256,
-              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+              data: nil, width: outputImage.width, height: outputImage.height,
+              bitsPerComponent: 8, bytesPerRow: outputImage.width * 4, space: space,
               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-          ) else { fail("Could not inspect script smoke test") }
-    context.draw(outputImage, in: CGRect(x: 0, y: 0, width: 64, height: 64))
-    let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
-    for index in stride(from: 0, to: 64 * 64 * 4, by: 4) {
-        validate(
-            pixels[index] == 19 && pixels[index + 1] == 115 && pixels[index + 2] == 72 && pixels[index + 3] == 255,
-            "Script-driven CSS paint failed"
-        )
+          ), let data = context.data else { fail("Could not inspect script smoke test") }
+    context.draw(outputImage, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+    let pixels = UnsafeRawBufferPointer(start: data, count: context.bytesPerRow * context.height)
+    for index in stride(from: 0, to: pixels.count, by: 4) {
+        validate(pixels[index..<(index + 4)].elementsEqual(expected),
+                 "Script-driven CSS paint failed in \(image.lastPathComponent) at pixel \(index / 4)")
     }
 }
 
 private func run() throws {
+    let arguments = CommandLine.arguments.dropFirst()
+    validate(arguments.isEmpty || arguments.elementsEqual(["--sites"]), "Usage: swift Tools/Acceptance.swift [--sites]")
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     validate(FileManager.default.isExecutableFile(atPath: snapshot.path), "Build the release Snapshot first")
+    let metal = MTLCreateSystemDefaultDevice() != nil
+    if !metal { print("Metal unavailable. Skipping GPU comparisons.") }
+    runScriptSmokeTest(metal: metal)
+    guard !arguments.isEmpty || configuredFixtures != nil else {
+        print("Self-contained checks passed. Use --sites for exact comparisons with local captures.")
+        return
+    }
+    validate(FileManager.default.fileExists(atPath: fixtures.path),
+             "Missing local captures at \(fixtures.path). Set ACCEPTANCE_FIXTURES to the capture directory.")
     let plans = try JSONDecoder().decode(
         [FixturePlan].self, from: Data(contentsOf: root.appending(path: "agent/fixtures/acceptance.json")))
     validate(plans.contains { !$0.exact.isEmpty }, "Missing exact-match gate")
-    let metal = MTLCreateSystemDefaultDevice() != nil
-    if !metal { print("Metal unavailable. Skipping GPU comparisons.") }
     var failures = [String]()
-    runScriptSmokeTest()
     for plan in plans {
         let fixture = fixtureURL(fixtures, path: plan.directory)
-        let manifest = try JSONDecoder().decode(
-            Manifest.self, from: Data(contentsOf: fixture.appending(path: "provenance.json")))
+        let data = try Data(contentsOf: fixture.appending(path: "provenance.json"))
+        validate(checksum(data) == plan.manifestSHA256, "Unexpected manifest for \(plan.directory)")
+        let manifest = try JSONDecoder().decode(Manifest.self, from: data)
         for asset in manifest.assets + [manifest.sourceDocument] { validateAsset(asset, in: fixture) }
         let input = validateAsset(manifest.fixtureDocument, in: fixture)
         for viewport in viewports(for: plan, manifest: manifest, fixture: fixture) {

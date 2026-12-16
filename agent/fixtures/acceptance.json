@@ -1,11 +1,13 @@
 [
     {
         "directory": "homepage",
+        "manifestSHA256": "6ee6a950013fbacbf42ab4ff9e3d52458c61da8e4e08ef602130415846db19ca",
         "exact": ["desktop"],
         "smoke": {"mobile": [390, 844], "tablet": [1024, 768]}
     },
     {
         "directory": "crescat",
+        "manifestSHA256": "9b952d3ea4030562675d8711371acd2d67344cfa3347cb0fd625dc21e4c4fc73",
         "exact": [],
         "smoke": {}
     }
