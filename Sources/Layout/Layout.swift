@@ -304,6 +304,54 @@ extension Array where Element == DrawCommand {
 }
 
 final class Engine {
+    struct FontMeasurementKey: Hashable {
+        private struct Matrix: Hashable {
+            let a: Double
+            let b: Double
+            let c: Double
+            let d: Double
+            let tx: Double
+            let ty: Double
+
+            init(_ value: CGAffineTransform) {
+                a = value.a
+                b = value.b
+                c = value.c
+                d = value.d
+                tx = value.tx
+                ty = value.ty
+            }
+        }
+
+        private let descriptor: CTFontDescriptor
+        private let size: Double
+        private let matrix: Matrix
+
+        init(_ font: CTFont) {
+            descriptor = CTFontCopyFontDescriptor(font)
+            size = CTFontGetSize(font)
+            matrix = Matrix(CTFontGetMatrix(font))
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.size == rhs.size && lhs.matrix == rhs.matrix && CFEqual(lhs.descriptor, rhs.descriptor)
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(size)
+            hasher.combine(matrix)
+            hasher.combine(CFHash(descriptor))
+        }
+    }
+
+    struct TextMeasurementKey: Hashable {
+        let text: String
+        let font: FontMeasurementKey
+        let spacing: TextSpacing
+    }
+
+    static let textMeasurementLimit = 2_048
+    static let textMeasurementStringLimit = 4_096
     var viewport: CGSize
     var scale: Double
     var scrollbarStyle: ScrollbarStyle = .overlay
@@ -311,6 +359,7 @@ final class Engine {
     let images: [String: DecodedImage]
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
+    var textMeasurements: [TextMeasurementKey: Double] = [:]
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
 
     func clearMatches() { matched.removeAll(keepingCapacity: true) }
