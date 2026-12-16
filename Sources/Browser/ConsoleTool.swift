@@ -61,6 +61,7 @@ final class ConsoleToolView: NSView {
     private let barRule = PaletteFill { $0.rule }
     private let promptRule = PaletteFill { $0.border }
 
+    private var generation = 0
     private(set) var level = ConsoleModel.LevelFilter.all
     /// The rows shown, after the level and the text filter.
     private(set) var shownRows: [ConsoleModel.Row] = []
@@ -84,6 +85,10 @@ final class ConsoleToolView: NSView {
         }
         prompt.onHeightChange = { [weak self] in self?.needsLayout = true }
         prompt.onCompletionQuery = { [weak self] text in self?.complete(text) }
+        prompt.onCancelCompletion = { [weak self] in
+            self?.completing?.cancel()
+            self?.completing = nil
+        }
         log.onToggle = { [weak self] row, line in self?.toggle(row: row, line: line) }
         for view in [filter, levels, barRule, log, promptRule, prompt] as [NSView] { addSubview(view) }
         reload()
@@ -98,6 +103,13 @@ final class ConsoleToolView: NSView {
 
     /// Show the model's rows through the filters, with the counts beside each level.
     func reload() {
+        if generation != model.generation {
+            generation = model.generation
+            prompt.hideCompletions()
+            // Row ids and their disclosure state are local to a document.
+            log.entries = []
+            log.scrollToTail()
+        }
         let matching = ConsoleModel.matching(model.rows, text: filter.text)
         let counts = ConsoleModel.counts(of: matching)
         shownRows = matching.filter(level.includes)
@@ -160,15 +172,46 @@ final class ConsoleToolView: NSView {
             return [LogRun("ƒ ", .keyword), LogRun(String(text.dropFirst(2)))]
         case .array, .object:
             guard properties, !preview.properties.isEmpty else { return [LogRun(text)] }
-            let isArray = preview.kind == .array
-            var runs = [LogRun(text + (isArray ? " [" : " {"))]
+            if preview.kind == .array {
+                return [LogRun(text + " [")] + arrayItems(preview.properties) + [LogRun("]")]
+            }
+            var runs = [LogRun(text + " {")]
             for (index, property) in preview.properties.enumerated() {
                 if index > 0 { runs.append(LogRun(", ")) }
-                if !isArray { runs += [LogRun(shown(property.name), .secondary), LogRun(": ")] }
+                runs += [LogRun(shown(property.name), .secondary), LogRun(": ")]
                 runs += Self.runs(property.value, properties: false)
             }
-            return runs + [LogRun(isArray ? "]" : "}")]
+            return runs + [LogRun("}")]
         }
+    }
+
+    /// Own properties include length and named fields after the ordered indices.
+    /// Represent even a very large gap with a single run.
+    private static func arrayItems(_ properties: [ConsoleMessage.Property]) -> [LogRun] {
+        var runs: [LogRun] = []
+        var next: UInt32 = 0
+        func append(_ item: [LogRun]) {
+            if !runs.isEmpty { runs.append(LogRun(", ")) }
+            runs += item
+        }
+        func gap(to index: UInt32) {
+            guard index > next else { return }
+            let missing = index - next
+            append([LogRun(missing == 1 ? "empty" : "empty × \(missing)", .tertiary)])
+        }
+        for property in properties {
+            if property.name == "length" {
+                if let length = UInt32(property.value.text) { gap(to: length) }
+                break
+            }
+            guard let index = UInt32(property.name), index < .max, String(index) == property.name else {
+                continue
+            }
+            gap(to: index)
+            append(Self.runs(property.value, properties: false))
+            next = index + 1
+        }
+        return runs
     }
 
     /// A call of a stack as a line: `at name (place)`.
@@ -248,8 +291,6 @@ final class ConsoleToolView: NSView {
 
     // MARK: Completion
 
-    /// Counts the questions asked, so that an answer to an earlier one is dropped.
-    private var completionQuery = 0
     /// The question that has not been answered yet.
     private(set) var completing: Task<Void, Never>?
 
@@ -260,15 +301,12 @@ final class ConsoleToolView: NSView {
     }
 
     private func complete(_ text: String) {
-        completionQuery += 1
-        completing?.cancel()
-        completing = nil
         guard model.feed?.complete != nil, Self.wantsCompletion(text) else { return }
-        let query = completionQuery
         completing = Task { [weak self, model] in
+            guard !Task.isCancelled else { return }
             let names = await model.completions(for: text)
-            guard let self, !Task.isCancelled, query == completionQuery else { return }
-            prompt.showCompletions(names)
+            guard let self, !Task.isCancelled else { return }
+            prompt.showCompletions(names, for: text)
         }
     }
 

@@ -222,6 +222,16 @@ struct ConsoleModelTests {
         // A change of level, place, category, origin or text starts a new row, and so does every prompt row.
         #expect(rows.map(\.id) == [1, 4, 5, 6, 7, 8, 9, 10, 11])
         #expect(rows.map(\.count) == [3, 1, 1, 1, 1, 1, 1, 1, 1])
+
+        var error = message(12, .error, "TypeError", origin: .exception)
+        error.position = place
+        error.errorClass = "TypeError"
+        error.message = "first"
+        var other = error
+        other.message = "second"
+        var caller = other
+        caller.frames = [.init(functionName: "read", position: place)]
+        #expect(ConsoleModel.coalesced([error, other, caller, caller]).map(\.count) == [1, 1, 2])
     }
 
     @Test func levelsAndTextFilterRowsAndCountThem() {
@@ -359,6 +369,25 @@ struct ConsoleModelTests {
         #expect(model.expanded.isEmpty)
     }
 
+    @Test func aSecondPressOrClearDiscardsPendingExpansion() async {
+        let console = FakeConsole()
+        let handle = ConsoleMessage.Handle(1)
+        console.log(.log, "Object", origin: .result) {
+            $0.preview = .init(kind: .object, text: "Object", handle: handle)
+        }
+        console.setProperties([], of: handle)
+        let model = ConsoleModel()
+        model.attach(console.feed())
+        model.toggle(handle)
+        model.toggle(handle)
+        await eventually { model.pending.isEmpty }
+        #expect(model.expanded.isEmpty)
+        model.toggle(handle)
+        model.clear()
+        await eventually { model.pending.isEmpty }
+        #expect(model.expanded.isEmpty)
+    }
+
     @Test func handlesCompareByWhatTheyWrap() {
         #expect(ConsoleMessage.Handle("a") == ConsoleMessage.Handle("a"))
         #expect(ConsoleMessage.Handle("a") != ConsoleMessage.Handle("b"))
@@ -486,6 +515,20 @@ struct ConsoleModelTests {
             ]
         )
         #expect(ConsoleToolView.runs(list).map(\.text).joined() == "Array(2) [12.5, \"a\"]")
+
+        var empty = Preview(kind: .array, text: "Array(0)")
+        empty.properties = [.init(name: "length", value: Preview(kind: .number, text: "0"))]
+        #expect(ConsoleToolView.runs(empty).map(\.text).joined() == "Array(0) []")
+        let sparse = Preview(
+            kind: .array,
+            text: "Array(3)",
+            properties: [
+                .init(name: "1", value: Preview(kind: .number, text: "7")),
+                .init(name: "length", value: Preview(kind: .number, text: "3")),
+                .init(name: "note", value: Preview(kind: .string, text: "value")),
+            ]
+        )
+        #expect(ConsoleToolView.runs(sparse).map(\.text).joined() == "Array(3) [empty, 7, empty]")
 
         // A value with a handle is closed until its properties are loaded, then lists them set in by depth.
         var result = message(9, .log, "Cart", origin: .result)
@@ -665,7 +708,7 @@ extension ViewportTests {
         #expect(button.accessibilityLabel() == "Developer panel")
 
         let one = FakeConsole()
-        one.log(.error, "failed")
+        one.log(.error, "failed") { $0.frames = [.init(functionName: "first")] }
         one.log(.warn, "slow")
         one.log(.warn, "slow")
         one.log(.warn, "slower")
@@ -706,8 +749,12 @@ extension ViewportTests {
 
         // A new document in the tab has a new console.
         let fresh = FakeConsole()
-        fresh.log(.info, "fresh")
+        fresh.log(.info, "fresh") { $0.frames = [.init(functionName: "other")] }
+        let row = UInt64(1)
+        view.log.setExpanded(false, for: row)
+        #expect(!view.log.isExpanded(row))
         first.console = fresh.feed()
+        #expect(view.log.isExpanded(row))
         await eventually { one.subscriptions == 0 }
         #expect(one.subscriptions == 0)
         #expect(view.log.entries.map(\.text) == ["fresh"] && button.errors == 0)
@@ -866,6 +913,40 @@ extension ViewportTests {
         type("1 + ")
         await stale?.value
         #expect(view.prompt.completions.isEmpty && view.completing == nil)
+    }
+
+    @Test func delayedSuggestionsExpireWithTheEditingContext() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tab) = try openWindow(browser)
+        let view = window.developer.view.console
+        let requests = AsyncStream<CheckedContinuation<[String], Never>>.makeStream()
+        var replies = requests.stream.makeAsyncIterator()
+        var feed = FakeConsole().feed()
+        feed.complete = { _ in
+            await withCheckedContinuation { reply in requests.continuation.yield(reply) }
+        }
+        tab.console = feed
+        window.toggleConsole(nil)
+        func check(_ change: (NSTextView) -> Void) async throws {
+            view.focus()
+            let editor = try #require(view.prompt.editor.currentEditor() as? NSTextView)
+            editor.string = "item"
+            editor.setSelectedRange(NSRange(location: 4, length: 0))
+            view.prompt.controlTextDidChange(
+                Notification(name: NSControl.textDidChangeNotification, object: view.prompt.editor)
+            )
+            let task = try #require(view.completing)
+            let reply = await replies.next(isolation: #isolation)
+            change(editor)
+            reply?.resume(returning: ["items"])
+            await task.value
+            #expect(view.prompt.completions.isEmpty)
+        }
+        try await check { $0.setSelectedRange(NSRange(location: 2, length: 0)) }
+        try await check { _ in view.prompt.submit() }
+        try await check { _ in view.filter.focus() }
+        try await check { _ in tab.console = FakeConsole().feed() }
     }
 
     @Test func theConsoleCommandsAreInTheViewMenuAndOnTheToolbarButton() throws {

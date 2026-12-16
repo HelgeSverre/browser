@@ -129,6 +129,7 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     public var text: String {
         get { editor.stringValue }
         set {
+            hideCompletions()
             editor.stringValue = newValue
             textDidChange()
         }
@@ -154,6 +155,7 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     /// Why the field takes no input. While it is set the field is disabled and shows the reason.
     public var disabledReason: String? {
         didSet {
+            if !isEnabled { hideCompletions() }
             editor.isEnabled = isEnabled
             describe()
             needsLayout = true
@@ -185,6 +187,8 @@ public final class PromptField: KitView, NSTextFieldDelegate {
 
     /// Called after each edit with the text before the caret.
     public var onCompletionQuery: ((String) -> Void)?
+    /// Stop waiting for suggestions when an edit, dismissal or focus change invalidates them.
+    public var onCancelCompletion: (() -> Void)?
     /// The names offered for the word before the caret. Empty while no list shows.
     public private(set) var completions: [String] = []
     public private(set) var highlightedCompletion = 0
@@ -379,7 +383,8 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     }
 
     /// Offer names for the word before the caret, in a list above the field. None closes the list.
-    public func showCompletions(_ names: [String]) {
+    public func showCompletions(_ names: [String], for prefix: String? = nil) {
+        if let prefix, prefix != completionPrefix { return }
         guard isEnabled, window != nil, !names.isEmpty else { return hideCompletions() }
         completions = Array(names.prefix(PromptFieldStyle.maximumCompletions))
         highlightedCompletion = 0
@@ -404,6 +409,8 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     }
 
     public func hideCompletions() {
+        onCancelCompletion?()
+        guard !completions.isEmpty else { return }
         completions = []
         if completionPanel.isShown { completionPanel.dismiss() }
     }
@@ -421,7 +428,6 @@ public final class PromptField: KitView, NSTextFieldDelegate {
         let textView = editor.currentEditor() as? NSTextView
         let caret = textView?.selectedRange().location ?? (editor.stringValue as NSString).length
         let completed = Self.completing(editor.stringValue, caret: caret, with: name)
-        hideCompletions()
         text = completed.text
         if let textView {
             if textView.string != completed.text { textView.string = completed.text }
@@ -447,10 +453,15 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     public func controlTextDidChange(_ notification: Notification) {
         textDidChange()
         hideCompletions()
-        guard let onCompletionQuery else { return }
-        let content = editor.stringValue as NSString
-        let caret = (editor.currentEditor() as? NSTextView)?.selectedRange().location ?? content.length
-        onCompletionQuery(content.substring(to: min(caret, content.length)))
+        if let completionPrefix { onCompletionQuery?(completionPrefix) }
+    }
+
+    private var completionPrefix: String? {
+        guard let view = editor.currentEditor() as? NSTextView else { return nil }
+        let range = view.selectedRange()
+        let content = view.string as NSString
+        guard range.length == 0, range.location <= content.length else { return nil }
+        return content.substring(to: range.location)
     }
 
     public func controlTextDidEndEditing(_ notification: Notification) {
@@ -461,8 +472,10 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     /// Submits the text as Return does. Blank text is left alone.
     public func submit() {
         let entered = editor.stringValue
-        hideCompletions()
-        guard isEnabled, !entered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard isEnabled, !entered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            hideCompletions()
+            return
+        }
         history.record(entered)
         text = ""
         onSubmit?(entered)
