@@ -35,7 +35,7 @@ struct ScriptPolicy: Sendable {
     func externalScriptRequestPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
-                guard sameOrigin(url, documentURL) || (
+                guard matchesOrigin(url, documentURL) || (
                     !sameOriginOnly && embedderPolicy != "credentialless"
                         && documentURL.isWebAddress && url.isWebAddress
                         && url.user == nil && url.password == nil
@@ -43,7 +43,7 @@ struct ScriptPolicy: Sendable {
                 return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
             },
             checkResponse: { response in
-                let local = sameOrigin(response.url, documentURL)
+                let local = matchesOrigin(response.url, documentURL)
                 guard local || allowsEmbedding(response) else { return false }
                 guard (200..<300).contains(response.status) else { return true }
                 return Self.allowsScriptType(response, opaque: !local)
@@ -131,7 +131,7 @@ private func sourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool
     let normalized = source.lowercased()
     switch normalized {
     case "'self'":
-        return sameOrigin(url, documentURL)
+        return matchesOrigin(url, documentURL)
     case "*":
         return true
     case "'none'", "'unsafe-inline'", "'strict-dynamic'":
@@ -162,9 +162,9 @@ private func hostSourceMatches(_ source: String, url: URL, documentURL: URL) -> 
     if authorityParts.count == 2 {
         let port = authorityParts[1]
         if port != "*" {
-            guard let expectedPort = UInt16(port), effectivePort(url) == Int(expectedPort) else { return false }
+            guard let expectedPort = UInt16(port), HTTPOrigin(url)?.effectivePort == Int(expectedPort) else { return false }
         }
-    } else if let port = url.port, port != defaultPort(url) {
+    } else if HTTPOrigin(url)?.port != nil {
         return false
     }
     guard
@@ -186,23 +186,11 @@ private func hostMatches(_ pattern: String, _ host: String) -> Bool {
     return host == pattern
 }
 
-private func sameOrigin(_ left: URL, _ right: URL) -> Bool {
-    guard left.scheme?.caseInsensitiveCompare(right.scheme ?? "") == .orderedSame else { return false }
-    if left.isFileURL, right.isFileURL { return true }
-    return (left.host ?? "").caseInsensitiveCompare(right.host ?? "") == .orderedSame
-        && effectivePort(left) == effectivePort(right)
-}
-
-private func effectivePort(_ url: URL) -> Int? {
-    url.port ?? defaultPort(url)
-}
-
-private func defaultPort(_ url: URL) -> Int? {
-    switch url.scheme?.lowercased() {
-    case "http": return 80
-    case "https": return 443
-    default: return nil
-    }
+private func matchesOrigin(_ url: URL, _ documentURL: URL) -> Bool {
+    // The local loader separately confines files to the document's directory.
+    if documentURL.isFileURL { return url.isFileURL && url.host == documentURL.host }
+    guard let origin = HTTPOrigin(documentURL) else { return false }
+    return HTTPOrigin(url) == origin
 }
 
 private func splitPolicies(_ value: String) -> [String] {

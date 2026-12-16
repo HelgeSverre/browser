@@ -348,6 +348,198 @@ final class BrowserSessionTests: XCTestCase {
         }
     }
 
+    func testScriptFetchUsesOriginCorsAndCredentialModesAcrossRedirects() async throws {
+        let document = URL(string: "https://APP.example.test:443/page")!
+        let remote = URL(string: "https://api.other.test/start")!
+        let finish = URL(string: "https://api.other.test/finish")!
+        let session = BrowserSession(configuration: configuration())
+        await session.setDocumentCookie("remote=1; Path=/; SameSite=None; Secure", for: remote)
+
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "https://app.example.test")
+            if url == remote {
+                XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+                return response(url, 302, [
+                    "Location": finish.absoluteString,
+                    "Access-Control-Allow-Origin": "https://app.example.test",
+                ])
+            }
+            return response(url, 200, [
+                "Access-Control-Allow-Origin": "https://app.example.test",
+                "Content-Type": "text/plain",
+                "X-Private": "not-exposed",
+                "Access-Control-Expose-Headers": "X-Public",
+                "X-Public": "exposed",
+            ], Data("ok".utf8))
+        }
+
+        let result = try await session.fetchForScript(remote, from: document)
+        XCTAssertEqual(result.url, finish)
+        XCTAssertTrue(result.redirected && result.isCORS)
+        XCTAssertEqual(String(decoding: result.data, as: UTF8.self), "ok")
+        XCTAssertEqual(result.headerValues(for: "content-type"), ["text/plain"])
+        XCTAssertEqual(result.headerValues(for: "x-public"), ["exposed"])
+        XCTAssertEqual(result.headerValues(for: "x-private"), [])
+    }
+
+    func testScriptFetchRejectsMissingCorsWildcardCredentialsAndBlockedResponses() async throws {
+        let document = URL(string: "https://app.example.test/page")!
+        let remote = URL(string: "https://api.other.test/resource")!
+        let session = BrowserSession(configuration: configuration())
+        await session.setDocumentCookie("remote=1; Path=/; SameSite=None; Secure", for: remote)
+
+        for headers in [
+            [:],
+            ["Access-Control-Allow-Origin": "*"],
+            ["Access-Control-Allow-Origin": "https://elsewhere.example.test"],
+        ] {
+            StubURLProtocol.handler = { request in
+                var fields = headers
+                fields["Set-Cookie"] = "applied=1; SameSite=None; Secure; Path=/"
+                return response(request.url!, 200, fields)
+            }
+            do {
+                _ = try await session.fetchForScript(remote, from: document, credentials: .include)
+                XCTFail("expected CORS rejection")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, .corsRejected)
+            }
+        }
+
+        StubURLProtocol.handler = { request in
+            // Credentials apply independently of whether the response can be read.
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "remote=1; applied=1")
+            return response(request.url!, 200, [
+                "Access-Control-Allow-Origin": "https://app.example.test",
+                "Access-Control-Allow-Credentials": "true",
+                "Set-Cookie": "received=1; Path=/; SameSite=None; Secure",
+            ])
+        }
+        _ = try await session.fetchForScript(remote, from: document, credentials: .include)
+        let cookies = await session.documentCookie(for: remote)
+        XCTAssertEqual(cookies, "remote=1; applied=1; received=1")
+
+        let denied = ResourceRequestPolicy { $0.path != "/resource" }
+        do {
+            _ = try await session.fetchForScript(remote, from: document, requestPolicy: denied)
+            XCTFail("expected policy rejection")
+        } catch let error as BrowserSessionError {
+            XCTAssertEqual(error, .policyRejected)
+        }
+
+        let credentialRedirect = URL(string: "https://app.example.test/credential-redirect")!
+        StubURLProtocol.handler = { request in
+            response(request.url!, 302, ["Location": "https://user:secret@bridge.other.test/private"])
+        }
+        do {
+            _ = try await session.fetchForScript(credentialRedirect, from: document)
+            XCTFail("expected redirected credentials rejection")
+        } catch let error as BrowserSessionError {
+            XCTAssertEqual(error, .policyRejected)
+        }
+    }
+
+    func testScriptFetchDefaultsToSameOriginCredentialsAndOmitDoesNotStoreCookies() async throws {
+        let document = URL(string: "https://app.example.test/page")!
+        let session = BrowserSession(configuration: configuration())
+        await session.setDocumentCookie("existing=1; Path=/", for: document)
+        StubURLProtocol.handler = { request in
+            if request.url?.path == "/default" {
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "existing=1")
+                XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
+            } else {
+                XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+            }
+            return response(
+                request.url!, 200,
+                request.url?.path == "/omit" ? ["Set-Cookie": "ignored=1; Path=/"] : [:])
+        }
+
+        let defaultResponse = try await session.fetchForScript(
+            URL(string: "https://app.example.test/default")!, from: document)
+        XCTAssertEqual(defaultResponse.headerValues(for: "set-cookie"), [])
+        _ = try await session.fetchForScript(
+            URL(string: "https://app.example.test/omit")!, from: document, credentials: .omit)
+        let cookies = await session.documentCookie(for: document)
+        XCTAssertEqual(cookies, "existing=1")
+    }
+
+    func testScriptFetchPreservesRedirectTaintAndRejectsMalformedCorsFields() async throws {
+        let document = URL(string: "https://app.example.test/page")!
+        let start = URL(string: "https://app.example.test/start")!
+        let bridge = URL(string: "https://bridge.other.test/hop")!
+        let returned = URL(string: "https://app.example.test/returned")!
+        let session = BrowserSession(configuration: configuration())
+        await session.setDocumentCookie("local=1; Path=/", for: document)
+        StubURLProtocol.handler = { request in
+            switch request.url! {
+            case start:
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "local=1")
+                XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
+                return response(start, 302, ["Location": bridge.absoluteString])
+            case bridge:
+                XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "https://app.example.test")
+                return response(bridge, 302, [
+                    "Location": returned.absoluteString,
+                    "Access-Control-Allow-Origin": "https://app.example.test",
+                ])
+            case returned:
+                XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "null")
+                return response(returned, 200, ["Access-Control-Allow-Origin": "null"])
+            default:
+                return response(request.url!, 500, [:])
+            }
+        }
+        _ = try await session.fetchForScript(start, from: document)
+
+        for headers in [
+            ["Access-Control-Allow-Origin": "https://app.example.test, https://app.example.test"],
+            [
+                "Access-Control-Allow-Origin": "https://app.example.test",
+                "Access-Control-Allow-Credentials": "true, true",
+            ],
+        ] {
+            StubURLProtocol.handler = { request in response(request.url!, 200, headers) }
+            do {
+                _ = try await session.fetchForScript(bridge, from: document, credentials: .include)
+                XCTFail("expected malformed CORS rejection")
+            } catch let error as BrowserSessionError {
+                XCTAssertEqual(error, .corsRejected)
+            }
+        }
+
+        do {
+            _ = try await session.fetchForScript(
+                URL(string: "https://user:secret@bridge.other.test/private")!, from: document)
+            XCTFail("expected embedded credentials rejection")
+        } catch let error as BrowserSessionError {
+            XCTAssertEqual(error, .policyRejected)
+        }
+    }
+
+    func testScriptIncludeRetainsSameSiteCookieRulesAcrossOrigins() async throws {
+        let document = URL(string: "https://app.example.test/page")!
+        let target = URL(string: "https://api.example.test/read")!
+        let session = BrowserSession(configuration: configuration())
+        await session.setDocumentCookie(
+            "strict=1; Domain=example.test; Path=/; SameSite=Strict", for: document)
+        StubURLProtocol.handler = { request in
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "strict=1")
+            return response(request.url!, 200, [
+                "Access-Control-Allow-Origin": "https://app.example.test",
+                "Access-Control-Allow-Credentials": "true",
+                "Set-Cookie2": "never-exposed=1",
+            ])
+        }
+        let result = try await session.fetchForScript(target, from: document, credentials: .include)
+        XCTAssertEqual(result.headerValues(for: "set-cookie2"), [])
+        let stored = await session.documentCookie(for: target)
+        XCTAssertEqual(stored, "strict=1")
+    }
+
     private func configuration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubURLProtocol.self]

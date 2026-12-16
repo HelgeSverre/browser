@@ -22,7 +22,9 @@ public struct Response: Sendable {
     public let status: Int
     public let mimeType: String?
     public let navigationContext: NavigationContext
-    private let headers: [String: [String]]
+    package fileprivate(set) var redirected = false
+    package fileprivate(set) var isCORS = false
+    fileprivate var headers: [String: [String]]
 
     public init(
         data: Data, url: URL, status: Int, mimeType: String?, headers: [String: [String]] = [:],
@@ -32,14 +34,15 @@ public struct Response: Sendable {
         self.url = url
         self.status = status
         self.mimeType = mimeType
-        self.headers = headers
+        self.headers = headers.reduce(into: [:]) { fields, entry in
+            fields[entry.key.lowercased(), default: []].append(contentsOf: entry.value)
+        }
         self.navigationContext = navigationContext
     }
 
     /// HTTP field names are case-insensitive.
     public func headerValues(for field: String) -> [String] {
-        headers.compactMap { $0.key.caseInsensitiveCompare(field) == .orderedSame ? $0.value : nil }
-            .flatMap { $0 }
+        headers[field.lowercased()] ?? []
     }
 }
 
@@ -72,6 +75,14 @@ public enum BrowserSessionError: Error, Sendable, Equatable {
     case mixedContent
     case policyRejected
     case responseTooLarge
+    case corsRejected
+}
+
+/// Controls whether a script-initiated read may send and receive cookies.
+public enum ScriptCredentials: Sendable, Equatable {
+    case omit
+    case sameOrigin
+    case include
 }
 
 /// A value snapshot for a document's synchronous `document.cookie` bridge.
@@ -115,6 +126,7 @@ public actor BrowserSession {
         let copied = configuration.copy() as! URLSessionConfiguration
         copied.httpShouldSetCookies = false
         copied.httpCookieStorage = nil
+        copied.urlCredentialStorage = nil
         copied.timeoutIntervalForRequest = min(copied.timeoutIntervalForRequest, 30)
         copied.timeoutIntervalForResource = min(copied.timeoutIntervalForResource, 120)
         session = URLSession(configuration: copied)
@@ -150,18 +162,32 @@ public actor BrowserSession {
             requestPolicy: requestPolicy)
     }
 
+    /// Loads a GET for a document. This has CORS response checks at every hop
+    /// and leaves navigations and parser-owned subresources on their own paths.
+    public func fetchForScript(
+        _ url: URL, from documentURL: URL, credentials: ScriptCredentials = .sameOrigin,
+        requestPolicy: ResourceRequestPolicy? = nil
+    ) async throws -> Response {
+        try await request(
+            url, site: documentURL, initialContext: .sameSite, kind: .subresource,
+            requestPolicy: requestPolicy,
+            script: ScriptRequest(documentURL: documentURL, credentials: credentials))
+    }
+
     private func request(
         _ url: URL, site: URL?, initialContext: CookieContext, kind: RequestKind,
-        requestPolicy: ResourceRequestPolicy?
+        requestPolicy: ResourceRequestPolicy?, script: ScriptRequest? = nil
     ) async throws -> Response {
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && site?.scheme?.lowercased() == "https"
         var current = url
         var cookieContext = initialContext
         var redirects = 0
+        var script = script
         while true {
             try Task.checkCancellation()
             guard current.isHTTP else { throw BrowserSessionError.unsupportedScheme(current.scheme) }
+            try script?.prepare(for: current)
             guard !requiresHTTPS || current.scheme?.lowercased() == "https" else {
                 throw BrowserSessionError.mixedContent
             }
@@ -171,9 +197,11 @@ public actor BrowserSession {
                 cookieContext = kind.crossSiteContext
             }
             guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
+            let sendsCredentials = script?.sendsCredentials ?? true
             var request = URLRequest(url: current)
             request.httpShouldHandleCookies = false
-            if let header = cookieStore.requestHeader(for: current, context: cookieContext) {
+            if let origin = script?.originHeader { request.setValue(origin, forHTTPHeaderField: "Origin") }
+            if sendsCredentials, let header = cookieStore.requestHeader(for: current, context: cookieContext) {
                 request.setValue(header, forHTTPHeaderField: "Cookie")
             }
             let collector = ResponseCollector(limit: Self.maximumResponseBytes)
@@ -181,12 +209,21 @@ public actor BrowserSession {
             try Task.checkCancellation()
             var fields = responseHeaders(http)
             let cookies = fields.removeValue(forKey: "set-cookie") ?? []
-            cookieStore.receive(cookies, for: current, context: cookieContext)
-            let response = Response(
-                data: data, url: current, status: http.statusCode, mimeType: http.mimeType, headers: fields,
+            fields.removeValue(forKey: "set-cookie2")
+            if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
+            var response = Response(
+                data: data, url: current, status: http.statusCode, mimeType: http.mimeType,
                 navigationContext: cookieContext.navigationContext)
+            response.headers = fields
             guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
-            guard let redirected = redirectURL(from: http, relativeTo: current) else { return response }
+            if let script {
+                response.headers = try script.exposedHeaders(fields)
+                response.isCORS = script.originHeader != nil
+            }
+            guard let redirected = redirectURL(from: http, relativeTo: current) else {
+                response.redirected = redirects > 0
+                return response
+            }
             redirects += 1
             guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
             current = redirected

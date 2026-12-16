@@ -1,5 +1,6 @@
 import Foundation
 import JavaScript
+import Networking
 
 package enum DocumentNavigation: Sendable, Equatable {
     case navigate(URL, replace: Bool = false)
@@ -55,15 +56,12 @@ final class DocumentLocation {
                 let target = fragment.hasPrefix("#") ? fragment : "#" + fragment
                 if target != "#" + (url.fragment ?? "") || url.fragment == nil { request(target) }
             })
+        let origin = HTTPOrigin(url)
         location.defineAccessor("protocol", getter: { [self] in .string((url.scheme ?? "") + ":") })
-        location.defineAccessor("hostname", getter: { [self] in .string(url.host ?? "") })
-        location.defineAccessor("port", getter: { [self] in .string(url.port.map(String.init) ?? "") })
-        location.defineAccessor("host", getter: { [self] in .string(host) })
-        location.defineAccessor(
-            "origin",
-            getter: { [self] in
-                .string(url.isFileURL ? "null" : (url.scheme ?? "") + "://" + host)
-            })
+        location.defineAccessor("hostname", getter: { .string(origin?.hostname ?? "") })
+        location.defineAccessor("port", getter: { .string(origin?.port.map(String.init) ?? "") })
+        location.defineAccessor("host", getter: { .string(origin?.host ?? "") })
+        location.defineAccessor("origin", getter: { .string(origin?.serialized ?? "null") })
         location.defineAccessor(
             "pathname",
             getter: { [self] in
@@ -87,8 +85,6 @@ final class DocumentLocation {
             return .undefined
         }
     }
-
-    private var host: String { (url.host ?? "") + (url.port.map { ":\($0)" } ?? "") }
 
     private func request(_ input: String, replace: Bool = false) {
         let reference = input.trimmingCharacters(in: .whitespacesAndNewlines)

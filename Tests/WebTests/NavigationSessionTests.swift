@@ -17,6 +17,21 @@ struct NavigationSessionTests {
         #expect(await session.documentCookie(for: page.url) == "opened=yes")
     }
 
+    @Test(arguments: [
+        ("https://APP.example.test:443", "app.example.test", ""),
+        ("http://[::1]:8080", "[::1]", "8080"),
+    ])
+    func canonicalLocation(_ address: String, _ hostname: String, _ port: String) async throws {
+        let page = Page(html: """
+            <script>
+              document.title = [location.origin, location.host, location.hostname, location.port].join('|');
+            </script>
+            """, url: URL(string: address)!)
+        try await page.prepare(session: BrowserSession())
+        let host = hostname + (port.isEmpty ? "" : ":" + port)
+        #expect(page.title == "\(page.url.scheme!)://\(host)|\(host)|\(hostname)|\(port)")
+    }
+
     @Test func navigationWithoutScripts() async throws {
         let url = URL(string: "https://origin.example.test/script/assign")!
         let session = BrowserSession(configuration: configuration())
