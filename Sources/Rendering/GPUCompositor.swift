@@ -29,11 +29,11 @@ private struct DrawUniforms {
     var color: SIMD4<Float>
     var style: SIMD4<Float>
     var canvas: SIMD4<Float>
-    var clip0: SIMD4<Float>
-    var clip1: SIMD4<Float>
-    var clip2: SIMD4<Float>
-    var clip3: SIMD4<Float>
-    var clipRadii: SIMD4<Float>
+    var radii: CornerRadii
+    var clip0: ClipRegion
+    var clip1: ClipRegion
+    var clip2: ClipRegion
+    var clip3: ClipRegion
 
     init(
         rect: SIMD4<Float>,
@@ -41,6 +41,7 @@ private struct DrawUniforms {
         color: Color,
         style: SIMD4<Float>,
         canvas: SIMD4<Float>,
+        radii: CornerRadii,
         clips: [ClipRegion]
     ) {
         self.rect = rect
@@ -53,26 +54,27 @@ private struct DrawUniforms {
         self.color = color
         self.style = style
         self.canvas = canvas
-        let latest = Array(clips.lazy.filter { $0.radius > 0 }.suffix(CompositorConstants.maxClipRegions))
-        let empty = SIMD4<Float>(0, 0, 0, 0)
-        clip0 = latest.indices.contains(0) ? latest[0].rect : empty
-        clip1 = latest.indices.contains(1) ? latest[1].rect : empty
-        clip2 = latest.indices.contains(2) ? latest[2].rect : empty
-        clip3 = latest.indices.contains(3) ? latest[3].rect : empty
-        clipRadii = SIMD4(
-            latest.indices.contains(0) ? latest[0].radius : -1,
-            latest.indices.contains(1) ? latest[1].radius : -1,
-            latest.indices.contains(2) ? latest[2].radius : -1,
-            latest.indices.contains(3) ? latest[3].radius : -1
+        self.radii = radii
+        let latest = clips.lazy.filter { $0.radii != .zero || $0.exclude != 0 }.suffix(
+            CompositorConstants.maxClipRegions
         )
+        var iterator = latest.makeIterator()
+        clip0 = iterator.next() ?? .empty
+        clip1 = iterator.next() ?? .empty
+        clip2 = iterator.next() ?? .empty
+        clip3 = iterator.next() ?? .empty
     }
 }
 
 private struct ClipRegion {
     let rect: SIMD4<Float>
-    let radius: Float
+    let radii: CornerRadii
+    let exclude: UInt32
 
-    init(rect: CGRect, radius: Double, scale: Double) {
+    static let empty = ClipRegion(rect: .zero, radii: .zero, scale: 1)
+
+    init(rect: CGRect, radii: CornerRadii, scale: Double, exclude: Bool = false) {
+        self.exclude = exclude ? 1 : 0
         let pixels = pixelRect(rect, scale: scale)
         self.rect = SIMD4(
             Float(pixels.minX),
@@ -80,11 +82,13 @@ private struct ClipRegion {
             Float(pixels.width),
             Float(pixels.height)
         )
-        self.radius = Float(max(0, radius * scale))
+        self.radii = radii.scaled(by: scale)
     }
 
     var bounds: CGRect {
-        CGRect(x: CGFloat(rect.x), y: CGFloat(rect.y), width: CGFloat(rect.z), height: CGFloat(rect.w))
+        exclude != 0
+            ? .infinite
+            : CGRect(x: CGFloat(rect.x), y: CGFloat(rect.y), width: CGFloat(rect.z), height: CGFloat(rect.w))
     }
 }
 
@@ -311,26 +315,34 @@ final class GPUCompositor {
         defer { if encoding { pass.encoder.endEncoding() } }
         for command in commands {
             switch command {
-            case .clip(let rect, let radius):
-                clips.append(ClipRegion(rect: rect, radius: radius, scale: scale))
+            case .clipOut(let rect, let radii):
+                clips.append(ClipRegion(rect: rect, radii: radii, scale: scale, exclude: true))
+            case .clip(let rect, let radii):
+                clips.append(ClipRegion(rect: rect, radii: radii, scale: scale))
             case .restore:
                 if !clips.isEmpty { clips.removeLast() }
-            case .fill(let rect, let color, let radius):
+            case .fill(let rect, let color, let radii):
                 try encodeItem(
                     pixelRect(rect, scale: scale),
                     color: color,
                     kind: .fill,
-                    radius: Float(radius * scale),
+                    radii: radii.scaled(by: scale),
                     clips: clips,
                     context: pass
                 )
-            case .stroke(let rect, let color, let lineWidth, let radius):
+            case .stroke(let rect, let color, let lineWidth, let radii):
                 guard lineWidth > 0 else { continue }
+                let inner = rect.insetBy(dx: lineWidth, dy: lineWidth)
+                if radii.uniform == nil {
+                    var inset = radii.inset(from: rect, to: inner).scaled(by: scale)
+                    pass.encoder.setFragmentBytes(&inset, length: MemoryLayout<CornerRadii>.stride, index: 1)
+                }
                 try encodeItem(
                     pixelRect(rect, scale: scale),
                     color: color,
                     kind: .stroke,
-                    radius: Float(radius * scale),
+                    radii: radii.scaled(by: scale),
+                    parameterCount: radii.uniform == nil ? 2 : nil,
                     lineWidth: Float(lineWidth * scale),
                     clips: clips,
                     context: pass
@@ -526,7 +538,7 @@ final class GPUCompositor {
         _ bounds: CGRect,
         color: Color,
         kind: RenderKind,
-        radius: Float = 0,
+        radii: CornerRadii = .zero,
         parameterCount: Int? = nil,
         lineWidth: Float = 0,
         aspectRatio: Float = 1,
@@ -561,12 +573,13 @@ final class GPUCompositor {
             visible: visible,
             color: color,
             style: SIMD4(
-                parameterCount.map { Float($0) } ?? radius,
+                Float(parameterCount ?? 0),
                 lineWidth,
                 Float(kind.rawValue),
                 aspectRatio
             ),
             canvas: context.canvas,
+            radii: radii,
             clips: clips
         )
         context.encoder.setVertexBytes(&uniforms, length: MemoryLayout<DrawUniforms>.stride, index: 0)

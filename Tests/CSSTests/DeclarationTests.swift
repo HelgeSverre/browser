@@ -57,6 +57,24 @@ struct DeclarationTests {
         #expect(style["background-clip"] == "border-box")
     }
 
+    @Test("Radius axes expand independently and cascade as physical corners")
+    func cornerRadiusExpansion() {
+        let sheet = StyleSheet(
+            """
+            p { --curve: 3px 20% 7px / 4px 10px; border-radius: var(--curve);
+                border-top-right-radius: 2em;
+                border-radius: / 4px; border-radius: 8px /; border-radius: 6px // 1em;
+                border-bottom-left-radius: -3px 2px; border-radius: 10% 2 3px }
+            """,
+            viewportWidth: 320
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        #expect(style["border-top-left-radius"] == "3px 4px")
+        #expect(style["border-top-right-radius"] == "2em")
+        #expect(style["border-bottom-right-radius"] == "7px 4px")
+        #expect(style["border-bottom-left-radius"] == "20% 10px")
+    }
+
     @Test("border shorthands supply defaults and reset every side")
     func borderDefaultsAndReset() {
         let node = Node(tag: "div", attributes: ["class": "edge"])

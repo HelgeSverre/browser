@@ -32,7 +32,7 @@ extension Engine {
         _ box: Box,
         rect: CGRect,
         in space: PaintSpace,
-        radius: Double,
+        radii: CornerRadii,
         root: Box? = nil,
         commands: inout [DrawCommand]
     ) {
@@ -44,16 +44,15 @@ extension Engine {
         let layers = hasImages ? splitTopLevel(image, separator: ",") : ["none"]
         let clips = BackgroundValues(box["background-clip"], initial: "border-box")
 
-        func clip(_ index: Int) -> (CGRect, Double) {
-            if root != nil { return (canvas, 0) }
+        func clip(_ index: Int) -> (CGRect, CornerRadii) {
+            if root != nil { return (canvas, .zero) }
             let bounds = box.backgroundBox(clips[index], in: rect)
-            let inset = max(bounds.minX - rect.minX, bounds.minY - rect.minY)
-            return (space.snapped(bounds), max(0, radius - inset))
+            return (space.snapped(bounds), radii.inset(from: rect, to: bounds))
         }
         // Color uses the bottom layer's clip even when its image is none.
         if let color, color.w > 0 {
             let (area, corner) = clip(max(0, layers.count - 1))
-            if !area.isEmpty { commands.append(.fill(area, color, radius: corner)) }
+            if !area.isEmpty { commands.append(.fill(area, color, radii: corner)) }
         }
         guard hasImages else { return }
 
@@ -93,7 +92,7 @@ extension Engine {
             } else {
                 continue
             }
-            commands.append(command, bounds: geometry.bounds, clippedTo: bounds, radius: corner)
+            commands.append(command, bounds: geometry.bounds, clippedTo: bounds, radii: corner)
         }
     }
 }

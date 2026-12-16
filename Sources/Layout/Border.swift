@@ -1,7 +1,31 @@
+import CSS
 import Foundation
 import Graphics
 
 extension Box {
+    var hasBorderRadius: Bool {
+        style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
+            || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
+    }
+
+    func cornerRadii(in size: CGSize) -> CornerRadii {
+        guard hasBorderRadius, size.width > 0, size.height > 0 else { return .zero }
+        func corner(_ key: String) -> CGSize {
+            guard let value = style[key] else { return .zero }
+            let pair = splitWhitespace(value)
+            guard let horizontal = pair.first, let vertical = pair.last,
+                let x = length(horizontal, size.width), let y = length(vertical, size.height)
+            else { return .zero }
+            return CGSize(width: x, height: y)
+        }
+        return CornerRadii(
+            topLeft: corner("border-top-left-radius"),
+            topRight: corner("border-top-right-radius"),
+            bottomRight: corner("border-bottom-right-radius"),
+            bottomLeft: corner("border-bottom-left-radius")
+        ).fitted(to: size)
+    }
+
     /// CSS Values §6 snaps positive widths to at least one device pixel.
     func borderWidth(_ prefix: String, scale: Double) -> Double {
         let style = self[prefix + "-style"].lowercased()
@@ -19,7 +43,7 @@ extension Box {
 
     func paintBorder(
         in rect: CGRect,
-        radius: Double,
+        radii: CornerRadii,
         viewport: CGRect,
         scale: Double,
         commands: inout [DrawCommand]
@@ -37,45 +61,69 @@ extension Box {
         let bottom = side("bottom", width: border.bottom)
         let left = side("left", width: border.left)
         if top.pattern == nil, top == right, top == bottom, top == left {
-            commands.append(.stroke(rect, top.color, width: top.width, radius: radius))
+            commands.append(.stroke(rect, top.color, width: top.width, radii: radii))
             return
         }
 
-        if radius > 0 { commands.append(.clip(rect, radius: radius)) }
+        if radii != .zero { commands.append(.clip(rect, radii: radii)) }
         let solid = [top, right, bottom, left].allSatisfy { $0.pattern == nil }
         let inner = solid ? rect.inset(by: border) : rect
         if solid {
-            // Split each corner along the line between its outer and inner
-            // vertices. A hard stop paints translucent joins exactly once.
-            for (horizontal, isTop) in [(top, true), (bottom, false)] where horizontal.width > 0 {
-                for (vertical, isLeft) in [(left, true), (right, false)] where vertical.width > 0 {
-                    let corner = CGRect(
+            let innerRadii = radii.inset(from: rect, to: inner)
+            // Continue the diagonal join through the curved area between
+            // the two straight strips, without painting over the padding.
+            for (index, sides) in [(top, left), (top, right), (bottom, right), (bottom, left)].enumerated() {
+                let (horizontal, vertical) = sides
+                guard horizontal.width > 0 || vertical.width > 0 else { continue }
+                let isLeft = index == 0 || index == 3
+                let isTop = index < 2
+                func join(_ corner: CGRect) {
+                    guard !corner.isEmpty, corner.intersects(viewport) else { return }
+                    if horizontal.color == vertical.color || horizontal.width == 0 || vertical.width == 0 {
+                        let color = horizontal.width == 0 ? vertical.color : horizontal.color
+                        if color.w > 0 { commands.append(.fill(corner, color, radius: 0)) }
+                        return
+                    }
+                    // An upward normal gives the upper side a pixel-center
+                    // tie, matching half-pixel snapping toward increasing y.
+                    let above = isTop ? horizontal.color : vertical.color
+                    let below = isTop ? vertical.color : horizontal.color
+                    if let gradient = Gradient(
+                        origin: SIMD2(
+                            (isLeft ? inner.minX : inner.maxX) - corner.minX,
+                            (isTop ? inner.minY : inner.maxY) - corner.minY
+                        ),
+                        direction: SIMD2(
+                            isLeft == isTop ? horizontal.width : -horizontal.width,
+                            -vertical.width
+                        ),
+                        repeating: false,
+                        stops: [(0, below.premultiplied), (0, above.premultiplied)]
+                    ) {
+                        commands.append(.gradient(gradient, corner))
+                    }
+                }
+                join(
+                    CGRect(
                         x: isLeft ? rect.minX : inner.maxX,
                         y: isTop ? rect.minY : inner.maxY,
                         width: vertical.width,
                         height: horizontal.width
                     )
-                    guard corner.intersects(viewport) else { continue }
-                    if horizontal.color == vertical.color {
-                        if horizontal.color.w > 0 {
-                            commands.append(.fill(corner, horizontal.color, radius: 0))
-                        }
-                        continue
-                    }
-                    // An upward normal gives the upper side a pixel-center
-                    // tie, matching half-pixel snapping toward increasing y.
-                    let fromLeft = isTop == isLeft
-                    let above = isTop ? horizontal.color : vertical.color
-                    let below = isTop ? vertical.color : horizontal.color
-                    if let join = Gradient(
-                        origin: SIMD2(fromLeft ? 0 : corner.width, 0),
-                        direction: SIMD2(fromLeft ? corner.height : -corner.height, -corner.width),
-                        repeating: false,
-                        stops: [(0, below.premultiplied), (0, above.premultiplied)]
-                    ) {
-                        commands.append(.gradient(join, corner))
-                    }
-                }
+                )
+                let rx = CGFloat(innerRadii.x[index])
+                let ry = CGFloat(innerRadii.y[index])
+                guard rx > 0, ry > 0 else { continue }
+                let area = CGRect(
+                    x: isLeft ? inner.minX : inner.maxX - rx,
+                    y: isTop ? inner.minY : inner.maxY - ry,
+                    width: rx,
+                    height: ry
+                )
+                guard area.intersects(viewport) else { continue }
+                commands.append(.clipOut(inner, radii: innerRadii.only(index)))
+                join(area)
+                commands.append(.restore)
             }
         }
         for (edge, side) in [
@@ -110,7 +158,7 @@ extension Box {
                 commands.append(.fill(segment, side.color, radius: radius))
             }
         }
-        if radius > 0 { commands.append(.restore) }
+        if radii != .zero { commands.append(.restore) }
     }
 }
 
