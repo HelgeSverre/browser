@@ -448,6 +448,20 @@ struct StyleSheetTests {
         #expect(style["--empty"] == "")
         #expect(style["content"] == #""var(--literal)""#)
         #expect(style["color"] == "red")
+
+        // Each entry point traverses the two overlapping cycles in a different order.
+        let links = [
+            "--base": "var(--up) var(--side)",
+            "--up": "var(--base, 5px)",
+            "--side": "var(--up, 7px)",
+            "--outside": "var(--side, 9px)",
+        ]
+        for entry in links.keys {
+            var resolver = CustomPropertyResolver(values: links)
+            _ = resolver.resolve(entry)
+            #expect(resolver.resolve("--side") == nil)
+            #expect(resolver.resolve("--outside") == "9px")
+        }
     }
 
     @Test("custom-property substitution preserves adjacent token boundaries")

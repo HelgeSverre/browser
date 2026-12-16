@@ -11,35 +11,48 @@ struct CustomPropertyResolver {
     private let values: [String: String]
     private let registrations: [String: PropertyRegistration]
     private var states: [String: State] = [:]
-    private var path: [String] = []
-    private var cyclic: Set<String> = []
+    private var pending: [String] = []
 
     init(values: [String: String], registrations: [String: PropertyRegistration] = [:]) {
         self.values = values
         self.registrations = registrations
     }
 
-    mutating func resolve(_ name: String, depth: Int = 0) -> String? {
+    mutating func resolve(_ name: String) -> String? {
+        var cycleStart: Int?
+        return resolve(name, depth: 0, cycleStart: &cycleStart)
+    }
+
+    /// A back edge keeps every member of the component pending until its
+    /// earliest dependency finishes. A sibling can still point into that
+    /// cycle, even after the first recursive call has returned.
+    private mutating func resolve(_ name: String, depth: Int, cycleStart: inout Int?) -> String? {
         switch states[name] {
         case .computed(let value): return value
         case .evaluating(let start):
-            // An outside declaration may recover via its fallback. The members
-            // of the cycle itself are all guaranteed-invalid.
-            cyclic.formUnion(path[start...])
+            cycleStart = min(cycleStart ?? start, start)
             return nil
         case nil: break
         }
         guard let value = values[name] ?? registrations[name]?.initialValue else { return nil }
-        states[name] = .evaluating(path.count)
-        path.append(name)
-        let replacement = substitute(value, depth: depth)
-        path.removeLast()
-        let result = cyclic.contains(name) ? nil : replacement
-        states[name] = .computed(result)
+        let index = pending.count
+        states[name] = .evaluating(index)
+        pending.append(name)
+
+        var root: Int?
+        let replacement = substitute(value, depth: depth, cycleStart: &root)
+        if let root, root < index {
+            cycleStart = min(cycleStart ?? root, root)
+            return nil
+        }
+
+        let result = root == nil ? replacement : nil
+        for member in pending[index...] { states[member] = .computed(result) }
+        pending.removeSubrange(index...)
         return result
     }
 
-    private mutating func substitute(_ value: String, depth: Int) -> String? {
+    private mutating func substitute(_ value: String, depth: Int, cycleStart: inout Int?) -> String? {
         guard depth < 128, value.utf8.count <= 131_072 else { return nil }
         var cursor = value.startIndex
         var output = SerializedComponents()
@@ -52,20 +65,20 @@ struct CustomPropertyResolver {
             let arguments = value[value.index(after: open)..<close]
             let comma = arguments.firstIndex(of: ",")
             let rawName = String(
-                arguments[..<(comma ?? close)].trimmingCharacters(in: .whitespacesAndNewlines)
+                arguments[..<(comma ?? close)].trimmingCharacters(in: .cssWhitespace)
             )
             guard let name = cssUnescapeIdentifier(rawName), isCustomPropertyReference(name) else {
                 return nil
             }
 
-            var replacement = resolve(name, depth: depth + 1)
+            var replacement = resolve(name, depth: depth + 1, cycleStart: &cycleStart)
             // Only a selected fallback creates dependencies. Keep all commas
             // after the first, and distinguish an empty fallback from no fallback.
             if replacement == nil, let comma {
                 let fallback = arguments[value.index(after: comma)...].trimmingCharacters(
-                    in: .whitespacesAndNewlines
+                    in: .cssWhitespace
                 )
-                replacement = substitute(fallback, depth: depth + 1)
+                replacement = substitute(fallback, depth: depth + 1, cycleStart: &cycleStart)
             }
             if let replacement {
                 guard output.append(value[cursor..<start]), output.append(replacement)
