@@ -1,0 +1,129 @@
+import Foundation
+import PixelTest
+import Synchronization
+import Testing
+
+@testable import Snapshot
+
+@Suite("Snapshot options")
+struct SnapshotTests {
+    private func run(_ arguments: [String]) async -> (status: Int32, output: String, errors: String) {
+        let transcript = Mutex((output: "", errors: ""))
+        let status = await Snapshot.run(
+            arguments,
+            write: { text in transcript.withLock { $0.output += text } },
+            diagnose: { text in transcript.withLock { $0.errors += text } }
+        )
+        let text = transcript.withLock { $0 }
+        return (status, text.output, text.errors)
+    }
+
+    private func flags(_ options: Options) -> [Bool] {
+        [
+            options.fullPage, options.classicScrollbars, options.metal, options.scripts,
+            options.diagnostics, options.trace,
+        ]
+    }
+
+    @Test("Options may precede or follow the page, the image and the viewport size")
+    func options() throws {
+        let plain = try #require(try Options.parse(["page.html", "page.png", "320", "200"]))
+        #expect(plain.input.isFileURL)
+        #expect(plain.input.lastPathComponent == "page.html")
+        #expect(plain.output.lastPathComponent == "page.png")
+        #expect(plain.width == 320)
+        #expect(plain.height == 200)
+        #expect(plain.scale == 1)
+        #expect(flags(plain) == Array(repeating: false, count: 6))
+        #expect(plain.comparison == nil)
+
+        let full = try #require(
+            try Options.parse([
+                "--scripts", "https://example.com/a?b=1", "page.png", "8192", "1", "--scale", "2",
+                "--full-page", "--classic-scrollbars", "--metal", "--diagnostics", "--trace",
+                "--compare", "old.png", "diff.png",
+            ])
+        )
+        #expect(full.input.absoluteString == "https://example.com/a?b=1")
+        #expect(full.width == 8192)
+        #expect(full.scale == 2)
+        #expect(flags(full) == Array(repeating: true, count: 6))
+        #expect(full.comparison?.reference.lastPathComponent == "old.png")
+        #expect(full.comparison?.difference.lastPathComponent == "diff.png")
+        #expect(try Options.parse(["--help"]) == nil)
+    }
+
+    @Test(
+        "Invalid arguments and viewports beyond the render limits return status 2",
+        arguments: [
+            (["page.html", "page.png", "320"], "Missing required argument <height>"),
+            (["page.html", "page.png", "0", "200"], "Invalid value '0' for <width>"),
+            (["page.html", "page.png", "320", "8193"], "Invalid value '8193' for <height>"),
+            (
+                ["page.html", "page.png", "320", "200", "--scale", "5"],
+                "Invalid value '5' for --scale <factor>"
+            ),
+            (["page.html", "page.png", "320", "200", "--scale"], "Option '--scale' requires <factor>"),
+            (["page.html", "page.png", "8192", "8192"], "exceeds the render limits"),
+            (["page.html", "page.png", "4096", "4096", "--scale", "4"], "exceeds the render limits"),
+            (["page.html", "page.png", "8192", "100", "--scale", "4"], "exceeds the render limits"),
+            (
+                ["page.html", "page.png", "320", "200", "--compare", "old.png"],
+                "Option '--compare' requires <reference.png> <diff.png>"
+            ),
+            (["page.html", "page.png", "320", "200", "--gpu"], "Unknown option '--gpu'"),
+        ]
+    )
+    func usageErrors(_ arguments: [String], _ reason: String) async {
+        let result = await run(arguments)
+        #expect(result.status == 2)
+        #expect(result.errors.contains(reason))
+        #expect(
+            result.errors.contains("Usage: Snapshot [options] <file-or-url> <output.png> <width> <height>")
+        )
+        #expect(result.output.isEmpty)
+    }
+
+    @Test("Help succeeds, a failed load returns status 1 and differing pixels return status 3")
+    func exitStatus() async throws {
+        let help = await run(["--help"])
+        #expect(help.status == 0)
+        #expect(help.output.contains("--compare <reference.png> <diff.png>"))
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func file(_ name: String) -> String { folder.appending(path: name).path }
+        func page(_ name: String, color: String) throws -> String {
+            let html = "<body style='margin:0'><div style='width:4px;height:4px;background:\(color)'></div>"
+            try Data(html.utf8).write(to: folder.appending(path: name))
+            return file(name)
+        }
+        let red = try page("red.html", color: "red")
+        let blue = try page("blue.html", color: "blue")
+
+        let reference = await run([red, file("red.png"), "8", "8"])
+        #expect(reference.status == 0)
+        #expect(reference.errors.isEmpty)
+
+        let same = await run([
+            red, file("same.png"), "8", "8", "--compare", file("red.png"), file("same-diff.png"),
+        ])
+        #expect(same.status == 0)
+        #expect(same.output.hasSuffix("0 of 64 pixels differ\n"))
+
+        let changed = await run([
+            blue, file("blue.png"), "8", "8", "--compare", file("red.png"), file("blue-diff.png"),
+        ])
+        #expect(changed.status == 3)
+        #expect(changed.output.hasSuffix("16 of 64 pixels differ\n"))
+        #expect(try PNG.read(URL(fileURLWithPath: file("blue-diff.png"))).width == 8)
+
+        let missing = await run([file("missing.html"), file("missing.png"), "8", "8"])
+        #expect(missing.status == 1)
+        #expect(!missing.errors.isEmpty)
+        let quiet = await run([file("missing.html"), file("missing.png"), "8", "8", "--diagnostics"])
+        #expect(quiet.status == 1)
+        #expect(quiet.errors == "Snapshot failed\n")
+    }
+}

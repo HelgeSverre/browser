@@ -41,10 +41,15 @@ let package = Package(
             dependencies: ["Commands", "JavaScript", "JavaScriptTesting"],
             resources: [.copy("../../VERSION")]
         ),
-        .executableTarget(name: "Snapshot", dependencies: ["Web", "Layout", "Rendering", "PixelTest"]),
-        .executableTarget(name: "SpecGen"),
+        .executableTarget(
+            name: "Snapshot",
+            dependencies: ["Commands", "Web", "Layout", "Rendering", "PixelTest"]
+        ),
+        .executableTarget(name: "SpecGen", dependencies: ["Commands"]),
         .testTarget(name: "CommandsTests", dependencies: ["Commands"]),
         .testTarget(name: "JavaScriptShellTests", dependencies: ["JavaScriptShell"]),
+        .testTarget(name: "SnapshotTests", dependencies: ["Snapshot", "PixelTest"]),
+        .testTarget(name: "SpecGenTests", dependencies: ["SpecGen"]),
         .testTarget(name: "HTMLTests", dependencies: ["HTML", "DOM"]),
         .testTarget(name: "CSSTests", dependencies: ["CSS", "DOM"]),
         .testTarget(

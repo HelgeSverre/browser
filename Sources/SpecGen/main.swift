@@ -1,9 +1,20 @@
 import Foundation
 
 enum SpecGen {
-    static func main() {
+    /// Invalid arguments and generation failures both return status 1.
+    static func run(_ arguments: [String], write: (String) -> Void, diagnose: (String) -> Void) -> Int32 {
+        let options: Options
         do {
-            let options = try Options(arguments: Array(CommandLine.arguments.dropFirst()))
+            guard let parsed = try Options.parse(arguments) else {
+                write(Options.command.help + "\n")
+                return 0
+            }
+            options = parsed
+        } catch {
+            diagnose("SpecGen: \(error)\n\(error.command.usage)\nTry 'SpecGen --help' for options.\n")
+            return 1
+        }
+        do {
             let repositoryRoot = try Repository.root(startingAt: options.repositoryRoot)
             let generator = try Generator(repositoryRoot: repositoryRoot)
             try generator.verifyInputs()
@@ -14,43 +25,11 @@ enum SpecGen {
             } else {
                 try generator.write(outputs)
             }
+            return 0
         } catch {
-            FileHandle.standardError.write(Data("SpecGen error: \(error.localizedDescription)\n".utf8))
-            Foundation.exit(1)
+            diagnose("SpecGen error: \(error.localizedDescription)\n")
+            return 1
         }
-    }
-}
-
-private struct Options {
-    let checkOnly: Bool
-    let repositoryRoot: URL
-
-    init(arguments: [String]) throws {
-        var checkOnly = false
-        var repositoryRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        var index = 0
-
-        while index < arguments.count {
-            switch arguments[index] {
-            case "--check":
-                checkOnly = true
-            case "--repository-root":
-                index += 1
-                guard index < arguments.count else {
-                    throw SpecGenError.invalidArguments("--repository-root requires a path")
-                }
-                repositoryRoot = URL(fileURLWithPath: arguments[index])
-            case "--help", "-h":
-                print("Usage: SpecGen [--check] [--repository-root <path>]")
-                Foundation.exit(0)
-            default:
-                throw SpecGenError.invalidArguments("unknown argument \(arguments[index])")
-            }
-            index += 1
-        }
-
-        self.checkOnly = checkOnly
-        self.repositoryRoot = repositoryRoot
     }
 }
 
@@ -63,8 +42,9 @@ private enum Repository {
             if fileManager.fileExists(atPath: candidate.appending(path: "Package.swift").path) {
                 return candidate
             }
-            let parent = candidate.deletingLastPathComponent()
-            guard parent != candidate else {
+            // At the root, the parent is spelled '/../' until it is standardized.
+            let parent = candidate.deletingLastPathComponent().standardizedFileURL
+            guard parent.path != candidate.path else {
                 throw SpecGenError.repositoryRootNotFound(url.path)
             }
             candidate = parent
@@ -695,4 +675,10 @@ extension UInt32 {
     }
 }
 
-SpecGen.main()
+exit(
+    SpecGen.run(
+        Array(CommandLine.arguments.dropFirst()),
+        write: { FileHandle.standardOutput.write(Data($0.utf8)) },
+        diagnose: { FileHandle.standardError.write(Data($0.utf8)) }
+    )
+)
