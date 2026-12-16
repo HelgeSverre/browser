@@ -103,6 +103,105 @@ struct StyleSheetTests {
         #expect(childStyle["font-size"] == "18px")
     }
 
+    @Test("universal registered properties provide initial values and control inheritance")
+    func registeredUniversalProperties() {
+        let parent = Node(tag: "section", attributes: ["class": "parent"])
+        let child = Node(tag: "div", attributes: ["class": "child"])
+        parent.append(child)
+        let sheet = StyleSheet(
+            """
+            @property --shadow {
+              syntax: "*";
+              inherits: false;
+              initial-value: 1px 2px 3px navy, inset 4px 5px 6px maroon;
+            }
+            @property --ink { syntax: '*'; inherits: true; initial-value: teal; }
+            .parent { --shadow: 4px 5px 6px maroon; --ink: purple; }
+            .child { box-shadow: var(--shadow); color: var(--ink); }
+            """,
+            viewportWidth: 320
+        )
+        let parentStyle = sheet.style(for: parent)
+        let childStyle = sheet.style(for: child, inheriting: parentStyle)
+        #expect(parentStyle["--shadow"] == "4px 5px 6px maroon")
+        #expect(childStyle["box-shadow"] == "1px 2px 3px navy, inset 4px 5px 6px maroon")
+        #expect(childStyle["color"] == "purple")
+    }
+
+    @Test("registered properties apply CSS-wide keywords and later valid registrations")
+    func registeredPropertyCascade() {
+        let parent = Node(tag: "section", attributes: ["class": "parent"])
+        let inherited = Node(tag: "div", attributes: ["class": "inherit"])
+        let initial = Node(tag: "div", attributes: ["class": "initial"])
+        let reset = Node(tag: "div", attributes: ["class": "reset"])
+        parent.append(inherited)
+        parent.append(initial)
+        parent.append(reset)
+        let sheet = StyleSheet(
+            """
+            @property --tone { syntax: "<color>"; inherits: true; initial-value: red; }
+            @property --tone { syntax: "*"; inherits: false; initial-value: teal; }
+            .parent { --tone: purple; }
+            .inherit { --tone: inherit; color: var(--tone); }
+            .initial { --tone: initial; color: var(--tone); }
+            .reset { --tone: unset; color: var(--tone); }
+            """,
+            viewportWidth: 320
+        )
+        let parentStyle = sheet.style(for: parent)
+        #expect(sheet.style(for: inherited, inheriting: parentStyle)["color"] == "purple")
+        #expect(sheet.style(for: initial, inheriting: parentStyle)["color"] == "teal")
+        #expect(sheet.style(for: reset, inheriting: parentStyle)["color"] == "teal")
+    }
+
+    @Test("invalid and initial-less registrations leave normal variables usable")
+    func invalidAndMissingRegisteredProperties() {
+        let parent = Node(tag: "section", attributes: ["class": "parent"])
+        let child = Node(tag: "div", attributes: ["class": "child"])
+        parent.append(child)
+        let sheet = StyleSheet(
+            """
+            @property --typed { syntax: "<color>"; inherits: false; initial-value: red; }
+            @property --missing-inherits { syntax: "*"; initial-value: red; }
+            @property--not-a-rule { syntax: "*"; inherits: false; initial-value: red; }
+            @property --optional { syntax: "*"; inherits: false; }
+            .parent { --typed: purple; --missing-inherits: navy; --not-a-rule: olive; }
+            .child {
+              color: var(--typed);
+              outline-color: var(--missing-inherits);
+              background-color: var(--not-a-rule);
+              border-color: var(--optional, teal);
+            }
+            """,
+            viewportWidth: 320
+        )
+        let childStyle = sheet.style(for: child, inheriting: sheet.style(for: parent))
+        #expect(childStyle["color"] == "purple")
+        #expect(childStyle["outline-color"] == "navy")
+        #expect(childStyle["background-color"] == "olive")
+        #expect(childStyle["border-top-color"] == "teal")
+    }
+
+    @Test("conditional property registrations change with the viewport")
+    func conditionalRegisteredProperties() {
+        let parent = Node(tag: "section", attributes: ["class": "parent"])
+        let child = Node(tag: "div", attributes: ["class": "child"])
+        parent.append(child)
+        let css = """
+            @property --accent { syntax: "*"; inherits: false; initial-value: teal; }
+            @media (max-width: 500px) {
+              @property --accent { syntax: "*"; inherits: true; initial-value: navy; }
+            }
+            .parent { --accent: purple; }
+            .child { color: var(--accent); }
+            """
+        let narrow = StyleSheet(css, viewportWidth: 500)
+        let wide = narrow.resized(to: 501)
+        #expect(narrow.mediaChanges(at: 501))
+        #expect(narrow.style(for: child, inheriting: narrow.style(for: parent))["color"] == "purple")
+        #expect(wide.style(for: child, inheriting: wide.style(for: parent))["color"] == "teal")
+    }
+
     @Test("media rules select the configured viewport")
     func mediaQueries() {
         let node = Node(tag: "div", attributes: ["class": "layout"])
