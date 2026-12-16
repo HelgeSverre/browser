@@ -378,12 +378,15 @@ struct ResourceLoadingTests {
             html: """
                 <style>
                 @font-face { font-family: Retained; src: url(retained.woff2) }
+                @font-face { font-family: Retained; src: url(wide.woff2); font-stretch: expanded }
+                @font-face { font-family: Retained; src: url(narrow.woff2); font-stretch: 70% 80% }
                 @font-face { font-family: Unused; src: url(unused.woff2) }
                 @font-face { font-family: Shorthand; src: url(shorthand.woff2) }
                 @media (min-width: 1000px) {
                     .card:hover::before { font-f\\61mily: Retained }
                 }
                 .caption { font: italic 12px Shorthand }
+                .compact { font-width: condensed }
                 </style>
                 <p>text</p>
                 """,
@@ -392,7 +395,7 @@ struct ResourceLoadingTests {
         try await page.prepare(session: BrowserSession(configuration: configuration))
         #expect(page.diagnostics.isEmpty)
         let requested = Set(ResourceSelectionProtocol.requested.withLock { $0 })
-        #expect(requested == ["retained.woff2", "shorthand.woff2"])
+        #expect(requested == ["retained.woff2", "narrow.woff2", "shorthand.woff2"])
     }
 
     @Test("Each free slot admits a request even while earlier ones are pending", arguments: [false, true])

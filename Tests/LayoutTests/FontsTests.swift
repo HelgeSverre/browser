@@ -77,11 +77,6 @@ struct FontsTests {
 
     @Test("Composite faces follow Unicode ranges, source order and family fallback")
     func compositeFaceCoverage() throws {
-        func face(_ family: String) throws -> Data {
-            let font = CTFontCreateWithName(family as CFString, 16, nil)
-            let url = try #require(CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL)
-            return try Data(contentsOf: url)
-        }
         let layout = LayoutEngine(
             HTMLParser.parse("<p>aa0bZa</p>"),
             css: """
@@ -106,27 +101,72 @@ struct FontsTests {
         #expect(runs() == ["aa Menlo", "0 Times", "b Menlo", "Z Times", "a Menlo"])
     }
 
-    @Test("a variable face preserves intermediate CSS weights on its OpenType wght axis")
-    func selectsVariableWeight() throws {
-        let system = NSFont.systemFont(ofSize: 15) as CTFont
-        let url = try #require(CTFontCopyAttribute(system, kCTFontURLAttribute) as? URL)
+    private func face(_ family: String) throws -> Data {
+        let font = CTFontCreateWithName(family as CFString, 16, nil)
+        let url = try #require(CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL)
+        return try Data(contentsOf: url)
+    }
+
+    @Test("Width matching prefers narrower faces through normal, then wider faces, before weight")
+    func selectsStaticWidth() throws {
         let layout = LayoutEngine(
-            HTMLParser.parse("<p>a<span>b</span></p><p>c</p>"),
+            HTMLParser.parse("<p>a<span>b</span></p>"),
             css: """
-                p { font: 350.5 19px 'Test Face' }
-                span { font-weight: bolder }
-                p + p { font-weight: 625 }
+                @font-face { font-family: Example; src: url(a); font-width: condensed; font-weight: bold }
+                @font-face { font-family: Example; src: url(b); font-stretch: 105% }
+                p { font-family: Example }
+                span { font-width: 101% }
                 """,
             viewport: CGSize(width: 320, height: 100),
             images: [:],
-            fonts: ["Test Face": [try Data(contentsOf: url)]]
+            fonts: ["Example": try [face("Menlo"), face("Arial")]]
+        )
+        var families: [String: String] = [:]
+        for case .text(let text, let font, _, _, _) in layout.paint(scroll: 0).displayList.commands {
+            families[text] = CTFontCopyFamilyName(font) as String
+        }
+        #expect(families == ["a": "Menlo", "b": "Arial"])
+    }
+
+    @Test("A variable face applies width and weight together within the matched descriptor ranges")
+    func selectsVariableWeight() throws {
+        let system = NSFont.systemFont(ofSize: 15) as CTFont
+        let url = try #require(CTFontCopyAttribute(system, kCTFontURLAttribute) as? URL)
+        let data = try Data(contentsOf: url)
+        let layout = LayoutEngine(
+            HTMLParser.parse("<p>a<span>b</span></p><p>c<i>d</i><em>e</em></p>"),
+            css: """
+                @font-face { font-family: 'Test Face'; src: url(a); font-stretch: 90% expanded }
+                @font-face { font-family: 'Test Face'; src: url(a); font-width: condensed; font-weight: 300 500 }
+                p { font: 350.5 19px 'Test Face' }
+                span { font-weight: bolder }
+                p + p { font-weight: 625 }
+                i { font-stretch: 117.5%; font-style: normal }
+                em { font-width: 85%; font-style: normal }
+                """,
+            viewport: CGSize(width: 320, height: 100),
+            images: [:],
+            fonts: ["Test Face": [data, data]]
         )
         let weightAxis = NSNumber(value: UInt32(0x7767_6874))
+        let widthAxis = NSNumber(value: UInt32(0x7764_7468))
         var weights: [String: Double] = [:]
+        var widths: [String: Double] = [:]
+        var advances: [String: Double] = [:]
         for case .text(let text, let font, _, _, _) in layout.paint(scroll: 0).displayList.commands {
             let coordinates = try #require(CTFontCopyVariation(font) as? [NSNumber: NSNumber])
             weights[text] = coordinates[weightAxis]?.doubleValue
+            widths[text] = coordinates[widthAxis]?.doubleValue ?? 100
+            let line = CTLineCreateWithAttributedString(
+                attributedText("Melon", font: font, spacing: TextSpacing())
+            )
+            advances[text] = CTLineGetTypographicBounds(line, nil, nil, nil)
         }
-        #expect(weights == ["a": 350.5, "b": 700, "c": 625])
+        #expect(weights == ["a": 350.5, "b": 700, "c": 625, "d": 625, "e": 500])
+        #expect(widths == ["a": 100, "b": 100, "c": 100, "d": 117.5, "e": 75])
+        let normal = try #require(advances["c"])
+        let condensed = try #require(advances["e"])
+        let expanded = try #require(advances["d"])
+        #expect(condensed < normal && normal < expanded)
     }
 }
