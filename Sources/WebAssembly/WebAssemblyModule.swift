@@ -110,8 +110,14 @@ public enum WebAssemblyBinaryError: Error, Sendable, Equatable {
     case dataCountMismatch(expected: UInt32, actual: Int)
     case invalidElementFunctionIndex(UInt32)
     case invalidExportIndex(UInt32)
+    case invalidExportTableIndex(UInt32)
+    case invalidExportMemoryIndex(UInt32)
+    case invalidExportGlobalIndex(UInt32)
+    case invalidExportTagIndex(UInt32)
     case invalidInitializerType
     case immutableGlobalGet(UInt32)
+    case invalidRefFunctionIndex(UInt32)
+    case memoryLimitExceedsMaximum(UInt64)
 }
 
 /// A WebAssembly binary whose preamble and section framing have been validated.
