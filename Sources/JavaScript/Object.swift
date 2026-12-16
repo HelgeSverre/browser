@@ -159,6 +159,9 @@ public final class JSObject: CustomStringConvertible {
         case reference = "ReferenceError"
         case type = "TypeError"
         case range = "RangeError"
+        case eval = "EvalError"
+        case uri = "URIError"
+        case aggregate = "AggregateError"
     }
     var nativeError: NativeError?
     var realm: JSRealm?

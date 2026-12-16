@@ -303,7 +303,7 @@ final class JSInterpreter {
             case .reference: return JSError.reference("")
             case .type: return JSError.type("")
             case .range: return JSError.range("")
-            case nil: return JSError.host("")
+            case .eval, .uri, .aggregate, nil: return JSError.host("")
             }
         }
         if case .object(let object) = thrown.value, object.kind == .error,

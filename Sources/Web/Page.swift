@@ -18,6 +18,7 @@ public final class Page {
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
+    private var promptResources: Resources?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
     package private(set) var console = PageConsole()
@@ -167,6 +168,7 @@ public final class Page {
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
         console.close()
+        promptResources = nil
         scripts?.close()
         scripts = nil
         closeInlineFrames()
@@ -298,8 +300,8 @@ public final class Page {
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
         authorSheets.begin(elements)
-        let scripting =
-            scripting
+        let needsScripts =
+            permitsScripting
             && elements.contains {
                 ($0.tag == "script" && $0.scriptKind != nil) || ($0.tag == "body" && $0["onload"] != nil)
             }
@@ -316,24 +318,7 @@ public final class Page {
             embedderPolicy: embedderPolicy
         )
         if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
-        let bridge =
-            scripting && scriptingEnabled
-            ? ScriptBridge(
-                document: document,
-                windowTarget: windowTarget,
-                authorSheets: authorSheets,
-                url: url,
-                policy: policy,
-                now: now,
-                focus: interaction.focus,
-                viewportWidth: viewportWidth,
-                computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
-                workerScriptLoader: workerScriptLoader
-            )
-            : nil
-        scripts = bridge
-        if let bridge { try console.install(in: bridge.context) }
-        bridge?.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
+        let bridge = needsScripts ? try installScripts(policy: policy) : nil
         var deferred: [(DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
         var inserted: [Node] = []
@@ -429,8 +414,42 @@ public final class Page {
         startFrameNavigations(using: session)
         navigation = bridge?.location.takeRequest()
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
+        if permitsScripting && bridge == nil { promptResources = resources }
         bridge?.modules.resources = resources
         if let bridge { bridge.modules.startPending(policy: bridge.policy, now: bridge.timers.now) }
+    }
+
+    private func installScripts(policy: ScriptPolicy) throws -> ScriptBridge {
+        let bridge = ScriptBridge(
+            document: document,
+            windowTarget: windowTarget,
+            authorSheets: authorSheets,
+            url: url,
+            policy: policy,
+            now: frameClock,
+            focus: interaction.focus,
+            viewportWidth: viewportWidth,
+            computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
+            workerScriptLoader: workerScriptLoader
+        )
+        try console.install(in: bridge.context)
+        bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
+        scripts = bridge
+        return bridge
+    }
+
+    /// A document without author scripts still has a realm for explicit console
+    /// input. Reuse the prepared policy and remaining resource budget without
+    /// replaying the parser or dispatching load events a second time.
+    func consoleBridge(for console: PageConsole) throws -> ScriptBridge? {
+        guard self.console === console else { return nil }
+        if let scripts { return scripts }
+        guard let resources = promptResources, let framePolicy else { return nil }
+        let bridge = try installScripts(policy: framePolicy)
+        bridge.readyState = .complete
+        bridge.modules.resources = resources
+        promptResources = nil
+        return bridge
     }
 
     package struct TaskUpdate: Sendable {
@@ -507,6 +526,16 @@ public final class Page {
         return fetching
     }
 
+    package func evaluateConsole(
+        _ source: String,
+        in console: PageConsole,
+        session: BrowserSession,
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws -> TaskUpdate? {
+        try Task.checkCancellation()
+        return try await runDocumentTask(session: session, prompt: (source, console), isolation: isolation)
+    }
+
     /// User input and timers share the cookie view and microtask checkpoint.
     /// Recheck the realm after suspensions that can replace the document.
     package func runDueTask(
@@ -539,6 +568,22 @@ public final class Page {
             }
         }
 
+        return try await runDocumentTask(
+            session: session,
+            input: input,
+            arrival: arrival,
+            isolation: isolation
+        )
+    }
+
+    private func runDocumentTask(
+        session: BrowserSession,
+        input: DocumentInput? = nil,
+        arrival: InlineFrameDocument? = nil,
+        prompt: (source: String, console: PageConsole)? = nil,
+        isolation: isolated (any Actor)?
+    ) async throws -> TaskUpdate? {
+        if let prompt, try consoleBridge(for: prompt.console) == nil { return nil }
         var outcome = DocumentInteraction.Result()
         var focus: FocusChange?
         if let bridge = scripts {
@@ -547,13 +592,24 @@ public final class Page {
             guard scripts === bridge else { return nil }
             bridge.needsLayout = false
             bridge.titleChanged = false
-            let writes = performTask(using: bridge, cookies: cookies) {
-                if let input {
-                    outcome = try interaction.handle(input)
-                } else if let arrival {
-                    try arrival.finishNavigation()
-                } else {
-                    try bridge.runNextTask()
+            let writes: [String]
+            if let prompt {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+                let interrupted: @Sendable () -> Bool = { Task.isCancelled || .now >= deadline }
+                writes = bridge.context.withInterruptionCheck(interrupted) {
+                    performTask(using: bridge, cookies: cookies) {
+                        bridge.evaluatePrompt(prompt.source, in: prompt.console)
+                    }
+                }
+            } else {
+                writes = performTask(using: bridge, cookies: cookies) {
+                    if let input {
+                        outcome = try interaction.handle(input)
+                    } else if let arrival {
+                        try arrival.finishNavigation()
+                    } else {
+                        try bridge.runNextTask()
+                    }
                 }
             }
             focus = interaction.focus.takeChange()
