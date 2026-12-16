@@ -527,6 +527,51 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func classicDataURLScriptsDecodeBeforeTheFollowingParserScript() async throws {
+        let page = Page(
+            html: """
+                <title>start</title>
+                <script src="data:text/javascript,document.title%20%2B%3D%20%27P%27%3B"></script>
+                <script src="data:text/javascript;charset=utf-8;base64,ZG9jdW1lbnQudGl0bGUgKz0gJ0InOw%3D%3D%0A"></script>
+                <script src="data:text/javascript;base64,ZG9jdW1lbnQudGl0bGUgKz0gJ1UnOw"></script>
+                <script>document.title += 'I';</script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "startPBUI")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func classicDataURLScriptsRequireAPermittedSchemeAndValidEncoding() async throws {
+        let allowed = Page(
+            html:
+                "<title>start</title><script src=\"data:text/javascript,document.title%3D%27ok%27%3B\"></script>",
+            url: origin
+        )
+        try await allowed.prepare(session: BrowserSession(), policyHeaders: ["script-src data:"])
+        #expect(allowed.title == "ok")
+        #expect(allowed.diagnostics.isEmpty)
+
+        let rejected = Page(
+            html:
+                "<title>start</title><script src=\"data:text/javascript,document.title%3D%27blocked%27%3B\"></script>",
+            url: origin
+        )
+        try await rejected.prepare(session: BrowserSession(), policyHeaders: ["script-src 'self'"])
+        #expect(rejected.title == "start")
+        #expect(rejected.diagnostics == [.scriptPolicyRejected])
+
+        let invalid = Page(
+            html:
+                "<title>start</title><script src=\"data:text/javascript;base64,Zg===\"></script><script>document.title += 'I';</script>",
+            url: origin
+        )
+        try await invalid.prepare(session: BrowserSession())
+        #expect(invalid.title == "startI")
+        #expect(invalid.diagnostics == [.resourceLoadFailure])
+    }
+
     @Test func diagnosticsUseRedactedCategoriesAndAllowLaterScripts() async throws {
         let page = Page(
             html: """
