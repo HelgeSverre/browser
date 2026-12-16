@@ -51,8 +51,10 @@ struct CustomPropertyResolver {
             guard count <= 128, let close = matchingParen(in: value, from: open) else { return nil }
             let arguments = value[value.index(after: open)..<close]
             let comma = arguments.firstIndex(of: ",")
-            let name = arguments[..<(comma ?? close)].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard name.hasPrefix("--"), name.count > 2, !name.contains(where: \.isWhitespace) else {
+            let rawName = String(
+                arguments[..<(comma ?? close)].trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            guard let name = cssUnescapeIdentifier(rawName), isCustomPropertyReference(name) else {
                 return nil
             }
 
@@ -80,6 +82,13 @@ struct CustomPropertyResolver {
         output += value[cursor...]
         return output.utf8.count <= 131_072 ? output : nil
     }
+}
+
+private func isCustomPropertyReference(_ name: String) -> Bool {
+    name.count > 2 && name.hasPrefix("--")
+        && name.unicodeScalars.allSatisfy {
+            !Character(String($0)).isWhitespace && $0.value >= 0x20
+        }
 }
 
 extension String {
