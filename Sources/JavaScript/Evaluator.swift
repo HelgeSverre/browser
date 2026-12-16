@@ -42,7 +42,9 @@ extension JSInterpreter {
     }
 
     private func executeStatement(
-        _ statement: JSStatement, in scope: JSScope, labels: [String]
+        _ statement: JSStatement,
+        in scope: JSScope,
+        labels: [String]
     ) throws -> JSCompletion {
         try step()
         guard statementDepth < JSInterpreter.maximumStatementDepth else {
@@ -73,7 +75,9 @@ extension JSInterpreter {
     }
 
     private func executeControlFlow(
-        _ statement: JSStatement, in scope: JSScope, labels: [String]
+        _ statement: JSStatement,
+        in scope: JSScope,
+        labels: [String]
     ) throws -> JSCompletion {
         switch statement {
         case .if:

@@ -47,7 +47,14 @@ struct ResourceLoadingTests {
         #expect(ok.decodedSize == 5)
         #expect(ok.transferredSize == 5)
         #expect(log.body(for: ok.id)?.data == Data("hello".utf8))
-        #expect(requests.contains { $0.status == 404 && $0.state == .failed("HTTP error") })
+        let missing = try #require(requests.first { $0.status == 404 })
+        #expect(missing.state == .failed("HTTP error"))
+        #expect(missing.initiator == "https://example.test/script")
+        #expect(missing.line == 2)
+        let message = try #require(page.console.snapshot.first { $0.network?.status == 404 })
+        #expect(message.network?.address == missing.address)
+        #expect(message.position?.line == missing.line)
+        #expect(message.offset >= missing.start)
         let refused = try #require(requests.first { $0.status == nil })
         #expect(refused.state == .blocked("Content Security Policy"))
         #expect(!ModuleLoadingProtocol.paths.contains("/blocked"))
@@ -476,7 +483,11 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
             case "/script":
                 (
                     200, ["Content-Type": "text/javascript"],
-                    "fetch('/text');fetch('/missing');fetch('https://other.test/blocked').catch(()=>{});"
+                    """
+                    fetch('/text');
+                    fetch('/missing');
+                    fetch('https://other.test/blocked').catch(()=>{});
+                    """
                 )
             case "/text": (200, ["Content-Type": "text/plain"], "hello")
             case "/entry.js": (302, ["Location": "/rewritten/main.js"], "")
