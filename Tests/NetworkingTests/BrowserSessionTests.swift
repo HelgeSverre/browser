@@ -356,6 +356,25 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(replayedValue, "initial=yes; next=yes")
     }
 
+    func testRepeatedCookieReadsRefreshAfterAWriteAndDeletion() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let url = URL(string: "https://app.example.test/account/profile")!
+        await session.setDocumentCookie("state=first; Path=/", for: url)
+
+        let first = await session.documentCookie(for: url)
+        let repeated = await session.documentCookie(for: url)
+        XCTAssertEqual(first, "state=first")
+        XCTAssertEqual(repeated, "state=first")
+
+        await session.setDocumentCookie("state=second; Path=/", for: url)
+        let changed = await session.documentCookie(for: url)
+        XCTAssertEqual(changed, "state=second")
+
+        await session.setDocumentCookie("state=; Path=/; Max-Age=0", for: url)
+        let deleted = await session.documentCookie(for: url)
+        XCTAssertEqual(deleted, "")
+    }
+
     func testResponseSizeLimitChecksBothHeadersAndReceivedBytes() async throws {
         let size = 20 * 1_024 * 1_024 + 1
         let session = BrowserSession(configuration: configuration())
