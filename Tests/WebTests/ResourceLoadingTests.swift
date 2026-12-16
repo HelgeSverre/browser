@@ -89,6 +89,92 @@ struct ResourceLoadingTests {
         #expect(log.snapshot.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func abortedLoadsKeepTheOriginalDocumentsNetworkPolicy(preserve: Bool) async throws {
+        let session = moduleSession()
+        let log = NetworkLog()
+        log.preserveLog = preserve
+        log.disableCache = true
+        let origin = URL(string: "https://example.test/")!
+        let page = Page(html: "<script></script>", url: origin)
+        try await page.prepare(session: session, policyHeaders: ["connect-src 'self'"], networkLog: log)
+        func fetch() async throws {
+            _ = try await page.evaluateConsole("fetch('/probe')", in: page.console, session: session)
+            try await drainImports(on: page, session: session)
+        }
+        try await fetch()
+        #expect(log.snapshot.isEmpty)
+        #expect(ModuleLoadingProtocol.cachePolicy != .reloadIgnoringLocalCacheData)
+        log.isRecording = true
+        try await fetch()
+        let original = try #require(log.snapshot.first)
+        await #expect(throws: URLError.self) {
+            _ = try await Page.load(origin.appending(path: "timeout"), session: session, networkLog: log)
+        }
+        let failed = try #require(log.snapshot.last)
+        #expect(failed.state == .failed("Timeout"))
+        #expect(failed.navigationID != original.navigationID)
+        #expect(log.snapshot.contains(original) == preserve)
+        try await fetch()
+        #expect(ModuleLoadingProtocol.cachePolicy == .reloadIgnoringLocalCacheData)
+        #expect(log.snapshot.last?.navigationID == original.navigationID)
+        _ = try await page.evaluateConsole(
+            "fetch('https://other.test/blocked')",
+            in: page.console,
+            session: session
+        )
+        try await drainImports(on: page, session: session)
+        #expect(log.snapshot.last?.state == .blocked("Content Security Policy"))
+        #expect(!ModuleLoadingProtocol.paths.contains("/blocked"))
+
+        _ = try await Page.load(origin.appending(path: "text"), session: session, networkLog: log)
+        let replaced = log.snapshot
+        #expect(replaced.last?.navigationID != failed.navigationID)
+        try await fetch()
+        #expect(log.snapshot == replaced)
+        #expect(ModuleLoadingProtocol.cachePolicy != .reloadIgnoringLocalCacheData)
+    }
+
+    @Test(arguments: [false, true])
+    func aPendingLoadCannotCommitAfterCancellationOrReplacement(replaced: Bool) async throws {
+        let session = moduleSession()
+        let log = NetworkLog()
+        log.isRecording = true
+        log.preserveLog = true
+        let url = URL(string: "https://example.test/text")!
+        var active = try await Page.load(url, session: session, networkLog: log)
+        var activeLoad = try #require(log.milestones.load)
+        let (ready, arrived) = AsyncStream<Void>.makeStream()
+        let (release, resume) = AsyncStream<Void>.makeStream()
+        let pending = Task {
+            defer { arrived.finish() }
+            _ = try await Page.load(url, session: session, networkLog: log) { stage in
+                guard stage == .complete else { return }
+                arrived.yield()
+                for await _ in release {}
+            }
+        }
+        defer { resume.finish() }
+        var iterator = ready.makeAsyncIterator()
+        _ = try #require(await iterator.next())
+        if replaced {
+            active = try await Page.load(url, session: session, networkLog: log)
+            activeLoad = try #require(log.milestones.load)
+        } else {
+            pending.cancel()
+        }
+        resume.finish()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(log.milestones.load == activeLoad)
+        let records = log.snapshot.filter { $0.kind == .document }
+        #expect(Set(records.map(\.navigationID)).count == records.count)
+        let current = try #require(replaced ? records.last : records.first)
+        _ = try await active.evaluateConsole("fetch('/probe')", in: active.console, session: session)
+        try await drainImports(on: active, session: session)
+        #expect(log.snapshot.last?.kind == .fetch)
+        #expect(log.snapshot.last?.navigationID == current.navigationID)
+    }
+
     @Test func postBodiesCannotFollowRedirectsToAnotherOrigin() async throws {
         let session = moduleSession()
         let page = Page(
@@ -569,6 +655,7 @@ private final class ResourceSelectionProtocol: URLProtocol, @unchecked Sendable 
 
 private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
     private static let requests = Mutex<[URLRequest]>([])
+    static var cachePolicy: URLRequest.CachePolicy? { requests.withLock { $0.last?.cachePolicy } }
     static var paths: [String] { requests.withLock { $0.compactMap { $0.url?.path } } }
     static var userAgents: [String?] {
         requests.withLock { $0.map { $0.value(forHTTPHeaderField: "User-Agent") } }
@@ -590,8 +677,13 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         Self.requests.withLock { $0.append(request) }
+        if url.path == "/timeout" {
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
+        }
         let result: (status: Int, headers: [String: String], source: String) =
             switch url.path {
+            case "/probe": (200, ["Content-Type": "text/plain"], "")
             case "/document":
                 (
                     200, ["Content-Type": "text/html", "Content-Security-Policy": "connect-src 'self'"],
