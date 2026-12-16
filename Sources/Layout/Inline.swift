@@ -31,9 +31,21 @@ extension Engine {
     /// attributed string so glyph shaping and the display command agree.
     func textWidth(_ text: String, box: Box) -> Double {
         guard !text.isEmpty else { return 0 }
+        let shouldCache = text.utf8.count <= Self.textMeasurementStringLimit
+        let key =
+            shouldCache
+            ? TextMeasurementKey(text: text, font: FontMeasurementKey(box.font), spacing: box.spacing)
+            : nil
+        if let key, let width = textMeasurements[key] { return width }
         let attributed = attributedText(text, font: box.font, spacing: box.spacing)
         let line = CTLineCreateWithAttributedString(attributed)
-        return CTLineGetTypographicBounds(line, nil, nil, nil)
+        let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+        guard let key else { return width }
+        if textMeasurements.count >= Self.textMeasurementLimit {
+            textMeasurements.removeAll(keepingCapacity: true)
+        }
+        textMeasurements[key] = width
+        return width
     }
 
     /// Lay out an inline formatting context. `y` is the first line's block

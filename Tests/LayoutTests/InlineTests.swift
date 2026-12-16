@@ -1,13 +1,63 @@
+import CSS
 import CoreText
 import DOM
 import Foundation
 import Graphics
 import HTML
-import Layout
 import Testing
+
+@testable import Layout
 
 @Suite("Inline layout")
 struct InlineTests {
+    @Test func textMeasurementsReuseMatchingInputsAndBoundDistinctEntries() throws {
+        let document = HTMLParser.parse(
+            "<span>measure</span><span style='letter-spacing:2px'>measure</span>"
+        )
+        let engine = Engine(
+            viewport: CGSize(width: 200, height: 80),
+            sheet: StyleSheet(author: "", userAgent: userAgentCSS, viewportWidth: 200),
+            images: [:],
+            fonts: FontBook(fonts: [:])
+        )
+        let root = engine.build(document)
+        func textBoxes(in box: Box) -> [Box] {
+            let own = box.node.tag == "#text" ? [box] : []
+            return own + box.children.flatMap(textBoxes)
+        }
+        let boxes = textBoxes(in: root)
+        let plain = try #require(boxes.first)
+        let spaced = try #require(boxes.last)
+
+        let first = engine.textWidth("measure", box: plain)
+        #expect(engine.textWidth("measure", box: plain) == first)
+        #expect(engine.textMeasurements.count == 1)
+        #expect(engine.textWidth("measure", box: spaced) > first)
+        #expect(engine.textMeasurements.count == 2)
+
+        for index in 0...Engine.textMeasurementLimit {
+            _ = engine.textWidth("item \(index)", box: plain)
+        }
+        #expect(engine.textMeasurements.count <= Engine.textMeasurementLimit)
+
+        let oversized = String(repeating: "A", count: Engine.textMeasurementStringLimit + 1)
+        let count = engine.textMeasurements.count
+        _ = engine.textWidth(oversized, box: plain)
+        #expect(engine.textMeasurements.count == count)
+    }
+
+    @Test func textMeasurementFontIdentitySurvivesFontRecreation() {
+        let first = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
+        let recreated = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
+
+        #expect(Engine.FontMeasurementKey(first) == Engine.FontMeasurementKey(recreated))
+
+        let retainedIdentity = autoreleasepool {
+            Engine.FontMeasurementKey(CTFontCreateWithName("Helvetica" as CFString, 16, nil))
+        }
+        #expect(retainedIdentity == Engine.FontMeasurementKey(recreated))
+    }
+
     @Test(arguments: [100, 131])
     func centerAlignmentYieldsToAuthorStyles(width: Int) throws {
         let line = render("<center>AA</center><center style='text-align:right'>AA</center>", width: width)
