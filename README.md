@@ -24,6 +24,10 @@ Alternatively use `swift run Browser` and `swift test`. Press ⌘L to enter a UR
 
 Press ⌘T or click + to open a tab and ⌘W to close it. Control-Tab and Control-Shift-Tab cycle through tabs. ⌘1 through ⌘8 select by position and ⌘9 selects the last tab. Command-click or middle-click a link to open it in the background. Hold Shift as well to switch to it.
 
+Browser reopens the windows, tabs and tab groups that were open when it quit, each window where it was. Only the selected tab of each window loads at launch. The others show their saved title and load when you select them. Closing a window while another stays open forgets that window.
+
+Windows, bookmarks and settings are saved in a profile folder. The app keeps it in `~/Library/Application Support`, in a folder named after its bundle ID, and a development build adds `-dev` to that name. `swift run Browser` has no bundle and saves nothing. Pass `--profile=<dir>` to either one to use the folder you name, for example `just dev --profile=/tmp/profile`. A second Browser on a profile that is already open shows it without restoring windows or saving changes.
+
 Use Page Up, Page Down, Home, End, ↑, ↓, Space or Shift-Space to scroll. In the page, ⌘↑ and ⌘↓ jump to the ends and ⌘← and ⌘→ move through history. Tab and Shift-Tab move between the address field and page targets. Return follows a focused link or activates a button. Hold Space to press a focused button and release it to click. Pages can handle keyboard, focus and mouse events.
 
 ## JavaScript shell
