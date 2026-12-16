@@ -150,6 +150,35 @@ struct LanguageSemanticsTests {
         #expect(try context.evaluate("count").description == "2")
     }
 
+    @Test(
+        "default exports infer names before class static initialization",
+        arguments: [
+            ("class { static initialName = this.name; }", "default/default"),
+            ("(class { static { this.initialName = this.name; } })", "default/default"),
+            ("class Named { static initialName = this.name; }", "Named/Named"),
+            ("(0, class { static initialName = this.name; })", "/"),
+            ("function () {}", "default/undefined"),
+        ]
+    )
+    func defaultExportNames(_ definition: String, _ expected: String) throws {
+        let context = JSContext()
+        let source = try context.parseModule(
+            "export default \(definition);",
+            sourceName: "source.js",
+            importMeta: JSObject()
+        )
+        let entry = try context.parseModule(
+            "import value from 'source'; value.name + '/' + value.initialName;",
+            sourceName: "entry.js",
+            importMeta: JSObject()
+        )
+        let graph = try context.makeModuleGraph(records: ["source": source, "entry": entry]) { _, request in
+            request
+        }
+        let actual = try graph.evaluate("entry").description
+        #expect(actual == expected)
+    }
+
     @Test("module declarations reject malformed import clauses")
     func malformedModuleDeclarations() throws {
         for source in [
