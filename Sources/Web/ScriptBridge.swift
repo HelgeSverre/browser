@@ -181,9 +181,9 @@ final class ScriptBridge {
         }
     }
 
-    func evaluate(_ source: String, sourceName: String? = nil) throws {
+    func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
         _ = modules
-        try context.evaluate(source, sourceName: sourceName)
+        try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
     }
 
     var nextTaskDeadline: ContinuousClock.Instant? {
@@ -224,8 +224,7 @@ final class ScriptBridge {
     func checkpoint() {
         guard !context.isExecuting else { return }
         do {
-            let result = try context.performMicrotaskCheckpoint()
-            for error in result.uncaughtErrors { reportException(error) }
+            let result = try context.performMicrotaskCheckpoint { reportException($0) }
             if result.pendingJobs == 0 {
                 continuation = nil
             } else if continuation == nil {

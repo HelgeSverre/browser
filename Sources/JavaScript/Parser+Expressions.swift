@@ -247,11 +247,12 @@ extension JSParser {
     }
 
     func leftHandSide() throws -> JSExpression {
+        let start = index
         let base = isKeyword("new") ? try newExpression() : try primary()
-        return try memberAndCallChain(base)
+        return try memberAndCallChain(base, start: start)
     }
 
-    private func memberAndCallChain(_ base: JSExpression) throws -> JSExpression {
+    private func memberAndCallChain(_ base: JSExpression, start: Int) throws -> JSExpression {
         var value = base
         var isOptionalChain = false
         while true {
@@ -260,7 +261,7 @@ extension JSParser {
             } else if consume("?.") {
                 isOptionalChain = true
                 if consume("(") {
-                    value = .optionalCall(value, try arguments())
+                    value = .optionalCall(value, try arguments(), sourcePositions?[start])
                 } else if consume("[") {
                     let key = try expression()
                     try expect("]")
@@ -275,7 +276,7 @@ extension JSParser {
                 try expect("]")
                 value = .member(value, key)
             } else if consume("(") {
-                value = .call(value, try arguments())
+                value = .call(value, try arguments(), sourcePositions?[start])
             } else if case .template = current.kind {
                 guard !isOptionalChain else {
                     throw JSSyntaxFailure("a template cannot follow an optional chain")

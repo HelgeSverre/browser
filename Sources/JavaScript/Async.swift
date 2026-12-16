@@ -49,6 +49,10 @@ final class JSAsyncExecution {
         let savedStrict = interpreter.strict
         interpreter.strict = strict
         defer { interpreter.strict = savedStrict }
+        if case .located(_, let body) = statement, Self.containsAwait(body) {
+            execute(body, completion: completion)
+            return
+        }
         if !Self.containsAwait(statement) {
             completion(Result { try executeSynchronously(statement) })
             return
@@ -791,7 +795,7 @@ final class JSAsyncExecution {
                     )
                 }
             }
-        case .call(let callee, let arguments):
+        case .call(let callee, let arguments, let position):
             evaluateCallee(callee) { target in
                 switch target {
                 case .failure(let error): completion(.failure(error))
@@ -804,7 +808,9 @@ final class JSAsyncExecution {
                                     guard JSInterpreter.isCallable(target.0) else {
                                         throw JSError.type("value is not a function")
                                     }
-                                    return try self.interpreter.call(target.0, this: target.1, values)
+                                    return try self.interpreter.at(position) {
+                                        try self.interpreter.call(target.0, this: target.1, values)
+                                    }
                                 }
                             )
                         case .failure(let error): completion(.failure(error))
@@ -860,7 +866,7 @@ final class JSAsyncExecution {
                     completion(result)
                 }
             }
-        case .optionalCall(let callee, let arguments):
+        case .optionalCall(let callee, let arguments, let position):
             evaluateCallee(callee) { target in
                 switch target {
                 case .failure(let error): completion(.failure(error))
@@ -878,7 +884,9 @@ final class JSAsyncExecution {
                                     guard JSInterpreter.isCallable(target.0) else {
                                         throw JSError.type("value is not a function")
                                     }
-                                    return try self.interpreter.call(target.0, this: target.1, values)
+                                    return try self.interpreter.at(position) {
+                                        try self.interpreter.call(target.0, this: target.1, values)
+                                    }
                                 }
                             )
                         }
@@ -1251,6 +1259,7 @@ final class JSAsyncExecution {
 
     private static func containsAwait(_ statement: JSStatement) -> Bool {
         switch statement {
+        case .located(_, let body): return containsAwait(body)
         case .expression(let expression), .return(let expression?): return containsAwait(expression)
         case .variable(_, let declarations):
             return declarations.contains { $0.initializer.map(containsAwait) == true }
@@ -1302,8 +1311,8 @@ final class JSAsyncExecution {
         case .destructure(_, let value): return containsAwait(value)
         case .dynamicImport(let specifier, let options):
             return containsAwait(specifier) || options.map(containsAwait) == true
-        case .call(let callee, let values), .new(let callee, let values),
-            .optionalCall(let callee, let values):
+        case .call(let callee, let values, _), .new(let callee, let values),
+            .optionalCall(let callee, let values, _):
             return containsAwait(callee) || values.contains(where: containsAwait)
         case .superMember(let value): return containsAwait(value)
         case .superCall(let values): return values.contains(where: containsAwait)

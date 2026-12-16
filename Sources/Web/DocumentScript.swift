@@ -30,12 +30,14 @@ struct DocumentScript {
 
     let kind: ScriptKind
     let source: Source
+    let sourceStart: (line: Int, column: Int)?
     let deferred: Bool
     let requiresIntegrityCheck: Bool
 
     init?(_ node: Node) {
         guard let kind = node.scriptKind else { return nil }
         self.kind = kind
+        sourceStart = node["src"] == nil ? node.sourceStart : nil
         source = node["src"].map(Source.external) ?? .inline(node.textContent)
         switch kind {
         case .classic:

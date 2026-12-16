@@ -77,8 +77,33 @@ public struct StyleSheet: Sendable {
         rulesByKey = Self.index(ua.rules + author.rules, actions: &userActions, generated: &generatedElements)
     }
 
-    package static func parseAuthorSheet(_ css: String, viewportWidth: Double) -> ParsedAuthorStyleSheet {
-        ParsedAuthorStyleSheet(CSSParser(css, viewportWidth: viewportWidth).parse(origin: .author))
+    package static func parseAuthorSheet(
+        _ css: String,
+        viewportWidth: Double,
+        unsupported: ((String, Int, Int) -> Void)? = nil
+    ) -> ParsedAuthorStyleSheet {
+        var parser = CSSParser(css, viewportWidth: viewportWidth)
+        if let unsupported {
+            // Walk the normalized input once, up to the last reported property.
+            let source = parser.input
+            var cursor = source.startIndex
+            var line = 1
+            var column = 1
+            parser.unsupported = { name, offset in
+                let end = source.utf8.index(source.startIndex, offsetBy: offset)
+                for scalar in source.unicodeScalars[cursor..<end] {
+                    if scalar == "\n" {
+                        line += 1
+                        column = 1
+                    } else {
+                        column += scalar.utf16.count
+                    }
+                }
+                cursor = end
+                unsupported(name, line, column)
+            }
+        }
+        return ParsedAuthorStyleSheet(parser.parse(origin: .author))
     }
 
     private static func parseAuthorSources(_ sources: [String], viewportWidth: Double) -> ParsedStyleSheet {
@@ -655,6 +680,7 @@ private struct Candidate {
 
 private struct CSSParser {
     enum Purpose { case cascade, cssOM }
+    var unsupported: ((String, Int) -> Void)?
     let purpose: Purpose
     let input: String
     let viewportWidth: Double
@@ -677,6 +703,7 @@ private struct CSSParser {
 
     private func parseRules(
         _ source: String,
+        offset: Int = 0,
         layer: Layer,
         media: MediaQuery?,
         layers: inout LayerRegistry,
@@ -724,6 +751,7 @@ private struct CSSParser {
                 continue
             }
             let close = matchingBrace(in: source, from: boundary) ?? source.endIndex
+            let bodyOffset = offset + source[..<index].utf8.count
             let body = String(source[index..<close])
             index = close == source.endIndex ? close : source.index(after: close)
             // The qualified-rule algorithm discards a dashed identifier
@@ -740,6 +768,7 @@ private struct CSSParser {
                 let combined = media.map { $0.combined(with: query) } ?? query
                 parsed += parseRules(
                     body,
+                    offset: bodyOffset,
                     layer: layer,
                     media: combined,
                     layers: &layers,
@@ -751,6 +780,7 @@ private struct CSSParser {
                 guard let child = layers.resolve(name, in: layer) else { continue }
                 parsed += parseRules(
                     body,
+                    offset: bodyOffset,
                     layer: child,
                     media: media,
                     layers: &layers,
@@ -770,6 +800,7 @@ private struct CSSParser {
                 guard !selectors.isEmpty else { continue }
                 appendStyleRules(
                     in: body,
+                    offset: bodyOffset,
                     selectors: selectors,
                     to: &parsed.rules,
                     layer: layer,
@@ -784,6 +815,7 @@ private struct CSSParser {
 
     private func appendStyleRules(
         in body: String,
+        offset: Int,
         selectors: [Selector],
         to rules: inout [Rule],
         layer: Layer,
@@ -795,7 +827,11 @@ private struct CSSParser {
         for item in CSSComponentScanner.styleBlock(body) {
             switch item {
             case .declarations(let text):
-                let declarations = Self.declarations(text)
+                let declarations = Self.declarations(
+                    String(text),
+                    offset: offset + body[..<text.startIndex].utf8.count,
+                    unsupported: unsupported
+                )
                 if !declarations.isEmpty {
                     rules.append(
                         Rule(
@@ -812,7 +848,8 @@ private struct CSSParser {
                     let query = MediaQuery(String(prelude.dropFirst(6)))
                     let combined = media.map { $0.combined(with: query) } ?? query
                     appendStyleRules(
-                        in: content,
+                        in: String(content),
+                        offset: offset + body[..<content.startIndex].utf8.count,
                         selectors: selectors,
                         to: &rules,
                         layer: layer,
@@ -824,7 +861,8 @@ private struct CSSParser {
                     let children = Selector.nestedList(prelude, parents: selectors)
                     guard !children.isEmpty else { continue }
                     appendStyleRules(
-                        in: content,
+                        in: String(content),
+                        offset: offset + body[..<content.startIndex].utf8.count,
                         selectors: children,
                         to: &rules,
                         layer: layer,
@@ -880,8 +918,14 @@ private struct CSSParser {
     }
 
     static func declarations(_ text: String) -> [Declaration] {
+        declarations(text, offset: 0, unsupported: nil)
+    }
+
+    private static func declarations(_ text: String, offset: Int, unsupported: ((String, Int) -> Void)?)
+        -> [Declaration]
+    {
         var output: [Declaration] = []
-        forEachDeclaration(in: text) { declaration in
+        forEachDeclaration(in: text, offset: offset, unsupported: unsupported) { declaration in
             output += expand(
                 name: declaration.name,
                 value: declaration.value,
@@ -923,7 +967,7 @@ private struct CSSParser {
             for item in CSSComponentScanner.styleBlock(body) {
                 switch item {
                 case .declarations(let text):
-                    let declarations = specifiedDeclarations(text)
+                    let declarations = specifiedDeclarations(String(text))
                     if children.isEmpty {
                         leading.append(contentsOf: declarations)
                     } else if !declarations.isEmpty {
@@ -936,7 +980,7 @@ private struct CSSParser {
                         )
                     }
                 case .rule(let child, let content):
-                    if let rule = declarationRule(prelude: child, body: content, depth: depth + 1) {
+                    if let rule = declarationRule(prelude: child, body: String(content), depth: depth + 1) {
                         children.append(rule)
                     }
                 }
@@ -966,16 +1010,22 @@ private struct CSSParser {
     private static func forEachDeclaration(
         in text: String,
         serialize: Bool = false,
+        offset: Int = 0,
+        unsupported: ((String, Int) -> Void)? = nil,
         _ visit: (CSSSpecifiedDeclaration) -> Void
     ) {
-        for item in CSSComponentScanner.declarationItems(in: text) {
+        for slice in CSSComponentScanner.declarationItems(in: text) {
+            let item = String(slice)
             guard let colon = firstTopLevelColon(item) else { continue }
             let rawName = CSSComponentScanner.strippingComments(String(item[..<colon]))
                 .trimmingCharacters(in: .cssWhitespace)
             guard let unescaped = cssUnescapeIdentifier(rawName) else { continue }
             let custom = unescaped.hasPrefix("--")
             let name = custom ? unescaped : unescaped.lowercased()
-            guard isSupportedProperty(name) else { continue }
+            guard isSupportedProperty(name) else {
+                unsupported?(name, offset + text[..<slice.startIndex].utf8.count)
+                continue
+            }
             let raw = String(item[item.index(after: colon)...])
             let rawValue = (custom ? raw : CSSComponentScanner.strippingComments(raw))
                 .trimmingCharacters(in: .cssWhitespace)
@@ -1494,7 +1544,8 @@ package func splitWhitespace(_ value: String) -> [String] {
 }
 
 func cssDescriptors(in body: String) -> [(name: String, value: String)] {
-    CSSComponentScanner.declarationItems(in: body).compactMap { item in
+    CSSComponentScanner.declarationItems(in: body).compactMap { slice in
+        let item = String(slice)
         guard let colon = firstTopLevelColon(item) else { return nil }
         let name = CSSComponentScanner.strippingComments(String(item[..<colon]))
             .trimmingCharacters(in: .cssWhitespace).lowercased()

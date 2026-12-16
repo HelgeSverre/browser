@@ -5,13 +5,62 @@ import Synchronization
 /// A document's local console. No entry or subscription retains its script realm.
 package final class PageConsole: Sendable {
     package enum Level: String, CaseIterable, Sendable { case log, info, debug, warn, error }
-    package enum Origin: Sendable { case console, exception, diagnostic }
+    package enum Origin: Sendable { case console, exception, diagnostic, input, result }
+    package enum Category: Sendable { case js, css, html, layout, network }
+
+    package struct Position: Sendable, Equatable {
+        package let address: String
+        package let line: Int
+        package let column: Int
+
+        package var resource: String {
+            guard let url = URL(string: address) else { return address }
+            let name = url.lastPathComponent
+            return name.isEmpty || name == "/" ? url.host ?? address : name
+        }
+
+        package init(address: String, line: Int, column: Int) {
+            self.address = jsDisplayText(address)
+            self.line = line
+            self.column = column
+        }
+
+        fileprivate init(_ site: JSSourcePosition) {
+            self.init(address: site.address, line: site.line, column: site.column)
+        }
+    }
+
+    package struct Frame: Sendable, Equatable {
+        package let functionName: String?
+        package let position: Position?
+
+        fileprivate init(_ frame: JSSourceFrame) {
+            functionName = frame.functionName.map { jsDisplayText($0, limit: 128) }
+            position = frame.position.map(Position.init)
+        }
+    }
+
+    package struct NetworkFailure: Sendable, Equatable {
+        package let method: String
+        package let address: String
+        package let status: Int?
+    }
+
+    /// Messages, source names and addresses are untrusted local display data.
+    /// Never include them in page diagnostics or logs.
 
     package struct Entry: Identifiable, Equatable, Sendable {
         package let id: UInt64
         package let level: Level
         package let origin: Origin
         package let text: String
+        package let category: Category
+        package let position: Position?
+        package let frames: [Frame]
+        package let errorClass: String?
+        package let message: String?
+        package let offset: Duration
+        package let network: NetworkFailure?
     }
 
     private struct State {
@@ -22,6 +71,11 @@ package final class PageConsole: Sendable {
     }
 
     private let state = Mutex(State())
+    let start: ContinuousClock.Instant
+
+    init(start: ContinuousClock.Instant = .now) {
+        self.start = start
+    }
 
     /// Most recent 256 entries in chronological order.
     package var snapshot: [Entry] { state.withLock { $0.entries } }
@@ -65,38 +119,108 @@ package final class PageConsole: Sendable {
         for listener in listeners { listener.yield() }
     }
 
-    private func append(_ level: Level, _ origin: Origin, _ text: String) {
+    func append(
+        _ level: Level,
+        _ origin: Origin,
+        _ text: String,
+        category: Category = .js,
+        position: Position? = nil,
+        frames: [Frame] = [],
+        errorClass: String? = nil,
+        message: String? = nil,
+        network: NetworkFailure? = nil
+    ) {
         update { state in
             if state.entries.count == 256 { state.entries.removeFirst() }
-            state.entries.append(Entry(id: state.nextID, level: level, origin: origin, text: text))
+            state.entries.append(
+                Entry(
+                    id: state.nextID,
+                    level: level,
+                    origin: origin,
+                    text: jsDisplayText(text),
+                    category: category,
+                    position: position ?? frames.first?.position,
+                    frames: frames,
+                    errorClass: errorClass,
+                    message: message.map { jsDisplayText($0) },
+                    offset: start.duration(to: .now),
+                    network: network
+                )
+            )
             state.nextID &+= 1
         }
     }
 
-    func record(_ diagnostic: PageDiagnostic) {
-        append(.error, .diagnostic, diagnostic.summary)
+    func recordNetworkFailure(method: String, address: String, status: Int?, position: Position? = nil) {
+        let failure = NetworkFailure(
+            method: jsDisplayText(method, limit: 32),
+            address: jsDisplayText(address),
+            status: status
+        )
+        let text = "\(failure.method) \(failure.address) \(status.map(String.init) ?? "failed")"
+        append(.error, .diagnostic, text, category: .network, position: position, network: failure)
     }
 
-    func record(_ failure: PageDiagnostic.RuntimeFailure) {
-        append(.error, .exception, failure.rawValue)
+    func record(_ diagnostic: PageDiagnostic, syntax: JSSyntaxDiagnostic? = nil) {
+        let network = diagnostic == .resourceLoadFailure || diagnostic == .navigationPolicyRejected
+        append(
+            .error,
+            .diagnostic,
+            diagnostic.summary,
+            category: network ? .network : .js,
+            position: syntax.map { Position(address: $0.sourceName, line: $0.line, column: $0.column) },
+            errorClass: diagnostic == .scriptSyntaxFailure ? "SyntaxError" : nil,
+            message: syntax?.message
+        )
+    }
+
+    func record(_ failure: PageDiagnostic.RuntimeFailure, details: JSExceptionDetails?) {
+        append(
+            .error,
+            .exception,
+            failure.rawValue,
+            frames: details?.frames.map(Frame.init) ?? [],
+            errorClass: failure.rawValue,
+            message: details?.message
+        )
+    }
+
+    static func position(in context: JSContext) -> Position? {
+        context.sourceFrames.first?.position.map(Position.init)
+    }
+
+    private func log(_ level: Level, _ text: String, in context: JSContext?, trace: Bool = false) {
+        let frames = context?.sourceFrames ?? []
+        append(
+            level,
+            .console,
+            text,
+            position: frames.first?.position.map(Position.init),
+            frames: trace || level == .error ? frames.map(Frame.init) : []
+        )
     }
 
     func install(in context: JSContext) throws {
+        context.enableSourceTracking()
         // Console's namespace inherits from a separate empty ordinary object.
         let namespace = context.makeHostObject(prototype: try context.makeObject())
         for level in Level.allCases {
-            namespace.defineHostFunction(level.rawValue) { [self] arguments in
-                if !arguments.isEmpty { append(level, .console, Self.message(arguments[...])) }
+            namespace.defineHostFunction(level.rawValue) { [self, weak context] arguments in
+                if !arguments.isEmpty { log(level, Self.message(arguments[...]), in: context) }
                 return .undefined
             }
+        }
+        namespace.defineHostFunction("trace") { [self, weak context] arguments in
+            log(.log, arguments.isEmpty ? "Trace" : Self.message(arguments[...]), in: context, trace: true)
+            return .undefined
         }
         namespace.defineHostFunction("clear") { [self] _ in
             clear()
             return .undefined
         }
-        namespace.defineHostFunction("assert") { [self] arguments in
+        namespace.defineHostFunction("assert") { [self, weak context] arguments in
             if arguments.first?.isTruthy != true {
-                append(.error, .console, Self.message(arguments.dropFirst(), assertion: true))
+                log(.error, Self.message(arguments.dropFirst(), assertion: true), in: context)
             }
             return .undefined
         }
