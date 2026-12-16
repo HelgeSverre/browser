@@ -172,6 +172,53 @@ import Testing
         }
     }
 
+    @Test func nthSyntaxRetainsTokenBoundariesAndSerializesCanonically() {
+        let document = Node(tag: "#document")
+        let root = Node(tag: "div")
+        document.append(root)
+        let first = Node(tag: "i")
+        let second = Node(tag: "i")
+        let third = Node(tag: "i")
+        root.append(first)
+        root.append(second)
+        root.append(third)
+
+        #expect(ElementSelector.serialized(":nth-child(odd)") == ":nth-child(2n+1)")
+        #expect(ElementSelector.serialized(":nth-child(+n - 1)") == ":nth-child(n-1)")
+        #expect(ElementSelector.serialized(":nth-child(-1n + 0)") == ":nth-child(-n)")
+        #expect(ElementSelector.serialized(":nth-child(0n + 2)") == ":nth-child(2)")
+        #expect(ElementSelector.serialized(":nth-child(+ n)") == nil)
+        #expect(ElementSelector.serialized(":nth-child(2 n + 1)") == nil)
+
+        #expect(ElementSelector(":nth-child(2n + 1)").matches(first))
+        #expect(!ElementSelector(":nth-child(2n + 1)").matches(second))
+        #expect(ElementSelector(":nth-child(2n + 1)").matches(third))
+    }
+
+    @Test func nthGrammarSeparatesSignsDimensionsAndOffsets() {
+        let valid = [
+            ("5n", "5n"), ("5N", "5n"), ("5n- 5", "5n-5"), ("-5n- 5", "-5n-5"),
+            ("n + 5", "n+5"), ("-n - 5", "-n-5"), (" +1 ", "1"), ("even", "2n"),
+        ]
+        for (input, expected) in valid {
+            #expect(ElementSelector.serialized(":nth-child(\(input))") == ":nth-child(\(expected))")
+        }
+        for input in ["5n- -5", "n- +5", "1 - n", "- 2n", "+2 n"] {
+            #expect(ElementSelector.serialized(":nth-child(\(input))") == nil)
+        }
+    }
+
+    @Test func selectorPreprocessingUsesOnlyCSSWhitespace() {
+        let parent = Node(tag: "div", attributes: ["class": "a"])
+        let child = Node(tag: "span", attributes: ["class": "b"])
+        parent.append(child)
+
+        #expect(ElementSelector(".a\u{000C}.b").matches(child))
+        #expect(ElementSelector(validating: ".a\u{000B}.b") == nil)
+        #expect(ElementSelector.serialized("item\0name") == "item\u{FFFD}name")
+        #expect(ElementSelector.serialized("item\u{007F}") == nil)
+    }
+
     @Test func functionalListsMatchAndCarryAppropriateSpecificity() {
         let node = Node(tag: "span", attributes: ["class": "hot"])
         let sheet = StyleSheet(
