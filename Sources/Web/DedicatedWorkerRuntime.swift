@@ -146,11 +146,12 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 self?.closeRequested = true
                 return .undefined
             }
+            context.installStructuredClone()
             context.setHostFunction("postMessage") { [weak self] arguments in
                 guard let self, let context = self.context else {
                     throw JSError.host("worker context is closed")
                 }
-                self.emit(.message(try context.cloneMessage(arguments.first ?? .undefined)))
+                try context.cloneMessage(arguments) { clone in self.emit(.message(clone)) }
                 return .undefined
             }
             self.context = context

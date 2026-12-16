@@ -1,4 +1,14 @@
 extension JSContext {
+    /// Invalidates the host's old buffer and all its views when replacing backing storage.
+    package func detachArrayBuffer(_ value: JSValue) throws {
+        try perform {
+            guard case .object(let object) = value, object.realm === interpreter.realm else {
+                throw JSError.type("ArrayBuffer detachment requires a buffer from this context")
+            }
+            try interpreter.detachArrayBuffer(value)
+        }
+    }
+
     /// The largest byte sequence accepted by fixed-length buffer-backed APIs.
     package var maximumBufferSourceByteLength: Int { JSArrayBuffer.maximumByteLength }
 

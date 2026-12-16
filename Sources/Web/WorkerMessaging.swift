@@ -163,8 +163,9 @@ private final class WorkerEndpoint {
         pending = request
         object.defineHostFunction("postMessage") { [weak self, weak context] arguments in
             guard let self, let context else { return .undefined }
-            let clone = try context.cloneMessage(arguments.first ?? .undefined)
-            try self.mailbox.post(clone, to: self.runtime)
+            try context.cloneMessage(arguments) { clone in
+                try self.mailbox.post(clone, to: self.runtime)
+            }
             return .undefined
         }
         object.defineHostFunction("terminate") { [weak self] _ in

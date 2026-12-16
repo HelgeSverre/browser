@@ -4,6 +4,38 @@ import Testing
 
 @Suite("Structured JavaScript value cloning")
 struct StructuredCloneTests {
+    @Test("cloning copies the backing bytes once and preserves distinct overlapping views")
+    func clonesViewsInReceivingRealm() throws {
+        let sender = JSContext()
+        let receiver = JSContext()
+        let source = try sender.evaluate(
+            """
+            const bytes = new Uint8Array([9, 8, 7, 6]);
+            const tail = bytes.subarray(1, 3);
+            const data = new DataView(bytes.buffer, 2, 2);
+            [tail, data, bytes.buffer, tail, bytes]
+            """
+        )
+        let clone = try sender.serializeStructuredClone(source)
+        try sender.evaluate("bytes[2] = 99")
+        receiver.setGlobal("copy", value: try receiver.reconstructStructuredClone(clone))
+        #expect(
+            try receiver.evaluate(
+                """
+                const [tail, data, buffer, again, bytes] = copy;
+                const initial = data.getUint8(0);
+                tail[1] = 42;
+                tail instanceof Uint8Array && data instanceof DataView && buffer instanceof ArrayBuffer &&
+                    tail === again && tail !== bytes && tail.buffer === buffer && data.buffer === buffer &&
+                    bytes.buffer === buffer && tail.byteOffset === 1 && tail.length === 2 &&
+                    data.byteOffset === 2 && data.byteLength === 2 && initial === 7 &&
+                    data.getUint8(0) === 42 && bytes[2] === 42 && bytes[3] === 6
+                """
+            ).description == "true"
+        )
+        #expect(try sender.evaluate("bytes[2]").description == "99")
+    }
+
     @Test("cloning rebuilds cycles, repeated references, holes, and array properties")
     func rebuildsGraphInReceivingRealm() throws {
         let sender = JSContext()
@@ -92,6 +124,39 @@ struct StructuredCloneTests {
                 try context.evaluate("'text'"),
                 limits: .init(maximumBytes: 3)
             )
+        }
+        let value = try context.evaluate("new Uint8Array(8)")
+        let buffer = try context.evaluate("new ArrayBuffer(1)")
+        let transfers = try context.makeArray([buffer])
+        #expect(throws: JSStructuredCloneError.maximumByteCountExceeded) {
+            try context.withStructuredClone(
+                value,
+                transfer: .sequence(transfers),
+                limits: .init(maximumBytes: 4)
+            ) { $0 }
+        }
+        #expect(throws: JSStructuredCloneError.maximumNodeCountExceeded) {
+            try context.serializeStructuredClone(value, limits: .init(maximumNodes: 1))
+        }
+        #expect(throws: JSError.budgetExceeded("queue full")) {
+            try context.withStructuredClone(value, transfer: .sequence(transfers)) { _ in
+                throw JSError.budgetExceeded("queue full")
+            }
+        }
+        #expect(try context.copiedArrayBufferBytes(buffer) == [0])
+    }
+
+    @Test("clone input rejects invalid backing references and ranges before allocating views")
+    func rejectsMalformedViewReferences() throws {
+        let context = JSContext()
+        for node in [
+            JSStructuredCloneNode.view(.uint8Array, buffer: 1, byteOffset: 0, byteLength: 0),
+            .view(.dataView, buffer: 0, byteOffset: 1, byteLength: Int.max),
+        ] {
+            let clone = JSStructuredClone(root: .reference(1), nodes: [.arrayBuffer([1]), node])
+            #expect(throws: JSStructuredCloneError.invalidGraph) {
+                try context.reconstructStructuredClone(clone)
+            }
         }
     }
 }

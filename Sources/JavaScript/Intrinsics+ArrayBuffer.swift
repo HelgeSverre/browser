@@ -1,12 +1,13 @@
 /// Fixed-length ArrayBuffer storage and its ECMAScript intrinsic surface.
 ///
-/// Views will retain this state object rather than copying its bytes. Until those views exist, the
-/// interpreter exposes only copied reads and checked writes to other host subsystems.
+/// All views retain this state, so detachment invalidates them together.
 final class JSArrayBuffer {
     /// A single allocation must stay bounded independently of the process address space.
     static let maximumByteLength = 64 * 1_024 * 1_024
 
     private var storage: [UInt8]?
+    /// Host-managed memory may have a detach key that excludes ordinary transfers.
+    var isTransferable = true
 
     init(byteLength: Int) throws {
         guard (0...Self.maximumByteLength).contains(byteLength) else {

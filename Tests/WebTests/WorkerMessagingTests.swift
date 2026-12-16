@@ -7,6 +7,105 @@ import Testing
 
 @Suite("Dedicated worker messages")
 struct WorkerMessagingTests {
+    @Test func transferIsAtomicAcrossInvalidEntriesAndReentrantGetters() throws {
+        let context = JSContext()
+        DOMException.install(in: context)
+        context.installStructuredClone()
+        try context.evaluate(
+            """
+            const bytes = new Uint8Array([1, 2]);
+            const first = bytes.buffer;
+            const second = new ArrayBuffer(1);
+            const data = new DataView(first);
+            const marker = new Error('getter');
+            const throwing = { get value() { throw marker; } };
+            function rejected(value, transfer) {
+                try { structuredClone(value, {transfer}); }
+                catch (error) { return error === marker ? 'getter' : error.name; }
+                return 'accepted';
+            }
+            """
+        )
+        for source in [
+            "rejected(throwing, [first, second, first])",
+            "rejected(throwing, [first, bytes])",
+            "rejected({ bad: () => 0 }, [first, second])",
+        ] {
+            #expect(try context.evaluate(source).description == "DataCloneError")
+        }
+        #expect(try context.evaluate("rejected(throwing, [first])").description == "getter")
+        #expect(try context.evaluate("!first.detached && !second.detached").description == "true")
+        #expect(
+            try context.evaluate(
+                """
+                rejected({ get value() {
+                    structuredClone(null, {transfer: [second]});
+                } }, [first, second])
+                """
+            ).description == "DataCloneError"
+        )
+        #expect(try context.evaluate("second.detached && bytes[1] === 2").description == "true")
+        #expect(try context.evaluate("rejected(null, [first, second])").description == "DataCloneError")
+        #expect(try context.evaluate("rejected(throwing, [first, second])").description == "getter")
+        #expect(
+            try context.evaluate(
+                """
+                const result = structuredClone({ bytes, get end() { bytes[1] = 5; } },
+                    { transfer: new Set([first]) });
+                result.bytes[1] === 5 && first.detached && bytes.buffer === first && bytes[0] === undefined
+                """
+            ).description == "true"
+        )
+        #expect(try context.evaluate("rejected(data, [])").description == "DataCloneError")
+        #expect(throws: JSError.self) { try context.evaluate("data.byteLength") }
+    }
+
+    @Test func transfersBackingStorageAcrossTheWorkerBoundaryInBothDirections() async throws {
+        let context = JSContext()
+        let host = WorkerHost(
+            context: context,
+            base: URL(string: "https://example.invalid/document")!,
+            loader: { _ in
+                """
+                self.onmessage = event => {
+                    const [view, data] = event.data;
+                    const copy = structuredClone(data);
+                    if (view.buffer !== data.buffer || copy.getUint8(0) !== 7) return;
+                    view[1] = 42;
+                    postMessage([view, data], { transfer: [view.buffer] });
+                    postMessage(view.length === 0 && data.buffer.detached);
+                };
+                """
+            }
+        )
+        try context.evaluate(
+            """
+            const worker = new Worker('echo.js');
+            const results = [];
+            worker.onmessage = event => {
+                if (typeof event.data === 'boolean') results.push(event.data);
+                else {
+                    const [view, data] = event.data;
+                    results.push(view instanceof Uint8Array && data instanceof DataView &&
+                        view.buffer === data.buffer && view.byteOffset === 1 && view[0] === 8 &&
+                        data.byteOffset === 2 && data.getUint8(0) === 42);
+                }
+            };
+            const bytes = new Uint8Array([9, 8, 7]);
+            const buffer = bytes.buffer;
+            worker.postMessage([bytes.subarray(1), new DataView(buffer, 2)], [buffer]);
+            results.push(buffer.detached && bytes.buffer === buffer && bytes.length === 0);
+            """
+        )
+        host.startPending(session: BrowserSession())
+        for _ in 0..<200 {
+            while try host.deliverNext() {}
+            if try context.evaluate("results.length").description == "3" { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(try context.evaluate("results.join(',')").description == "true,true,true")
+    }
+
     @Test func messagesAreClonedOrderedAndAsynchronous() async throws {
         let context = JSContext()
         let host = WorkerHost(
