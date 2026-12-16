@@ -35,6 +35,7 @@ public final class LayoutEngine {
     private var root: Box
     private let interactionCandidates: [Node]
     private var userActionMatcher: UserActionMatcher
+    private let embeddedContentProvider: ((ObjectIdentifier, CGSize) -> DisplayList?)?
     public var contentHeight: Double { root.frame.height }
     public convenience init(
         _ document: Node,
@@ -75,7 +76,8 @@ public final class LayoutEngine {
         images: [String: DecodedImage],
         fontSources: [LoadedFont],
         scale: Double,
-        scrollbarStyle: ScrollbarStyle
+        scrollbarStyle: ScrollbarStyle,
+        embeddedContentProvider: ((ObjectIdentifier, CGSize) -> DisplayList?)? = nil
     ) {
         engine = Engine(
             viewport: viewport,
@@ -85,6 +87,7 @@ public final class LayoutEngine {
             scale: scale
         )
         engine.scrollbarStyle = scrollbarStyle
+        self.embeddedContentProvider = embeddedContentProvider
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
         root = engine.build(document)
@@ -118,7 +121,8 @@ public final class LayoutEngine {
             scroll: scroll,
             canvasHeight: canvasHeight,
             scale: engine.scale,
-            candidates: interactionCandidates
+            candidates: interactionCandidates,
+            embeddedContentProvider: embeddedContentProvider
         )
     }
 

@@ -58,7 +58,8 @@ extension Engine {
         scroll: Double,
         canvasHeight: Double? = nil,
         scale: Double,
-        candidates: [Node]
+        candidates: [Node],
+        embeddedContentProvider: ((ObjectIdentifier, CGSize) -> DisplayList?)?
     ) -> LayoutResult {
         let canvas = CGRect(x: 0, y: 0, width: viewport.width, height: canvasHeight ?? viewport.height)
         var result = LayoutResult(
@@ -223,6 +224,13 @@ extension Engine {
                     )
                 {
                     commands.append(indicator)
+                }
+                if box.node.tag == "iframe",
+                    let child = embeddedContentProvider?(ObjectIdentifier(box.node), content.size)
+                {
+                    var composed = DisplayList(size: canvas.size, commands: commands)
+                    composed.append(child, at: origin, clippedTo: contentClip.bounds)
+                    commands = composed.commands
                 }
                 let clipLabel = box.select != nil && !box.lines.isEmpty
                 if clipLabel { commands.append(.clip(space.snapped(content), radius: 0)) }
