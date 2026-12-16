@@ -101,5 +101,8 @@ import Web
         _ = try await page.evaluateConsole("Object('ab')", in: console, session: session)
         let boxed = try #require(console.snapshot.last?.preview)
         #expect(boxed.properties.map(\.value.text) == ["a", "b", "2"])
+        _ = try await page.evaluateConsole("new Int32Array([-3])", in: console, session: session)
+        let typed = try #require(console.snapshot.last?.preview)
+        #expect(typed.text == "Int32Array" && typed.properties.first?.value.text == "-3")
     }
 }

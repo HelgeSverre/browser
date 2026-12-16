@@ -126,7 +126,7 @@ extension JSObject {
         case .promise: return .object("Promise")
         case .regExp: return .object("RegExp")
         case .arrayBuffer: return .object("ArrayBuffer")
-        case .typedArray: return .object("Uint8Array")
+        case .typedArray: return .object(typedArray?.elementKind.rawValue ?? "TypedArray")
         case .dataView: return .object("DataView")
         }
     }
