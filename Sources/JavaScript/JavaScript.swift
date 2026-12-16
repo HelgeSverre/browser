@@ -205,6 +205,21 @@ public final class JSContext {
         return .object(interpreter.makeArray(elements))
     }
 
+    package func serializeStructuredClone(
+        _ value: JSValue,
+        limits: JSStructuredCloneLimits = .default
+    ) throws -> JSStructuredClone {
+        try perform {
+            try JSStructuredCloneSerializer(interpreter: interpreter, limits: limits).serialize(value)
+        }
+    }
+
+    package func reconstructStructuredClone(_ clone: JSStructuredClone) throws -> JSValue {
+        try perform {
+            try JSStructuredCloneReconstructor(interpreter: interpreter).reconstruct(clone)
+        }
+    }
+
     /// The host may perform a checkpoint after unwinding the outermost callback.
     package var isExecuting: Bool { interpreter.activations != 0 }
 
