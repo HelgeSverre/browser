@@ -253,6 +253,14 @@ final class RendererTests: XCTestCase {
         commands: [.text(text, font, ink, origin: CGPoint(x: x, y: y), spacing: spacing)])
     }
     for scale in [1.0, 2.0] {
+      func glyph(at phase: Double) throws -> [UInt8] {
+        let frame = sample("H", x: 8 + phase / scale)
+        return rgbaBytes(try SoftwareRenderer.render(frame, scale: scale))
+      }
+      XCTAssertTrue(try glyph(at: 0) == glyph(at: 0.0625))
+      XCTAssertTrue(try glyph(at: 0.125) == glyph(at: 0.25))
+      XCTAssertFalse(try glyph(at: 0) == glyph(at: 0.25))
+
       let image = try SoftwareRenderer.render(sample(), scale: scale)
       let baseline = (19.25 * scale).rounded() / scale
       let aligned = try SoftwareRenderer.render(sample(y: baseline), scale: scale)

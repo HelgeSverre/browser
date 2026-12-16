@@ -131,13 +131,8 @@ public enum SoftwareRenderer {
         }
 
       case .text(let string, let font, let color, let origin, let spacing):
-        context.saveGState()
         let line = makeTextLine(string, font: font, color: color, spacing: spacing)
-        // Core Text glyph outlines are y-up. The browser canvas is y-down.
-        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        context.textPosition = CGPoint(x: origin.x, y: origin.y.snapped(to: scale))
-        CTLineDraw(line, context)
-        context.restoreGState()
+        drawText(line, color: color, origin: origin, scale: scale, in: context)
 
       case .tile(let image, let rect, let pattern):
         guard pattern.isValid else { continue }
@@ -504,6 +499,65 @@ func roundedPath(_ rect: CGRect, radius: Double) -> CGPath {
 func makeTextLine(_ string: String, font: CTFont, color: Color, spacing: TextSpacing) -> CTLine {
   let text = attributedText(string, font: font, spacing: spacing, color: cgColor(color))
   return CTLineCreateWithAttributedString(text)
+}
+
+/// Snap each shaped glyph independently in backing pixels. A single translation
+/// of the whole line cannot retain the fractional offsets between glyphs.
+private func drawText(_ line: CTLine, color: Color, origin: CGPoint, scale: Double, in context: CGContext) {
+  context.saveGState()
+  defer {
+    context.restoreGState()
+    // The text matrix and position are separate from the saved graphics state.
+    context.textMatrix = .identity
+    context.textPosition = .zero
+  }
+  let baseline = origin.y.snapped(to: scale)
+  guard let runs = horizontalRuns(in: line, origin: origin.x, scale: scale) else {
+    context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+    context.textPosition = CGPoint(x: origin.x, y: baseline)
+    CTLineDraw(line, context)
+    return
+  }
+  context.translateBy(x: 0, y: baseline)
+  context.scaleBy(x: 1, y: -1)
+  context.textMatrix = .identity
+  context.textPosition = .zero
+  context.setFillColor(cgColor(color))
+  for run in runs {
+    CTFontDrawGlyphs(run.font, run.glyphs, run.positions, run.glyphs.count, context)
+  }
+}
+
+private struct HorizontalRun {
+  let font: CTFont
+  let glyphs: [CGGlyph]
+  let positions: [CGPoint]
+}
+
+/// Keep color fonts, bidirectional text, marks and transformed runs on Core Text's
+/// whole-line path. Check every run before painting any glyphs.
+private func horizontalRuns(in line: CTLine, origin: CGFloat, scale: Double) -> [HorizontalRun]? {
+  var result: [HorizontalRun] = []
+  for value in CTLineGetGlyphRuns(line) as NSArray {
+    let run = value as! CTRun
+    let count = CTRunGetGlyphCount(run)
+    guard count > 0, !CTRunGetStatus(run).contains(.rightToLeft),
+          CTRunGetTextMatrix(run).isIdentity,
+          let fontValue = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] else { return nil }
+    let font = fontValue as! CTFont
+    guard CTFontGetMatrix(font).isIdentity,
+          !CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs) else { return nil }
+    var glyphs = [CGGlyph](repeating: 0, count: count)
+    var positions = [CGPoint](repeating: .zero, count: count)
+    CTRunGetGlyphs(run, CFRangeMake(0, count), &glyphs)
+    CTRunGetPositions(run, CFRangeMake(0, count), &positions)
+    for index in positions.indices {
+      guard glyphs[index] != 0, positions[index].y == 0 else { return nil }
+      positions[index].x = (origin + positions[index].x).snapped(to: scale * 4)
+    }
+    result.append(HorizontalRun(font: font, glyphs: glyphs, positions: positions))
+  }
+  return result
 }
 
 func pixelRect(_ rect: CGRect, scale: Double) -> CGRect {
