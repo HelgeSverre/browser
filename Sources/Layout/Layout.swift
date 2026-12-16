@@ -553,7 +553,8 @@ final class Engine {
         width: Double,
         height: Double? = nil,
         forcedWidth: Double? = nil,
-        forcedHeight: Double? = nil
+        forcedHeight: Double? = nil,
+        parent: BlockParent? = nil
     ) {
         prepare(box, width: width)
         box.emptyMargins = AdjoiningMargins()
@@ -579,6 +580,16 @@ final class Engine {
             )
         }
         let w = max(0, outer - extra.width)
+        if parent != nil {
+            // CSS 2 §10.3.3: resolve auto margins before positioning descendants.
+            let remaining = max(0, available - w - extra.width)
+            if box["margin-left"] == "auto" {
+                box.margin.left = box["margin-right"] == "auto" ? (remaining / 2).layoutUnit() : remaining
+            }
+            if box["margin-right"] == "auto" {
+                box.margin.right = remaining - (box["margin-left"] == "auto" ? box.margin.left : 0)
+            }
+        }
         let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
         let h = fixed.map { max(0, $0 - extra.height) }
         var natural = 0.0
@@ -595,7 +606,7 @@ final class Engine {
         } else if box.isTable {
             natural = table(box, width: w)
         } else {
-            natural = blockWithFloats(box, width: w, height: h)
+            natural = blockWithFloats(box, width: w, height: h, parent: parent)
             if box.select != nil, box.children.isEmpty {
                 natural = box.lineHeight
             }

@@ -5,6 +5,24 @@ import Testing
 
 @Suite("CSS float and clearance layout")
 struct FloatLayoutTests {
+    @Test(arguments: ["block", "flow-root"])
+    func nestedFloatsClearAtTheContainingFormattingContext(display: String) {
+        let sample = fixture(
+            [
+                ("wrap", "display:\(display);padding:4px 11px 7px"),
+                ("float", "float:right;width:26px;height:42px;margin-bottom:5px"),
+                ("after", "clear:both;height:15px"),
+            ],
+            structure: [("wrap", ["float"]), ("after", [])]
+        )
+        let result = render(sample)
+        let wrapper = frame(sample.nodes["wrap"]!, result)
+        let floated = frame(sample.nodes["float"]!, result)
+        let after = frame(sample.nodes["after"]!, result)
+        #expect(wrapper.height == (display == "block" ? 11 : 58))
+        #expect(after.minY == floated.maxY + (display == "block" ? 5 : 12))
+    }
+
     @Test("auto margins divide free space after sizing", arguments: [125, 200, 325])
     func horizontalMargins(available: Int) throws {
         let fixture = fixture(

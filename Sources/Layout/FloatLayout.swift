@@ -2,12 +2,10 @@ import CoreGraphics
 import Foundation
 import Graphics
 
-// CSS 2.2 §9.5 floats are maintained per block formatting context.  The
-// context records the margin boxes of direct float children, because margins
-// participate in the available horizontal space for following content.
 extension Engine {
-    func blockWithFloats(_ box: Box, width: Double, height: Double?) -> Double {
-        var context = FloatContext(width: width)
+    func blockWithFloats(_ box: Box, width: Double, height: Double?, parent: BlockParent?) -> Double {
+        let inherited = parent?.context(for: box, width: width)
+        let context = inherited ?? FloatContext(width: width)
         var y = 0.0
         var adjoining = AdjoiningMargins()
         var inlineRun: [(Box, InlineContext?)] = []
@@ -21,7 +19,7 @@ extension Engine {
                 in: box,
                 y: top,
                 width: width,
-                floats: !context.records.isEmpty && context.bottom > top ? context : nil
+                floats: context.bottom > top ? context : nil
             )
             if lineHeight > 0 {
                 hasInFlowBox = true
@@ -42,7 +40,7 @@ extension Engine {
                 // A preceding in-flow end margin moves a following float's
                 // margin box. The float remains out of flow, so retain the
                 // pending margin for a later ordinary sibling.
-                placeFloat(child, in: &context, at: y + adjoining.value, height: height)
+                placeFloat(child, in: context, at: y + adjoining.value, height: height)
                 return
             }
             // CSS 2 §9.2.1.1: an in-flow block splits the surrounding inline
@@ -66,35 +64,9 @@ extension Engine {
             let hypothetical = y + adjoining.value
             let top = context.cleared(hypothetical, by: clearMode(of: child))
 
-            if isTransparentFloatCarrier(child) {
-                // Floats in a block that shares its parent's formatting context
-                // can occupy the same row as subsequent sibling floats.
-                let origin = CGPoint(x: margin.left, y: top)
-                child.frame = CGRect(x: origin.x, y: origin.y, width: width - margin.horizontal, height: 0)
-                for grandchild in child.flow where floatSide(of: grandchild) != nil {
-                    blockifyFloat(grandchild)
-                    placeFloat(grandchild, in: &context, at: top, height: height)
-                    grandchild.frame.origin.x -= origin.x
-                    grandchild.frame.origin.y -= origin.y
-                }
-                adjoining.include(margin.bottom)
-                return
-            }
-
-            // A normal-flow block box keeps its containing block's width and
-            // can paint behind floats. Its inline descendants are handled by
-            // their own formatting context. Restricting this border box to the
-            // open float span would incorrectly shrink its background/border.
-            layout(child, width: width, height: height)
-            // CSS 2 §10.3.3 distributes positive space to automatic margins
-            // once the block's used width (including min/max constraints) is known.
-            let remaining = max(0, width - child.frame.width - child.margin.horizontal)
-            if child["margin-left"] == "auto" {
-                child.margin.left = child["margin-right"] == "auto" ? (remaining / 2).layoutUnit() : remaining
-            }
-            if child["margin-right"] == "auto" {
-                child.margin.right = remaining - (child["margin-left"] == "auto" ? child.margin.left : 0)
-            }
+            // Only line boxes narrow beside floats. A normal-flow block keeps
+            // its containing block's width and can paint behind a float.
+            layout(child, width: width, height: height, parent: BlockParent(floats: context, top: top))
             child.frame.origin = CGPoint(x: child.margin.left, y: top)
             if top == hypothetical, child.frame.height == 0, child.display == "block",
                 child.lines.isEmpty, !child.isReplaced
@@ -112,18 +84,14 @@ extension Engine {
         for child in box.children where !child.outOfFlow { visit(child) }
         flushInlineRun()
 
-        let containsFloats =
-            box.display == "flow-root" || box.display == "inline-block"
-            || box.display == "table-cell" || box.outOfFlow || floatSide(of: box) != nil
-            || ["hidden", "scroll", "auto"].contains(box["overflow"]) || box.node.tag == "html"
-        if !hasInFlowBox, !containsFloats, box.extras.height == 0, box.display == "block",
-            context.records.isEmpty, height == nil || height == 0
+        if !hasInFlowBox, inherited != nil, box.extras.height == 0, box.display == "block",
+            height == nil || height == 0
         {
             box.emptyMargins = adjoining
             return 0
         }
         let normalFlowBottom = y + adjoining.value
-        return containsFloats || !hasInFlowBox ? max(normalFlowBottom, context.bottom) : normalFlowBottom
+        return inherited == nil ? max(normalFlowBottom, context.bottom) : normalFlowBottom
     }
 }
 
@@ -143,20 +111,60 @@ extension Engine {
         var width: Double { max(0, right - left) }
     }
 
-    struct FloatContext {
-        let width: Double
-        var records: [FloatRecord] = []
+    struct BlockParent {
+        let floats: FloatContext
+        let top: Double
 
-        private(set) var bottom = 0.0
+        func context(for box: Box, width: Double) -> FloatContext? {
+            guard box.display == "block", box.node.tag != "html",
+                !["hidden", "scroll", "auto"].contains(box["overflow"])
+            else { return nil }
+            let offset = CGPoint(
+                x: box.margin.left + box.border.left + box.padding.left,
+                y: top + box.border.top + box.padding.top
+            )
+            return floats.nested(at: offset, width: width)
+        }
+    }
+
+    // CSS 2 §9.5 and §10.6.7: float margin boxes belong to the formatting
+    // context. Descendants query them relative to their own content origin.
+    struct FloatContext {
+        private final class Storage {
+            var records: [FloatRecord] = []
+            var bottom = -Double.infinity
+        }
+
+        let width: Double
+        private let origin: CGPoint
+        private let storage: Storage
+        var bottom: Double { storage.bottom - origin.y }
+
+        init(width: Double) {
+            self.width = width
+            origin = .zero
+            storage = Storage()
+        }
+
+        private init(width: Double, origin: CGPoint, storage: Storage) {
+            self.width = width
+            self.origin = origin
+            self.storage = storage
+        }
+
+        func nested(at offset: CGPoint, width: Double) -> Self {
+            let point = CGPoint(x: origin.x + offset.x, y: origin.y + offset.y)
+            return Self(width: width, origin: point, storage: storage)
+        }
 
         func span(at y: Double, lineHeight: Double) -> FloatSpan {
-            let probe = CGRect(x: 0, y: y, width: width, height: max(1 / 64, lineHeight))
+            let probe = CGRect(x: origin.x, y: y + origin.y, width: width, height: max(1 / 64, lineHeight))
             var left = 0.0
             var right = width
-            for record in records where record.marginBox.intersects(probe) {
+            for record in storage.records where record.marginBox.intersects(probe) {
                 switch record.side {
-                case .left: left = max(left, record.marginBox.maxX)
-                case .right: right = min(right, record.marginBox.minX)
+                case .left: left = max(left, record.marginBox.maxX - origin.x)
+                case .right: right = min(right, record.marginBox.minX - origin.x)
                 }
             }
             return FloatSpan(left: min(width, left), right: max(0, right))
@@ -164,27 +172,24 @@ extension Engine {
 
         func cleared(_ y: Double, by clear: ClearMode) -> Double {
             guard clear != .none else { return y }
-            return
-                records
-                .filter {
-                    clear == .both || ($0.side == .left && clear == .left)
-                        || ($0.side == .right && clear == .right)
-                }
-                .filter { Double($0.marginBox.maxY) > y }
-                .map { Double($0.marginBox.maxY) }
-                .max() ?? y
+            var result = y
+            for record in storage.records
+            where clear == .both || (record.side == .left && clear == .left)
+                || (record.side == .right && clear == .right)
+            {
+                result = max(result, record.marginBox.maxY - origin.y)
+            }
+            return result
         }
 
         func nextBottom(after y: Double) -> Double? {
-            records
-                .map { Double($0.marginBox.maxY) }
-                .filter { $0 > y }
-                .min()
+            storage.records.lazy.map { $0.marginBox.maxY - origin.y }.filter { $0 > y }.min()
         }
 
-        mutating func add(_ record: FloatRecord) {
-            records.append(record)
-            bottom = max(bottom, record.marginBox.maxY)
+        func add(_ record: FloatRecord) {
+            let bounds = record.marginBox.offsetBy(dx: origin.x, dy: origin.y)
+            storage.records.append(FloatRecord(side: record.side, marginBox: bounds))
+            storage.bottom = max(storage.bottom, bounds.maxY)
         }
     }
 }
@@ -192,7 +197,7 @@ extension Engine {
 extension Engine {
     fileprivate func placeFloat(
         _ child: Box,
-        in context: inout FloatContext,
+        in context: FloatContext,
         at initialY: Double,
         height: Double?
     ) {
@@ -265,21 +270,6 @@ extension Engine {
         case "inline-grid": box.display = "grid"
         default: break
         }
-    }
-
-    fileprivate func isTransparentFloatCarrier(_ box: Box) -> Bool {
-        let directFlow = box.flow
-        guard !directFlow.isEmpty,
-            directFlow.allSatisfy({ floatSide(of: $0) != nil }),
-            !box.display.contains("flex"), !box.display.contains("grid"), box.display != "table",
-            !["hidden", "scroll", "auto", "clip"].contains(box["overflow"]),
-            box["position"].isEmpty || box["position"] == "static",
-            box["clear"].isEmpty || box["clear"] == "none",
-            box["height"].isEmpty || box["height"] == "auto"
-        else { return false }
-        return box.margin.horizontal == 0 && box.margin.vertical == 0
-            && box.padding.horizontal == 0 && box.padding.vertical == 0
-            && box.border.horizontal == 0 && box.border.vertical == 0
     }
 
     fileprivate func clearMode(of box: Box) -> ClearMode {
