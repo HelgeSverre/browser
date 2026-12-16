@@ -264,13 +264,19 @@ public final class TabItem: InteractiveView {
         return true
     }
 
+    /// Further actions for assistive technology, offered after Close: what the owner lets a user
+    /// do to the item without a pointer, such as moving it.
+    public var moreActions: [NSAccessibilityCustomAction] = []
+
     public override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
-        guard !isPinned, onClose != nil else { return nil }
-        return [
-            NSAccessibilityCustomAction(name: "Close") { [weak self] in
+        var actions = moreActions
+        if !isPinned, onClose != nil {
+            let close = NSAccessibilityCustomAction(name: "Close") { [weak self] in
                 self?.onClose?()
                 return true
             }
-        ]
+            actions.insert(close, at: 0)
+        }
+        return actions.isEmpty ? nil : actions
     }
 }
