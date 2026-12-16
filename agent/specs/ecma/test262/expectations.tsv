@@ -776,4 +776,3 @@ language/statements/switch/scope-lex-async-generator.js	sloppy	unsupported-synta
 language/statements/switch/scope-lex-async-generator.js	strict	unsupported-syntax
 language/statements/switch/scope-lex-generator.js	sloppy	unsupported-syntax
 language/statements/switch/scope-lex-generator.js	strict	unsupported-syntax
-language/statements/with/get-mutable-binding-binding-deleted-in-get-unscopables-strict-mode.js	sloppy	assertion

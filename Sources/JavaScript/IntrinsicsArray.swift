@@ -355,14 +355,17 @@ extension JSInterpreter {
             let callback = try interpreter.requireCallable(arguments.at(1), operation)
             let record = try interpreter.getIterator(items)
             var result: [(key: JSValue, values: [JSValue])] = []
+            var positions: [JSCollectionKey: Int] = [:]
             var index = 0.0
             while let value = try interpreter.iteratorStep(record) {
                 let group = try interpreter.closingOnThrow(record) {
                     try key(try interpreter.call(callback, this: .undefined, [value, .number(index)]))
                 }
-                if let position = result.firstIndex(where: { JSInterpreter.sameValue($0.key, group) }) {
+                let lookup = JSCollectionKey(group)
+                if let position = positions[lookup] {
                     result[position].values.append(value)
                 } else {
+                    positions[lookup] = result.count
                     result.append((group, [value]))
                 }
                 index += 1

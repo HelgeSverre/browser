@@ -474,6 +474,12 @@ struct LanguageSemanticsTests {
     func keyedCollections() throws {
         #expect(
             try value(
+                #"""
+                const groups = Map.groupBy(['\u00e9', 'e\u0301', -0, +0, NaN, NaN], item => item);
+                [groups.size, groups.get('e\u0301').length, groups.get(0).length, groups.get(NaN).length].join()
+                """#) == "4,1,2,2")
+        #expect(
+            try value(
                 """
                 var m = new Map([['a', 1], [NaN, 2]]); m.set(-0, 3).set('a', 4); m.delete(NaN);
                 var s = new Set([1, 1, '1', 2]);

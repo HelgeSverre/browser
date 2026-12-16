@@ -715,7 +715,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/variable` | 81 | 113 | 2 | 0 |
 | `language/statements/variable/dstr` | 97 | 166 | 28 | 0 |
 | `language/statements/while` | 38 | 65 | 7 | 0 |
-| `language/statements/with` | 181 | 169 | 12 | 1 |
+| `language/statements/with` | 181 | 170 | 12 | 0 |
 | `language/types/boolean` | 5 | 10 | 0 | 0 |
 | `language/types/list` | 3 | 6 | 0 | 0 |
 | `language/types/null` | 4 | 8 | 0 | 0 |
@@ -725,7 +725,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32226 | 45924 | 15651 | 777 |
+| **Total** | 32226 | 45925 | 15651 | 776 |
 
 ## Skipped
 
@@ -774,7 +774,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | unsupported-syntax | 472 |
 | limit | 110 |
 | exception: ReferenceError | 80 |
-| assertion | 49 |
+| assertion | 48 |
 | syntax-error | 42 |
 | exception: SyntaxError | 20 |
 | exception: TypeError | 2 |

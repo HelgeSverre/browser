@@ -1227,7 +1227,11 @@ final class JSInterpreter {
     }
 
     func readBinding(_ name: String, in holder: JSScope) throws -> JSValue {
-        if let object = holder.object { return try get(object, name) }
+        if let object = holder.object {
+            // An unscopables getter can delete the property after HasBinding.
+            if strict, !hasProperty(object, name) { throw JSError.reference("'\(name)' is not defined") }
+            return try get(object, name)
+        }
         guard let binding = holder.bindings[name] else { return .undefined }
         guard binding.initialized else {
             throw JSError.reference("cannot access '\(name)' before initialization")
