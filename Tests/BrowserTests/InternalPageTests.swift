@@ -1,0 +1,54 @@
+import Foundation
+import Testing
+
+@testable import Browser
+
+struct InternalPageTests {
+    @Test(arguments: [
+        (InternalPage.start, "about:start"),
+        (.settings(.appearance), "about:settings/appearance"),
+        (.settings(.tabs), "about:settings/tabs"),
+        (.settings(.bookmarks), "about:settings/bookmarks"),
+    ])
+    func eachPageHasOneAddressThatReadsBackAsThePage(page: InternalPage, address: String) throws {
+        #expect(page.url.absoluteString == address)
+        #expect(InternalPage(url: page.url) == page)
+        #expect(InternalPage(url: try #require(URL(string: address))) == page)
+    }
+
+    @Test func everyPageIsListedOnce() {
+        #expect(InternalPage.allCases.count == 1 + InternalPage.SettingsSection.allCases.count)
+        #expect(Set(InternalPage.allCases.map(\.url)).count == InternalPage.allCases.count)
+    }
+
+    @Test(arguments: [
+        ("about:settings", InternalPage.settings(.appearance)),
+        ("ABOUT:Start", .start),
+        ("About:Settings/Tabs", .settings(.tabs)),
+    ])
+    func readsTheBareSettingsAddressAndIgnoresCase(address: String, page: InternalPage) throws {
+        #expect(InternalPage(url: try #require(URL(string: address))) == page)
+    }
+
+    @Test(arguments: [
+        "about:blank",
+        "about:settings/unknown",
+        "about:start/appearance",
+        "about:settings/tabs/extra",
+        "about:settings#tabs",
+        "https://example.org/start",
+        "https://example.org/about:start",
+        "file:///settings",
+    ])
+    func rejectsOtherAddresses(address: String) throws {
+        #expect(InternalPage(url: try #require(URL(string: address))) == nil)
+    }
+
+    @Test func titlesNameThePageAndEachSettingsSection() {
+        #expect(InternalPage.start.title == "New Tab")
+        for section in InternalPage.SettingsSection.allCases {
+            #expect(InternalPage.settings(section).title == "Settings")
+        }
+        #expect(InternalPage.SettingsSection.allCases.map(\.title) == ["Appearance", "Tabs", "Bookmarks"])
+    }
+}
