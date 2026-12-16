@@ -17,6 +17,7 @@ final class FontBook {
     private static let cacheLimit = 512
     private static let minimumPointSize = 0.1
     private static let weightAxisTag: UInt32 = 0x7767_6874  // OpenType 'wght'
+    private static let widthAxisTag: UInt32 = 0x7764_7468  // OpenType 'wdth'
     private static let italicMismatchPenalty: CGFloat = 100
     private static let systemFamilies: Set<String> = [
         "system-ui", "-apple-system", "blinkmacsystemfont", "ui-sans-serif",
@@ -40,6 +41,7 @@ final class FontBook {
         let family: String
         let size: Double
         let weight: Double
+        let width: Double
         let italic: Bool
     }
     private var resolved: [FontKey: FontCascade] = [:]
@@ -56,10 +58,17 @@ final class FontBook {
 
     init(sources: [LoadedFont], viewportWidth: Double) {
         self.viewportWidth = viewportWidth
+        var descriptorsBySource: [String: [CTFontDescriptor]] = [:]
         for source in sources {
-            // In-memory descriptors never install a font system-wide.
-            let descriptors =
-                CTFontManagerCreateFontDescriptorsFromData(source.data as CFData) as! [CTFontDescriptor]
+            // Multiple @font-face rules can expose different ranges of the same file.
+            let descriptors: [CTFontDescriptor]
+            if let path = source.rule?.source, let cached = descriptorsBySource[path] {
+                descriptors = cached
+            } else {
+                descriptors =
+                    CTFontManagerCreateFontDescriptorsFromData(source.data as CFData) as! [CTFontDescriptor]
+                if let path = source.rule?.source { descriptorsBySource[path] = descriptors }
+            }
             guard !descriptors.isEmpty else { continue }
             let key = Self.normalized(source.family)
             pageFaces[key, default: []].append(Face(descriptors: descriptors, rule: source.rule))
@@ -83,16 +92,24 @@ final class FontBook {
         cascade(family: family, size: size, weight: weight, italic: italic).primary
     }
 
-    func cascade(family: String, size: Double, weight: Double, italic: Bool) -> FontCascade {
-        let key = FontKey(family: family, size: size, weight: weight, italic: italic)
+    func cascade(
+        family: String,
+        size: Double,
+        weight: Double,
+        width: Double = CSSFontWidth.normal,
+        italic: Bool
+    ) -> FontCascade {
+        let key = FontKey(family: family, size: size, weight: weight, width: width, italic: italic)
         if let fonts = resolved[key] { return fonts }
-        let fonts = resolve(family: family, size: size, weight: weight, italic: italic)
+        let fonts = resolve(family: family, size: size, weight: weight, width: width, italic: italic)
         if resolved.count >= Self.cacheLimit { resolved.removeAll(keepingCapacity: true) }
         resolved[key] = fonts
         return fonts
     }
 
-    private func resolve(family: String, size: Double, weight: Double, italic: Bool) -> FontCascade {
+    private func resolve(family: String, size: Double, weight: Double, width: Double, italic: Bool)
+        -> FontCascade
+    {
         let pointSize = CGFloat(max(Self.minimumPointSize, size))
         var faces: [FontCascade.Face] = []
         for requested in cssFontFamilies(family) {
@@ -103,14 +120,20 @@ final class FontBook {
                     $0.rule?.media?.matches(viewportWidth: viewportWidth) ?? true
                 }
                 if !active.isEmpty {
-                    let ranked = active.sorted {
+                    let matched = CSSFontWidth.match(width, in: active.compactMap { $0.rule?.matchingWidth })
+                    let ranked = active.filter { $0.rule?.matchingWidth.contains(matched) ?? true }.sorted {
                         Self.rank($0.rule, weight: weight, italic: italic)
                             < Self.rank($1.rule, weight: weight, italic: italic)
                     }
                     for entry in ranked {
-                        let range = entry.rule?.weight ?? 1...1000
-                        let coordinate = min(range.upperBound, max(range.lowerBound, weight))
-                        let font = pageFont(entry, size: pointSize, weight: coordinate, italic: italic)
+                        let font = pageFont(
+                            entry,
+                            size: pointSize,
+                            weight: entry.rule?.weight.map { min($0.upperBound, max($0.lowerBound, weight)) }
+                                ?? weight,
+                            width: entry.rule?.width == nil ? width : matched,
+                            italic: italic
+                        )
                         faces.append(
                             .init(
                                 font: font,
@@ -123,21 +146,22 @@ final class FontBook {
                 }
             }
             if let systemFont = systemFont(named: key, size: pointSize, weight: weight, italic: italic) {
-                return FontCascade(faces: faces, fallback: systemFont)
+                return FontCascade(faces: faces, fallback: systemFace(systemFont, width: width))
             }
         }
 
         let fallback =
             descriptorFont(family: "Helvetica", size: pointSize, weight: weight, italic: italic)
             ?? systemUI(size: pointSize, weight: weight, italic: italic)
-        return FontCascade(faces: faces, fallback: fallback)
+        return FontCascade(faces: faces, fallback: systemFace(fallback, width: width))
     }
 
     /// CSS Fonts §5.2 searches toward 500 first for requests between 400 and 500.
     private static func rank(_ rule: FontFaceRule?, weight: Double, italic: Bool) -> (Int, Int, Double) {
         guard let rule else { return (0, 0, 0) }
         let style = rule.italic == italic ? 0 : 1
-        let matched = min(rule.weight.upperBound, max(rule.weight.lowerBound, weight))
+        let matched =
+            rule.weight.map { min($0.upperBound, max($0.lowerBound, weight)) } ?? CSSFontWeight.normal
         if matched == weight { return (style, 0, 0) }
         if (400...500).contains(weight) {
             if matched > 500 { return (style, 3, matched) }
@@ -147,8 +171,10 @@ final class FontBook {
         return (style, preferred ? 1 : 2, abs(matched - weight))
     }
 
-    private func pageFont(_ face: Face, size: CGFloat, weight: Double, italic: Bool) -> CTFont {
-        if let variable = variableFont(descriptor: face.descriptors[0], size: size, cssWeight: weight) {
+    private func pageFont(_ face: Face, size: CGFloat, weight: Double, width: Double, italic: Bool) -> CTFont
+    {
+        let base = CTFontCreateWithFontDescriptor(face.descriptors[0], size, nil)
+        if let variable = variableFont(base, descriptor: face.descriptors[0], width: width, weight: weight) {
             return variable
         }
         let desiredWeight = Self.coreTextWeight(weight)
@@ -221,29 +247,44 @@ final class FontBook {
         }
     }
 
-    /// Requests a font's raw OpenType `wght` axis. CSS numeric weights are
-    /// expressed in the same 1...1000 coordinate space, while CoreText's
-    /// `kCTFontWeightTrait` is a non-linear, platform-specific scale. Using the
-    /// axis avoids turning CSS 600 into Bold or CSS 800 into Black.
-    private func variableFont(descriptor: CTFontDescriptor, size: CGFloat, cssWeight: Double) -> CTFont? {
-        let base = CTFontCreateWithFontDescriptor(descriptor, size, nil)
-        guard let axes = CTFontCopyVariationAxes(base) as? [[CFString: Any]],
-            let weightAxis = axes.first(where: {
-                ($0[kCTFontVariationAxisIdentifierKey] as? NSNumber)?.uint32Value == Self.weightAxisTag
-            }),
-            let identifier = weightAxis[kCTFontVariationAxisIdentifierKey] as? NSNumber,
-            let minimum = weightAxis[kCTFontVariationAxisMinimumValueKey] as? NSNumber,
-            let maximum = weightAxis[kCTFontVariationAxisMaximumValueKey] as? NSNumber
-        else {
-            return nil
-        }
+    private func systemFace(_ font: CTFont, width: Double) -> CTFont {
+        guard width != CSSFontWidth.normal else { return font }
+        return variableFont(font, descriptor: CTFontCopyFontDescriptor(font), width: width, weight: nil)
+            ?? font
+    }
 
-        let coordinate = min(maximum.doubleValue, max(minimum.doubleValue, cssWeight))
+    /// A file's first named instance can be condensed even when CSS requests
+    /// normal. Start from the original file descriptor: copying the instantiated
+    /// font's descriptor can retain named-instance advances at default coordinates.
+    private func variableFont(
+        _ base: CTFont,
+        descriptor: CTFontDescriptor,
+        width: Double,
+        weight: Double?
+    ) -> CTFont? {
+        guard let axes = CTFontCopyVariationAxes(base) as? [[CFString: Any]] else { return nil }
+        var coordinates: [NSNumber: Double] = [:]
+        for axis in axes {
+            guard let identifier = axis[kCTFontVariationAxisIdentifierKey] as? NSNumber,
+                let minimum = axis[kCTFontVariationAxisMinimumValueKey] as? NSNumber,
+                let maximum = axis[kCTFontVariationAxisMaximumValueKey] as? NSNumber
+            else { continue }
+            let value: Double
+            switch identifier.uint32Value {
+            case Self.widthAxisTag: value = width
+            case Self.weightAxisTag:
+                guard let weight else { continue }
+                value = weight
+            default: continue
+            }
+            coordinates[identifier] = min(maximum.doubleValue, max(minimum.doubleValue, value))
+        }
+        guard !coordinates.isEmpty else { return nil }
         let adjusted = CTFontDescriptorCreateCopyWithAttributes(
             descriptor,
-            [kCTFontVariationAttribute: [identifier: coordinate]] as CFDictionary
+            [kCTFontVariationAttribute: coordinates] as CFDictionary
         )
-        return CTFontCreateWithFontDescriptor(adjusted, size, nil)
+        return CTFontCreateWithFontDescriptor(adjusted, CTFontGetSize(base), nil)
     }
 
     private static func faceDistance(_ descriptor: CTFontDescriptor, desiredWeight: CGFloat, italic: Bool)

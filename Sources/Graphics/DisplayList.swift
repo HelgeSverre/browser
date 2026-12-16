@@ -48,13 +48,20 @@ public struct GroupEffects: Sendable {
     }
 }
 
+/// Sampling for a raster image as it is painted into its destination rectangle.
+public enum BitmapSampling: Sendable {
+    case auto
+    case crispEdges
+    case pixelated
+}
+
 /// CSS pixels from the top left. Text origins specify the baseline.
 public enum DrawCommand {
     case fill(CGRect, Color, radii: CornerRadii)
     case stroke(CGRect, Color, width: Double, radii: CornerRadii)
     case shadow(BoxShadow)
     case text(String, CTFont, Color, origin: CGPoint, spacing: TextSpacing)
-    case image(CGImage, CGRect)
+    case image(CGImage, CGRect, sampling: BitmapSampling = .auto)
     case tile(CGImage, CGRect, pattern: TilePattern)
     case gradient(Gradient, CGRect)
     case clip(CGRect, radii: CornerRadii)
@@ -81,7 +88,7 @@ extension DrawCommand {
     /// Conservative ink bounds used to limit transient compositing surfaces.
     private var paintBounds: CGRect? {
         switch self {
-        case .fill(let rect, _, _), .stroke(let rect, _, _, _), .image(_, let rect),
+        case .fill(let rect, _, _), .stroke(let rect, _, _, _), .image(_, let rect, _),
             .tile(_, let rect, _), .gradient(_, let rect):
             return rect
         case .shadow(let shadow):
@@ -120,10 +127,13 @@ extension DrawCommand {
         return result
     }
 
-    package func offset(_ point: CGPoint) -> DrawCommand {
+    package func offset(_ point: CGPoint, snappingFillYTo scale: Double? = nil) -> DrawCommand {
         func move(_ rect: CGRect) -> CGRect { rect.offsetBy(dx: point.x, dy: point.y) }
         switch self {
-        case .fill(let rect, let color, let radii): return .fill(move(rect), color, radii: radii)
+        case .fill(let rect, let color, let radii):
+            var target = move(rect)
+            if let scale { target.origin.y = target.origin.y.snapped(to: scale) }
+            return .fill(target, color, radii: radii)
         case .stroke(let rect, let color, let width, let radii):
             return .stroke(move(rect), color, width: width, radii: radii)
         case .clip(let rect, let radii): return .clip(move(rect), radii: radii)
@@ -131,7 +141,7 @@ extension DrawCommand {
         case .shadow(var shadow):
             shadow.box = move(shadow.box)
             return .shadow(shadow)
-        case .image(let image, let rect): return .image(image, move(rect))
+        case .image(let image, let rect, let sampling): return .image(image, move(rect), sampling: sampling)
         case .tile(let image, let rect, let pattern): return .tile(image, move(rect), pattern: pattern)
         case .gradient(let gradient, let rect): return .gradient(gradient, move(rect))
         case .text(let text, let font, let color, let origin, let spacing):
@@ -143,7 +153,11 @@ extension DrawCommand {
                 spacing: spacing
             )
         case .group(let bounds, let effects, let commands):
-            return .group(bounds: move(bounds), effects: effects, commands: commands.map { $0.offset(point) })
+            return .group(
+                bounds: move(bounds),
+                effects: effects,
+                commands: commands.map { $0.offset(point, snappingFillYTo: scale) }
+            )
         case .restore: return .restore
         }
     }

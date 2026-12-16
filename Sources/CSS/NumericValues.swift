@@ -10,6 +10,57 @@ package func cssNumber(_ text: String) -> Double? {
     return value
 }
 
+/// CSS Fonts §2.3. Keywords remain specified values until the cascade has
+/// substituted variables. Computed widths are always percentages.
+package enum CSSFontWidth {
+    package static let normal = 100.0
+    static let keywords: [String: Double] = [
+        "ultra-condensed": 50, "extra-condensed": 62.5, "condensed": 75, "semi-condensed": 87.5,
+        "normal": normal, "semi-expanded": 112.5, "expanded": 125, "extra-expanded": 150,
+        "ultra-expanded": 200,
+    ]
+
+    static func number(_ input: String) -> Double? {
+        if input.contains("(") { return calculation(input).map { max(0, $0) } }
+        if let width = keywords[input.lowercased()] { return width }
+        guard input.last == "%", let width = cssNumber(String(input.dropLast())), width >= 0 else {
+            return nil
+        }
+        return width
+    }
+
+    static func specified(_ input: String) -> String? {
+        if input.contains("(") {
+            return calculation(input).map { "calc(" + CSSPropertyValue.serialize($0) + "%)" }
+        }
+        if keywords[input.lowercased()] != nil { return input.lowercased() }
+        return number(input).map { CSSPropertyValue.serialize($0) + "%" }
+    }
+
+    private static func calculation(_ input: String) -> Double? {
+        guard CSSPropertyValue.mathFunction(input) != nil else { return nil }
+        return CSSLength.calculatedPercentage(input)
+    }
+
+    /// CSS Fonts §5.2 selects width before style and weight, searching
+    /// toward narrower faces first through 100% and wider ones above it.
+    package static func match(_ requested: Double, in ranges: [ClosedRange<Double>]) -> Double {
+        func rank(_ width: Double) -> (Int, Double) {
+            let preferred = requested <= normal ? width <= requested : width >= requested
+            return (preferred ? 0 : 1, abs(requested - width))
+        }
+        return ranges.map { min($0.upperBound, max($0.lowerBound, requested)) }
+            .min { rank($0) < rank($1) } ?? requested
+    }
+
+    static func computed(_ input: String?, inheriting inherited: String?) -> String {
+        guard let input, input.lowercased() != "initial" else { return "100%" }
+        if input == inherited { return input }
+        guard let width = number(input) else { return inherited ?? "100%" }
+        return CSSPropertyValue.serialize(width) + "%"
+    }
+}
+
 package enum CSSFontWeight {
     package static let normal = 400.0
     private static let bold = 700.0
@@ -82,6 +133,8 @@ enum CSSPropertyValue {
                 return nil
             }
             return count
+        case "font-width":
+            return CSSFontWidth.specified(input)
         case "font-weight":
             if ["normal", "bold", "bolder", "lighter"].contains(input.lowercased()) {
                 return input.lowercased()
@@ -128,6 +181,13 @@ enum CSSPropertyValue {
         case "clip-path":
             if input.lowercased() == "none" { return "none" }
             return CSSInsetClipPath(input) == nil ? nil : input
+        case "image-rendering":
+            let keyword = cssUnescapeIdentifier(input)?.lowercased()
+            let supported = [
+                "auto", "smooth", "high-quality", "pixelated", "crisp-edges", "optimizespeed",
+                "optimizequality",
+            ]
+            return keyword.flatMap { supported.contains($0) ? $0 : nil }
         case "background-image":
             return normalizedBackgroundImages(input)
         case "transform":
@@ -153,7 +213,7 @@ enum CSSPropertyValue {
         return serialize(number)
     }
 
-    private static func mathFunction(_ input: String) -> String? {
+    fileprivate static func mathFunction(_ input: String) -> String? {
         guard let open = input.firstIndex(of: "("), input.last == ")",
             [
                 "calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "sign", "hypot", "pow", "sqrt",

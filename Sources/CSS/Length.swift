@@ -37,6 +37,24 @@ package struct CSSLength {
         }
     }
 
+    /// For a percentage-only property the expression must stay independent
+    /// of font and viewport units. A basis of 100 preserves percentage units.
+    static func calculatedPercentage(_ value: String) -> Double? {
+        guard value.utf8.count <= 65_536 else { return nil }
+        var parser = LengthExpressionParser(
+            value,
+            fontSize: 0,
+            rootFontSize: 0,
+            zeroAdvance: nil,
+            viewport: .zero,
+            percentageBasis: 100
+        )
+        guard parser.hasOnlyNumbersAndPercentages, case .length(let result) = parser.parse(),
+            result.isFinite
+        else { return nil }
+        return result
+    }
+
     /// Preserve a number-valued calculation for properties such as line-height.
     package func evaluate(_ value: String, basis: Double) -> Value? {
         guard !value.isEmpty, value.utf8.count <= 65_536 else { return nil }
@@ -84,6 +102,11 @@ private struct LengthExpressionParser {
         self.zeroAdvance = zeroAdvance
         self.viewport = viewport
         self.percentageBasis = percentageBasis
+    }
+
+    var hasOnlyNumbersAndPercentages: Bool {
+        for case .number(_, let unit) in tokens where !unit.isEmpty && unit != "%" { return false }
+        return true
     }
 
     mutating func parse() -> Value? {
