@@ -187,6 +187,10 @@ public final class Page {
             fontSources: loadedFonts,
             scale: scale,
             scrollbarStyle: scrollbarStyle,
+            canvasProvider: permitsScripting
+                ? { [weak self] node in
+                    (CanvasDimensions(node).size, self?.scripts?.canvases.image(for: node))
+                } : nil,
             embeddedContentProvider: { [weak self] id, size, scale, scrollbarStyle in
                 self?.inlineFrames[id]?.displayList(
                     viewport: size,

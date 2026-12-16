@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import Metal
 import PixelTest
 import Synchronization
 import Testing
@@ -23,6 +25,54 @@ struct SnapshotTests {
             options.fullPage, options.classicScrollbars, options.metal, options.scripts,
             options.diagnostics, options.trace,
         ]
+    }
+
+    @Test(arguments: [false, true])
+    func canvasImageDataPaintsClippedRowsAndReplacesTransparentPixels(metal: Bool) async throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appending(path: "index.html")
+        let output = folder.appending(path: "result.png")
+        try """
+        <style>body{margin:0;background:black}canvas{display:block}</style>
+        <body><script>
+          const c = document.createElement("canvas");
+          c.width = 2; c.height = 2;
+          const ctx = c.getContext("2d");
+          const p = ctx.createImageData(3, 2);
+          p.data.set([0,0,0,0, 300,-2,0,255, 0,0,255,255]);
+          p.data[17] = 251.5; p.data[19] = 300;
+          p.data.set([255,0,0,128], 20);
+          ctx.putImageData(p, -1, 0);
+          p.data[4] = 0;
+          ctx.putImageData(p, 1, 0, 1, 1, -1, -1);
+          document.body.append(c);
+        </script>
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let arguments = [source.path, output.path, "2", "2", "--scripts", "--diagnostics"]
+        let result = await run(arguments + (metal ? ["--metal"] : []))
+        try #require(result.status == 0, "\(result.errors)")
+        #expect(result.output.isEmpty)
+        let image = try PNG.read(output)
+        var rgba = [UInt8](repeating: 0, count: 16)
+        try rgba.withUnsafeMutableBytes { bytes in
+            let bitmap = try #require(
+                CGContext(
+                    data: bytes.baseAddress,
+                    width: 2,
+                    height: 2,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 8,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                        | CGBitmapInfo.byteOrder32Big.rawValue
+                )
+            )
+            bitmap.draw(image, in: CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        #expect(rgba == [255, 0, 0, 255, 0, 0, 0, 255, 0, 252, 0, 255, 128, 0, 0, 255])
     }
 
     @Test("Options may precede or follow the page, the image and the viewport size")

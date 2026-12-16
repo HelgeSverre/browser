@@ -1,0 +1,91 @@
+import Foundation
+import Graphics
+import Networking
+import Testing
+import Web
+
+@Suite struct CanvasTests {
+    private let url = URL(string: "https://example.org/")!
+
+    @Test func canvasUsesNaturalDimensionsAndScalesToCSSWidth() async throws {
+        let page = Page(
+            html: """
+                <style>canvas{display:block}#small{width:24px}</style>
+                <canvas>fallback</canvas><canvas id=small width=" +6px" height=3></canvas>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        let result = page.layout(viewport: CGSize(width: 180, height: 240))
+        let elements = page.document.descendants.filter { $0.tag == "canvas" }
+        #expect(
+            elements.compactMap { result.frames[ObjectIdentifier($0)]?.size } == [
+                CGSize(width: 300, height: 150), CGSize(width: 24, height: 12),
+            ]
+        )
+    }
+
+    @Test func canvasRedrawAndDimensionResetKeepTheContext() async throws {
+        let page = Page(
+            html: """
+                <canvas width=4 height=2></canvas>
+                <script>
+                  const c = document.querySelector("canvas");
+                  const ctx = c.getContext("2d");
+                  const p = ctx.createImageData(-1, 1);
+                  p.data[3] = 255;
+                  const blank = ctx.createImageData(p);
+                  if (ctx.canvas === c && c.getContext("other") === null &&
+                      p.data instanceof Uint8ClampedArray && blank.data[3] === 0 &&
+                      p.width === 1 && p.height === 1 && p.data.length === 4) {
+                    setTimeout(() => ctx.putImageData(p, 4, 0), 0);
+                    setTimeout(() => ctx.putImageData(p, 1, 0), 0);
+                    setTimeout(() => c.setAttribute("WIDTH", "4"), 0);
+                    setTimeout(() => {
+                      ctx.putImageData(p, 0, 0);
+                      c.height = 1;
+                      c.removeAttribute("width");
+                      if (c.getContext("2d") === ctx) document.title = c.width + "x" + c.height;
+                    }, 0);
+                  }
+                </script>
+                """,
+            url: url
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        #expect(try await page.runDueTask(session: session)?.needsLayout == false)
+        for painted in [true, false, false] {
+            try #require(try await page.runDueTask(session: session)?.needsLayout == true)
+            let list = page.layout(viewport: CGSize(width: 360, height: 100)).displayList
+            #expect(list.commands.contains { if case .image = $0 { true } else { false } } == painted)
+        }
+        #expect(page.title == "300x1")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func canvasRejectsInvalidSizesAndForgedImageData() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const ctx = document.createElement("canvas").getContext("2d");
+                  const errors = [];
+                  function check(f) { try { f() } catch (e) { errors.push(e.name); } }
+                  check(() => ctx.createImageData(0, 4));
+                  check(() => ctx.createImageData(-2147483648, 2147483647));
+                  check(() => ctx.createImageData(Infinity, 1));
+                  check(() => ctx.putImageData({data: []}, 0, 0));
+                  const image = ctx.createImageData(2, 2);
+                  const data = image.data.buffer;
+                  structuredClone(data, {transfer: [data]});
+                  check(() => ctx.putImageData(image, 0, 0));
+                  document.title = errors.join(" ");
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "IndexSizeError RangeError TypeError TypeError InvalidStateError")
+        #expect(page.diagnostics.isEmpty)
+    }
+}
