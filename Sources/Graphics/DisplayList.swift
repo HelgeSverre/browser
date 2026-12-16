@@ -28,7 +28,7 @@ public struct DisplayList {
         let visible = viewport.intersection(clip)
         guard !visible.isEmpty, !visible.isNull else { return }
         commands.append(.clip(visible, radii: .zero))
-        commands.append(contentsOf: child.commands.map { $0.offset(origin) })
+        for command in child.commands { commands.append(command.offset(origin)) }
         commands.append(.restore)
     }
 }

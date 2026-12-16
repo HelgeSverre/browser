@@ -31,11 +31,14 @@ public enum ScrollbarStyle: Sendable, Equatable {
 }
 
 public final class LayoutEngine {
+    package typealias EmbeddedContentProvider = (ObjectIdentifier, CGSize, Double, ScrollbarStyle) ->
+        DisplayList?
+
     private var engine: Engine
     private var root: Box
     private let interactionCandidates: [Node]
     private var userActionMatcher: UserActionMatcher
-    private let embeddedContentProvider: ((ObjectIdentifier, CGSize) -> DisplayList?)?
+    private let embeddedContentProvider: EmbeddedContentProvider?
     public var contentHeight: Double { root.frame.height }
     public convenience init(
         _ document: Node,
@@ -77,7 +80,7 @@ public final class LayoutEngine {
         fontSources: [LoadedFont],
         scale: Double,
         scrollbarStyle: ScrollbarStyle,
-        embeddedContentProvider: ((ObjectIdentifier, CGSize) -> DisplayList?)? = nil
+        embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
         engine = Engine(
             viewport: viewport,

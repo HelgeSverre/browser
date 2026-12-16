@@ -48,7 +48,7 @@ final class InlineFrameDocument {
 
     init?(source: String, parent: Page, context: InlineFrameContext) {
         guard let childContext = context.descendant() else { return nil }
-        let sourceBytes = source.lengthOfBytes(using: .utf8)
+        let sourceBytes = source.utf8.count
         guard childContext.budget.reserve(bytes: sourceBytes) else { return nil }
         self.source = source
         self.sourceBytes = sourceBytes
@@ -65,6 +65,7 @@ final class InlineFrameDocument {
 
     func displayList(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> DisplayList {
         if let layout {
+            _ = page.viewportDidResize(to: viewport.width)
             layout.resize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         } else {
             layout = page.makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
@@ -99,20 +100,6 @@ extension Page {
     func closeInlineFrames() {
         for child in inlineFrames.values { child.close() }
         inlineFrames.removeAll()
-    }
-
-    func embeddedDisplayList(
-        for id: ObjectIdentifier,
-        viewport: CGSize,
-        scale: Double,
-        scrollbarStyle: ScrollbarStyle
-    ) -> DisplayList? {
-        synchronizeInlineFrames()
-        return inlineFrames[id]?.displayList(
-            viewport: viewport,
-            scale: scale,
-            scrollbarStyle: scrollbarStyle
-        )
     }
 
     func synchronizeInlineFrames() {

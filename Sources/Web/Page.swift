@@ -133,9 +133,8 @@ public final class Page {
             fontSources: loadedFonts,
             scale: scale,
             scrollbarStyle: scrollbarStyle,
-            embeddedContentProvider: { [weak self] id, size in
-                self?.embeddedDisplayList(
-                    for: id,
+            embeddedContentProvider: { [weak self] id, size, scale, scrollbarStyle in
+                self?.inlineFrames[id]?.displayList(
                     viewport: size,
                     scale: scale,
                     scrollbarStyle: scrollbarStyle

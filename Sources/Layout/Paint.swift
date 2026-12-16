@@ -59,7 +59,7 @@ extension Engine {
         canvasHeight: Double? = nil,
         scale: Double,
         candidates: [Node],
-        embeddedContentProvider: ((ObjectIdentifier, CGSize) -> DisplayList?)?
+        embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?
     ) -> LayoutResult {
         let canvas = CGRect(x: 0, y: 0, width: viewport.width, height: canvasHeight ?? viewport.height)
         var result = LayoutResult(
@@ -69,7 +69,6 @@ extension Engine {
             contentHeight: root.frame.height,
             links: []
         )
-        var commands: [DrawCommand] = []
         var interactions = InteractionGeometry(inlineOutlines: inlineOutlines)
         let html = root.children.first { $0.node.tag == "html" }
         let canvasSource =
@@ -121,11 +120,11 @@ extension Engine {
                     pointerEvents: pointerEvents
                 )
             }
-            let start = commands.count
+            let start = result.displayList.commands.count
             // Transparent boxes retain their hit regions and focusability.
             defer {
                 if let effects = box.groupEffects {
-                    commands.isolate(effects, from: start, clippedTo: canvas)
+                    result.displayList.commands.isolate(effects, from: start, clippedTo: canvas)
                 }
             }
             if !rect.isEmpty {
@@ -133,23 +132,31 @@ extension Engine {
                 for shadow in shadows where !shadow.inset {
                     let margin = shadow.blur * 1.5
                     if shadow.silhouette.insetBy(dx: -margin, dy: -margin).intersects(canvas) {
-                        commands.append(.shadow(shadow))
+                        result.displayList.commands.append(.shadow(shadow))
                     }
                 }
                 if bounds.intersects(canvas) {
                     if box !== canvasSource {
-                        paintBackground(box, rect: local, in: space, radii: radii, commands: &commands)
+                        paintBackground(
+                            box,
+                            rect: local,
+                            in: space,
+                            radii: radii,
+                            commands: &result.displayList.commands
+                        )
                     }
-                    for shadow in shadows where shadow.inset { commands.append(.shadow(shadow)) }
+                    for shadow in shadows where shadow.inset {
+                        result.displayList.commands.append(.shadow(shadow))
+                    }
                     box.paintBorder(
                         in: bounds,
                         radii: radii,
                         viewport: canvas,
                         scale: scale,
-                        commands: &commands
+                        commands: &result.displayList.commands
                     )
                     if box.radioDiameter != nil {
-                        box.paintRadio(in: bounds, commands: &commands)
+                        box.paintRadio(in: bounds, commands: &result.displayList.commands)
                     }
                 }
             }
@@ -163,7 +170,7 @@ extension Engine {
             if clip {
                 let area = box.isReplaced ? content : local.inset(by: box.border)
                 let innerRadii = radii.inset(from: local, to: area)
-                commands.append(.clip(space.snapped(area), radii: innerRadii))
+                result.displayList.commands.append(.clip(space.snapped(area), radii: innerRadii))
                 contentClip = hitClip.intersecting(space.map(area), radii: innerRadii)
             }
             func paintContents() {
@@ -210,7 +217,7 @@ extension Engine {
                             * (position.contains("top") ? 0 : position.contains("bottom") ? 1 : 0.5)
                     }
                     let destination = space.snapped(area)
-                    commands.append(
+                    result.displayList.commands.append(
                         .image(image.bitmap, destination),
                         bounds: destination,
                         clippedTo: space.snapped(content)
@@ -223,17 +230,21 @@ extension Engine {
                         scale: scale
                     )
                 {
-                    commands.append(indicator)
+                    result.displayList.commands.append(indicator)
                 }
-                if box.node.tag == "iframe",
-                    let child = embeddedContentProvider?(ObjectIdentifier(box.node), content.size)
+                if box.node.tag == "iframe", !box.isGenerated,
+                    space.map(content).intersects(contentClip.bounds),
+                    let child = embeddedContentProvider?(
+                        ObjectIdentifier(box.node),
+                        content.size,
+                        scale,
+                        scrollbarStyle
+                    )
                 {
-                    var composed = DisplayList(size: canvas.size, commands: commands)
-                    composed.append(child, at: origin, clippedTo: contentClip.bounds)
-                    commands = composed.commands
+                    result.displayList.append(child, at: origin, clippedTo: contentClip.bounds)
                 }
                 let clipLabel = box.select != nil && !box.lines.isEmpty
-                if clipLabel { commands.append(.clip(space.snapped(content), radius: 0)) }
+                if clipLabel { result.displayList.commands.append(.clip(space.snapped(content), radius: 0)) }
                 for command in box.lines {
                     if case .text(let text, let font, _, let point, _) = command {
                         let outset = CTFontGetSize(font) * 2
@@ -245,9 +256,9 @@ extension Engine {
                             continue
                         }
                     }
-                    commands.append(command.offset(origin))
+                    result.displayList.commands.append(command.offset(origin))
                 }
-                if clipLabel { commands.append(.restore) }
+                if clipLabel { result.displayList.commands.append(.restore) }
             }
             func paintChild(_ child: Box, flow: FlowPaint? = nil) {
                 let fixed = child["position"] == "fixed"
@@ -300,7 +311,7 @@ extension Engine {
                 paintContents()
                 for child in box.childrenInPaintOrder { paintChild(child) }
             }
-            if clip { commands.append(.restore) }
+            if clip { result.displayList.commands.append(.restore) }
             if let style = box.style["outline-style"]?.lowercased(), style == "solid" || style == "none" {
                 result.overridesNativeFocus.insert(ObjectIdentifier(box.node))
                 if style == "solid" {
@@ -308,12 +319,12 @@ extension Engine {
                         in: interactions.outlineRects(for: box, bounds: bounds),
                         scale: scale,
                         viewport: canvas,
-                        commands: &commands
+                        commands: &result.displayList.commands
                     )
                 }
             }
         }
-        commands.append(.fill(canvas, Color(repeating: 1), radius: 0))
+        result.displayList.commands.append(.fill(canvas, Color(repeating: 1), radius: 0))
         if let source = canvasSource, let html {
             // The propagated body background uses the root's positioning box.
             let rootRect = html.frame.offsetBy(dx: 0, dy: -scroll)
@@ -323,12 +334,11 @@ extension Engine {
                 in: viewportSpace,
                 radii: .zero,
                 root: html,
-                commands: &commands
+                commands: &result.displayList.commands
             )
         }
         visit(root, at: CGPoint(x: 0, y: -scroll), in: viewportSpace)
         interactions.apply(to: &result, candidates: candidates)
-        result.displayList.commands = commands
         return result
     }
 }
