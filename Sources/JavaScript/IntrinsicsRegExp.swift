@@ -139,25 +139,11 @@ extension JSInterpreter {
         let isSticky = flags.contains(.sticky)
         if !isGlobal, !isSticky { index = 0 }
         let units = Array(text.utf16)
-        var captures: [Int]?
-        var matcher = program.matcher(units) { [unowned self] in try self.step() }
-        while true {
-            guard index <= units.count else {
-                if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
-                return .null
-            }
-            // A failed attempt may execute fewer than the machine's periodic ticks. Charge every
-            // candidate so an ordinary unanchored search cannot bypass the shared execution budget.
-            try step()
-            captures = try matcher.match(at: index)
-            if captures != nil { break }
-            if isSticky {
-                try setOrThrow(object, "lastIndex", .number(0))
-                return .null
-            }
-            index = JSInterpreter.advanceStringIndex(units, index, unicode: flags.isUnicode)
+        let captures = try program.firstMatch(in: units, from: index) { [unowned self] in try step() }
+        guard let captures else {
+            if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
+            return .null
         }
-        guard let captures else { return .null }
         if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(Double(captures[1]))) }
 
         func range(_ group: Int) -> Range<Int>? {
@@ -169,12 +155,12 @@ extension JSInterpreter {
         for group in 0...program.groupCount {
             if let range = range(group) {
                 values.append(.string(String(decoding: units[range], as: UTF16.self)))
-                pairs.append(
-                    .object(
-                        makeArray([.number(Double(range.lowerBound)), .number(Double(range.upperBound))])))
+                if flags.contains(.hasIndices) {
+                    pairs.append(.object(makeArray([.number(Double(range.lowerBound)), .number(Double(range.upperBound))])))
+                }
             } else {
                 values.append(.undefined)
-                pairs.append(.undefined)
+                if flags.contains(.hasIndices) { pairs.append(.undefined) }
             }
         }
         let result = makeArray(values)
@@ -182,20 +168,18 @@ extension JSInterpreter {
         try createDataProperty(result, "input", .string(text))
 
         // A name that several groups share stands for the one that took part in the match.
-        var names: [String] = []
-        for case let name? in program.groupNames where !names.contains(name) { names.append(name) }
         func namedGroups(_ source: [JSValue]) throws -> JSValue {
-            guard !names.isEmpty else { return .undefined }
-            let groups = makeObject(prototype: nil)
-            for name in names {
-                var value = JSValue.undefined
-                for group in program.groupNames.indices where program.groupNames[group] == name {
-                    if case .undefined = source[group] { continue }
-                    value = source[group]
-                }
-                try createDataProperty(groups, name, value)
+            var groups: JSObject?
+            var defined: Set<String> = []
+            for (index, name) in program.groupNames.enumerated() {
+                guard let name else { continue }
+                if case .undefined = source[index], defined.contains(name) { continue }
+                let object = groups ?? makeObject(prototype: nil)
+                try createDataProperty(object, name, source[index])
+                groups = object
+                defined.insert(name)
             }
-            return .object(groups)
+            return groups.map(JSValue.object) ?? .undefined
         }
         try createDataProperty(result, "groups", try namedGroups(values))
         if flags.contains(.hasIndices) {

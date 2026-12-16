@@ -344,7 +344,7 @@ struct LanguageSemanticsTests {
         }
         #expect(
             try value(#"/(𐐀)\1/iu.test('𐐀𐐨') && /(𐐀)\1/iv.test('𐐀𐐨')"#) == "true")
-        #expect(try value(#"/(?<=(𐐀)\1)x/iu.test('𐐀𐐨x')"#) == "true")
+        #expect(try value(#"/(?<=\1(𐐀))x/iu.test('𐐀𐐨x') && !/(?<=\1(𐐀))x/iu.test('b𐐨x')"#) == "true")
     }
 
     @Test("regular expression compilation and searching observe execution limits")

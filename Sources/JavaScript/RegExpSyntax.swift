@@ -133,6 +133,7 @@ final class JSRegExpParser {
     private var index = 0
     private var groupCount = 0
     private var groupNames: [String?] = [nil]
+    private var groupsByName: [String: [Int]] = [:]
     /// The alternatives enclosing each named group, to tell duplicates in the same alternative.
     private var groupPaths: [Int: [(alternation: Int, branch: Int)]] = [:]
     private var path: [(alternation: Int, branch: Int)] = []
@@ -397,7 +398,7 @@ final class JSRegExpParser {
         groupCount += 1
         groupNames.append(name)
         if let name {
-            for (other, existing) in groupNames.enumerated().dropLast() where existing == name {
+            for other in groupsByName[name] ?? [] {
                 // The same name may be used again in a different alternative.
                 let otherPath = groupPaths[other] ?? []
                 let separated = path.contains { step in
@@ -406,6 +407,7 @@ final class JSRegExpParser {
                 guard separated else { throw failure("duplicate group name '\(name)'") }
             }
             groupPaths[groupCount] = path
+            groupsByName[name, default: []].append(groupCount)
         }
         return groupCount
     }
@@ -870,8 +872,7 @@ final class JSRegExpParser {
         guard hasNamedReferences else { return node }
         switch node {
         case .namedBackreference(let name):
-            let indices = groupNames.indices.filter { groupNames[$0] == name }
-            guard !indices.isEmpty else { throw failure("reference to a group that does not exist") }
+            guard let indices = groupsByName[name] else { throw failure("reference to a group that does not exist") }
             return .backreference(indices)
         case .sequence(let nodes): return .sequence(try nodes.map(resolve))
         case .alternation(let nodes): return .alternation(try nodes.map(resolve))

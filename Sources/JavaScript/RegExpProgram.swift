@@ -243,7 +243,7 @@ struct JSRegExpProgram: Sendable {
         case mark(Int, Int)
     }
 
-    /// The state of one match attempt.
+    /// The working storage for one search. Failed attempts unwind to the initial state.
     private struct Machine {
         let program: JSRegExpProgram
         let input: [UInt16]
@@ -312,20 +312,18 @@ struct JSRegExpProgram: Sendable {
             captures[slot] = value
         }
 
-        mutating func reset() {
-            for index in captures.indices { captures[index] = -1 }
-            for index in counters.indices { counters[index] = 0 }
-            for index in marks.indices { marks[index] = -1 }
-            stack.removeAll(keepingCapacity: true)
-            executed = 0
+        mutating func accountForWork() throws {
+            executed += 1
+            if executed & 15 == 0 { try tick() }
         }
 
-        func foldedBackreference(
+        mutating func foldedBackreference(
             _ range: Range<Int>, at position: Int, backward isBackward: Bool
-        ) -> Int? {
+        ) throws -> Int? {
             var capturePosition = isBackward ? range.upperBound : range.lowerBound
             var inputPosition = position
             while isBackward ? capturePosition > range.lowerBound : capturePosition < range.upperBound {
+                try accountForWork()
                 guard let captured = read(capturePosition, backward: isBackward),
                     let candidate = read(inputPosition, backward: isBackward),
                     JSRegExpProgram.canonicalize(captured.value, unicode: true)
@@ -356,10 +354,7 @@ struct JSRegExpProgram: Sendable {
             var pc = start
             var position = origin
             while true {
-                executed += 1
-                if executed & 15 == 0 {
-                    try tick()
-                }
+                try accountForWork()
                 var matched = true
                 switch program.instructions[pc] {
                 case .character(let expected, let ignoreCase, let isBackward):
@@ -413,8 +408,9 @@ struct JSRegExpProgram: Sendable {
                     try setCapture(slot, position)
                     pc += 1
                 case .clear(let groups):
-                    for slot in (groups.lowerBound * 2)..<(groups.upperBound * 2) where captures[slot] != -1 {
-                        try setCapture(slot, -1)
+                    for slot in (groups.lowerBound * 2)..<(groups.upperBound * 2) {
+                        try accountForWork()
+                        if captures[slot] != -1 { try setCapture(slot, -1) }
                     }
                     pc += 1
                 case .counterStart(let counter):
@@ -455,7 +451,7 @@ struct JSRegExpProgram: Sendable {
                     pc += 1
                     guard let range, !range.isEmpty else { break }
                     if unicode, ignoreCase {
-                        guard let end = foldedBackreference(range, at: position, backward: isBackward) else {
+                        guard let end = try foldedBackreference(range, at: position, backward: isBackward) else {
                             matched = false
                             break
                         }
@@ -467,6 +463,7 @@ struct JSRegExpProgram: Sendable {
                             break
                         }
                         for offset in 0..<range.count {
+                            try accountForWork()
                             let left = UInt32(input[range.lowerBound + offset])
                             let right = UInt32(input[start + offset])
                             guard
@@ -494,7 +491,7 @@ struct JSRegExpProgram: Sendable {
                         stack.removeSubrange(height...)
                         try push(contentsOf: kept)
                     } else {
-                        _ = drain(to: height)
+                        drain(to: height)
                     }
                     matched = found != negated
                     pc = end
@@ -509,32 +506,27 @@ struct JSRegExpProgram: Sendable {
         }
 
         /// Undoes everything above `height`, including choice points.
-        mutating func drain(to height: Int) -> Bool {
+        mutating func drain(to height: Int) {
             while backtrack(to: height) != nil {}
-            return true
         }
     }
 
-    struct Matcher {
-        private var machine: Machine
-
-        init(_ program: JSRegExpProgram, input: [UInt16], tick: @escaping () throws -> Void) {
-            machine = Machine(
-                program: program, input: input, unicode: program.flags.isUnicode,
-                captures: Array(repeating: -1, count: (program.groupCount + 1) * 2),
-                counters: Array(repeating: 0, count: program.counters),
-                marks: Array(repeating: -1, count: program.marks), tick: tick)
+    /// Each failed attempt has already popped its undo records. Reuse the working
+    /// storage without clearing every capture for each possible start position.
+    func firstMatch(in input: [UInt16], from start: Int, tick: @escaping () throws -> Void) throws -> [Int]? {
+        guard start <= input.count else { return nil }
+        var machine = Machine(
+            program: self, input: input, unicode: flags.isUnicode,
+            captures: Array(repeating: -1, count: (groupCount + 1) * 2),
+            counters: Array(repeating: 0, count: counters),
+            marks: Array(repeating: -1, count: marks), tick: tick)
+        var index = start
+        while true {
+            // Short attempts can finish before the first periodic budget check.
+            try tick()
+            if try machine.run(from: 0, at: index) != nil { return machine.captures }
+            guard !flags.contains(.sticky), let next = machine.forward(at: index) else { return nil }
+            index += next.length
         }
-
-        /// Matches at `start` only. Returns the capture slots: two per group, -1 where a group took no part.
-        mutating func match(at start: Int) throws -> [Int]? {
-            machine.reset()
-            guard try machine.run(from: 0, at: start) != nil else { return nil }
-            return machine.captures
-        }
-    }
-
-    func matcher(_ input: [UInt16], tick: @escaping () throws -> Void) -> Matcher {
-        Matcher(self, input: input, tick: tick)
     }
 }
