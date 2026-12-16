@@ -15,6 +15,7 @@ import Testing
                 <span id=left>unbroken sample</span>
                 <span id=breakable>breakable sample text</span>
                 <span id=mixed>joined <b>inline</b> content</span>
+                <span id=padded></span>
             </div>
             """
         )
@@ -26,6 +27,7 @@ import Testing
                 #right { position:absolute; right:0; white-space:pre }
                 #left { position:absolute; left:0; white-space:pre }
                 #breakable { position:absolute; right:0 }
+                #padded { position:absolute; right:0; padding-left:50% }
                 #mixed { position:absolute; right:0; white-space:pre }
                 """,
             viewport: CGSize(width: 200, height: 80)
@@ -39,7 +41,9 @@ import Testing
         let left = try frame("left")
         let breakable = try frame("breakable")
         let mixed = try frame("mixed")
+        let padded = try frame("padded")
 
+        #expect(Double(padded.width) == width / 2)
         #expect(right.maxX == container.maxX)
         #expect(left.minX == container.minX)
         #expect(breakable.maxX == container.maxX)

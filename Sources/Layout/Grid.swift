@@ -16,13 +16,7 @@ extension Engine {
         let items = box.flow.lazy
             .filter { $0.display != "contents" && !$0.isWhitespaceOnlyText }
             .prefix(Self.gridTrackLimit)
-            .enumerated()
-            .sorted {
-                let left = Double($0.element["order"]) ?? 0
-                let right = Double($1.element["order"]) ?? 0
-                return left == right ? $0.offset < $1.offset : left < right
-            }
-            .map(\.element)
+            .sorted { $0.order < $1.order }
         let areas = gridAreas(box["grid-template-areas"])
         var columnAxis = gridAxis(
             .column,
