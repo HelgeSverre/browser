@@ -56,6 +56,7 @@ final class ScriptBridge {
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     var datasets: [ObjectIdentifier: JSObject] = [:]
     let datasetPrototype: JSObject
+    lazy var collectionInterfaces = CollectionInterfaces(self)
     private lazy var nodeInterfaces = NodeInterfaces(self)
     lazy var canvases = CanvasBindings(self)
     let ruleInterfaces: RuleInterfaces

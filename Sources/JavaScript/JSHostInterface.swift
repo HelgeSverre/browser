@@ -43,6 +43,15 @@ package final class JSHostInterface {
 }
 
 extension JSContext {
+    /// Install Web IDL value iterator methods on a fresh interface prototype.
+    /// The array intrinsics read length and indexed properties from their receiver.
+    package func installValueIterable(on prototype: JSObject) {
+        installArrayLikeIterator(on: prototype)
+        for name in ["entries", "keys", "values", "forEach"] {
+            prototype[name] = interpreter.arrayPrototype[name]
+        }
+    }
+
     /// Web IDL LegacyUnforgeable attributes use the same accessor on every instance.
     package func unforgeableGetter(
         _ name: String,
