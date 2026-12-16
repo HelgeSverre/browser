@@ -500,6 +500,8 @@ final class JSScope {
         var lexical = false
         /// Set for bindings created by non-strict `eval`, which `delete` removes.
         var deletable = false
+        /// An import resolves through the exporting module's environment on every read.
+        var imported: (scope: JSScope, name: String)?
     }
 
     var parent: JSScope?

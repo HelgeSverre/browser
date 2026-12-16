@@ -62,6 +62,9 @@ extension JSParser {
             let value = try expression()
             try consumeSemicolon()
             return .expression(value)
+        case .keyword("import"),
+            .keyword("export") where goal == .module && state.blocks.count == 1:
+            return try moduleDeclaration()
         case .keyword("import"), .keyword("export"):
             throw JSSyntaxFailure.unsupported("module declarations")
         case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
@@ -138,7 +141,7 @@ extension JSParser {
         return .return(value)
     }
 
-    private func variableStatement(_ kind: JSVariableKind) throws -> JSStatement {
+    func variableStatement(_ kind: JSVariableKind) throws -> JSStatement {
         advance()
         let declarators = try variableDeclarations(kind, allowIn: true)
         try consumeSemicolon()
@@ -339,7 +342,7 @@ extension JSParser {
         return false
     }
 
-    private func functionDeclaration(_ position: Position, isAsync: Bool = false) throws -> JSStatement {
+    func functionDeclaration(_ position: Position, isAsync: Bool = false) throws -> JSStatement {
         guard !isAsync || position == .list else {
             throw JSSyntaxFailure("an async function declaration must be in a statement list")
         }

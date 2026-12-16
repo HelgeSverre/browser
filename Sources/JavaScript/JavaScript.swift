@@ -170,10 +170,54 @@ public final class JSContext {
                 throw JSError.type("import metadata belongs to a different context")
             }
             interpreter.realm.adopt(.object(importMeta))
-            return try interpreter.runModule(
-                try interpreter.parse(source, sourceName: sourceName, goal: .module),
-                importMeta: importMeta
+            let program = try interpreter.parse(source, sourceName: sourceName, goal: .module)
+            guard program.moduleImports.isEmpty, program.moduleExports.isEmpty else {
+                throw JSError.syntax("module linking is required for imports and exports")
+            }
+            return try interpreter.runModule(program, importMeta: importMeta)
+        }
+    }
+
+    /// Parses module source without linking or evaluation. The host resolves `requestedSpecifiers`.
+    package func parseModule(_ source: String, sourceName: String, importMeta: JSObject) throws
+        -> JSModuleRecord
+    {
+        try perform {
+            guard importMeta.realm == nil || importMeta.realm === interpreter.realm else {
+                throw JSError.type("import metadata belongs to a different context")
+            }
+            interpreter.realm.adopt(.object(importMeta))
+            let program = try interpreter.parse(source, sourceName: sourceName, goal: .module)
+            return JSModuleRecord(
+                program: program,
+                requestedSpecifiers: program.moduleRequests,
+                imports: program.moduleImports,
+                exports: program.moduleExports,
+                importMeta: importMeta,
+                context: self
             )
+        }
+    }
+
+    /// Creates a reusable linked-module graph. The host owns both identities and request resolution.
+    package func makeModuleGraph(
+        records: [String: JSModuleRecord],
+        resolve: @escaping (String, String) throws -> String
+    ) throws -> JSModuleGraph {
+        try requireLive()
+        return JSModuleGraph(context: self, records: records, resolve: resolve)
+    }
+
+    func performModuleGraph(_ graph: JSModuleGraph, entry: String) throws -> JSValue {
+        try perform {
+            interpreter.beginActivation()
+            let savedStrict = interpreter.strict
+            interpreter.strict = true
+            defer {
+                interpreter.activations -= 1
+                interpreter.strict = savedStrict
+            }
+            return try graph.run(entry, depth: 0)
         }
     }
 
