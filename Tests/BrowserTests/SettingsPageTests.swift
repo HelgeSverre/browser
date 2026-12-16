@@ -846,12 +846,12 @@ extension ViewportTests {
         #expect(page.superview == nil)
         #expect(window.window?.firstResponder === bookmarks.navigation)
 
-        // Tab from the address field enters the page at its sections, and Shift-Tab at its last control.
+        // Tab past the toolbar enters the page at its sections, and Shift-Tab at its last control.
         window.openLocation(nil)
-        #expect(window.address.onLeave(.forward))
+        #expect(window.toolbar.onLeave(.forward))
         #expect(window.window?.firstResponder === bookmarks.navigation)
         window.openLocation(nil)
-        #expect(window.address.onLeave(.backward))
+        #expect(window.toolbar.onLeave(.backward))
         #expect(window.window?.firstResponder === bookmarks.controls.last)
 
         // Another tab's start page leaves the keyboard in the address field again.

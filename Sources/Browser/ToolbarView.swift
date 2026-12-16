@@ -17,6 +17,7 @@ final class ToolbarView: NSView {
         shortcut: "⌥⌘B"
     )
     let more = IconButton(.more, label: "Menu", help: "Menu")
+    var onLeave: (KeyboardNavigation.FocusDirection) -> Bool = { _ in false }
 
     init() {
         super.init(frame: .zero)
@@ -29,6 +30,10 @@ final class ToolbarView: NSView {
         downloads.help = "Downloads are not available yet"
         bookmarksPanel.action = #selector(BrowserWindow.toggleBookmarksPanel(_:))
         more.onPress = { [weak self] in self?.showMenu() }
+        address.onLeave = { [weak self] direction in
+            guard let self else { return false }
+            return moveFocus(from: address.keyView, direction: direction)
+        }
         for view in ordered { addSubview(view) }
         setAccessibilityIdentifier("toolbar")
         for (button, identifier) in [
@@ -42,6 +47,29 @@ final class ToolbarView: NSView {
     /// The controls as they read from the leading edge.
     private var ordered: [NSView] {
         [back, forward, reload, address, downloads, bookmarksPanel, more]
+    }
+
+    /// Kit buttons answer canBecomeKeyView using the current Full Keyboard Access
+    /// preference, visibility and enabled state. The address field always participates.
+    private func moveFocus(from view: NSView, direction: KeyboardNavigation.FocusDirection) -> Bool {
+        var order = ordered.flatMap { $0 === address ? [address.keyView, address.star] : [$0] }
+        if direction == .backward { order.reverse() }
+        guard let window, let index = order.firstIndex(of: view) else { return false }
+        if let next = order[(index + 1)...].first(where: { $0 === address.keyView || $0.canBecomeKeyView }) {
+            return window.makeFirstResponder(next)
+        }
+        if onLeave(direction) { return true }
+        return view !== address.keyView && window.makeFirstResponder(address.keyView)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if case .focus(let direction) = KeyboardNavigation.command(for: event),
+            let button = window?.firstResponder as? KitControl,
+            moveFocus(from: button, direction: direction)
+        {
+            return
+        }
+        super.keyDown(with: event)
     }
 
     override func isAccessibilityElement() -> Bool { true }

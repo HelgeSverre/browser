@@ -3,6 +3,38 @@ import Interface
 import Profile
 import Workspace
 
+/// The Tab menu follows the selected tab in the front window. AppKit also asks
+/// for an update on each key equivalent, so keep an unchanged strip's items.
+@MainActor
+final class TabGroupsMenu: NSObject, NSMenuDelegate {
+    static let shared = TabGroupsMenu()
+    private weak var currentMenu: NSMenu?
+    private weak var currentWindow: BrowserWindow?
+    private var strip: TabStrip?
+    private static let groupItem = NSUserInterfaceItemIdentifier("tab-group-command")
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let front = (NSApp.mainWindow ?? NSApp.keyWindow)?.windowController as? BrowserWindow
+        fill(menu, from: front)
+    }
+
+    func fill(_ menu: NSMenu, from window: BrowserWindow?) {
+        guard menu !== currentMenu || window !== currentWindow || strip != window?.strip else { return }
+        currentMenu = menu
+        currentWindow = window
+        strip = window?.strip
+        for item in menu.items where item.identifier == Self.groupItem { menu.removeItem(item) }
+        let action = #selector(BrowserWindow.newTabGroup(_:))
+        guard let window, let tab = window.strip.selected,
+            let index = menu.items.firstIndex(where: { $0.action == action })
+        else { return }
+        for item in window.membershipItems(for: tab, includeGroup: true).reversed() {
+            item.identifier = Self.groupItem
+            menu.insertItem(item, at: index + 1)
+        }
+    }
+}
+
 /// How the tab strip behaves, as the user set it.
 struct TabStripPreferences: Equatable {
     /// Whether a group shows its name beside its tabs. Without it the group is only underlined.
@@ -187,18 +219,24 @@ extension BrowserWindow {
     /// A pinned tab can join no group, so its menu shows the items to join one without an action,
     /// which leaves them disabled.
     func addGroupItems(to menu: NSMenu, for tab: TabID) {
-        guard let entry = strip.tabs.first(where: { $0.id == tab }) else { return }
+        guard tabs[tab] != nil else { return }
         menu.addItem(.separator())
         let new = item("Add to New Group", #selector(addToNewGroupFromMenu(_:)), Choice(tab: tab))
+        if strip.isPinned(tab) { new.action = nil }
         menu.addItem(new)
-        let others = strip.groups.filter { $0.id != entry.group }
-        guard !entry.isPinned else {
-            new.action = nil
-            if !others.isEmpty { menu.addItem(withTitle: "Add to Group", action: nil, keyEquivalent: "") }
-            return
+        for item in membershipItems(for: tab, includeGroup: !tabStripPreferences.showsGroupLabels) {
+            menu.addItem(item)
         }
+    }
+
+    fileprivate func membershipItems(for tab: TabID, includeGroup: Bool) -> [NSMenuItem] {
+        guard let entry = strip.tabs.first(where: { $0.id == tab }) else { return [] }
+        var items: [NSMenuItem] = []
+        let others = strip.groups.filter { $0.id != entry.group }
         if !others.isEmpty {
-            let join = menu.addItem(withTitle: "Add to Group", action: nil, keyEquivalent: "")
+            let join = NSMenuItem(title: "Add to Group", action: nil, keyEquivalent: "")
+            items.append(join)
+            guard !entry.isPinned else { return items }
             let submenu = NSMenu(title: "Add to Group")
             for group in others {
                 let title = group.name.isEmpty ? "\(group.color.rawValue.capitalized) Group" : group.name
@@ -208,15 +246,20 @@ extension BrowserWindow {
             }
             join.submenu = submenu
         }
-        guard let own = strip.groups.first(where: { $0.id == entry.group }) else { return }
-        menu.addItem(item("Remove from Group", #selector(removeFromGroupFromMenu(_:)), Choice(tab: tab)))
-        guard !tabStripPreferences.showsGroupLabels else { return }
-        let whole = menu.addItem(withTitle: "Tab Group", action: nil, keyEquivalent: "")
+        guard let own = strip.groups.first(where: { $0.id == entry.group }) else { return items }
+        items.append(item("Remove from Group", #selector(removeFromGroupFromMenu(_:)), Choice(tab: tab)))
+        guard includeGroup else { return items }
+        let whole = NSMenuItem(title: "Tab Group", action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "Tab Group")
-        submenu.addItem(item("Collapse Group", #selector(toggleGroupFromMenu(_:)), Choice(group: own.id)))
+        let collapse = item("Collapse Group", #selector(toggleGroupFromMenu(_:)), Choice(group: own.id))
+        var proposed = strip
+        if !proposed.setCollapsed(own.id, true) { collapse.action = nil }
+        submenu.addItem(collapse)
         submenu.addItem(.separator())
         for item in groupItems(for: own) { submenu.addItem(item) }
         whole.submenu = submenu
+        items.append(whole)
+        return items
     }
 
     private func choice(of item: NSMenuItem) -> Choice? { item.representedObject as? Choice }

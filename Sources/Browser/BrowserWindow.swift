@@ -258,7 +258,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             shown.addressText = address.text
             shown.go()
         }
-        address.onLeave = { [weak self] direction in self?.moveFocusIntoPage(direction) ?? false }
+        toolbar.onLeave = { [weak self] direction in self?.moveFocusIntoPage(direction) ?? false }
         connectSuggestions(among: { [weak self] in self?.browser?.windows ?? [] }, profile: profile)
         tabStrip.onSelect = { [weak self] id in self?.update { $0.select(id) } }
         tabStrip.onClose = { [weak self] id in
@@ -612,7 +612,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         WindowChrome.fullScreenOptions
     }
 
-    /// Tab from the address field goes to the first or last control of the selected page.
+    /// Tab past the toolbar enters the selected page at its first or last control.
     private func moveFocusIntoPage(_ direction: KeyboardNavigation.FocusDirection) -> Bool {
         if let shown, let view = internalViews[shown.id], let first = view.nextValidKeyView,
             first.isDescendant(of: view)
