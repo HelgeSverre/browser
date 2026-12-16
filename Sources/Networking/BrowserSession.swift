@@ -99,11 +99,10 @@ public struct CookieView: Sendable {
     private let url: URL
     private var store: CookieStore
 
-    fileprivate init(store: CookieStore, url: URL) {
-        var snapshot = store
+    fileprivate init(store: inout CookieStore, url: URL) {
         self.url = url
-        value = snapshot.documentCookie(for: url)
-        self.store = snapshot
+        value = store.documentCookie(for: url)
+        self.store = store
     }
 
     public mutating func set(_ value: String) {
@@ -267,7 +266,7 @@ public actor BrowserSession {
 
     /// Produces a copy suitable for synchronous JavaScript host access.
     public func cookieView(for url: URL) -> CookieView {
-        CookieView(store: cookieStore, url: url)
+        CookieView(store: &cookieStore, url: url)
     }
 
     /// Applies a `document.cookie` assignment. `HttpOnly` assignments are ignored.
@@ -302,7 +301,7 @@ private enum RequestKind {
     }
 }
 
-private enum CookieSource {
+private enum CookieSource: Hashable {
     case network(CookieContext)
     case script
 }
@@ -340,13 +339,14 @@ private struct Cookie: Sendable {
 
     func expired(now: Date = .now) -> Bool { expires.map { $0 <= now } ?? false }
 
-    func matches(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased(), domainMatches(host, domain),
-            !hostOnly || host == domain,
-            pathMatches(url.path.isEmpty ? "/" : url.path, path),
-            !secure || url.scheme?.lowercased() == "https"
+    func matches(_ lookup: CookieLookup) -> Bool {
+        guard domainMatches(lookup.host, domain), !hostOnly || lookup.host == domain,
+            pathMatches(lookup.path, path), !secure || lookup.secure
         else { return false }
-        return true
+        switch lookup.source {
+        case .script: return !httpOnly
+        case .network(let context): return context.allows(sameSite)
+        }
     }
 }
 
@@ -355,6 +355,7 @@ private struct CookieStore: Sendable {
     private static let maximumCookiesPerDomain = 180
     private static let maximumCookies = 3_000
     private static let maximumCachedLookups = 256
+    private static let maximumBytesPerLookup = 8_192
     private var entries: [Cookie] = []
     private var nextCreationOrder: UInt64 = 0
     private var lookups: [CookieLookup: CachedCookieValue] = [:]
@@ -451,34 +452,31 @@ private struct CookieStore: Sendable {
     }
 
     mutating func requestHeader(for url: URL, context: CookieContext) -> String? {
-        let cached = lookup(for: url, context: context, document: false)
-        return cached.value.isEmpty ? nil : cached.value
+        let value = lookup(for: url, source: .network(context))
+        return value.isEmpty ? nil : value
     }
 
     mutating func documentCookie(for url: URL) -> String {
-        lookup(for: url, context: .sameSite, document: true).value
+        lookup(for: url, source: .script)
     }
 
-    private mutating func lookup(for url: URL, context: CookieContext, document: Bool) -> CachedCookieValue {
+    private mutating func lookup(for url: URL, source: CookieSource) -> String {
+        guard !entries.isEmpty, let key = CookieLookup(url: url, source: source) else { return "" }
         let now = Date.now
+        if let cached = lookups[key], cached.isValid(at: now) { return cached.value }
         if removeExpired(now) { invalidateLookups() }
-        let key = CookieLookup(url: url, context: context, document: document)
-        if let cached = lookups[key], cached.isValid(at: now) { return cached }
-
-        let applicable = entries.filter {
-            $0.matches(url) && (document ? !$0.httpOnly : context.allows($0.sameSite))
-        }.sorted {
-            if document { return $0.creationOrder < $1.creationOrder }
-            return $0.path.count == $1.path.count
-                ? $0.creationOrder < $1.creationOrder : $0.path.count > $1.path.count
+        let applicable = entries.filter { $0.matches(key) }.sorted {
+            if source == .script || $0.path.count == $1.path.count {
+                return $0.creationOrder < $1.creationOrder
+            }
+            return $0.path.count > $1.path.count
         }
-        let separator = "; "
-        let value = applicable.map { "\($0.name)=\($0.value)" }.joined(separator: separator)
-        let expiry = applicable.compactMap(\.expires).min()
-        let cached = CachedCookieValue(value: value, expires: expiry)
-        if lookups.count >= Self.maximumCachedLookups { lookups.removeAll(keepingCapacity: true) }
-        lookups[key] = cached
-        return cached
+        let value = applicable.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        guard key.host.utf8.count + key.path.utf8.count + value.utf8.count <= Self.maximumBytesPerLookup
+        else { return value }
+        if lookups.count >= Self.maximumCachedLookups { invalidateLookups() }
+        lookups[key] = CachedCookieValue(value: value, expires: applicable.lazy.compactMap(\.expires).min())
+        return value
     }
 
     private mutating func removeExpired(_ now: Date = .now) -> Bool {
@@ -506,18 +504,18 @@ private struct CookieStore: Sendable {
 }
 
 private struct CookieLookup: Hashable {
-    let scheme: String
+    let secure: Bool
     let host: String
     let path: String
-    let context: CookieContext
-    let document: Bool
+    let source: CookieSource
 
-    init(url: URL, context: CookieContext, document: Bool) {
-        scheme = url.scheme?.lowercased() ?? ""
-        host = url.host?.lowercased() ?? ""
-        path = url.path.isEmpty ? "/" : url.path
-        self.context = context
-        self.document = document
+    init?(url: URL, source: CookieSource) {
+        guard url.isHTTP, let host = url.host else { return nil }
+        secure = url.scheme?.lowercased() == "https"
+        self.host = host.lowercased()
+        let path = url.path
+        self.path = path.isEmpty ? "/" : path
+        self.source = source
     }
 }
 
