@@ -1,6 +1,6 @@
 # macOS release
 
-The [CI workflow](../.github/workflows/ci.yml) uses a debug build on macOS 26 Apple Silicon. A retry uses the Intel pool with an optimized build to keep the full conformance run within its time budget. Browser checks run serially so AppKit and Core Text initialization cannot compete with the Test262 runner. The pinned corpus runs in a separate step using the same build. The release path stays on Apple Silicon and uses the runner's default Swift, like CI. The [release workflow](../.github/workflows/release.yml) runs optimized tests and checks code generation, then invokes the [acceptance suite](../Tools/Acceptance.swift). Both jobs verify the generated web specification and public suffix files.
+The [CI workflow](../.github/workflows/ci.yml) uses a debug build on macOS 26 Apple Silicon. A retry uses the Intel pool with an optimized build to keep the full conformance run within its time budget. Browser checks run serially so AppKit and Core Text initialization cannot compete with the Test262 runner. The pinned corpus runs in a separate step using the same build. The release path stays on Apple Silicon and builds with the newest released Swift. The [release workflow](../.github/workflows/release.yml) installs the swift.org toolchain named in `.swift-version`, checks the package signature and the selected compiler, runs optimized tests and checks code generation, then invokes the [acceptance suite](../Tools/Acceptance.swift). Both jobs verify the generated web specification and public suffix files.
 
 ## Offline checks and private inputs
 
