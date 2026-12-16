@@ -1,0 +1,229 @@
+import Foundation
+import Testing
+import Workspace
+
+@testable import Browser
+
+/// Where a dragged tab or group lands. Tabs are 184 wide here with 2 between neighbours, 8 between
+/// runs, and chips of 50 followed by 4, so every expected frame is a short sum.
+@Suite("Tab drop targets")
+struct TabDropTests {
+    private let ids = (0..<5).map { _ in TabID() }
+
+    private func strip(_ count: Int) -> TabStrip {
+        var strip = TabStrip()
+        for id in ids.prefix(count) { strip.insert(id, after: nil, select: false, placement: .endOfStrip) }
+        return strip
+    }
+
+    private func arranged(_ strip: TabStrip) -> TabStripLayout {
+        TabStripLayout.frames(
+            width: 1400,
+            height: 38,
+            runs: strip.runs,
+            selected: strip.selected,
+            chipWidths: Dictionary(uniqueKeysWithValues: strip.groups.map { ($0.id, 50) })
+        )
+    }
+
+    private struct Landing: Equatable {
+        var index: Int
+        var group: GroupID?
+    }
+
+    private func landing(of tab: Int, at center: CGFloat, in strip: TabStrip) -> Landing? {
+        TabDrop.target(for: ids[tab], center: center, in: strip, arranged: arranged).map {
+            Landing(index: $0.index, group: $0.group)
+        }
+    }
+
+    private func slots(of tab: Int, in strip: TabStrip) -> [TabDrop.Slot] {
+        TabDrop.slots(forTab: ids[tab], in: strip, arranged: arranged)
+    }
+
+    @Test func aLooseTabLandsInTheSlotNearestToWhereItIsHeld() {
+        let strip = strip(4)
+        // The first tab can end at any of four places, each a tab and a gap after the last.
+        let slots = slots(of: 0, in: strip)
+        #expect(slots.map(\.move) == (0..<4).map { .tab(ids[0], to: $0, joining: nil) })
+        #expect(slots.map(\.frame.minX) == [0, 186, 372, 558])
+        // Centres are at 92, 278, 464 and 650, so the places change hands at 185, 371 and 557.
+        #expect(landing(of: 0, at: 92, in: strip) == Landing(index: 0))
+        #expect(landing(of: 0, at: 185, in: strip) == Landing(index: 0))
+        #expect(landing(of: 0, at: 186, in: strip) == Landing(index: 1))
+        #expect(landing(of: 0, at: 371.5, in: strip) == Landing(index: 2))
+        #expect(landing(of: 0, at: 5000, in: strip) == Landing(index: 3))
+        #expect(landing(of: 0, at: -50, in: strip) == Landing(index: 0))
+        // The last tab has the same four places and rests in the last of them.
+        #expect(self.slots(of: 3, in: strip).map(\.frame.minX) == [0, 186, 372, 558])
+        #expect(landing(of: 3, at: 650, in: strip) == Landing(index: 3))
+        #expect(landing(of: 3, at: 557, in: strip) == Landing(index: 2))
+        #expect(landing(of: 3, at: 0, in: strip) == Landing(index: 0))
+        // Every landing is what the strip then does with it.
+        for slot in slots {
+            var moved = strip
+            slot.move.apply(to: &moved)
+            #expect(arranged(moved).tabs[ids[0]] == slot.frame)
+        }
+        #expect(landing(of: 0, at: 0, in: TabStrip()) == nil)
+    }
+
+    @Test func aTabJoinsAGroupWhenItsCentreIsOnTheGroupsSideOfTheMidpointBetweenTheTwoSlots() throws {
+        // One loose tab, a group of two, one loose tab: the last is dragged.
+        var strip = strip(4)
+        let group = strip.group([ids[1], ids[2]], name: "Group", color: .blue)
+        let rest = arranged(strip)
+        #expect(rest.groups.first?.chip?.minX == 192)
+        #expect(rest.order.map { rest.tabs[$0]?.minX } == [0, 246, 432, 624])
+
+        let slots = slots(of: 3, in: strip)
+        #expect(
+            slots.map(\.move) == [
+                .tab(ids[3], to: 0, joining: nil),
+                .tab(ids[3], to: 1, joining: nil),
+                .tab(ids[3], to: 1, joining: group),
+                .tab(ids[3], to: 2, joining: group),
+                .tab(ids[3], to: 3, joining: group),
+                .tab(ids[3], to: 3, joining: nil),
+            ]
+        )
+        // Before the group the tab is loose at 186; as its first tab it follows the chip at 246.
+        // After the group's last tab it sits 2 away as a member and 8 away as a loose tab.
+        #expect(slots.map(\.frame.minX) == [0, 186, 246, 432, 618, 624])
+
+        // At rest, loose after the group, its centre is at 716. Three points to the left is the
+        // midpoint between the loose slot and the slot at the end of the group.
+        #expect(landing(of: 3, at: 716, in: strip) == Landing(index: 3))
+        #expect(landing(of: 3, at: 714, in: strip) == Landing(index: 3))
+        #expect(landing(of: 3, at: 712, in: strip) == Landing(index: 3, group: group))
+        // Inside the group's run there is only the group to land in.
+        #expect(landing(of: 3, at: 524, in: strip) == Landing(index: 2, group: group))
+        #expect(landing(of: 3, at: 432, in: strip) == Landing(index: 2, group: group))
+        // At the leading edge the centres are 278 outside and 338 inside, meeting at 308.
+        #expect(landing(of: 3, at: 309, in: strip) == Landing(index: 1, group: group))
+        #expect(landing(of: 3, at: 307, in: strip) == Landing(index: 1))
+        #expect(landing(of: 3, at: 100, in: strip) == Landing(index: 0))
+    }
+
+    @Test func aTabLeavesItsGroupAtEitherEdgeOnceItsCentreIsPastTheMidpoint() throws {
+        var strip = strip(4)
+        let group = strip.group([ids[1], ids[2]], name: "Group", color: .blue)
+        // The group's first tab rests at 246 with its centre at 338; loose before the group it
+        // would be at 186, so the two meet at 308.
+        #expect(landing(of: 1, at: 338, in: strip) == Landing(index: 1, group: group))
+        #expect(landing(of: 1, at: 309, in: strip) == Landing(index: 1, group: group))
+        #expect(landing(of: 1, at: 307, in: strip) == Landing(index: 1))
+        // The group's last tab rests at 432 with its centre at 524; loose after the group it would
+        // be at 438, so the two meet at 527.
+        #expect(landing(of: 2, at: 524, in: strip) == Landing(index: 2, group: group))
+        #expect(landing(of: 2, at: 526, in: strip) == Landing(index: 2, group: group))
+        #expect(landing(of: 2, at: 528, in: strip) == Landing(index: 2))
+        // Leaving does not split the group or move the tabs that stay.
+        var left = strip
+        left.move(ids[2], to: 2, joining: nil)
+        #expect(left.runs == [.loose([ids[0]]), .group(left.groups[0], [ids[1]]), .loose([ids[2], ids[3]])])
+    }
+
+    @Test func betweenTwoGroupsATabCanEndInEitherOrInNeither() throws {
+        var strip = strip(4)
+        let first = strip.group([ids[0], ids[1]], name: "First", color: .blue)
+        let second = strip.group([ids[2], ids[3]], name: "Second", color: .green)
+        let slots = slots(of: 1, in: strip)
+        #expect(
+            slots.map(\.move) == [
+                .tab(ids[1], to: 0, joining: nil),
+                .tab(ids[1], to: 0, joining: first),
+                .tab(ids[1], to: 1, joining: first),
+                .tab(ids[1], to: 1, joining: nil),
+                .tab(ids[1], to: 1, joining: second),
+                .tab(ids[1], to: 2, joining: second),
+                .tab(ids[1], to: 3, joining: second),
+                .tab(ids[1], to: 3, joining: nil),
+            ]
+        )
+        // Between the groups: last of the first at 240, loose at 246, first of the second at 300
+        // behind that group's chip. Centres 332, 338 and 392 meet at 335 and 365.
+        #expect(slots[2...4].map(\.frame.minX) == [240, 246, 300])
+        #expect(landing(of: 1, at: 332, in: strip) == Landing(index: 1, group: first))
+        #expect(landing(of: 1, at: 336, in: strip) == Landing(index: 1))
+        #expect(landing(of: 1, at: 364, in: strip) == Landing(index: 1))
+        #expect(landing(of: 1, at: 366, in: strip) == Landing(index: 1, group: second))
+        // No slot puts the tab between two members of a group it is not in.
+        for slot in slots {
+            var moved = strip
+            slot.move.apply(to: &moved)
+            #expect(
+                moved.tabs.filter { $0.group == second }.map(\.id).filter { $0 != ids[1] } == [
+                    ids[2], ids[3],
+                ]
+            )
+            #expect(moved.runs.count <= 3)
+        }
+    }
+
+    @Test func aCollapsedGroupTakesNoTabAndATabAloneInItsGroupKeepsTheGroup() throws {
+        var strip = strip(4)
+        let folded = strip.group([ids[1], ids[2]], name: "Folded", color: .pink)
+        let single = strip.group([ids[3]], name: "Single", color: .teal)
+        strip.select(ids[0])
+        let collapsed = strip.setCollapsed(folded, true)
+        #expect(collapsed)
+        // The loose tab can go before or after the folded group and after the single tab, never
+        // into the folded group; it may join the single one.
+        #expect(
+            slots(of: 0, in: strip).map(\.move) == [
+                .tab(ids[0], to: 0, joining: nil),
+                .tab(ids[0], to: 2, joining: nil),
+                .tab(ids[0], to: 2, joining: single),
+                .tab(ids[0], to: 3, joining: single),
+                .tab(ids[0], to: 3, joining: nil),
+            ]
+        )
+        // The tab that is alone in its group takes the group along.
+        strip.select(ids[3])
+        let moves = slots(of: 3, in: strip).map(\.move)
+        #expect(
+            moves == [
+                .tab(ids[3], to: 0, joining: single),
+                .tab(ids[3], to: 1, joining: single),
+                .tab(ids[3], to: 3, joining: single),
+            ]
+        )
+        var moved = strip
+        moves[0].apply(to: &moved)
+        #expect(moved.tabs.map(\.id) == [ids[3], ids[0], ids[1], ids[2]])
+        #expect(moved.groups.map(\.id) == [single, folded])
+    }
+
+    @Test func aDraggedChipTakesItsGroupToTheNearestPlaceBetweenRuns() throws {
+        // A loose tab, a group of two, a loose tab and a group of one.
+        var strip = strip(5)
+        let group = strip.group([ids[1], ids[2]], name: "Group", color: .blue)
+        let other = strip.group([ids[4]], name: "Other", color: .green)
+        let slots = TabDrop.slots(forGroup: group, in: strip, arranged: arranged)
+        #expect(
+            slots.map(\.move) == [
+                .group(group, before: ids[0]),
+                .group(group, before: ids[3]),
+                .group(group, before: ids[4]),
+                .group(group, before: nil),
+            ]
+        )
+        // The group is 50 + 4 + 184 + 2 + 184 = 424 wide. It can start the strip, follow one loose
+        // tab, follow both, or follow the other group, whose chip and tab end at 616.
+        #expect(slots.map(\.frame.minX) == [0, 192, 378, 624])
+        #expect(slots.allSatisfy { $0.frame.width == 424 })
+        func move(at center: CGFloat) -> TabDrop.Move? { TabDrop.slot(at: center, among: slots)?.move }
+        // Centres 212, 404, 590 and 836 meet at 308, 497 and 713.
+        #expect(move(at: 404) == .group(group, before: ids[3]))
+        #expect(move(at: 307) == .group(group, before: ids[0]))
+        #expect(move(at: 498) == .group(group, before: ids[4]))
+        #expect(move(at: 714) == .group(group, before: nil))
+        var moved = strip
+        slots[3].move.apply(to: &moved)
+        #expect(moved.tabs.map(\.id) == [ids[0], ids[3], ids[4], ids[1], ids[2]])
+        #expect(moved.groups.map(\.id) == [other, group])
+        #expect(TabDrop.slots(forGroup: GroupID(), in: strip, arranged: arranged).isEmpty)
+        #expect(TabDrop.slot(at: 0, among: []) == nil)
+    }
+}

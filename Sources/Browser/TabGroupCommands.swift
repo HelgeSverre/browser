@@ -10,6 +10,8 @@ struct TabStripPreferences: Equatable {
     /// Whether a tab opened from a grouped tab joins that group. Otherwise it goes to the end of
     /// the strip, outside every group.
     var newTabOpensInSameGroup = true
+    /// Whether tabs that do not fit at their narrowest drop to their leading marks.
+    var compactTabs = false
 
     var placement: NewTabPlacement { newTabOpensInSameGroup ? .sameGroup : .endOfStrip }
 }
@@ -19,7 +21,8 @@ extension TabStripPreferences {
     init(_ settings: Profile.Settings) {
         self.init(
             showsGroupLabels: settings.showsGroupLabels,
-            newTabOpensInSameGroup: settings.newTabOpensInSameGroup
+            newTabOpensInSameGroup: settings.newTabOpensInSameGroup,
+            compactTabs: settings.compactTabs
         )
     }
 }

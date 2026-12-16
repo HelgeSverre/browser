@@ -64,10 +64,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     var onRejectedInput: () -> Void = { NSSound.beep() }
     /// How groups are drawn and where a tab opened from a grouped tab goes.
     var tabStripPreferences = TabStripPreferences() {
-        didSet { tabStrip.showsGroupLabels = tabStripPreferences.showsGroupLabels }
+        didSet {
+            tabStrip.showsGroupLabels = tabStripPreferences.showsGroupLabels
+            tabStrip.compactTabs = tabStripPreferences.compactTabs
+        }
     }
     /// The open panel for a group's name and colour.
     var groupEditor: TabGroupEditor?
+    /// The panel that lists this window's tabs.
+    let tabSearch = TabSearch()
 
     static let commands =
         [
@@ -208,6 +213,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             NSMenu.popUpContextMenu(tabMenu(for: id), with: event, for: tabStrip)
         }
         configureTabGroups()
+        configureTabReordering()
+        configureTabSearch()
         window.rightClickTarget = tabStrip
         let root = ThemeBridge.installRoot(in: window, accent: profile.settings.value.accent)
         let chrome = ChromeView(strip: tabStrip, toolbar: toolbar, pages: pages, bookmarks: bookmarks.bar)
@@ -377,8 +384,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     private func refreshStrip() {
         tabStrip.show(
-            runs: strip.runs,
-            selected: strip.selected,
+            strip,
             content: tabs.mapValues { TabStripView.Content(title: $0.title, isLoading: $0.load == .loading) }
         )
     }
@@ -487,16 +493,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 
     func canMoveSelectedTab(by offset: Int) -> Bool {
-        guard let index = strip.tabs.firstIndex(where: { $0.id == strip.selected }) else { return false }
-        return strip.tabs.indices.contains(index + offset)
+        strip.selected.map { canMoveTab($0, by: offset) } ?? false
     }
 
-    /// Step the selected tab past its neighbour, into that neighbour's group if it has one.
     private func moveSelectedTab(by offset: Int) {
-        guard canMoveSelectedTab(by: offset), let id = strip.selected,
-            let index = strip.tabs.firstIndex(where: { $0.id == id })
-        else { return }
-        update { $0.move(id, to: index + offset, joining: $0.tabs[index + offset].group) }
+        if let id = strip.selected { moveTab(id, by: offset) }
     }
 
     @objc func newTab(_ sender: Any?) { openTab(beside: shown) }

@@ -5,16 +5,23 @@ import Interface
 /// empty compact toolbar gives the title bar its height and keeps the lights centred in it.
 @MainActor
 final class ChromeWindow: NSWindow {
-    /// Receives right clicks inside its bounds. The toolbar view over the title bar swallows
-    /// them before any content view is asked.
+    /// Receives right clicks inside its bounds, and with them presses of the other buttons and
+    /// scrolling. The toolbar view over the title bar swallows right clicks before any content view
+    /// is asked, so none of these is left to it.
     weak var rightClickTarget: NSView?
     private var windowedStripHeight: CGFloat = 0
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .rightMouseDown, let target = rightClickTarget, !target.isHiddenOrHasHiddenAncestor,
+        if [.rightMouseDown, .otherMouseDown, .scrollWheel].contains(event.type),
+            let target = rightClickTarget,
+            !target.isHiddenOrHasHiddenAncestor,
             target.bounds.contains(target.convert(event.locationInWindow, from: nil))
         {
-            target.rightMouseDown(with: event)
+            switch event.type {
+            case .rightMouseDown: target.rightMouseDown(with: event)
+            case .otherMouseDown: target.otherMouseDown(with: event)
+            default: target.scrollWheel(with: event)
+            }
             return
         }
         super.sendEvent(event)

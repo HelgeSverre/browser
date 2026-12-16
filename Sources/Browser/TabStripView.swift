@@ -21,10 +21,25 @@ final class TabStripView: NSView {
     /// technology asks for the menu.
     var onGroupMenu: (GroupID, NSEvent?) -> Void = { _, _ in }
 
+    /// A tab or a group dropped at a new place.
+    var onMove: (TabDrop.Move) -> Void = { _ in }
+    /// Assistive technology asks to step a tab one place towards the start (-1) or the end (1).
+    /// The answer is whether the tab moved.
+    var onStep: (TabID, Int) -> Bool = { _, _ in false }
+
     /// Whether a group that shows its tabs also shows its name. Without labels such a group is only
     /// underlined. A collapsed group keeps a chip holding its tab count, so it can be opened again.
     var showsGroupLabels = true {
         didSet { if showsGroupLabels != oldValue { rebuild() } }
+    }
+
+    /// Whether tabs that do not fit at their narrowest drop to their leading marks.
+    var compactTabs = false {
+        didSet {
+            guard compactTabs != oldValue else { return }
+            followsSelection = true
+            arrange()
+        }
     }
 
     /// False while the window is not the main window. The selected tab then has the quieter ink.
@@ -32,15 +47,33 @@ final class TabStripView: NSView {
         didSet { for item in items.values { item.isWindowActive = isWindowActive } }
     }
 
-    /// Where a followed press reads its drags and its release. Tests supply their own.
+    /// Where a followed press reads what comes next: its drags, its release and, for a drag that
+    /// Escape gives up, the keys. Tests supply their own.
     lazy var nextPointerEvent: () -> NSEvent? = { [weak self] in
-        self?.window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged])
+        self?.window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged, .otherMouseUp, .keyDown])
     }
 
+    /// How far the pointer travels before a press becomes a drag.
+    static let dragThreshold: CGFloat = 4
+    private static let slideDuration = 0.15
+    private static let escapeKey: UInt16 = 53
+    /// What one notch of a wheel without fine deltas slides the row by.
+    private static let wheelStep: CGFloat = 24
+
+    private(set) var strip = TabStrip()
     private(set) var runs: [TabStrip.Run] = []
-    private(set) var selected: TabID?
+    var selected: TabID? { strip.selected }
     private(set) var content: [TabID: Content] = [:]
+    /// Where everything is drawn. While a piece is dragged this is the strip as a drop would leave
+    /// it; the piece itself follows the pointer.
     private(set) var arrangement = TabStripLayout()
+    /// How far the row is slid, and whether it slides further to keep the selected tab whole. It
+    /// stops following once the user scrolls, until the tabs or the selection change.
+    private var scrollOffset: CGFloat = 0
+    private var followsSelection = true
+    private var drag: Drag?
+    /// True while the pieces settle after a drop, so they slide to their places.
+    private var isSettling = false
     let newTab = IconButton(.plus, label: "New Tab", size: .strip)
     let search = IconButton(.chevronDown, label: "Search Tabs", size: .strip)
     private let tabArea = TabArea()
@@ -52,8 +85,7 @@ final class TabStripView: NSView {
     init() {
         super.init(frame: .zero)
         newTab.action = #selector(BrowserWindow.newTab(_:))
-        // Searching tabs arrives with overflow handling.
-        search.isEnabled = false
+        search.action = #selector(BrowserWindow.searchTabs(_:))
         for view in [tabArea, newTab, search] { addSubview(view) }
         setAccessibilityIdentifier("tab-strip")
         newTab.setAccessibilityIdentifier("new-tab")
@@ -94,10 +126,18 @@ final class TabStripView: NSView {
             .intersection(arrangement.tabArea)
     }
 
-    func show(runs: [TabStrip.Run], selected: TabID?, content: [TabID: Content]) {
-        guard runs != self.runs || selected != self.selected || content != self.content else { return }
-        self.runs = runs
-        self.selected = selected
+    /// Whether a tab or a group is being dragged.
+    var isDragging: Bool { drag != nil }
+
+    func show(_ strip: TabStrip, content: [TabID: Content]) {
+        guard strip != self.strip || content != self.content else { return }
+        if strip != self.strip {
+            // A strip that changes under a drag ends it; nothing is committed.
+            if drag != nil { endDrag(commit: false) }
+            followsSelection = true
+            runs = strip.runs
+        }
+        self.strip = strip
         self.content = content
         rebuild()
     }
@@ -128,6 +168,7 @@ final class TabStripView: NSView {
                 item.onClose = { [weak self] in self?.onClose(id) }
                 // The tab speaks for its tile and title; they are not elements of their own.
                 item.setAccessibilityChildren([])
+                item.moreActions = moreActions(for: id, closes: item.isPinned)
             }
             item.title = title
             item.leading = .letter(title, Self.hue(for: title))
@@ -161,7 +202,6 @@ final class TabStripView: NSView {
             // Without labels the chip of a collapsed group holds only the count of its tabs.
             chip.title = showsGroupLabels ? group.name : "\(members.count)"
             chip.count = showsGroupLabels && group.isCollapsed ? members.count : nil
-            chip.isHidden = !showsGroupLabels && !group.isCollapsed
             chip.hue = hue
             line.hue = hue
             element.name = group.name
@@ -171,12 +211,38 @@ final class TabStripView: NSView {
             element.setAccessibilityIdentifier("tab-group-\(place + 1)")
             for item in element.tabs { item.setAccessibilityParent(element) }
         }
-        needsLayout = true
-        layoutSubtreeIfNeeded()
-        // Automation addresses a tab by its place among the shown tabs, counted from one.
+        arrange()
+        // Automation addresses a tab by its place among the shown tabs, counted from one. A tab
+        // slid out of sight keeps its place and its element.
         for (place, id) in arrangement.order.enumerated() {
             items[id]?.setAccessibilityIdentifier("tab-\(place + 1)")
         }
+    }
+
+    private func arrange() {
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    /// What a tab offers assistive technology beside its press and the item's own Close: a step
+    /// either way, so reordering needs no pointer. An item that shows only its mark offers no
+    /// Close of its own, so the strip adds it.
+    private func moreActions(for id: TabID, closes: Bool) -> [NSAccessibilityCustomAction] {
+        var actions: [NSAccessibilityCustomAction] = []
+        if closes {
+            actions.append(
+                NSAccessibilityCustomAction(name: "Close") { [weak self] in
+                    self?.onClose(id)
+                    return true
+                }
+            )
+        }
+        for (name, offset) in [("Move Left", -1), ("Move Right", 1)] {
+            actions.append(
+                NSAccessibilityCustomAction(name: name) { [weak self] in self?.onStep(id, offset) ?? false }
+            )
+        }
+        return actions
     }
 
     /// Loose tabs and groups as they read from the leading edge, then the two buttons. A group
@@ -222,33 +288,85 @@ final class TabStripView: NSView {
     override func accessibilityChildren() -> [Any]? { orderedElements }
 
     /// A tab without a page icon shows its first letter on a hue that stays the same for the title.
-    private static func hue(for title: String) -> Hue {
+    static func hue(for title: String) -> Hue {
         let hues = Hue.allCases
         let seed = title.unicodeScalars.first.map { Int($0.value) } ?? 0
         return hues[seed % hues.count]
     }
 
-    override func layout() {
-        super.layout()
-        arrangement = TabStripLayout.frames(
+    private var chipWidths: [GroupID: CGFloat] { chips.mapValues { $0.intrinsicContentSize.width } }
+
+    private func arranged(
+        _ strip: TabStrip,
+        chipWidths: [GroupID: CGFloat],
+        revealsSelected: Bool
+    ) -> TabStripLayout {
+        TabStripLayout.frames(
             width: bounds.width,
             height: bounds.height,
-            runs: runs,
-            selected: selected,
-            chipWidths: chips.mapValues { $0.intrinsicContentSize.width },
-            showsGroupLabels: showsGroupLabels
+            runs: strip.runs,
+            selected: strip.selected,
+            compact: compactTabs,
+            chipWidths: chipWidths,
+            showsGroupLabels: showsGroupLabels,
+            scroll: scrollOffset,
+            revealsSelected: revealsSelected
         )
-        tabArea.frame = arrangement.tabArea
+    }
+
+    override func layout() {
+        super.layout()
+        if let drag {
+            arrangement = drag.layout
+        } else {
+            arrangement = arranged(strip, chipWidths: chipWidths, revealsSelected: followsSelection)
+            scrollOffset = arrangement.scroll
+        }
+        place(sliding: isSettling)
+    }
+
+    /// Puts every view where `arrangement` has it. A dragged piece is held where the pointer has
+    /// it instead. With `sliding` the other pieces move to their places over a moment.
+    private func place(sliding: Bool = false) {
+        // A held piece may reach a little past the row, where its last slot is.
+        tabArea.frame = arrangement.tabArea.union(
+            CGRect(x: 0, y: 0, width: drag?.reach.upperBound ?? 0, height: arrangement.tabArea.height)
+        )
         newTab.frame = arrangement.newTab
         search.frame = arrangement.search
+        let held = drag.map { (views: Set(views(of: $0.piece).map(ObjectIdentifier.init)), shift: $0.shift) }
+        NSAnimationContext.beginGrouping()
+        defer { NSAnimationContext.endGrouping() }
+        NSAnimationContext.current.duration = sliding ? Self.slideDuration : 0
+        NSAnimationContext.current.allowsImplicitAnimation = sliding
+        func put(_ view: NSView, at frame: CGRect) {
+            if let held, held.views.contains(ObjectIdentifier(view)) {
+                view.frame = frame.offsetBy(dx: held.shift, dy: 0)
+            } else if sliding, view.frame.size == frame.size, !view.isHidden {
+                view.animator().setFrameOrigin(frame.origin)
+            } else {
+                view.frame = frame
+            }
+        }
         for (id, item) in items {
             item.isHidden = arrangement.tabs[id] == nil
-            if let frame = arrangement.tabs[id] { item.frame = frame }
+            guard let frame = arrangement.tabs[id] else { continue }
+            let showsOnlyMark = frame.width < TabStripLayout.minimumTabWidth
+            if item.isPinned != showsOnlyMark {
+                item.isPinned = showsOnlyMark
+                item.moreActions = moreActions(for: id, closes: showsOnlyMark)
+            }
+            put(item, at: frame)
         }
-        for group in arrangement.groups {
-            if let chip = group.chip { chips[group.id]?.frame = chip }
-            lines[group.id]?.frame = group.line
-            if let span = span(of: group.id) { groupElements[group.id]?.frame = span }
+        // A group that a drop would dissolve is not in the arrangement.
+        for (id, chip) in chips {
+            let group = arrangement.groups.first { $0.id == id }
+            chip.isHidden = group?.chip == nil
+            lines[id]?.isHidden = group == nil
+            guard let group else { continue }
+            if let frame = group.chip { put(chip, at: frame) }
+            if let line = lines[id] { put(line, at: group.line) }
+            if let span = span(of: id) { groupElements[id]?.frame = span }
         }
     }
 
@@ -294,7 +412,7 @@ final class TabStripView: NSView {
     }
 
     private func closeRect(of id: TabID) -> CGRect? {
-        guard let item = items[id], let frame = arrangement.tabs[id],
+        guard let item = items[id], let frame = arrangement.tabs[id], !item.isPinned,
             TabItemStyle.resolve(item.state, interfaceTheme).showsClose
         else { return nil }
         return CGRect(
@@ -310,7 +428,9 @@ final class TabStripView: NSView {
         if let group = group(at: point) {
             if event.modifierFlags.contains(.control) {
                 onGroupMenu(group, event)
-            } else if isReleased(inside: { self.chipRect(of: group) }) {
+            } else if let release = follow(.group(group), from: point),
+                chipRect(of: group)?.contains(release) == true
+            {
                 onToggleGroup(group)
             }
             return
@@ -324,11 +444,13 @@ final class TabStripView: NSView {
             onContextMenu(id, event)
             return
         }
-        guard closeRect(of: id)?.contains(point) == true else {
-            onSelect(id)
+        if closeRect(of: id)?.contains(point) == true {
+            if isReleased(inside: { self.closeRect(of: id) }) { onClose(id) }
             return
         }
-        if isReleased(inside: { self.closeRect(of: id) }) { onClose(id) }
+        // The press selects; only then may it become a drag.
+        onSelect(id)
+        _ = follow(.tab(id), from: point)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -338,6 +460,192 @@ final class TabStripView: NSView {
         } else {
             onContextMenu(tab(at: point), event)
         }
+    }
+
+    /// A press of the middle button closes the tab it is released on, when that is the tab it
+    /// went down on. On a chip or on empty strip it does nothing.
+    override func otherMouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard event.buttonNumber == 2, group(at: point) == nil, let id = tab(at: point) else { return }
+        while let next = nextPointerEvent() {
+            guard next.type == .otherMouseUp else { continue }
+            if tab(at: convert(next.locationInWindow, from: nil)) == id { onClose(id) }
+            return
+        }
+    }
+
+    // MARK: - Scrolling
+
+    /// Slides the row of tabs when it is wider than its room. The row then stays where the user
+    /// left it until the tabs or the selection change.
+    func slide(by distance: CGFloat) {
+        guard drag == nil, arrangement.maximumScroll > 0 else { return }
+        followsSelection = false
+        scrollOffset = arrangement.scroll + distance
+        arrange()
+    }
+
+    /// A wheel or two fingers moving either way slide the row.
+    override func scrollWheel(with event: NSEvent) {
+        guard arrangement.maximumScroll > 0 else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let across = event.scrollingDeltaX
+        let along = event.scrollingDeltaY
+        let delta = abs(across) >= abs(along) ? across : along
+        slide(by: -delta * (event.hasPreciseScrollingDeltas ? 1 : Self.wheelStep))
+    }
+
+    // MARK: - Dragging
+
+    /// A tab or a group being dragged along the strip.
+    private struct Drag {
+        enum Piece: Equatable {
+            case tab(TabID)
+            case group(GroupID)
+        }
+
+        let piece: Piece
+        /// Every place the piece can be dropped, in strip order.
+        let slots: [TabDrop.Slot]
+        let chipWidths: [GroupID: CGFloat]
+        /// From the piece's leading edge to the pointer.
+        let grab: CGFloat
+        /// How far along the strip the piece can be held: from the first slot to the last, as far
+        /// as they can be seen.
+        let reach: ClosedRange<CGFloat>
+        /// Where a release now would drop the piece, and the strip as that would leave it.
+        var slot: TabDrop.Slot
+        var layout: TabStripLayout
+        /// The leading edge of the piece where the pointer holds it.
+        var minX: CGFloat
+
+        /// How far the piece is held from its slot.
+        var shift: CGFloat { minX - slot.frame.minX }
+    }
+
+    /// The views that make up a dragged piece.
+    private func views(of piece: Drag.Piece) -> [NSView] {
+        switch piece {
+        case .tab(let id): [items[id]].compactMap { $0 }
+        case .group(let id):
+            strip.tabs.filter { $0.group == id }.compactMap { items[$0.id] }
+                + [chips[id], lines[id]].compactMap { $0 }
+        }
+    }
+
+    /// Follows a press on a tab or a chip. Once the pointer has travelled past the threshold the
+    /// piece is dragged: it follows the pointer along the strip, the rest make room, and the
+    /// release drops it. Escape puts everything back.
+    ///
+    /// The window never moves: it is not movable by its background, and only empty space asks
+    /// for a window drag.
+    ///
+    /// - Returns: Where the press was released when it never became a drag, and nil otherwise.
+    private func follow(_ piece: Drag.Piece, from start: CGPoint) -> CGPoint? {
+        layoutSubtreeIfNeeded()
+        let origin: CGFloat? =
+            switch piece {
+            case .tab(let id): arrangement.tabs[id]?.minX
+            case .group(let id): arrangement.groups.first { $0.id == id }?.line.minX
+            }
+        guard let origin else { return nil }
+        let grab = start.x - origin
+        var isGivenUp = false
+        var wasDragged = false
+        while let event = nextPointerEvent() {
+            let point = convert(event.locationInWindow, from: nil)
+            switch event.type {
+            case .leftMouseUp:
+                guard drag != nil else { return isGivenUp || wasDragged ? nil : point }
+                endDrag(commit: true)
+                return nil
+            case .leftMouseDragged where !isGivenUp:
+                if drag == nil {
+                    guard hypot(point.x - start.x, point.y - start.y) > Self.dragThreshold else { continue }
+                    // The piece may have gone while the press was held.
+                    guard beginDrag(piece, grab: grab) else {
+                        isGivenUp = true
+                        continue
+                    }
+                    wasDragged = true
+                }
+                moveDrag(to: point.x)
+            case .keyDown where event.keyCode == Self.escapeKey:
+                endDrag(commit: false)
+                isGivenUp = true
+            default: continue
+            }
+        }
+        // The events ran out before a release: nothing is dropped.
+        endDrag(commit: false)
+        return nil
+    }
+
+    private func beginDrag(_ piece: Drag.Piece, grab: CGFloat) -> Bool {
+        let widths = chipWidths
+        let arranged: (TabStrip) -> TabStripLayout = { [self] in
+            self.arranged($0, chipWidths: widths, revealsSelected: false)
+        }
+        let slots =
+            switch piece {
+            case .tab(let id): TabDrop.slots(forTab: id, in: strip, arranged: arranged)
+            case .group(let id): TabDrop.slots(forGroup: id, in: strip, arranged: arranged)
+            }
+        // The drag starts from the slot that leaves the strip as it is.
+        let resting = slots.first { slot in
+            var moved = strip
+            slot.move.apply(to: &moved)
+            return moved == strip
+        }
+        guard let resting else { return false }
+        let layout = arranged(strip)
+        let start = max(0, slots.map(\.frame.minX).min() ?? 0)
+        let end = min(layout.room, slots.map(\.frame.maxX).max() ?? 0)
+        drag = Drag(
+            piece: piece,
+            slots: slots,
+            chipWidths: widths,
+            grab: grab,
+            reach: start...max(start, end),
+            slot: resting,
+            layout: layout,
+            minX: resting.frame.minX
+        )
+        for view in views(of: piece) { view.layer?.zPosition = 1 }
+        return true
+    }
+
+    private func moveDrag(to pointer: CGFloat) {
+        guard var drag else { return }
+        let width = drag.slot.frame.width
+        drag.minX = max(drag.reach.lowerBound, min(pointer - drag.grab, drag.reach.upperBound - width))
+        let slot = TabDrop.slot(at: drag.minX + width / 2, among: drag.slots) ?? drag.slot
+        let lands = slot != drag.slot
+        if lands {
+            var moved = strip
+            slot.move.apply(to: &moved)
+            drag.slot = slot
+            drag.layout = arranged(moved, chipWidths: drag.chipWidths, revealsSelected: false)
+            arrangement = drag.layout
+        }
+        self.drag = drag
+        place(sliding: lands)
+    }
+
+    /// Ends a drag. A commit hands the drop to the owner, which changes the strip; otherwise, or
+    /// when the drop changes nothing, the pieces go back to where they were.
+    private func endDrag(commit: Bool) {
+        guard let drag else { return }
+        for view in views(of: drag.piece) { view.layer?.zPosition = 0 }
+        self.drag = nil
+        var moved = strip
+        drag.slot.move.apply(to: &moved)
+        isSettling = true
+        if commit, moved != strip { onMove(drag.slot.move) }
+        arrange()
+        isSettling = false
     }
 }
 

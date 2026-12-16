@@ -436,17 +436,19 @@ extension ViewportTests {
             strip.hitTest(strip.convert(CGPoint(x: frame.midX, y: frame.midY), to: strip.superview)) === strip
         )
 
+        // The strip follows every press in a loop of its own, so what comes after the press is
+        // handed to it here.
+        var pending: [NSEvent] = []
+        strip.nextPointerEvent = { pending.isEmpty ? nil : pending.removeFirst() }
         strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: CGPoint(x: frame.midX, y: frame.midY)))
         #expect(window.strip.selected == first.id)
 
-        // The close mark sits at the trailing end of the selected tab. The strip follows the press
-        // in a loop of its own, so the drag and the release are handed to it here.
+        // The close mark sits at the trailing end of the selected tab.
         let mark = CGPoint(x: frame.maxX - 15, y: frame.midY)
-        var pending = [
+        pending = [
             try press(.leftMouseDragged, in: strip, at: mark),
             try press(.leftMouseUp, in: strip, at: mark),
         ]
-        strip.nextPointerEvent = { pending.isEmpty ? nil : pending.removeFirst() }
         strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: mark))
         #expect(pending.isEmpty)
         #expect(browser.tabs == [second])
