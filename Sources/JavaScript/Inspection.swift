@@ -90,6 +90,7 @@ private struct ValueInspector {
         case .data(let value): render(value)
         case .accessor(let getter, _): getter == nil ? "[Setter]" : "[Getter]"
         case .host: "[Host accessor]"
+        case .throwingHost: "[Host getter]"
         }
     }
 }

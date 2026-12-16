@@ -5,12 +5,18 @@ struct JSAccessor {
     let setter: ((JSValue) -> Void)?
 }
 
+struct JSThrowingAccessor {
+    let getter: () throws -> JSValue
+}
+
 struct JSProperty {
     enum Slot {
         case data(JSValue)
         case accessor(getter: JSObject?, setter: JSObject?)
         /// A property backed by the embedding application.
         case host(JSAccessor)
+        /// A read-only host property whose getter can surface a Web API exception.
+        case throwingHost(JSThrowingAccessor)
     }
 
     var slot: Slot
@@ -30,8 +36,10 @@ struct JSProperty {
     }
 
     var isAccessor: Bool {
-        if case .accessor = slot { return true }
-        return false
+        switch slot {
+        case .accessor, .throwingHost: true
+        default: false
+        }
     }
 
     var isPlainData: Bool {
@@ -215,13 +223,15 @@ public final class JSObject: CustomStringConvertible {
             switch ownProperty(property)?.slot {
             case .data(let value): return value
             case .host(let accessor): return accessor.getter()
+            case .throwingHost(let accessor): return try? accessor.getter()
             default: return nil
             }
         }
         set {
-            if case .host(let accessor) = storage[property]?.slot {
-                accessor.setter?(newValue ?? .undefined)
-            } else {
+            switch storage[property]?.slot {
+            case .host(let accessor): accessor.setter?(newValue ?? .undefined)
+            case .throwingHost: break
+            default:
                 if let newValue { realm?.adopt(newValue) }
                 defineOwn(property, JSProperty(slot: .data(newValue ?? .undefined)))
             }
@@ -246,6 +256,12 @@ public final class JSObject: CustomStringConvertible {
         setter: ((JSValue) -> Void)? = nil
     ) {
         defineOwn(property, JSProperty(slot: .host(JSAccessor(getter: getter, setter: setter))))
+    }
+
+    /// Defines a host-owned read-only property that can throw while JavaScript
+    /// evaluates the getter, such as a capability-gated Web API member.
+    public func defineThrowingAccessor(_ property: String, getter: @escaping () throws -> JSValue) {
+        defineOwn(property, JSProperty(slot: .throwingHost(JSThrowingAccessor(getter: getter))))
     }
 
     /// Defines a callable host function on this object.

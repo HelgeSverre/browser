@@ -80,6 +80,7 @@ extension JSInterpreter {
             guard let getter else { throw JSError.type("private member '#\(name.name)' has no getter") }
             return try call(.object(getter), this: base, [])
         case .host(let accessor): return accessor.getter()
+        case .throwingHost(let accessor): return try callHost({ _ in try accessor.getter() }, arguments: [])
         }
     }
 
@@ -97,6 +98,8 @@ extension JSInterpreter {
             guard let setter else { throw JSError.type("private member '#\(name.name)' has no setter") }
             _ = try call(.object(setter), this: base, [value])
         case .host: break
+        case .throwingHost:
+            throw JSError.type("private member '#\(name.name)' has no setter")
         }
     }
 
