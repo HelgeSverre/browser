@@ -8,17 +8,25 @@ import Web
 /// whether its default action should run.
 @MainActor
 struct ViewportInput {
-    let input: DocumentInput
+    enum Action {
+        case document(DocumentInput, ViewportSelection.Pointer?)
+        case selection(ViewportSelection.Command, documentID: ObjectIdentifier)
+    }
+
+    let action: Action
     var key: NSEvent?
     var disposition: Viewport.LinkDisposition?
 
     var isMove: Bool {
-        if case .pointer(.move, _, _, _) = input.action { return true }
+        if case .document(let input, nil) = action, case .pointer(.move, _, _, _) = input.action {
+            return true
+        }
         return false
     }
 
     var changesFocus: Bool {
-        switch input.action {
+        guard case .document(let input, _) = action else { return false }
+        return switch input.action {
         case .focus, .pointer(.down, _, _, _): true
         default: false
         }

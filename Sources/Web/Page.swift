@@ -447,7 +447,7 @@ public final class Page {
             bridge.titleChanged = false
             let writes = performTask(using: bridge, cookies: cookies) {
                 if let input {
-                    outcome = try interaction.handle(input.action)
+                    outcome = try interaction.handle(input)
                 } else {
                     try bridge.runNextTask()
                 }
@@ -457,7 +457,7 @@ public final class Page {
             try await commit(writes, using: bridge, session: session)
             guard scripts === bridge else { return nil }
         } else if let input {
-            outcome = try interaction.handle(input.action)
+            outcome = try interaction.handle(input)
             focus = interaction.focus.takeChange()
         }
         outcome.changes.formUnion(interaction.takePendingChanges())
