@@ -23,7 +23,7 @@ struct ResourceLoadingTests {
         #expect(page.diagnostics.isEmpty)
         #expect(
             ModuleLoadingProtocol.requests.withLock { $0 }
-                == ["/entry.js", "/rewritten/main.js", "/shared.js", "/rewritten/child.js"]
+                == ["/entry.js", "/rewritten/main.js", "/rewritten/child.js", "/shared.js"]
         )
     }
 
@@ -47,7 +47,8 @@ struct ResourceLoadingTests {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ModuleLoadingProtocol.self]
         let page = Page(
-            html: "<script type=module src='/fails.js'></script><script>document.title = 'later'</script>",
+            html:
+                "<script type=module src='/fails.js'></script><script type=module src='/fails.js'></script><script>document.title = 'later'</script>",
             url: URL(string: "https://modules.example.test/document")!
         )
 

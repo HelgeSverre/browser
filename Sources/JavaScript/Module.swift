@@ -139,8 +139,8 @@ package final class JSModuleGraph {
         scope.isVarScope = true
         scope.thisValue = .undefined
         scope.importMeta = record.importMeta
+        scope.dynamicImportReferrer = .module(record.program.sourceName)
         context.interpreter.instantiateModuleDeclarations(of: record.program, in: scope)
-        scope.bindings["*default*"] = JSScope.Binding(value: .undefined, initialized: false)
         record.scope = scope
         for request in record.program.moduleRequests {
             _ = try link(resolve(identity, request), depth: depth + 1)
@@ -269,31 +269,24 @@ package final class JSModuleGraph {
     private func namespace(for record: JSModuleRecord, depth: Int) throws -> JSObject {
         if let namespace = record.namespace { return namespace }
         guard record.scope != nil else { throw JSError.reference("module environment is unavailable") }
-        let namespace = JSObject()
+        let interpreter = context.interpreter
+        let namespace = interpreter.makeObject(prototype: nil)
+        interpreter.defineTag(namespace, "Module")
         record.namespace = namespace
         var completed = false
         defer {
             if !completed { record.namespace = nil }
         }
-        context.interpreter.realm.adopt(.object(namespace))
         var visited: Set<ObjectIdentifier> = []
         let names = try exportedNames(from: record, depth: depth, visited: &visited)
         for name in names.sorted() {
             guard let target = try resolved(name, from: record, depth: depth) else { continue }
+            let getter = interpreter.getter(namespace, name) { interpreter, _, _, _ in
+                try interpreter.readBinding(target.name, in: target.scope)
+            }
             namespace.defineOwn(
                 name,
-                JSProperty(
-                    slot: .host(
-                        JSAccessor(
-                            getter: {
-                                (try? self.context.interpreter.readBinding(target.name, in: target.scope))
-                                    ?? .undefined
-                            },
-                            setter: nil
-                        )
-                    ),
-                    configurable: false
-                )
+                JSProperty(slot: .accessor(getter: getter, setter: nil), configurable: false)
             )
         }
         namespace.extensible = false

@@ -48,7 +48,7 @@ struct DocumentScript {
     }
 }
 
-extension ScriptBridge {
+extension DocumentModuleLoader {
     func moduleMetadata(base: URL) -> JSObject {
         let metadata = JSObject(prototype: nil)
         metadata["url"] = .string(base.absoluteString)

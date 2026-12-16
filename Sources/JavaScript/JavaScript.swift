@@ -171,7 +171,7 @@ public final class JSContext {
             }
             interpreter.realm.adopt(.object(importMeta))
             let program = try interpreter.parse(source, sourceName: sourceName, goal: .module)
-            guard program.moduleImports.isEmpty, program.moduleExports.isEmpty else {
+            guard program.moduleRequests.isEmpty, program.moduleExports.isEmpty else {
                 throw JSError.syntax("module linking is required for imports and exports")
             }
             return try interpreter.runModule(program, importMeta: importMeta)
@@ -210,14 +210,12 @@ public final class JSContext {
 
     func performModuleGraph(_ graph: JSModuleGraph, entry: String) throws -> JSValue {
         try perform {
-            interpreter.beginActivation()
-            let savedStrict = interpreter.strict
-            interpreter.strict = true
-            defer {
-                interpreter.activations -= 1
-                interpreter.strict = savedStrict
+            try interpreter.withActivation {
+                let savedStrict = interpreter.strict
+                interpreter.strict = true
+                defer { interpreter.strict = savedStrict }
+                return try graph.run(entry, depth: 0)
             }
-            return try graph.run(entry, depth: 0)
         }
     }
 

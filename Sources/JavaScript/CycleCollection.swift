@@ -189,7 +189,10 @@ extension JSScope: JSReferenceHolder {
         graph.visit(importMeta)
         graph.visit(function)
         graph.visit(newTarget)
-        for binding in bindings.values { graph.visit(binding.value) }
+        for binding in bindings.values {
+            graph.visit(binding.value)
+            graph.visit(binding.imported?.scope)
+        }
     }
 }
 

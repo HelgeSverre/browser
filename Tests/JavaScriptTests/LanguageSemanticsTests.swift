@@ -98,11 +98,11 @@ struct LanguageSemanticsTests {
     func parsedModuleRecords() throws {
         let context = JSContext()
         let record = try context.parseModule(
-            "import value, * as space from 'first'; export { value as result }; export * from 'second';",
+            "import value, * as space from 'later'; import 'later'; export { value as result }; export * from 'earlier';",
             sourceName: "entry.js",
             importMeta: JSObject()
         )
-        #expect(record.requestedSpecifiers == ["first", "second"])
+        #expect(record.requestedSpecifiers == ["later", "earlier"])
     }
 
     @Test("module graphs link live exports, reject missing names, and evaluate cycles once")
@@ -111,12 +111,14 @@ struct LanguageSemanticsTests {
         func record(_ source: String) throws -> JSModuleRecord {
             try context.parseModule(source, sourceName: "module.js", importMeta: JSObject())
         }
-        let shared = try record("export let value = 1; export function raise() { value = 2; }")
-        let entry = try record("import { value, raise } from 'shared'; raise(); value")
+        let shared = try record(
+            "export let value = 1; export function raise() { value = 2; } export default value;"
+        )
+        let entry = try record("import initial, { value, raise } from 'shared'; raise(); initial + value")
         let graph = try context.makeModuleGraph(records: ["shared": shared, "entry": entry]) { _, request in
             request
         }
-        #expect(try graph.evaluate("entry").description == "2")
+        #expect(try graph.evaluate("entry").description == "3")
 
         let namespaceEntry = try record("import * as values from 'shared'; values.raise(); values.value")
         let namespaceGraph = try context.makeModuleGraph(records: ["shared": shared, "entry": namespaceEntry])
@@ -154,6 +156,8 @@ struct LanguageSemanticsTests {
             "import value * as space from 'dependency'",
             "import from 'dependency'",
             "import * as space 'dependency'",
+            "import { default } from 'dependency'",
+            "import { class } from 'dependency'",
         ] {
             #expect(throws: (any Error).self) {
                 try JSContext().parseModule(source, sourceName: "entry.js", importMeta: JSObject())
@@ -175,6 +179,11 @@ struct LanguageSemanticsTests {
             request in request
         }
         #expect(throws: (any Error).self) { try preflight.evaluate("entry") }
+
+        let a = try record("import { x } from 'b'; export { x }")
+        let b = try record("import { x } from 'a'; export { x }")
+        let unresolved = try context.makeModuleGraph(records: ["a": a, "b": b]) { _, request in request }
+        #expect(throws: JSError.self) { try unresolved.evaluate("a") }
 
         let failing = try record("throw new TypeError('failure')")
         let entry = try record("import 'failing'")

@@ -268,7 +268,6 @@ public final class Page {
         scripts = bridge
         bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
         var deferred: [(DocumentScript, ScriptPolicy)] = []
-        var modules = bridge.map(DocumentModuleLoader.init)
         for node in elements {
             try Task.checkCancellation()
             switch node.tag {
@@ -310,8 +309,7 @@ public final class Page {
                             script,
                             using: bridge,
                             policy: policy,
-                            resources: &resources,
-                            modules: &modules
+                            resources: &resources
                         )
                     }
                 }
@@ -329,8 +327,7 @@ public final class Page {
                     script,
                     using: bridge,
                     policy: policy,
-                    resources: &resources,
-                    modules: &modules
+                    resources: &resources
                 )
             }
         }
@@ -466,8 +463,7 @@ public final class Page {
         _ script: DocumentScript,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
-        resources: inout Resources,
-        modules: inout DocumentModuleLoader?
+        resources: inout Resources
     ) async throws {
         if case .module(let credentials) = script.kind {
             try await executeModule(
@@ -475,8 +471,7 @@ public final class Page {
                 credentials: credentials,
                 using: bridge,
                 policy: policy,
-                resources: &resources,
-                modules: &modules
+                resources: &resources
             )
             return
         }
@@ -515,10 +510,10 @@ public final class Page {
         credentials: ScriptCredentials,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
-        resources: inout Resources,
-        modules: inout DocumentModuleLoader?
+        resources: inout Resources
     ) async throws {
-        guard !script.requiresIntegrityCheck, var moduleLoader = modules else {
+        let moduleLoader = bridge.modules
+        guard !script.requiresIntegrityCheck else {
             record(.scriptPolicyRejected)
             return
         }
@@ -545,13 +540,14 @@ public final class Page {
             try await runTask(using: bridge, session: resources.session) {
                 try moduleLoader.evaluate(entry)
             }
-            modules = moduleLoader
         } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
             record(.scriptPolicyRejected)
         } catch let diagnostic as JSSyntaxDiagnostic {
             record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure)
         } catch JSError.syntax {
             record(.scriptSyntaxFailure)
+        } catch JSError.budgetExceeded {
+            record(.scriptResourceLimit)
         } catch is CancellationError {
             throw CancellationError()
         } catch {

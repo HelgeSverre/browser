@@ -20,6 +20,7 @@ final class ScriptBridge {
     }
 
     let context = JSContext(limits: .webContent)
+    lazy var modules = DocumentModuleLoader(context: context)
     let document: Node
     let authorSheets: DocumentStyleSheets
     let timers: DocumentTimers

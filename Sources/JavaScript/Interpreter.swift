@@ -311,7 +311,7 @@ final class JSInterpreter {
         }
     }
 
-    func beginActivation() {
+    private func beginActivation() {
         if activations == 0 {
             stepsRemaining = limits.maximumSteps
             stackLimit = JSStackLimit()

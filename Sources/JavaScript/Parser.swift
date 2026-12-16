@@ -218,10 +218,24 @@ final class JSParser {
         program.declarations = top.declarations
         if goal == .module {
             program.moduleImports = moduleImports
-            program.moduleExports = moduleExports
-            program.moduleRequests = moduleRequests
+            // Resolve exported imports directly at their original module. This
+            // both preserves live identity and detects circular re-exports.
+            var aliases: [String: (String, String)] = [:]
+            for entry in moduleImports {
+                if case .named(let name) = entry.importedName {
+                    aliases[entry.localName] = (entry.specifier, name)
+                }
+            }
+            program.moduleExports = moduleExports.map { entry in
+                guard case .local(let exported, let local) = entry, let (specifier, name) = aliases[local]
+                else {
+                    return entry
+                }
+                return .indirect(exportedName: exported, specifier: specifier, importedName: .named(name))
+            }
+            var seen = Set<String>()
+            program.moduleRequests = moduleRequests.filter { seen.insert($0).inserted }
             try validateModule(program)
-            program.moduleRequests = Array(Set(program.moduleRequests)).sorted()
         }
         return program
     }

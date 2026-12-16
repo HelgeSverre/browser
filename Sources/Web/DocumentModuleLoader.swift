@@ -6,17 +6,18 @@ import Networking
 ///
 /// Request URLs identify external modules. A response's final URL instead
 /// provides the base for its import specifiers and `import.meta.url`.
-struct DocumentModuleLoader {
-    private let bridge: ScriptBridge
+final class DocumentModuleLoader {
+    let context: JSContext
+    private var failures: [String: Error] = [:]
     private var records: [String: JSModuleRecord] = [:]
     private var bases: [String: URL] = [:]
     private var nextInlineIdentity = 0
 
-    init(bridge: ScriptBridge) {
-        self.bridge = bridge
+    init(context: JSContext) {
+        self.context = context
     }
 
-    mutating func prepareInline(_ source: String, at base: URL, policy: ScriptPolicy) throws -> String {
+    func prepareInline(_ source: String, at base: URL, policy: ScriptPolicy) throws -> String {
         guard policy.allowsInlineScript else { throw BrowserSessionError.policyRejected }
         defer { nextInlineIdentity += 1 }
         let identity = "inline-module:\(nextInlineIdentity)"
@@ -24,7 +25,7 @@ struct DocumentModuleLoader {
         return identity
     }
 
-    mutating func prepareExternal(
+    func prepareExternal(
         _ source: String,
         relativeTo base: URL,
         credentials: ScriptCredentials,
@@ -37,7 +38,7 @@ struct DocumentModuleLoader {
         return try await load(url, credentials: credentials, policy: policy, resources: &resources)
     }
 
-    mutating func prepareDependencies(
+    func prepareDependencies(
         of identity: String,
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
@@ -53,41 +54,47 @@ struct DocumentModuleLoader {
     }
 
     func evaluate(_ entry: String) throws {
-        let graph = try bridge.context.makeModuleGraph(records: records) { [bases] identity, specifier in
+        let graph = try context.makeModuleGraph(records: records) { [bases] identity, specifier in
             guard let base = bases[identity] else { throw JSError.reference("module record is unavailable") }
             return try resolveModuleSpecifier(specifier, relativeTo: base).absoluteString
         }
         _ = try graph.evaluate(entry)
     }
 
-    private mutating func load(
+    private func load(
         _ url: URL,
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws -> String {
         let identity = url.absoluteString
+        if let failure = failures[identity] { throw failure }
         if records[identity] != nil { return identity }
-        let response = try await resources.module(url, credentials: credentials, policy: policy)
-        try register(
-            String(decoding: response.data, as: UTF8.self),
-            identity: identity,
-            base: response.url
-        )
-        try await prepareDependencies(
-            of: identity,
-            credentials: credentials,
-            policy: policy,
-            resources: &resources
-        )
-        return identity
+        do {
+            let response = try await resources.module(url, credentials: credentials, policy: policy)
+            try register(
+                String(decoding: response.data, as: UTF8.self),
+                identity: identity,
+                base: response.url
+            )
+            try await prepareDependencies(
+                of: identity,
+                credentials: credentials,
+                policy: policy,
+                resources: &resources
+            )
+            return identity
+        } catch {
+            failures[identity] = error
+            throw error
+        }
     }
 
-    private mutating func register(_ source: String, identity: String, base: URL) throws {
-        records[identity] = try bridge.context.parseModule(
+    private func register(_ source: String, identity: String, base: URL) throws {
+        records[identity] = try context.parseModule(
             source,
             sourceName: base.absoluteString,
-            importMeta: bridge.moduleMetadata(base: base)
+            importMeta: moduleMetadata(base: base)
         )
         bases[identity] = base
     }
