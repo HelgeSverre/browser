@@ -59,7 +59,8 @@ extension Engine {
         canvasHeight: Double? = nil,
         scale: Double,
         candidates: [Node],
-        embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?
+        embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?,
+        selection: SelectionPaint? = nil
     ) -> LayoutResult {
         let canvas = CGRect(x: 0, y: 0, width: viewport.width, height: canvasHeight ?? viewport.height)
         var result = LayoutResult(
@@ -284,18 +285,26 @@ extension Engine {
                         )
                     }
                 }
-                for command in box.lines {
+                func shouldPaintLine(_ command: DrawCommand) -> Bool {
                     if case .text(let text, let font, _, let point, _) = command {
                         let outset = CTFontGetSize(font) * 2
                         let y = point.y + origin.y
-                        if y < -outset || y > canvas.height + outset
-                            || point.x + origin.x > canvas.width + outset
-                            || text == " "
-                        {
-                            continue
-                        }
+                        return y >= -outset && y <= canvas.height + outset
+                            && point.x + origin.x <= canvas.width + outset && text != " "
                     }
-                    result.displayList.commands.append(command.offset(origin))
+                    return true
+                }
+                if let commands = selection?.lines(
+                    in: box,
+                    origin: origin,
+                    scale: scale,
+                    shouldPaint: shouldPaintLine
+                ) {
+                    result.displayList.commands.append(contentsOf: commands)
+                } else {
+                    for command in box.lines where shouldPaintLine(command) {
+                        result.displayList.commands.append(command.offset(origin))
+                    }
                 }
                 if clipLabel { result.displayList.commands.append(.restore) }
             }

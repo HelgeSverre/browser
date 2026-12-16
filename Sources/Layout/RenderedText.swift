@@ -16,8 +16,8 @@ struct TextSource {
     enum Separator { case none, space, block }
     let node: ObjectIdentifier
     let owner: Node?
-    let command: DrawCommand
-    let bounds: CGRect
+    private(set) var command: DrawCommand
+    private(set) var bounds: CGRect
     let separator: Separator
     let selectable: Bool
     let isVisible: Bool
@@ -26,6 +26,11 @@ struct TextSource {
     weak var styleSource: Box?
     var cursor: String { styleSource?["cursor"] ?? "" }
     var pointerEvents: String { styleSource?["pointer-events"] ?? "" }
+
+    mutating func offset(_ point: CGPoint) {
+        command = command.offset(point)
+        bounds = bounds.offsetBy(dx: point.x, dy: point.y)
+    }
 }
 
 final class RenderedText {

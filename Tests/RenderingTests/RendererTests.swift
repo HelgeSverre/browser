@@ -84,6 +84,123 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 58, y: 103), [0, 117, 255, 255])
     }
 
+    func testSelectionPaintsOnlyTheSelectedPartOfAnExistingRun() throws {
+        let viewport = CGSize(width: 125, height: 60)
+        let palette = SelectionPalette(foreground: SIMD4(1, 0, 0, 1), background: SIMD4(0, 0, 1, 1))
+        let cases: [(rule: String, background: [UInt8], ink: [UInt8])] = [
+            ("", [0, 0, 255, 255], [255, 0, 0, 255]),
+            ("background-color: var(--mark)", [0, 255, 0, 255], [0, 0, 0, 255]),
+            ("color: red; background-color: transparent", [255, 255, 255, 255], [255, 0, 0, 255]),
+            ("color: transparent; background-color: lime", [0, 255, 0, 255], [0, 255, 0, 255]),
+        ]
+        let metal = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        for sample in cases {
+            let layout = LayoutEngine(
+                HTMLParser.parse("<p><span>HHH</span></p>"),
+                css:
+                    "body,p { margin: 0; font: 24px/40px Menlo; --mark: lime } p::selection { \(sample.rule) }",
+                viewport: viewport,
+                images: [:],
+                fonts: [:]
+            )
+            let selection = TextSelection(anchor: 1, focus: 2)
+            let rect = try XCTUnwrap(layout.selectionRects(for: selection, scroll: 0).first)
+            let base = try SoftwareRenderer.render(layout.paint(scroll: 0).displayList)
+            let painted = layout.paint(scroll: 0, selection: selection, palette: palette).displayList
+            let selected = try SoftwareRenderer.render(painted)
+            XCTAssertEqual(
+                pixel(selected, x: Int(rect.midX), y: Int(rect.minY.rounded(.up)) + 1),
+                sample.background
+            )
+
+            let original = rgbaBytes(base)
+            let actual = rgbaBytes(selected)
+            let sampleColumns = (Int(rect.minX.rounded(.up)) + 1)..<(Int(rect.maxX.rounded(.down)) - 1)
+            let sampleRows = (Int(rect.minY.rounded(.up)) + 1)..<(Int(rect.maxY.rounded(.down)) - 1)
+            let colors = sampleRows.flatMap { y in
+                sampleColumns.map { x in
+                    Array(actual[((y * selected.width + x) * 4)..<((y * selected.width + x) * 4 + 4)])
+                }
+            }
+            XCTAssertTrue(colors.contains(sample.ink), sample.rule)
+            if sample.ink == sample.background {
+                XCTAssertTrue(colors.allSatisfy { $0 == sample.background })
+            }
+            for y in 0..<selected.height {
+                let start = y * selected.width * 4
+                let left = start + Int(rect.minX.rounded(.down)) * 4
+                let right = start + Int(rect.maxX.rounded(.up)) * 4
+                let end = start + selected.width * 4
+                XCTAssertEqual(actual[start..<left], original[start..<left], sample.rule)
+                XCTAssertEqual(actual[right..<end], original[right..<end], sample.rule)
+            }
+            if let metal {
+                let actual = try metal.render(painted)
+                XCTAssertEqual(
+                    pixel(actual, x: Int(rect.midX), y: Int(rect.minY.rounded(.up)) + 1),
+                    sample.background
+                )
+                XCTAssertEqual(
+                    pixel(actual, x: Int(rect.maxX.rounded(.up)) + 4, y: Int(rect.minY)),
+                    [255, 255, 255, 255]
+                )
+            }
+        }
+    }
+
+    func testSelectionOfASpacePaintsWithinItsInlineOpacityAndBelowPositionedContent() throws {
+        let layout = LayoutEngine(
+            HTMLParser.parse("<p><span class=gone>XX</span><span class=soft>H H</span>J</p><div></div>"),
+            css: """
+                body,p { margin: 0; font: 20px/40px Menlo }
+                p { width: 65px; white-space: nowrap; overflow: hidden }
+                p::selection { background: red }
+                .gone { opacity: 0 }
+                .soft { opacity: .5 }
+                div { position: absolute; left: 0; top: 0; width: 36px; height: 40px; background: blue }
+                """,
+            viewport: CGSize(width: 130, height: 55),
+            images: [:],
+            fonts: [:]
+        )
+        let selection = try XCTUnwrap(layout.selectAllText())
+        let space = try XCTUnwrap(layout.matches(for: " ").first?.rects.first)
+        let sampleY = Int(space.minY.rounded(.up)) + 1
+        let list = layout.paint(scroll: 0, selection: selection, palette: .fallback).displayList
+        let image = try SoftwareRenderer.render(list)
+        XCTAssertEqual(pixel(image, x: 30, y: sampleY), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(image, x: Int(space.midX), y: sampleY), [255, 127, 127, 255])
+        let last = try XCTUnwrap(layout.matches(for: "J").first?.rects.first)
+        XCTAssertEqual(pixel(image, x: Int(last.midX), y: sampleY), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 69, y: sampleY), [255, 255, 255, 255])
+        try requireMetal()
+        let gpu = try MetalRenderer().render(list)
+        for x in [30, Int(space.midX), Int(last.midX), 69] {
+            XCTAssertEqual(pixel(gpu, x: x, y: sampleY), pixel(image, x: x, y: sampleY))
+        }
+    }
+
+    func testSelectionFollowsVerticallyAlignedCellText() throws {
+        let layout = LayoutEngine(
+            HTMLParser.parse("<table><tr><td>H</td><td><div></div></td></tr></table>"),
+            css: """
+                body { margin: 0; font: 20px/40px Menlo }
+                td { padding: 0; vertical-align: bottom }
+                div { height: 80px }
+                td::selection { background: lime }
+                """,
+            viewport: CGSize(width: 100, height: 110),
+            images: [:],
+            fonts: [:]
+        )
+        let all = try XCTUnwrap(layout.selectAllText())
+        let list = layout.paint(scroll: 0, selection: all, palette: .fallback).displayList
+        let image = try SoftwareRenderer.render(list)
+        let aligned = pixel(image, x: 8, y: 52)
+        XCTAssertGreaterThan(aligned[1], max(aligned[0], aligned[2]))
+        XCTAssertEqual(pixel(image, x: 8, y: 16), [255, 255, 255, 255])
+    }
+
     func testRadioButtonCheckedStateAndAuthorAppearance() throws {
         let document = HTMLParser.parse(
             "<input type=radio><input type=radio checked><input type=radio checked style='appearance:none'>"
