@@ -47,13 +47,47 @@ public struct StyleSheet: Sendable {
     /// have lower cascade priority than author rules, so author `color: inherit`
     /// correctly replaces a default link color.
     public init(author css: String, userAgent userAgentCSS: String, viewportWidth: Double) {
+        self.init(authorSources: [css], userAgent: userAgentCSS, viewportWidth: viewportWidth)
+    }
+
+    package init(
+        authorSheets: [ParsedAuthorStyleSheet],
+        userAgent userAgentCSS: String,
+        viewportWidth: Double
+    ) {
+        var author = ParsedStyleSheet()
+        for sheet in authorSheets { author += sheet.parsed }
+        self.init(author: author, userAgent: userAgentCSS, viewportWidth: viewportWidth)
+    }
+
+    package init(authorSources: [String], userAgent userAgentCSS: String, viewportWidth: Double) {
+        self.init(
+            author: Self.parseAuthorSources(authorSources, viewportWidth: viewportWidth),
+            userAgent: userAgentCSS,
+            viewportWidth: viewportWidth
+        )
+    }
+
+    private init(author: ParsedStyleSheet, userAgent userAgentCSS: String, viewportWidth: Double) {
         self.viewportWidth = viewportWidth
         let ua = CSSParser(userAgentCSS, viewportWidth: viewportWidth).parse(origin: .userAgent)
-        let author = CSSParser(css, viewportWidth: viewportWidth).parse(origin: .author)
         fontFaces = ua.fontFaces + author.fontFaces
         registrationRules = ua.registrations + author.registrations
         registeredProperties = Self.activeRegistrations(registrationRules, at: viewportWidth)
         rulesByKey = Self.index(ua.rules + author.rules, actions: &userActions, generated: &generatedElements)
+    }
+
+    package static func parseAuthorSheet(_ css: String, viewportWidth: Double) -> ParsedAuthorStyleSheet {
+        ParsedAuthorStyleSheet(CSSParser(css, viewportWidth: viewportWidth).parse(origin: .author))
+    }
+
+    private static func parseAuthorSources(_ sources: [String], viewportWidth: Double) -> ParsedStyleSheet {
+        var layers = LayerRegistry()
+        var parsed = ParsedStyleSheet()
+        for source in sources {
+            parsed += CSSParser(source, viewportWidth: viewportWidth).parse(origin: .author, layers: &layers)
+        }
+        return parsed
     }
 
     /// Gather possible consumers once, including media and user actions which
@@ -547,11 +581,22 @@ private struct ParsedStyleSheet: Sendable {
     var rules: [Rule] = []
     var registrations: [RegisteredPropertyRule] = []
     var fontFaces: [FontFaceRule] = []
+    var hasLayers = false
 
     static func += (lhs: inout ParsedStyleSheet, rhs: ParsedStyleSheet) {
         lhs.rules += rhs.rules
         lhs.registrations += rhs.registrations
         lhs.fontFaces += rhs.fontFaces
+        lhs.hasLayers = lhs.hasLayers || rhs.hasLayers
+    }
+}
+
+package struct ParsedAuthorStyleSheet: Sendable {
+    fileprivate let parsed: ParsedStyleSheet
+    package var hasLayers: Bool { parsed.hasLayers }
+
+    fileprivate init(_ parsed: ParsedStyleSheet) {
+        self.parsed = parsed
     }
 }
 
@@ -623,6 +668,10 @@ private struct CSSParser {
 
     func parse(origin: Origin = .author) -> ParsedStyleSheet {
         var layers = LayerRegistry()
+        return parse(origin: origin, layers: &layers)
+    }
+
+    func parse(origin: Origin = .author, layers: inout LayerRegistry) -> ParsedStyleSheet {
         return parseRules(input, layer: .unlayered, media: nil, layers: &layers, origin: origin, depth: 0)
     }
 
@@ -650,6 +699,7 @@ private struct CSSParser {
             let keyword = prelude.prefix(6).lowercased()
             let suffix = prelude.dropFirst(6)
             let isLayer = keyword == "@layer" && (suffix.isEmpty || suffix.first?.isWhitespace == true)
+            parsed.hasLayers = parsed.hasLayers || isLayer
             if source[boundary] == ";" {
                 // Statements and blocks establish order at their first appearance.
                 if isLayer {

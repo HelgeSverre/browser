@@ -22,7 +22,15 @@ public final class Page {
     private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
     let authorSheets: DocumentStyleSheets
     public var styles: String { authorSheets.current.text }
-    private var parsedSheet: (source: String, sheet: StyleSheet)?
+    private struct SheetCacheKey: Equatable {
+        let identifier: ObjectIdentifier
+        let css: String
+    }
+
+    private var parsedAuthorSheets: [ObjectIdentifier: (css: String, sheet: ParsedAuthorStyleSheet)] = [:]
+    private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
+    private var layeredSheet: (source: String, sheet: StyleSheet)?
+    package private(set) var authorSheetParseCount = 0
     package var viewportWidth: Double = 0
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
@@ -32,16 +40,43 @@ public final class Page {
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
 
     private var styleSheet: StyleSheet {
-        let source = styles
-        if let parsedSheet, parsedSheet.source == source {
-            return parsedSheet.sheet.resized(to: viewportWidth)
+        let snapshot = authorSheets.current
+        let inputs = snapshot.inputs.map { SheetCacheKey(identifier: $0.identifier, css: $0.css) }
+        var active = Set<ObjectIdentifier>()
+        let parsed = snapshot.inputs.map { input -> ParsedAuthorStyleSheet in
+            active.insert(input.identifier)
+            if let cached = parsedAuthorSheets[input.identifier], cached.css == input.css {
+                return cached.sheet
+            }
+            let sheet = StyleSheet.parseAuthorSheet(input.css, viewportWidth: viewportWidth)
+            parsedAuthorSheets[input.identifier] = (input.css, sheet)
+            authorSheetParseCount += 1
+            return sheet
+        }
+        parsedAuthorSheets = parsedAuthorSheets.filter { active.contains($0.key) }
+
+        if parsed.contains(where: \.hasLayers) {
+            let source = snapshot.text
+            if let layeredSheet, layeredSheet.source == source {
+                return layeredSheet.sheet.resized(to: viewportWidth)
+            }
+            let sheet = LayoutEngine.styleSheet(
+                authorSources: snapshot.inputs.map(\.css),
+                scriptingEnabled: scriptingEnabled,
+                viewportWidth: viewportWidth
+            )
+            layeredSheet = (source, sheet)
+            return sheet
+        }
+        if let composedSheet, composedSheet.inputs == inputs {
+            return composedSheet.sheet.resized(to: viewportWidth)
         }
         let sheet = LayoutEngine.styleSheet(
-            css: source,
+            authorSheets: parsed,
             scriptingEnabled: scriptingEnabled,
             viewportWidth: viewportWidth
         )
-        parsedSheet = (source, sheet)
+        composedSheet = (inputs, sheet)
         return sheet
     }
 
