@@ -72,41 +72,14 @@ public struct JSExecutionLimits: Sendable, Equatable {
     }
 }
 
-/// A scalar property carried by a named host exception.
-package enum JSHostExceptionProperty: Sendable {
-    case boolean(Bool)
-    case number(Double)
-    case string(String)
-
-    var value: JSValue {
-        switch self {
-        case .boolean(let value): .boolean(value)
-        case .number(let value): .number(value)
-        case .string(let value): .string(value)
-        }
-    }
-}
-
 /// A named exception thrown by a host binding and materialized in the calling realm.
 package struct JSHostException: Error {
-    let name: String
-    let message: String
-    /// The embedding layer may expose a constructor whose prototype should
-    /// identify this exception to script. The engine has no dependency on a
-    /// particular host exception taxonomy.
-    let constructor: String?
-    let properties: [String: JSHostExceptionProperty]
+    package let name: String
+    package let message: String
 
-    package init(
-        _ name: String,
-        _ message: String,
-        constructor: String? = nil,
-        properties: [String: JSHostExceptionProperty] = [:]
-    ) {
+    package init(_ name: String, _ message: String) {
         self.name = name
         self.message = message
-        self.constructor = constructor
-        self.properties = properties
     }
 }
 
@@ -364,11 +337,45 @@ public final class JSContext {
 
     package var globalObject: JSObject { interpreter.globalObject }
 
-    /// Allocates an ordinary host object in this realm. Embeddings use this
-    /// when a host constructor needs to return an object with its Web IDL
-    /// prototype, while the interpreter remains independent of that API.
-    package func makeHostObject(prototype: JSObject? = nil) -> JSObject {
-        interpreter.makeObject(prototype: prototype ?? interpreter.objectPrototype)
+    /// Publish a realm-local error type for native bindings. Treat the constructor
+    /// as a public name only. Throwing must never execute script that replaced it.
+    package func installHostException(
+        _ name: String,
+        constants: [(String, JSValue)],
+        attributes: [(String, (JSHostException) -> JSValue)],
+        initialize: @escaping ([JSValue], (JSValue) throws -> String) throws -> JSHostException
+    ) {
+        guard !invalidated else { return }
+        let prototype = interpreter.makeObject(prototype: interpreter.errorPrototype)
+        interpreter.defineTag(prototype, name)
+        let slots = attributes.map { (JSPrivateName($0.0), $0.1) }
+        for (key, _) in slots {
+            let get = interpreter.getter(prototype, key.name) { vm, receiver, _, _ in
+                try vm.privateGet(receiver, key)
+            }
+            prototype.defineOwn(key.name, JSProperty(slot: .accessor(getter: get, setter: nil)))
+        }
+
+        func make(_ vm: JSInterpreter, _ exception: JSHostException, _ prototype: JSObject) -> JSObject {
+            let object = vm.makeObject(prototype: prototype, kind: .error)
+            for (key, read) in slots {
+                object.privateElements[key] = .constant(read(exception))
+            }
+            return object
+        }
+
+        interpreter.makeHostException = { vm, exception in make(vm, exception, prototype) }
+        let constructor = interpreter.constructor(name, 0, prototype: prototype) { vm, _, arguments, target in
+            guard let target else { throw JSError.type("\(name) requires 'new'") }
+            let instancePrototype = try vm.prototype(forNew: target, default: prototype)
+            let exception = try initialize(arguments, vm.toString)
+            return .object(make(vm, exception, instancePrototype))
+        }
+        for (key, value) in constants {
+            let property = JSProperty(slot: .data(value), writable: false, configurable: false)
+            prototype.defineOwn(key, property)
+            constructor.defineOwn(key, property)
+        }
     }
 
     /// Install a host's named properties on the prototype chain so ordinary global

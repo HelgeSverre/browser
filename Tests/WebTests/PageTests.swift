@@ -16,23 +16,29 @@ import Web
             html: """
                 <script>
                   const probe = document.createElement('i');
+                  const Exception = DOMException;
+                  const constructed = new Exception('missing', 'NotFoundError');
+                  window.DOMException = null;
                   let selector, hierarchy;
                   try { document.querySelector('#12'); } catch (error) {
-                    selector = [error instanceof DOMException, error.name, error.code].join('|');
+                    selector = [error instanceof Exception, error instanceof Error,
+                      error.name, error.code === Exception.SYNTAX_ERR].join('|');
                   }
                   try { probe.appendChild(probe); } catch (error) {
-                    hierarchy = [error instanceof DOMException, error.name, error.code].join('|');
+                    hierarchy = [error instanceof Exception, error.name, error.code].join('|');
                   }
-                  const constructed = new DOMException('missing', 'NotFoundError');
                   document.title = [selector, hierarchy,
-                    constructed.name, constructed.code, constructed.constructor === DOMException].join('/');
+                    String(constructed), constructed.code, constructed.constructor === Exception].join('/');
                 </script>
                 """,
             url: origin
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "true|SyntaxError|12/true|HierarchyRequestError|3/NotFoundError/8/true")
+        #expect(
+            page.title
+                == "true|true|SyntaxError|true/true|HierarchyRequestError|3/NotFoundError: missing/8/true"
+        )
     }
 
     @Test func windowNamesAndElementCollectionsTrackTheDocument() async throws {
@@ -225,8 +231,8 @@ import Web
                   declaration.setProperty("width", "71px; color: red");
                   const end = computed.color;
                   let errors = [];
-                  try { sheet.insertRule("p{}aside{}"); } catch (e) { errors.push(e.name); }
-                  try { sheet.deleteRule(100); } catch (e) { errors.push(e.name); }
+                  try { sheet.insertRule("p{}aside{}"); } catch (e) { errors.push(e instanceof DOMException, e.name); }
+                  try { sheet.deleteRule(100); } catch (e) { errors.push(e.name, e.code); }
                   document.title = [start, insertedColor, stable, end, computed.height,
                     rule.cssText, source === node.textContent, errors.join(",")].join("|");
                 </script>
@@ -237,7 +243,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title == "rgb(255, 0, 0)|rgb(0, 128, 0)|true|rgb(0, 0, 255)|37px|"
-                + "p { color: blue; width: 35px; }|true|SyntaxError,IndexSizeError"
+                + "p { color: blue; width: 35px; }|true|true,SyntaxError,IndexSizeError,1"
         )
         let result = page.layout(viewport: CGSize(width: 320, height: 160))
         let paragraph = try #require(page.document.descendants.first { $0.tag == "p" })

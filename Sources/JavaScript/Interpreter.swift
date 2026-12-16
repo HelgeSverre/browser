@@ -100,6 +100,7 @@ final class JSInterpreter {
     var promiseConstructor: JSObject?
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
+    var makeHostException: ((JSInterpreter, JSHostException) -> JSObject)?
     var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
     /// A FIFO with a moving read index. Cleared slots release consumed callbacks and reactions eagerly;
     /// compaction only moves the remaining suffix after enough entries have been consumed.
@@ -185,6 +186,7 @@ final class JSInterpreter {
         for entry in trackedScopes { entry.scope?.releaseReferences() }
         trackedScopes = []
         nativeErrorPrototypes = [:]
+        makeHostException = nil
         hostFunctions = [:]
         symbolRegistry = [:]
         discardJobs()
@@ -950,31 +952,12 @@ final class JSInterpreter {
         defer { nativeDepth -= 1 }
         switch callable {
         case .native(let body):
-            do {
-                return realm.adopt(try body(arguments))
-            } catch let error as JSError { throw error } catch let error as JSThrow { throw error } catch let
-                exception as JSHostException
-            {
-                let prototype: JSObject?
-                if let constructor = exception.constructor,
-                    case .object(let function) = try get(globalObject, constructor),
-                    case .object(let value) = try get(function, "prototype")
-                {
-                    prototype = value
-                } else {
-                    prototype = nil
-                }
-                let error =
-                    prototype.map { makeObject(prototype: $0, kind: .error) }
-                    ?? makeError("Error", exception.message)
-                error.defineOwn("message", .hidden(.string(exception.message)))
-                error.defineOwn("name", .hidden(.string(exception.name)))
-                for (name, value) in exception.properties {
-                    error.defineOwn(name, .hidden(value.value))
-                }
-                throw JSThrow(value: .object(error))
-            } catch { throw JSError.host(String(describing: error)) }
-        case .host(let name): return realm.adopt(try callHost(name, arguments: arguments))
+            return try callHost(body, arguments: arguments)
+        case .host(let name):
+            guard let body = hostFunctions[name] else {
+                throw JSError.reference("host function '\(name)' is unavailable")
+            }
+            return try callHost(body, arguments: arguments)
         case .builtin(let body, _): return try body(self, this, arguments, nil)
         case .bound(let target, let boundThis, let boundArguments):
             return try call(.object(target), this: boundThis, boundArguments + arguments)
@@ -982,11 +965,16 @@ final class JSInterpreter {
         }
     }
 
-    private func callHost(_ name: String, arguments: [JSValue]) throws -> JSValue {
-        guard let body = hostFunctions[name] else {
-            throw JSError.reference("host function '\(name)' is unavailable")
-        }
-        do { return try body(arguments) } catch let error as JSError { throw error } catch {
+    private func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
+        do {
+            return realm.adopt(try body(arguments))
+        } catch let exception as JSHostException {
+            if let makeHostException { throw JSThrow(value: .object(makeHostException(self, exception))) }
+            let error = makeError("Error", exception.message)
+            error.defineOwn("name", .hidden(.string(exception.name)))
+            throw JSThrow(value: .object(error))
+        } catch {
+            if error is JSError || error is JSThrow { throw error }
             throw JSError.host(String(describing: error))
         }
     }
