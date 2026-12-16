@@ -106,18 +106,12 @@ extension ScriptBridge {
 
         let properties = cssOMCommonProperties.union(binding.read().propertyNames)
         for name in properties {
-            let property = cssOMPropertyName(name)
             let setter: (JSValue) -> Void = { value in
                 binding.set(property: name, value: value.description, priority: "")
             }
-            object.defineAccessor(
-                property,
-                getter: { .string(binding.read().value(for: name)) },
-                setter: setter
-            )
-            if property != name {
+            for property in cssOMPropertyNames(name) {
                 object.defineAccessor(
-                    name,
+                    property,
                     getter: { .string(binding.read().value(for: name)) },
                     setter: setter
                 )
@@ -142,13 +136,16 @@ extension ScriptBridge {
 
 let cssOMCommonProperties: Set<String> = [
     "background-color", "border-bottom-color", "border-left-color", "border-right-color", "border-top-color",
-    "color", "display", "font-family", "font-size", "font-style", "font-weight", "height", "line-height",
+    "color", "display", "float", "font-family", "font-size", "font-style", "font-weight", "height",
+    "line-height",
     "margin-bottom", "margin-left", "margin-right", "margin-top", "opacity", "padding-bottom", "padding-left",
-    "padding-right", "padding-top", "position", "visibility", "width", "z-index", "background-image",
+    "padding-right", "padding-top", "position", "text-wrap-mode", "visibility", "white-space",
+    "white-space-collapse", "white-space-trim", "width", "z-index", "background-image",
 ]
 
-func cssOMPropertyName(_ name: String) -> String {
-    guard !name.hasPrefix("--") else { return name }
+func cssOMPropertyNames(_ name: String) -> [String] {
+    if name == "float" { return [name, "cssFloat"] }
+    guard !name.hasPrefix("--"), name.contains("-") else { return [name] }
     var result = ""
     var uppercaseNext = false
     for character in name {
@@ -161,5 +158,5 @@ func cssOMPropertyName(_ name: String) -> String {
             result.append(character)
         }
     }
-    return result
+    return [result, name]
 }
