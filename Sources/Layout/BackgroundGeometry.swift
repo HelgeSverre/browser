@@ -55,7 +55,9 @@ struct BackgroundGeometry {
         position: String,
         repeatValue: String
     ) {
-        guard !area.isEmpty, !visible.isEmpty else { return nil }
+        // A propagated canvas background can have a zero-height positioning
+        // area while a natural or explicitly sized image remains visible.
+        guard !visible.isEmpty, !area.isNull, area.width >= 0, area.height >= 0 else { return nil }
         let repeatTokens = splitWhitespace(repeatValue)
         let first = repeatTokens.first ?? "repeat"
         let horizontal = first == "repeat-y" ? "no-repeat" : first
@@ -93,6 +95,7 @@ struct BackgroundGeometry {
             if horizontal != "round", width == nil, intrinsic != nil { tile.width *= adjusted / tile.height }
             tile.height = adjusted
         }
+        guard tile.width > 0, tile.height > 0 else { return nil }
         let remaining = CGSize(width: area.width - tile.width, height: area.height - tile.height)
         let position = box.position(splitWhitespace(position), in: remaining)
         let offset = CGPoint(x: position.x.snapped(to: scale), y: position.y.snapped(to: scale))

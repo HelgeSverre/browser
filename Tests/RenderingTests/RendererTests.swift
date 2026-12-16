@@ -104,6 +104,31 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
 
+    func testPropagatedBackgroundCanPaintBeyondAnEmptyPositioningBox() throws {
+        let document = HTMLParser.parse("<body><div></div></body>")
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let image = try rgbaImage(width: 1, height: 1, pixels: red)
+        for size in ["auto", "auto 100%"] {
+            let list = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin: 0; background: blue url(dot.png) no-repeat 2px 1px;
+                           background-size: \(size); }
+                    div { position: absolute; height: 10px }
+                    """,
+                viewport: CGSize(width: 12, height: 8),
+                images: ["dot.png": image]
+            ).displayList
+            let rendered = try SoftwareRenderer.render(list)
+            XCTAssertEqual(pixel(rendered, x: 2, y: 1), size == "auto" ? red : blue)
+            XCTAssertEqual(pixel(rendered, x: 2, y: 2), blue)
+            if MTLCreateSystemDefaultDevice() != nil {
+                XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(rendered))
+            }
+        }
+    }
+
     func testBackgroundTilesUseThePositioningBoxAndPaintOnlyInsideTheClip() throws {
         let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
         let list = LayoutEngine.render(
