@@ -112,6 +112,18 @@ public struct JSJobCheckpoint: Sendable, Equatable {
     }
 }
 
+/// A native Promise capability retained for one host operation.
+///
+/// It may only be settled through the context that created it. The handle is
+/// deliberately non-Sendable because it contains JavaScript values.
+package struct JSHostPromise {
+    fileprivate let context: JSContext
+    fileprivate let capability: JSPromiseCapability
+
+    /// The realm-owned Promise value returned to JavaScript.
+    package var value: JSValue { .object(capability.promise) }
+}
+
 /// A small, independent ECMAScript interpreter.
 ///
 /// This type contains no DOM implementation. Browser-facing code installs a
@@ -191,6 +203,46 @@ public final class JSContext {
         return interpreter.performMicrotaskCheckpoint()
     }
 
+    /// Creates a native Promise that a host operation may settle later.
+    package func makePromise() throws -> JSHostPromise {
+        try perform {
+            JSHostPromise(context: self, capability: interpreter.newPromiseCapability())
+        }
+    }
+
+    /// Resolves a host Promise with a realm-owned JavaScript value.
+    package func resolve(_ promise: JSHostPromise, with value: JSValue) throws {
+        try perform {
+            let capability = try requireHostPromise(promise)
+            interpreter.realm.adopt(value)
+            _ = try interpreter.call(.object(capability.resolve), this: .undefined, [value])
+        }
+    }
+
+    /// Rejects a host Promise with a JavaScript TypeError.
+    package func reject(_ promise: JSHostPromise, typeError message: String) throws {
+        try perform {
+            let capability = try requireHostPromise(promise)
+            let reason = JSValue.object(interpreter.makeError("TypeError", message))
+            _ = try interpreter.call(.object(capability.reject), this: .undefined, [reason])
+        }
+    }
+
+    /// Parses JSON into this realm and resolves the Promise, or rejects it with
+    /// the JavaScript SyntaxError raised by the JSON intrinsic.
+    package func resolve(_ promise: JSHostPromise, json text: String) throws {
+        try perform {
+            let capability = try requireHostPromise(promise)
+            do {
+                let value = try interpreter.parseJSON(text)
+                _ = try interpreter.call(.object(capability.resolve), this: .undefined, [value])
+            } catch {
+                guard let reason = interpreter.catchValue(for: error) else { throw error }
+                _ = try interpreter.call(.object(capability.reject), this: .undefined, [reason])
+            }
+        }
+    }
+
     /// Releases script references after the owning document has finished using its realm.
     public func invalidate() {
         guard !invalidated else { return }
@@ -221,7 +273,14 @@ public final class JSContext {
         guard !invalidated else { throw JSError.host("context is invalidated") }
     }
 
-    private func perform(_ operation: () throws -> JSValue) throws -> JSValue {
+    private func requireHostPromise(_ promise: JSHostPromise) throws -> JSPromiseCapability {
+        guard promise.context === self, promise.capability.promise.realm === interpreter.realm else {
+            throw JSError.type("host promise belongs to a different context")
+        }
+        return promise.capability
+    }
+
+    private func perform<Result>(_ operation: () throws -> Result) throws -> Result {
         try requireLive()
         defer { releaseIfIdle() }
         do { return try operation() }
