@@ -1,0 +1,214 @@
+import DOM
+import Foundation
+import JavaScript
+
+package struct FocusChange: Sendable {
+    package let id: ObjectIdentifier?
+    package let visible: Bool
+    package let preventScroll: Bool
+}
+
+/// The document's live focus target and the selector state derived from it.
+final class DocumentFocus {
+    private let document: Node
+    private var generation = 0
+    private var pendingChange: FocusChange?
+    private var focusedPath: [Node] = []
+
+    private(set) var focused: Node?
+    private(set) var isVisible = false
+    var isRendered: ((Node) -> Bool)?
+
+    init(document: Node) {
+        self.document = document
+    }
+
+    func focus(_ target: Node?, visible: Bool, preventScroll: Bool = false) {
+        if let focused, !accepts(focused) {
+            transition(to: nil, visible: false, preventScroll: preventScroll)
+        }
+        let next = target.flatMap { accepts($0) ? $0 : nil }
+        guard target == nil || next != nil else { return }
+        transition(to: next, visible: visible, preventScroll: preventScroll)
+    }
+
+    /// Applies pointer focus without creating a visible focus indicator for controls
+    /// that do not require keyboard input.
+    func focusFromPointer(_ target: Node?) {
+        focus(target, visible: target?.requiresKeyboardInputForFocus ?? false, preventScroll: true)
+    }
+
+    /// Removes focus when the target no longer participates in this document.
+    func reconcile() {
+        guard let focused else { return }
+        guard accepts(focused) else {
+            transition(to: nil, visible: false, preventScroll: false)
+            return
+        }
+        let currentPath = focused.elementAncestors
+        if sameNodes(focusedPath, currentPath) { return }
+        clearState(for: focusedPath)
+        focusedPath = currentPath
+        updateState(for: focused)
+        recordChange(preventScroll: true)
+    }
+
+    func takeChange() -> FocusChange? {
+        reconcile()
+        defer { pendingChange = nil }
+        return pendingChange
+    }
+
+    private func transition(to next: Node?, visible: Bool, preventScroll: Bool) {
+        guard next !== focused else {
+            guard let next, isVisible != visible else { return }
+            isVisible = visible
+            updateState(for: next)
+            recordChange(preventScroll: preventScroll)
+            return
+        }
+
+        let previous = focused
+        setFocused(nil, visible: false, preventScroll: preventScroll)
+        let afterClear = generation
+        if let previous {
+            dispatch("blur", to: previous, relatedTarget: next)
+            guard focused == nil, generation == afterClear else { return }
+            dispatch("focusout", to: previous, relatedTarget: next, bubbles: true)
+        }
+        guard focused == nil, generation == afterClear else { return }
+
+        guard let next, accepts(next) else { return }
+        setFocused(next, visible: visible, preventScroll: preventScroll)
+        let afterFocus = generation
+        dispatch("focus", to: next, relatedTarget: previous)
+        guard focused === next, generation == afterFocus else { return }
+        dispatch("focusin", to: next, relatedTarget: previous, bubbles: true)
+    }
+
+    private func accepts(_ node: Node) -> Bool {
+        node.canReceiveInteraction && !node.excludedFromInteraction && isConnected(node)
+            && isRendered?(node) != false
+    }
+
+    private func isConnected(_ node: Node) -> Bool {
+        var current: Node? = node
+        while let ancestor = current {
+            if ancestor === document { return true }
+            current = ancestor.parent
+        }
+        return false
+    }
+
+    private func setFocused(_ target: Node?, visible: Bool, preventScroll: Bool) {
+        clearState(for: focusedPath)
+        focusedPath.removeAll(keepingCapacity: true)
+        focused = target
+        isVisible = target != nil && visible
+        if let target {
+            focusedPath = target.elementAncestors
+            updateState(for: target)
+        }
+        generation += 1
+        recordChange(preventScroll: preventScroll)
+    }
+
+    private func clearState(for path: [Node]) {
+        for node in path {
+            node.userActionState.remove([.focus, .focusVisible, .focusWithin])
+        }
+    }
+
+    private func updateState(for target: Node) {
+        for node in focusedPath { node.userActionState.insert(.focusWithin) }
+        target.userActionState.insert(.focus)
+        if isVisible {
+            target.userActionState.insert(.focusVisible)
+        } else {
+            target.userActionState.remove(.focusVisible)
+        }
+    }
+
+    private func recordChange(preventScroll: Bool) {
+        pendingChange = FocusChange(
+            id: focused.map(ObjectIdentifier.init), visible: isVisible, preventScroll: preventScroll)
+    }
+
+    private func sameNodes(_ left: [Node], _ right: [Node]) -> Bool {
+        left.count == right.count && zip(left, right).allSatisfy { $0 === $1 }
+    }
+
+    private func dispatch(
+        _ type: String, to target: Node, relatedTarget: Node?, bubbles: Bool = false
+    ) {
+        let event = DOMEvent(type: type, bubbles: bubbles)
+        event.relatedTarget = relatedTarget
+        _ = try? target.dispatchEvent(event)
+    }
+}
+
+private extension Node {
+    var requiresKeyboardInputForFocus: Bool {
+        if tag == "textarea" || self["contenteditable"] != nil { return true }
+        guard tag == "input" else { return false }
+        switch self["type"]?.lowercased() {
+        case "button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit":
+            return false
+        default:
+            return true
+        }
+    }
+}
+
+extension ScriptBridge {
+    func installDocumentFocus(on documentObject: JSObject) {
+        documentObject.defineAccessor("activeElement", getter: { [weak self] in
+            guard let self else { return .null }
+            focus.reconcile()
+            return wrap(focus.focused ?? fallbackActiveElement())
+        })
+    }
+
+    func installElementFocus(on object: JSObject, node: Node) {
+        object.defineAccessor(
+            "tabIndex", getter: {
+                .number(Double(node.parsedTabIndex ?? (node.naturallyFocusable ? 0 : -1)))
+            }, setter: { [weak self, weak node] value in
+                guard let self, let node else { return }
+                let text = value.description
+                guard node["tabindex"] != text else { return }
+                guard node.setAttribute("tabindex", value: text) else { return }
+                focus.reconcile()
+                needsLayout = true
+            })
+        defineMethod("focus", on: object) { [weak self, weak node] arguments in
+            guard let self, let node else { return .undefined }
+            let options = arguments.first.flatMap(FocusOptions.init)
+            focus.focus(node, visible: options?.visible ?? false, preventScroll: options?.preventScroll ?? false)
+            needsLayout = true
+            return .undefined
+        }
+        defineMethod("blur", on: object) { [weak self, weak node] _ in
+            guard let self, let node, focus.focused === node else { return .undefined }
+            focus.focus(nil, visible: false)
+            needsLayout = true
+            return .undefined
+        }
+    }
+
+    private func fallbackActiveElement() -> Node? {
+        let root = document.children.first { !$0.tag.hasPrefix("#") }
+        return root?.children.first { $0.tag == "body" } ?? root
+    }
+}
+
+private struct FocusOptions {
+    let visible: Bool
+    let preventScroll: Bool
+
+    init?(_ value: JSValue) {
+        guard case let .object(options) = value else { return nil }
+        visible = options["focusVisible"]?.isTruthy ?? false
+        preventScroll = options["preventScroll"]?.isTruthy ?? false
+    }
+}

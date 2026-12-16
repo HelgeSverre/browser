@@ -30,13 +30,18 @@ final class ScriptBridge {
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     let location: DocumentLocation
+    let focus: DocumentFocus
     var cookies: CookieView?
     var writes: [String] = []
 
-    init(document: Node, url: URL, policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+    init(
+        document: Node, url: URL, policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant,
+        focus: DocumentFocus? = nil
+    ) {
         self.policy = policy
         timers = DocumentTimers(now: now)
         self.document = document
+        self.focus = focus ?? DocumentFocus(document: document)
         location = DocumentLocation(url: url)
         let host = JSObject()
         document.documentWindow = windowTarget
@@ -49,6 +54,7 @@ final class ScriptBridge {
         installSelectors(on: host, scope: document)
         installNodeFactory(on: host)
         installNodeOperations(on: host, node: document)
+        installDocumentFocus(on: host)
         installListeners(on: window, target: windowTarget)
         installTimers()
         installFetch()
@@ -180,6 +186,7 @@ final class ScriptBridge {
                 self?.needsLayout = true
             })
         guard !node.tag.hasPrefix("#") else { return .object(object) }
+        installElementFocus(on: object, node: node)
         for (key, attribute) in [("id", "id"), ("className", "class")] {
             object.defineAccessor(
                 key, getter: { .string(node[attribute] ?? "") },
