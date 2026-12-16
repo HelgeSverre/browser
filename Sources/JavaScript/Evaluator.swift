@@ -451,10 +451,7 @@ extension JSInterpreter {
             if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
             return try privateGet(base, try privateName(name, in: scope))
         case .privateIn(let name, let object):
-            guard case .object(let target) = try evaluate(object, in: scope) else {
-                throw JSError.type("the right-hand side of 'in' is not an object")
-            }
-            return .boolean(target.privateElements[try privateName(name, in: scope)] != nil)
+            return try hasPrivate(name, in: evaluate(object, in: scope), scope: scope)
         default: preconditionFailure("expression classification changed")
         }
     }

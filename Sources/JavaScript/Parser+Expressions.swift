@@ -11,6 +11,16 @@ extension JSParser {
 
     func assignment(allowIn: Bool = true) throws -> JSExpression {
         try recursing {
+            if case .identifier("yield") = current.kind, !current.escaped, state.allowsYield {
+                advance()
+                if current.newlineBefore { return .yield(nil) }
+                if consume("*") { throw JSSyntaxFailure.unsupported("yield delegation") }
+                if case .punctuator(let token) = current.kind, [";", "}", ")", "]", ",", ":"].contains(token)
+                {
+                    return .yield(nil)
+                }
+                return .yield(try assignment(allowIn: allowIn))
+            }
             if let head = try arrowHead() { return try arrowFunction(head, allowIn: allowIn) }
             let start = index
             let left = try conditional(allowIn: allowIn)
@@ -154,12 +164,6 @@ extension JSParser {
             if !state.allowsAwait, topLevelAwaitTokenIndex == nil { topLevelAwaitTokenIndex = index }
             advance()
             return .await(try recursing { try unary() })
-        }
-        if case .identifier("yield") = current.kind, state.allowsYield {
-            advance()
-            if consume("*") { throw JSSyntaxFailure.unsupported("yield delegation") }
-            guard !current.newlineBefore, !isPunctuator(";"), !isPunctuator("}") else { return .yield(nil) }
-            return .yield(try recursing { try assignment() })
         }
         if isPunctuator("++") || isPunctuator("--") {
             let delta: Double = isPunctuator("++") ? 1 : -1
@@ -466,6 +470,9 @@ extension JSParser {
                 }
             }
             let (key, fixedName) = try propertyKey()
+            if isGenerator && !isPunctuator("(") {
+                throw JSSyntaxFailure("expected '(' after a generator method name")
+            }
             if isAsync {
                 guard isPunctuator("(") else {
                     throw JSSyntaxFailure("expected '(' after an async method name")

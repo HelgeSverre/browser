@@ -749,6 +749,12 @@ final class JSAsyncExecution {
                 case .failure(let error): completion(.failure(error))
                 }
             }
+        case .privateIn(let name, let object):
+            evaluate(object) { result in
+                completion(
+                    Result { try self.interpreter.hasPrivate(name, in: result.get(), scope: self.scope) }
+                )
+            }
         case .binary(let left, let operation, let right):
             evaluate(left) { result in
                 switch result {

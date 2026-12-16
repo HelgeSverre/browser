@@ -70,6 +70,13 @@ extension JSInterpreter {
         throw JSError.syntax("private name '#\(name)' is not defined")
     }
 
+    func hasPrivate(_ name: String, in value: JSValue, scope: JSScope) throws -> JSValue {
+        guard case .object(let target) = value else {
+            throw JSError.type("the right-hand side of 'in' is not an object")
+        }
+        return .boolean(target.privateElements[try privateName(name, in: scope)] != nil)
+    }
+
     func privateGet(_ base: JSValue, _ name: JSPrivateName) throws -> JSValue {
         guard case .object(let object) = base, let property = object.privateElements[name] else {
             throw JSError.type("cannot read private member '#\(name.name)' of a value that does not have it")

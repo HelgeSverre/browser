@@ -343,11 +343,11 @@ extension JSParser {
     }
 
     func functionDeclaration(_ position: Position, isAsync: Bool = false) throws -> JSStatement {
-        guard !isAsync || position == .list else {
-            throw JSSyntaxFailure("an async function declaration must be in a statement list")
-        }
         advance()
         let isGenerator = consume("*")
+        guard position == .list || (!isAsync && !isGenerator) else {
+            throw JSSyntaxFailure("this function declaration requires a statement list")
+        }
         if isAsync, isGenerator { throw JSSyntaxFailure.unsupported("an async generator function") }
         guard case .identifier(let name) = current.kind else {
             throw JSSyntaxFailure("expected function name")
