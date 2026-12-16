@@ -79,13 +79,17 @@ struct Test262Runner {
             for name in ["assert.js", "sta.js"] + metadata.includes {
                 guard
                     let include = try? String(
-                        contentsOf: harnessDirectory.appending(path: name), encoding: .utf8)
+                        contentsOf: harnessDirectory.appending(path: name),
+                        encoding: .utf8
+                    )
                 else { return .skip("include: \(name)") }
                 do {
                     _ = try interpreter.run(try interpreter.parse(include))
                 } catch {
                     return .fail(
-                        category: "harness", detail: "\(name): \(describe(error, interpreter).detail)")
+                        category: "harness",
+                        detail: "\(name): \(describe(error, interpreter).detail)"
+                    )
                 }
             }
         }
@@ -124,7 +128,9 @@ struct Test262Runner {
                 return thrown.type == negative.type
                     ? .pass
                     : .fail(
-                        category: "wrong-error", detail: "expected \(negative.type), got \(thrown.detail)")
+                        category: "wrong-error",
+                        detail: "expected \(negative.type), got \(thrown.detail)"
+                    )
             }
             let category = thrown.type == "Test262Error" ? "assertion" : "exception: \(thrown.type)"
             return .fail(category: category, detail: thrown.detail)
@@ -155,8 +161,10 @@ struct Test262Runner {
             case .type: return Thrown(type: "TypeError", detail: detail)
             case .range(let message):
                 return Thrown(
-                    type: "RangeError", detail: detail,
-                    isLimit: limitMarkers.contains(where: message.contains))
+                    type: "RangeError",
+                    detail: detail,
+                    isLimit: limitMarkers.contains(where: message.contains)
+                )
             case .budgetExceeded: return Thrown(type: "budget", detail: detail, isLimit: true)
             case .host: return Thrown(type: "HostError", detail: detail)
             }

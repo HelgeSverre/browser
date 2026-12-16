@@ -12,7 +12,9 @@ extension JSInterpreter {
         let function = makeObject(prototype: functionPrototype, kind: .function)
         function.callable = .builtin(body, constructs: constructs)
         function.defineOwn(
-            "length", JSProperty(slot: .data(.number(Double(length))), writable: false, enumerable: false))
+            "length",
+            JSProperty(slot: .data(.number(Double(length))), writable: false, enumerable: false)
+        )
         function.defineOwn("name", JSProperty(slot: .data(.string(name)), writable: false, enumerable: false))
         return function
     }
@@ -127,9 +129,13 @@ extension JSInterpreter {
     func installIntrinsics() {
         functionPrototype.callable = .builtin({ _, _, _, _ in .undefined }, constructs: false)
         functionPrototype.defineOwn(
-            "length", JSProperty(slot: .data(.number(0)), writable: false, enumerable: false))
+            "length",
+            JSProperty(slot: .data(.number(0)), writable: false, enumerable: false)
+        )
         functionPrototype.defineOwn(
-            "name", JSProperty(slot: .data(.string("")), writable: false, enumerable: false))
+            "name",
+            JSProperty(slot: .data(.string("")), writable: false, enumerable: false)
+        )
 
         // `%ThrowTypeError%` and the restricted function properties that share it.
         let thrower = makeBuiltin("", 0) { _, _, _, _ in
@@ -142,7 +148,11 @@ extension JSInterpreter {
             functionPrototype.defineOwn(
                 name,
                 JSProperty(
-                    slot: .accessor(getter: thrower, setter: thrower), writable: false, enumerable: false))
+                    slot: .accessor(getter: thrower, setter: thrower),
+                    writable: false,
+                    enumerable: false
+                )
+            )
         }
 
         installObject()
@@ -234,7 +244,10 @@ extension JSInterpreter {
 
     private func installObject() {
         let object = constructor("Object", 1, prototype: objectPrototype) {
-            interpreter, _, arguments, newTarget in
+            interpreter,
+            _,
+            arguments,
+            newTarget in
             if let newTarget, newTarget.callable != nil,
                 case .object(let prototype) = try interpreter.get(newTarget, "prototype"),
                 prototype !== interpreter.objectPrototype
@@ -306,7 +319,8 @@ extension JSInterpreter {
         method(object, "keys", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
             return .object(
-                interpreter.makeArray(try interpreter.enumerableKeys(of: target).map(JSValue.string)))
+                interpreter.makeArray(try interpreter.enumerableKeys(of: target).map(JSValue.string))
+            )
         }
         method(object, "values", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
@@ -329,7 +343,8 @@ extension JSInterpreter {
                     continue
                 }
                 entries.append(
-                    .object(interpreter.makeArray([.string(key), try interpreter.get(target, key)])))
+                    .object(interpreter.makeArray([.string(key), try interpreter.get(target, key)]))
+                )
             }
             return .object(interpreter.makeArray(entries))
         }
@@ -437,7 +452,8 @@ extension JSInterpreter {
         method(objectPrototype, "propertyIsEnumerable", 1) { interpreter, this, arguments, _ in
             let key = try interpreter.toPropertyKey(arguments.at(0))
             return .boolean(
-                try interpreter.getOwnProperty(try interpreter.toObject(this), key)?.enumerable ?? false)
+                try interpreter.getOwnProperty(try interpreter.toObject(this), key)?.enumerable ?? false
+            )
         }
         // Annex B accessor helpers.
         for (name, isGetter) in [("__defineGetter__", true), ("__defineSetter__", false)] {
@@ -503,7 +519,10 @@ extension JSInterpreter {
         objectPrototype.defineOwn(
             "__proto__",
             JSProperty(
-                slot: .accessor(getter: protoGetter, setter: protoSetter), writable: false, enumerable: false)
+                slot: .accessor(getter: protoGetter, setter: protoSetter),
+                writable: false,
+                enumerable: false
+            )
         )
     }
 
@@ -634,7 +653,8 @@ extension JSInterpreter {
     private func installFunction() {
         constructor("Function", 1, prototype: functionPrototype) { interpreter, _, arguments, newTarget in
             let parameters = try arguments.dropLast().map { try interpreter.toString($0) }.joined(
-                separator: ",")
+                separator: ","
+            )
             let body = try arguments.last.map { try interpreter.toString($0) } ?? ""
             let source = "(\(parameters)\n) {\n\(body)\n}"
             guard source.utf8.count <= interpreter.limits.maximumSourceLength else {
@@ -647,7 +667,9 @@ extension JSInterpreter {
                 let node = try parser.parseFunctionConstructorBody(name: "anonymous")
                 let function = interpreter.makeFunction(node, scope: interpreter.globalScope)
                 function.prototype = try interpreter.prototype(
-                    forNew: newTarget, default: interpreter.functionPrototype)
+                    forNew: newTarget,
+                    default: interpreter.functionPrototype
+                )
                 return .object(function)
             } catch let failure as JSSyntaxFailure {
                 throw JSThrow(value: .object(interpreter.makeError("SyntaxError", failure.message)))
@@ -656,8 +678,10 @@ extension JSInterpreter {
 
         method(functionPrototype, "call", 1) { interpreter, this, arguments, _ in
             try interpreter.call(
-                try interpreter.requireCallable(this, "Function.prototype.call"), this: arguments.at(0),
-                Array(arguments.dropFirst()))
+                try interpreter.requireCallable(this, "Function.prototype.call"),
+                this: arguments.at(0),
+                Array(arguments.dropFirst())
+            )
         }
         method(functionPrototype, "apply", 2) { interpreter, this, arguments, _ in
             let function = try interpreter.requireCallable(this, "Function.prototype.apply")
@@ -665,14 +689,19 @@ extension JSInterpreter {
                 return try interpreter.call(function, this: arguments.at(0), [])
             }
             return try interpreter.call(
-                function, this: arguments.at(0), try interpreter.list(fromArrayLike: arguments.at(1)))
+                function,
+                this: arguments.at(0),
+                try interpreter.list(fromArrayLike: arguments.at(1))
+            )
         }
         method(functionPrototype, "bind", 1) { interpreter, this, arguments, _ in
             guard case .object(let target) = this, target.callable != nil else {
                 throw JSError.type("Function.prototype.bind requires a function")
             }
             let bound = interpreter.makeObject(
-                prototype: try interpreter.getPrototypeOf(target), kind: .function)
+                prototype: try interpreter.getPrototypeOf(target),
+                kind: .function
+            )
             let boundArguments = Array(arguments.dropFirst())
             bound.callable = .bound(target: target, thisValue: arguments.at(0), arguments: boundArguments)
             var length = 0.0
@@ -684,9 +713,13 @@ extension JSInterpreter {
             var name = ""
             if case .string(let targetName) = try interpreter.get(target, "name") { name = targetName }
             bound.defineOwn(
-                "length", JSProperty(slot: .data(.number(length)), writable: false, enumerable: false))
+                "length",
+                JSProperty(slot: .data(.number(length)), writable: false, enumerable: false)
+            )
             bound.defineOwn(
-                "name", JSProperty(slot: .data(.string("bound \(name)")), writable: false, enumerable: false))
+                "name",
+                JSProperty(slot: .data(.string("bound \(name)")), writable: false, enumerable: false)
+            )
             return .object(bound)
         }
         method(functionPrototype, "toString", 0) { interpreter, this, _, _ in
@@ -726,7 +759,10 @@ extension JSInterpreter {
         let aggregatePrototype = makeObject(prototype: errorPrototype)
         nativeErrorPrototypes["AggregateError"] = aggregatePrototype
         let aggregate = constructor("AggregateError", 2, prototype: aggregatePrototype) {
-            interpreter, _, arguments, newTarget in
+            interpreter,
+            _,
+            arguments,
+            newTarget in
             let message: String?
             if case .undefined = arguments.at(1) {
                 message = nil
@@ -743,7 +779,9 @@ extension JSInterpreter {
             var errors: [JSValue] = []
             while let value = try interpreter.iteratorStep(record) { errors.append(value) }
             let error = interpreter.makeObject(
-                prototype: try interpreter.prototype(forNew: newTarget, default: aggregatePrototype), kind: .error)
+                prototype: try interpreter.prototype(forNew: newTarget, default: aggregatePrototype),
+                kind: .error
+            )
             if let message { error.defineOwn("message", .hidden(.string(message))) }
             if let cause { error.defineOwn("cause", .hidden(cause)) }
             error.defineOwn("errors", .hidden(.object(interpreter.makeArray(errors))))
@@ -758,7 +796,9 @@ extension JSInterpreter {
     private func installError(_ name: String, prototype: JSObject, parent: JSObject?) -> JSObject {
         let function = constructor(name, 1, prototype: prototype) { interpreter, _, arguments, newTarget in
             let error = interpreter.makeObject(
-                prototype: try interpreter.prototype(forNew: newTarget, default: prototype), kind: .error)
+                prototype: try interpreter.prototype(forNew: newTarget, default: prototype),
+                kind: .error
+            )
             if case .undefined = arguments.at(0) {
             } else {
                 error.defineOwn("message", .hidden(.string(try interpreter.toString(arguments.at(0)))))
@@ -795,7 +835,10 @@ extension JSInterpreter {
     private func installNumberAndBoolean() {
         let numberPrototype = numberPrototype
         let number = constructor("Number", 1, prototype: numberPrototype) {
-            interpreter, _, arguments, newTarget in
+            interpreter,
+            _,
+            arguments,
+            newTarget in
             let value = arguments.isEmpty ? 0 : try interpreter.toNumber(arguments[0])
             guard let newTarget else { return .number(value) }
             let prototype = try interpreter.prototype(forNew: newTarget, default: numberPrototype)
@@ -848,7 +891,8 @@ extension JSInterpreter {
         }
         method(numberPrototype, "toLocaleString", 0) { interpreter, this, _, _ in
             .string(
-                JSNumber.string(from: try interpreter.thisNumber(this, "Number.prototype.toLocaleString")))
+                JSNumber.string(from: try interpreter.thisNumber(this, "Number.prototype.toLocaleString"))
+            )
         }
         method(numberPrototype, "toFixed", 1) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toFixed")
@@ -858,7 +902,10 @@ extension JSInterpreter {
             }
             guard value.isFinite, abs(value) < 1e21 else { return .string(JSNumber.string(from: value)) }
             let (digitList, exponent) = JSNumber.rounded(
-                abs(value), significantDigits: nil, fraction: Int(digits))
+                abs(value),
+                significantDigits: nil,
+                fraction: Int(digits)
+            )
             var whole = exponent >= 0 ? String(decoding: digitList.prefix(exponent + 1), as: UTF8.self) : "0"
             if exponent >= 0, digitList.count < exponent + 1 {
                 whole += String(repeating: "0", count: exponent + 1 - digitList.count)
@@ -891,7 +938,10 @@ extension JSInterpreter {
                 (digitList, exponent) = JSNumber.shortestDigits(abs(value))
             } else {
                 (digitList, exponent) = JSNumber.rounded(
-                    abs(value), significantDigits: Int(digits) + 1, fraction: nil)
+                    abs(value),
+                    significantDigits: Int(digits) + 1,
+                    fraction: nil
+                )
             }
             return .string((value < 0 ? "-" : "") + exponential(digitList, exponent))
         }

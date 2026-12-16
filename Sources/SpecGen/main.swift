@@ -81,8 +81,10 @@ private struct Generator {
         "agent/specs/webref/css.json": "4d384be936c37bc8e6cfa5f64f56ca2bf6069eae3c20d559ec91103a31eac859",
         "agent/specs/webref/dom.idl": "9301a216367ddeb88d8503886a1ab9d6082128c1b24b2f0056bdb7ecc4d15ac2",
         "agent/specs/webref/html.idl": "5c2402ba567043cf86a239166491f8451e9c4a0b33415b022ec4dec1f2271e3d",
-        "agent/specs/webref/html-elements.json": "56030c8bb725c6009e17ca85ef729aa4cecb9f51926a9ef870f36c5ecb37dfd0",
-        "agent/specs/unicode/DerivedCoreProperties-17.0.0.txt": "24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08",
+        "agent/specs/webref/html-elements.json":
+            "56030c8bb725c6009e17ca85ef729aa4cecb9f51926a9ef870f36c5ecb37dfd0",
+        "agent/specs/unicode/DerivedCoreProperties-17.0.0.txt":
+            "24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08",
     ]
 
     init(repositoryRoot: URL) throws {
@@ -94,7 +96,11 @@ private struct Generator {
             let input = repositoryRoot.appending(path: path)
             let actual = try SHA256.hexDigest(of: Data(contentsOf: input))
             guard actual == Self.expectedChecksums[path] else {
-                throw SpecGenError.inputChecksumMismatch(path: path, expected: Self.expectedChecksums[path]!, actual: actual)
+                throw SpecGenError.inputChecksumMismatch(
+                    path: path,
+                    expected: Self.expectedChecksums[path]!,
+                    actual: actual
+                )
             }
         }
     }
@@ -103,18 +109,25 @@ private struct Generator {
         let entities = try decodeEntities(at: "agent/specs/html/entities.json")
         let css = try decodeCSSDefinitions(at: "agent/specs/webref/css.json")
         let tags = try decodeHTMLTags(at: "agent/specs/webref/html-elements.json")
-        let interfaces = try decodeInterfaces(at: ["agent/specs/webref/dom.idl", "agent/specs/webref/html.idl"])
+        let interfaces = try decodeInterfaces(at: [
+            "agent/specs/webref/dom.idl", "agent/specs/webref/html.idl",
+        ])
         let identifierProperties = try decodeUnicodeIdentifierProperties(
-            at: "agent/specs/unicode/DerivedCoreProperties-17.0.0.txt")
+            at: "agent/specs/unicode/DerivedCoreProperties-17.0.0.txt"
+        )
 
         return [
-            "Sources/CSS/NamedColors.swift": try NamedColorsGenerator.render(in: repositoryRoot, names: css.colorNames),
+            "Sources/CSS/NamedColors.swift": try NamedColorsGenerator.render(
+                in: repositoryRoot,
+                names: css.colorNames
+            ),
             "Sources/HTML/NamedEntities.swift": try renderNamedEntities(entities).utf8Data(),
             "Sources/CSS/CSSProperty.swift": try renderCSSProperties(css.properties).utf8Data(),
             "Sources/DOM/HTMLTag.swift": try renderHTMLTags(tags, interfaces: interfaces).utf8Data(),
             "Sources/DOM/WebInterface.swift": try renderInterfaces(interfaces).utf8Data(),
             "Sources/JavaScript/UnicodeIdentifierProperties.swift": renderUnicodeIdentifierProperties(
-                identifierProperties).utf8Data(),
+                identifierProperties
+            ).utf8Data(),
         ]
     }
 
@@ -139,7 +152,10 @@ private struct Generator {
             if FileManager.default.fileExists(atPath: output.path), try Data(contentsOf: output) == content {
                 continue
             }
-            try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: output.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
             try content.write(to: output, options: .atomic)
         }
     }
@@ -167,7 +183,9 @@ private struct Generator {
         return entities
     }
 
-    private func decodeCSSDefinitions(at path: String) throws -> (properties: [String], colorNames: Set<String>) {
+    private func decodeCSSDefinitions(at path: String) throws -> (
+        properties: [String], colorNames: Set<String>
+    ) {
         struct CSSDefinitions: Decodable {
             let properties: [CSSPropertyDefinition]
             let types: [TypeDefinition]
@@ -197,7 +215,9 @@ private struct Generator {
         }
 
         let input = try Data(contentsOf: repositoryRoot.appending(path: path))
-        let elements = try JSONDecoder().decode(ElementDefinitions.self, from: input).elements.sorted { $0.name < $1.name }
+        let elements = try JSONDecoder().decode(ElementDefinitions.self, from: input).elements.sorted {
+            $0.name < $1.name
+        }
         guard Set(elements.map(\.name)).count == elements.count else {
             throw SpecGenError.duplicateHTMLTagName
         }
@@ -206,7 +226,8 @@ private struct Generator {
 
     private func decodeInterfaces(at paths: [String]) throws -> [WebInterfaceDefinition] {
         let expression = try NSRegularExpression(
-            pattern: #"(?m)^\s*(partial\s+)?interface(?:\s+(mixin))?\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([A-Za-z_][A-Za-z0-9_]*))?\s*\{"#
+            pattern:
+                #"(?m)^\s*(partial\s+)?interface(?:\s+(mixin))?\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([A-Za-z_][A-Za-z0-9_]*))?\s*\{"#
         )
         var definitionsByName: [String: [WebInterfaceDefinition]] = [:]
 
@@ -219,7 +240,12 @@ private struct Generator {
                 let isPartial = !capture(match, in: source, at: 1).isEmpty
                 let isMixin = !capture(match, in: source, at: 2).isEmpty
                 definitionsByName[name, default: []].append(
-                    WebInterfaceDefinition(name: name, inherits: inherits.isEmpty ? nil : inherits, isMixin: isMixin, hasPartialDefinition: isPartial)
+                    WebInterfaceDefinition(
+                        name: name,
+                        inherits: inherits.isEmpty ? nil : inherits,
+                        isMixin: isMixin,
+                        hasPartialDefinition: isPartial
+                    )
                 )
             }
         }
@@ -266,7 +292,9 @@ private struct Generator {
             // UCD lines separate categories even when adjacent scalars share this property.
             var range = first...last
             if let previous = properties[property]?.last {
-                guard previous.upperBound < first else { throw SpecGenError.overlappingUnicodeRanges(property) }
+                guard previous.upperBound < first else {
+                    throw SpecGenError.overlappingUnicodeRanges(property)
+                }
                 if previous.upperBound + 1 == first {
                     range = previous.lowerBound...last
                     properties[property]?.removeLast()
@@ -290,20 +318,23 @@ private struct Generator {
     }
 
     private func renderNamedEntities(_ entities: [String: String]) throws -> String {
-        let serialized = try JSONSerialization.data(withJSONObject: entities, options: [.sortedKeys, .withoutEscapingSlashes])
+        let serialized = try JSONSerialization.data(
+            withJSONObject: entities,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        )
         let source = String(decoding: serialized, as: UTF8.self)
         let delimiter = rawStringDelimiter(for: source)
         return """
-        // Generated by SpecGen from agent/specs/html/entities.json. Do not edit.
-        import Foundation
+            // Generated by SpecGen from agent/specs/html/entities.json. Do not edit.
+            import Foundation
 
-        internal enum NamedEntities {
-            static let values: [String: String] = {
-                let source = \(delimiter)\"\(source)\"\(delimiter)
-                return try! JSONDecoder().decode([String: String].self, from: Data(source.utf8))
-            }()
-        }
-        """
+            internal enum NamedEntities {
+                static let values: [String: String] = {
+                    let source = \(delimiter)\"\(source)\"\(delimiter)
+                    return try! JSONDecoder().decode([String: String].self, from: Data(source.utf8))
+                }()
+            }
+            """
     }
 
     private func renderCSSProperties(_ properties: [String]) throws -> String {
@@ -313,24 +344,26 @@ private struct Generator {
         }.joined(separator: "\n")
 
         return """
-        // Generated by SpecGen from agent/specs/webref/css.json. Do not edit.
+            // Generated by SpecGen from agent/specs/webref/css.json. Do not edit.
 
-        /// A canonical CSS property name from the pinned Webref snapshot.
-        public enum CSSProperty: String, CaseIterable, Sendable {
-        \(declarations)
+            /// A canonical CSS property name from the pinned Webref snapshot.
+            public enum CSSProperty: String, CaseIterable, Sendable {
+            \(declarations)
 
-            public init?(cssName: String) {
-                self.init(rawValue: cssName)
+                public init?(cssName: String) {
+                    self.init(rawValue: cssName)
+                }
+
+                public var cssName: String {
+                    rawValue
+                }
             }
-
-            public var cssName: String {
-                rawValue
-            }
-        }
-        """
+            """
     }
 
-    private func renderHTMLTags(_ tags: [HTMLTagDefinition], interfaces: [WebInterfaceDefinition]) throws -> String {
+    private func renderHTMLTags(_ tags: [HTMLTagDefinition], interfaces: [WebInterfaceDefinition]) throws
+        -> String
+    {
         let knownInterfaces = Set(interfaces.map(\.name))
         for tag in tags where !knownInterfaces.contains(tag.interface) {
             throw SpecGenError.unknownElementInterface(tag: tag.name, interface: tag.interface)
@@ -345,20 +378,20 @@ private struct Generator {
         }.joined(separator: "\n")
 
         return """
-        // Generated by SpecGen from agent/specs/webref/html-elements.json. Do not edit.
+            // Generated by SpecGen from agent/specs/webref/html-elements.json. Do not edit.
 
-        /// An HTML element name defined by the pinned HTML Standard extract.
-        public enum HTMLTag: String, CaseIterable, Sendable {
-        \(declarations)
+            /// An HTML element name defined by the pinned HTML Standard extract.
+            public enum HTMLTag: String, CaseIterable, Sendable {
+            \(declarations)
 
-            /// The Web IDL interface associated with this element in Webref.
-            public var webInterface: WebInterface {
-                switch self {
-        \(interfaceCases)
+                /// The Web IDL interface associated with this element in Webref.
+                public var webInterface: WebInterface {
+                    switch self {
+            \(interfaceCases)
+                    }
                 }
             }
-        }
-        """
+            """
     }
 
     private func renderInterfaces(_ interfaces: [WebInterfaceDefinition]) throws -> String {
@@ -369,93 +402,95 @@ private struct Generator {
         }.joined(separator: "\n")
         let metadata = zip(interfaces, cases).map { interface, caseName in
             let inheritance = interface.inherits.map { "\"\($0)\"" } ?? "nil"
-            return "        case .\(caseName): WebInterfaceMetadata(inherits: \(inheritance), isMixin: \(interface.isMixin), hasPartialDefinition: \(interface.hasPartialDefinition))"
+            return
+                "        case .\(caseName): WebInterfaceMetadata(inherits: \(inheritance), isMixin: \(interface.isMixin), hasPartialDefinition: \(interface.hasPartialDefinition))"
         }.joined(separator: "\n")
 
         return """
-        // Generated by SpecGen from agent/specs/webref/{dom,html}.idl. Do not edit.
+            // Generated by SpecGen from agent/specs/webref/{dom,html}.idl. Do not edit.
 
-        /// Metadata retained from the pinned DOM and HTML Web IDL extracts.
-        public struct WebInterfaceMetadata: Hashable, Sendable {
-            /// The inherited interface name as written by Web IDL. It may be
-            /// declared by a specification outside this pinned inventory.
-            public let inherits: String?
-            public let isMixin: Bool
-            public let hasPartialDefinition: Bool
+            /// Metadata retained from the pinned DOM and HTML Web IDL extracts.
+            public struct WebInterfaceMetadata: Hashable, Sendable {
+                /// The inherited interface name as written by Web IDL. It may be
+                /// declared by a specification outside this pinned inventory.
+                public let inherits: String?
+                public let isMixin: Bool
+                public let hasPartialDefinition: Bool
 
-            public init(inherits: String?, isMixin: Bool, hasPartialDefinition: Bool) {
-                self.inherits = inherits
-                self.isMixin = isMixin
-                self.hasPartialDefinition = hasPartialDefinition
-            }
-        }
-
-        /// A Web IDL interface or interface mixin declared by the pinned DOM and HTML extracts.
-        public enum WebInterface: String, CaseIterable, Sendable {
-        \(declarations)
-
-            public var metadata: WebInterfaceMetadata {
-                switch self {
-        \(metadata)
+                public init(inherits: String?, isMixin: Bool, hasPartialDefinition: Bool) {
+                    self.inherits = inherits
+                    self.isMixin = isMixin
+                    self.hasPartialDefinition = hasPartialDefinition
                 }
             }
-        }
-        """
+
+            /// A Web IDL interface or interface mixin declared by the pinned DOM and HTML extracts.
+            public enum WebInterface: String, CaseIterable, Sendable {
+            \(declarations)
+
+                public var metadata: WebInterfaceMetadata {
+                    switch self {
+            \(metadata)
+                    }
+                }
+            }
+            """
     }
 
     private func renderUnicodeIdentifierProperties(_ properties: UnicodeIdentifierProperties) -> String {
         let startRanges = renderScalarRanges(properties.start)
         let continueRanges = renderScalarRanges(properties.continuation)
         return """
-        // Generated by SpecGen from Unicode 17.0.0 DerivedCoreProperties.txt. Do not edit.
+            // Generated by SpecGen from Unicode 17.0.0 DerivedCoreProperties.txt. Do not edit.
 
-        /// ECMAScript identifier properties pinned to Unicode 17.0.0.
-        ///
-        /// ECMAScript additionally permits `$`, `_`, U+200C and U+200D in the
-        /// positions prescribed by its lexical grammar. The lexer applies those
-        /// grammar additions around this Unicode data.
-        enum UnicodeIdentifierProperties {
-            private static let startRanges: [UInt32] = [
-        \(startRanges)
-            ]
+            /// ECMAScript identifier properties pinned to Unicode 17.0.0.
+            ///
+            /// ECMAScript additionally permits `$`, `_`, U+200C and U+200D in the
+            /// positions prescribed by its lexical grammar. The lexer applies those
+            /// grammar additions around this Unicode data.
+            enum UnicodeIdentifierProperties {
+                private static let startRanges: [UInt32] = [
+            \(startRanges)
+                ]
 
-            private static let continueRanges: [UInt32] = [
-        \(continueRanges)
-            ]
+                private static let continueRanges: [UInt32] = [
+            \(continueRanges)
+                ]
 
-            static func isIdentifierStart(_ scalar: UInt32) -> Bool {
-                contains(scalar, in: startRanges)
-            }
-
-            static func isIdentifierContinue(_ scalar: UInt32) -> Bool {
-                contains(scalar, in: continueRanges)
-            }
-
-            private static func contains(_ scalar: UInt32, in ranges: [UInt32]) -> Bool {
-                var lower = 0
-                var upper = ranges.count / 2
-                while lower < upper {
-                    let middle = lower + (upper - lower) / 2
-                    let start = ranges[middle * 2]
-                    let end = ranges[middle * 2 + 1]
-                    if scalar < start {
-                        upper = middle
-                    } else if scalar > end {
-                        lower = middle + 1
-                    } else {
-                        return true
-                    }
+                static func isIdentifierStart(_ scalar: UInt32) -> Bool {
+                    contains(scalar, in: startRanges)
                 }
-                return false
+
+                static func isIdentifierContinue(_ scalar: UInt32) -> Bool {
+                    contains(scalar, in: continueRanges)
+                }
+
+                private static func contains(_ scalar: UInt32, in ranges: [UInt32]) -> Bool {
+                    var lower = 0
+                    var upper = ranges.count / 2
+                    while lower < upper {
+                        let middle = lower + (upper - lower) / 2
+                        let start = ranges[middle * 2]
+                        let end = ranges[middle * 2 + 1]
+                        if scalar < start {
+                            upper = middle
+                        } else if scalar > end {
+                            lower = middle + 1
+                        } else {
+                            return true
+                        }
+                    }
+                    return false
+                }
             }
-        }
-        """
+            """
     }
 
     private func renderScalarRanges(_ ranges: [ClosedRange<UInt32>]) -> String {
         stride(from: 0, to: ranges.count, by: 4).map { start in
             let values = ranges[start...].prefix(4).flatMap { [$0.lowerBound, $0.upperBound] }
-            return "        " + values.map { "0x" + String($0, radix: 16, uppercase: true) }
+            return "        "
+                + values.map { "0x" + String($0, radix: 16, uppercase: true) }
                 .joined(separator: ", ") + ","
         }.joined(separator: "\n")
     }
@@ -527,48 +562,59 @@ private enum SpecGenError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case let .invalidArguments(message): message
-        case let .repositoryRootNotFound(path): "could not locate Package.swift above \(path)"
-        case let .inputChecksumMismatch(path, expected, actual): "checksum mismatch for \(path). Expected \(expected), got \(actual)"
-        case let .generatedOutputMissing(path): "generated output is missing: \(path)"
-        case let .generatedOutputOutOfDate(path): "generated output is stale: \(path). Run swift run SpecGen"
-        case let .invalidEntityName(name): "entity key does not begin with &: \(name)"
-        case let .duplicateEntityName(name): "duplicate normalized entity name: \(name)"
+        case .invalidArguments(let message): message
+        case .repositoryRootNotFound(let path): "could not locate Package.swift above \(path)"
+        case .inputChecksumMismatch(let path, let expected, let actual):
+            "checksum mismatch for \(path). Expected \(expected), got \(actual)"
+        case .generatedOutputMissing(let path): "generated output is missing: \(path)"
+        case .generatedOutputOutOfDate(let path): "generated output is stale: \(path). Run swift run SpecGen"
+        case .invalidEntityName(let name): "entity key does not begin with &: \(name)"
+        case .duplicateEntityName(let name): "duplicate normalized entity name: \(name)"
         case .duplicateCSSPropertyName: "Webref CSS properties contain a duplicate name"
         case .duplicateHTMLTagName: "Webref HTML elements contain a duplicate name"
-        case let .conflictingInheritance(name): "Web IDL interface \(name) has conflicting inheritance"
-        case let .conflictingInterfaceKinds(name): "Web IDL interface \(name) is both an interface and a mixin"
-        case let .unknownElementInterface(tag, interface): "HTML tag \(tag) references unknown interface \(interface)"
-        case let .enumCaseCollision(name): "generated Swift enum case collision: \(name)"
+        case .conflictingInheritance(let name): "Web IDL interface \(name) has conflicting inheritance"
+        case .conflictingInterfaceKinds(let name):
+            "Web IDL interface \(name) is both an interface and a mixin"
+        case .unknownElementInterface(let tag, let interface):
+            "HTML tag \(tag) references unknown interface \(interface)"
+        case .enumCaseCollision(let name): "generated Swift enum case collision: \(name)"
         case .unexpectedUnicodeDataVersion: "Unicode data is not the pinned 17.0.0 DerivedCoreProperties file"
-        case let .invalidUnicodeRange(range): "invalid Unicode scalar range: \(range)"
-        case let .overlappingUnicodeRanges(property): "overlapping \(property) ranges in Unicode data"
+        case .invalidUnicodeRange(let range): "invalid Unicode scalar range: \(range)"
+        case .overlappingUnicodeRanges(let property): "overlapping \(property) ranges in Unicode data"
         case .missingUnicodeIdentifierProperties: "Unicode data contains no ID_Start or ID_Continue ranges"
         }
     }
 }
 
-private extension String {
-    func utf8Data() -> Data {
+extension String {
+    fileprivate func utf8Data() -> Data {
         Data((self + "\n").utf8)
     }
 }
 
 private enum SHA256 {
     private static let initialState: [UInt32] = [
-        0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
-        0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+        0x6A09_E667, 0xBB67_AE85, 0x3C6E_F372, 0xA54F_F53A,
+        0x510E_527F, 0x9B05_688C, 0x1F83_D9AB, 0x5BE0_CD19,
     ]
 
     private static let constants: [UInt32] = [
-        0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
-        0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3, 0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
-        0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC, 0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
-        0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7, 0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
-        0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13, 0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
-        0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3, 0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
-        0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5, 0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
-        0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208, 0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2,
+        0x428A_2F98, 0x7137_4491, 0xB5C0_FBCF, 0xE9B5_DBA5, 0x3956_C25B, 0x59F1_11F1, 0x923F_82A4,
+        0xAB1C_5ED5,
+        0xD807_AA98, 0x1283_5B01, 0x2431_85BE, 0x550C_7DC3, 0x72BE_5D74, 0x80DE_B1FE, 0x9BDC_06A7,
+        0xC19B_F174,
+        0xE49B_69C1, 0xEFBE_4786, 0x0FC1_9DC6, 0x240C_A1CC, 0x2DE9_2C6F, 0x4A74_84AA, 0x5CB0_A9DC,
+        0x76F9_88DA,
+        0x983E_5152, 0xA831_C66D, 0xB003_27C8, 0xBF59_7FC7, 0xC6E0_0BF3, 0xD5A7_9147, 0x06CA_6351,
+        0x1429_2967,
+        0x27B7_0A85, 0x2E1B_2138, 0x4D2C_6DFC, 0x5338_0D13, 0x650A_7354, 0x766A_0ABB, 0x81C2_C92E,
+        0x9272_2C85,
+        0xA2BF_E8A1, 0xA81A_664B, 0xC24B_8B70, 0xC76C_51A3, 0xD192_E819, 0xD699_0624, 0xF40E_3585,
+        0x106A_A070,
+        0x19A4_C116, 0x1E37_6C08, 0x2748_774C, 0x34B0_BCB5, 0x391C_0CB3, 0x4ED8_AA4A, 0x5B9C_CA4F,
+        0x682E_6FF3,
+        0x748F_82EE, 0x78A5_636F, 0x84C8_7814, 0x8CC7_0208, 0x90BE_FFFA, 0xA450_6CEB, 0xBEF9_A3F7,
+        0xC671_78F2,
     ]
 
     static func hexDigest(of input: Data) throws -> String {
@@ -588,11 +634,17 @@ private enum SHA256 {
             var schedule = Array(repeating: UInt32.zero, count: 64)
             for index in 0..<16 {
                 let start = offset + index * 4
-                schedule[index] = UInt32(bytes[start]) << 24 | UInt32(bytes[start + 1]) << 16 | UInt32(bytes[start + 2]) << 8 | UInt32(bytes[start + 3])
+                schedule[index] =
+                    UInt32(bytes[start]) << 24 | UInt32(bytes[start + 1]) << 16 | UInt32(bytes[start + 2])
+                    << 8 | UInt32(bytes[start + 3])
             }
             for index in 16..<64 {
-                let s0 = schedule[index - 15].rotatedRight(by: 7) ^ schedule[index - 15].rotatedRight(by: 18) ^ (schedule[index - 15] >> 3)
-                let s1 = schedule[index - 2].rotatedRight(by: 17) ^ schedule[index - 2].rotatedRight(by: 19) ^ (schedule[index - 2] >> 10)
+                let s0 =
+                    schedule[index - 15].rotatedRight(by: 7) ^ schedule[index - 15].rotatedRight(by: 18)
+                    ^ (schedule[index - 15] >> 3)
+                let s1 =
+                    schedule[index - 2].rotatedRight(by: 17) ^ schedule[index - 2].rotatedRight(by: 19)
+                    ^ (schedule[index - 2] >> 10)
                 schedule[index] = schedule[index - 16] &+ s0 &+ schedule[index - 7] &+ s1
             }
 
@@ -637,8 +689,8 @@ private enum SHA256 {
     }
 }
 
-private extension UInt32 {
-    func rotatedRight(by amount: UInt32) -> UInt32 {
+extension UInt32 {
+    fileprivate func rotatedRight(by amount: UInt32) -> UInt32 {
         (self >> amount) | (self << (32 - amount))
     }
 }

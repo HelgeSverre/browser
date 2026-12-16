@@ -277,8 +277,11 @@ public final class JSObject: CustomStringConvertible {
                 if index < elements.count { return JSProperty(slot: .data(elements[index])) }
             } else if key == "length" {
                 return JSProperty(
-                    slot: .data(.number(Double(arrayLength))), writable: lengthWritable, enumerable: false,
-                    configurable: false)
+                    slot: .data(.number(Double(arrayLength))),
+                    writable: lengthWritable,
+                    enumerable: false,
+                    configurable: false
+                )
             }
         case .string:
             guard case .string(let text) = primitive else { break }

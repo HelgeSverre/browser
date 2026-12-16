@@ -7,23 +7,30 @@ extension Box {
         let style = self[prefix + "-style"].lowercased()
         guard !style.isEmpty, style != "none", style != "hidden" else { return 0 }
         let value = self[prefix + "-width"]
-        let width: Double = switch value.lowercased() {
-        case "thin": 1
-        case "medium", "": 3
-        case "thick": 5
-        default: lengths.resolve(value, basis: 0) ?? 0
-        }
+        let width: Double =
+            switch value.lowercased() {
+            case "thin": 1
+            case "medium", "": 3
+            case "thick": 5
+            default: lengths.resolve(value, basis: 0) ?? 0
+            }
         return width > 0 ? max(1, floor(width * scale)) / scale : 0
     }
 
     func paintBorder(
-        in rect: CGRect, radius: Double, viewport: CGRect, scale: Double, commands: inout [DrawCommand]
+        in rect: CGRect,
+        radius: Double,
+        viewport: CGRect,
+        scale: Double,
+        commands: inout [DrawCommand]
     ) {
         guard border.horizontal + border.vertical > 0 else { return }
         func side(_ name: String, width: Double) -> BorderSide {
             BorderSide(
-                width: width, style: self["border-\(name)-style"].lowercased(),
-                color: parseColor(self["border-\(name)-color"]) ?? color)
+                width: width,
+                style: self["border-\(name)-style"].lowercased(),
+                color: parseColor(self["border-\(name)-color"]) ?? color
+            )
         }
         let top = side("top", width: border.top)
         let right = side("right", width: border.right)
@@ -35,7 +42,9 @@ extension Box {
         }
 
         if radius > 0 { commands.append(.clip(rect, radius: radius)) }
-        for (edge, side) in [(CGRectEdge.minYEdge, top), (.maxXEdge, right), (.maxYEdge, bottom), (.minXEdge, left)] {
+        for (edge, side) in [
+            (CGRectEdge.minYEdge, top), (.maxXEdge, right), (.maxYEdge, bottom), (.minXEdge, left),
+        ] {
             guard side.width > 0, side.color.w > 0 else { continue }
             let strip = rect.divided(atDistance: side.width, from: edge).slice
             let visible = strip.intersection(viewport)
@@ -49,10 +58,13 @@ extension Box {
             let lower = (horizontal ? visible.minX : visible.minY) - start
             let upper = (horizontal ? visible.maxX : visible.maxY) - start
             pattern.segments(
-                length: horizontal ? strip.width : strip.height, thickness: side.width,
-                scale: scale, visible: lower...upper
+                length: horizontal ? strip.width : strip.height,
+                thickness: side.width,
+                scale: scale,
+                visible: lower...upper
             ) { offset, length, radius in
-                let segment = horizontal
+                let segment =
+                    horizontal
                     ? CGRect(x: start + offset, y: strip.minY, width: length, height: strip.height)
                     : CGRect(x: strip.minX, y: start + offset, width: strip.width, height: length)
                 commands.append(.fill(segment, side.color, radius: radius))
@@ -76,7 +88,10 @@ private enum BorderPattern: String {
     case dotted, dashed
 
     func segments(
-        length: Double, thickness: Double, scale: Double, visible: ClosedRange<Double>,
+        length: Double,
+        thickness: Double,
+        scale: Double,
+        visible: ClosedRange<Double>,
         emit: (Double, Double, Double) -> Void
     ) {
         let pixels = thickness * scale

@@ -18,23 +18,29 @@ struct LanguageSemanticsTests {
                 var point = new Point(21);
                 [point.double(), point instanceof Point, point.constructor === Point,
                  Object.getPrototypeOf(point) === Point.prototype].join()
-                """) == "42,true,true,true")
+                """
+            ) == "42,true,true,true"
+        )
         #expect(
             try value("var o = { get a() { return 7; }, set a(v) { this.b = v; } }; o.a = 3; o.a + o.b")
-                == "10")
+                == "10"
+        )
         #expect(
             try value("Object.prototype.toString.call([]) + Object.prototype.toString.call(null)")
-                == "[object Array][object Null]")
+                == "[object Array][object Null]"
+        )
     }
 
     @Test("try, catch and finally observe thrown values and engine errors")
     func exceptions() throws {
         #expect(
             try value("var log = ''; try { throw 1; } catch (e) { log += e; } finally { log += 'f'; } log")
-                == "1f")
+                == "1f"
+        )
         #expect(
             try value("try { missing; } catch (e) { e instanceof ReferenceError && e.name; }")
-                == "ReferenceError")
+                == "ReferenceError"
+        )
         #expect(try value("try { null.x; } catch (e) { e.constructor === TypeError; }") == "true")
         #expect(try value("function f() { try { return 1; } finally { return 2; } } f()") == "2")
         #expect(throws: JSError.type("boom")) { try JSContext().evaluate("throw new TypeError('boom')") }
@@ -64,7 +70,8 @@ struct LanguageSemanticsTests {
     func declarations() throws {
         #expect(
             try value("var seen = typeof later + typeof hoisted; var later = 1; function hoisted() {} seen")
-                == "undefinedfunction")
+                == "undefinedfunction"
+        )
         #expect(try value("let a = 1; { let a = 2; } a") == "1")
         #expect(throws: JSError.self) { try JSContext().evaluate("{ early; let early = 1; }") }
         #expect(throws: JSError.self) { try JSContext().evaluate("const fixed = 1; fixed = 2;") }
@@ -73,7 +80,8 @@ struct LanguageSemanticsTests {
             try value(
                 "var fs = []; for (let i = 0; i < 3; i++) fs.push(function () { return i; }); fs[0]() + fs[2]()"
             )
-                == "2")
+                == "2"
+        )
     }
 
     @Test("switch, labels, do-while, for-in, with and the comma operator")
@@ -82,16 +90,19 @@ struct LanguageSemanticsTests {
             try value(
                 "var r = ''; switch (2) { case 1: r += 'a'; case 2: r += 'b'; case 3: r += 'c'; break; default: r += 'd'; } r"
             )
-                == "bc")
+                == "bc"
+        )
         #expect(
             try value(
                 "var n = 0; outer: for (var i = 0; i < 3; i++) { for (var j = 0; j < 3; j++) { if (j === 1) continue outer; n++; } } n"
             )
-                == "3")
+                == "3"
+        )
         #expect(try value("var i = 0; do { i++; } while (i < 5); i") == "5")
         #expect(
             try value("var keys = []; for (var k in { b: 1, a: 2, 1: 3 }) keys.push(k); keys.join()")
-                == "1,b,a")
+                == "1,b,a"
+        )
         #expect(try value("var o = { x: 4 }; with (o) { x = 5; } o.x") == "5")
         #expect(try value("(1, 2, 3)") == "3")
         #expect(throws: JSError.self) { try JSContext().evaluate("break;") }
@@ -114,8 +125,10 @@ struct LanguageSemanticsTests {
         // A call is a web-compatible assignment target in sloppy code: it fails when it runs.
         #expect(
             try value(
-                "var ran = false; function f() { ran = true; } try { f() = 1; } catch (e) { ran && e.name; }")
-                == "ReferenceError")
+                "var ran = false; function f() { ran = true; } try { f() = 1; } catch (e) { ran && e.name; }"
+            )
+                == "ReferenceError"
+        )
     }
 
     @Test("conversions follow ToPrimitive, ToNumber and Number::toString")
@@ -125,13 +138,16 @@ struct LanguageSemanticsTests {
         #expect(try value("'b' > 'a'") == "true")
         #expect(
             try value("[0.1 + 0.2, 1e21, 1e-7, 123456789012345680000, -0, 0.000001].join(' ')")
-                == "0.30000000000000004 1e+21 1e-7 123456789012345680000 0 0.000001")
+                == "0.30000000000000004 1e+21 1e-7 123456789012345680000 0 0.000001"
+        )
         #expect(
             try value("[+'0x10', +' 12 ', +'1e3', +'', +'1_0', +'Infinity'].join()")
-                == "16,12,1000,0,NaN,Infinity")
+                == "16,12,1000,0,NaN,Infinity"
+        )
         #expect(
             try value("(255).toString(16) + (0.5).toString(2) + parseInt('ff', 16) + parseFloat('3.5px')")
-                == "ff0.12553.5")
+                == "ff0.12553.5"
+        )
         // Digit formatting rounds the exact binary value, and a tie goes up.
         #expect(
             try value(
@@ -141,7 +157,8 @@ struct LanguageSemanticsTests {
                  (1e21).toPrecision(3), (0.000123).toPrecision(2), (123456).toPrecision(2),
                  (99.99).toPrecision(3), Math.imul(0xffffffff, 5), Math.clz32(1), Math.fround(5.5),
                  Math.hypot(3, 4)].join(' ')
-                """)
+                """
+            )
                 == "1 3 1.00 -0.00 10.0 100000000000000000000.0 1.23e+2 0e+0 1.00e+21 0.00012 1.2e+5 100 -5 31 5.5 5"
         )
         #expect(
@@ -149,7 +166,9 @@ struct LanguageSemanticsTests {
                 """
                 [encodeURIComponent('a b&c/\\u00e9'), encodeURI('a b&c/\\u00e9'), decodeURIComponent('%E2%82%AC%26'),
                  decodeURI('%E2%82%AC%26')].join(' ')
-                """) == "a%20b%26c%2F%C3%A9 a%20b&c/%C3%A9 \u{20AC}& \u{20AC}%26")
+                """
+            ) == "a%20b%26c%2F%C3%A9 a%20b&c/%C3%A9 \u{20AC}& \u{20AC}%26"
+        )
         #expect(try value("try { decodeURIComponent('%C0%80'); } catch (e) { e.name; }") == "URIError")
         #expect(try value("null == undefined && null !== undefined && NaN !== NaN && '1' == 1") == "true")
     }
@@ -158,8 +177,10 @@ struct LanguageSemanticsTests {
     func argumentsObject() throws {
         #expect(
             try value(
-                "function f(a, b) { a = 5; arguments[1] = 6; return [arguments[0], b].join(); } f(1, 2)")
-                == "5,6")
+                "function f(a, b) { a = 5; arguments[1] = 6; return [arguments[0], b].join(); } f(1, 2)"
+            )
+                == "5,6"
+        )
         #expect(
             try value(
                 """
@@ -169,14 +190,17 @@ struct LanguageSemanticsTests {
                   return arguments[0];
                 }
                 f(1)
-                """) == "1")
+                """
+            ) == "1"
+        )
         #expect(try value("function f(a) { delete arguments[0]; arguments[0] = 4; return a; } f(1)") == "1")
         #expect(try value("function f(a) { arguments[0] = 2; return a; } f()") == "undefined")
         #expect(
             try value(
                 "function f(a) { 'use strict'; a = 5; arguments[0] = 7; return a + ',' + arguments[0]; } f(1)"
             )
-                == "5,7")
+                == "5,7"
+        )
         #expect(throws: JSError.self) {
             try JSContext().evaluate("(function () { 'use strict'; return arguments.callee; })()")
         }
@@ -192,18 +216,23 @@ struct LanguageSemanticsTests {
                 [typeof key, o[key], Object.keys(o).length, Object.getOwnPropertySymbols(o)[0] === key,
                  key.toString(), key.description, Symbol.for('a') === Symbol.for('a'),
                  Symbol('a') === Symbol('a')].join()
-                """) == "symbol,1,1,true,Symbol(k),k,true,false")
+                """
+            ) == "symbol,1,1,true,Symbol(k),k,true,false"
+        )
         #expect(
             try value("var o = { [Symbol.toPrimitive]: function (hint) { return hint; } }; `${o}` + (o + '')")
-                == "stringdefault")
+                == "stringdefault"
+        )
         #expect(
             try value(
                 "var Even = { [Symbol.hasInstance]: function (n) { return n % 2 === 0; } }; 4 instanceof Even"
             )
-                == "true")
+                == "true"
+        )
         #expect(
             try value("Object.prototype.toString.call({ [Symbol.toStringTag]: 'Tagged' })")
-                == "[object Tagged]")
+                == "[object Tagged]"
+        )
         #expect(throws: JSError.self) { try JSContext().evaluate("Symbol() + ''") }
         #expect(throws: JSError.self) { try JSContext().evaluate("new Symbol()") }
     }
@@ -212,25 +241,30 @@ struct LanguageSemanticsTests {
     func patternsAndIteration() throws {
         #expect(
             try value("var [a, , b = 3, ...rest] = [1, 2, undefined, 4, 5]; [a, b, rest.length].join()")
-                == "1,3,2")
+                == "1,3,2"
+        )
         #expect(
             try value(
                 "var { x, y: { z = 7 } = {}, ...others } = { x: 1, p: 2, q: 3 }; [x, z, Object.keys(others)].join()"
             )
-                == "1,7,p,q")
+                == "1,7,p,q"
+        )
         #expect(
             try value("var a, b; [a, b] = [1, 2]; [b, a] = [a, b]; ({ a = 9, c: b } = { c: 4 }); a + ',' + b")
-                == "9,4")
+                == "9,4"
+        )
         #expect(
             try value(
                 "function f(a, b = a + 1, ...more) { return [a, b, more.length, f.length].join(); } f(1) + '|' + f(1, 2, 3, 4)"
             )
-                == "1,2,0,1|1,2,2,1")
+                == "1,2,0,1|1,2,2,1"
+        )
         #expect(try value("function f({ a }, [b]) { return a + b; } f({ a: 1 }, [2])") == "3")
         #expect(try value("Math.max(...[1, 5, 3], ...'42') + [...'ab', ...[1]].join('')") == "5ab1")
         #expect(try value("var o = { ...{ a: 1, b: 2 }, b: 3 }; o.a + o.b") == "4")
         #expect(
-            try value("var total = 0; for (var [k, v] of [[1, 2], [3, 4]]) total += k * v; total") == "14")
+            try value("var total = 0; for (var [k, v] of [[1, 2], [3, 4]]) total += k * v; total") == "14"
+        )
         #expect(try value("var out = ''; for (const c of 'a\u{1F600}b') out += c.length; out") == "121")
         #expect(
             try value(
@@ -240,7 +274,9 @@ struct LanguageSemanticsTests {
                 for (var v of it) break;
                 var [first] = it;
                 closed
-                """) == "2")
+                """
+            ) == "2"
+        )
         #expect(try value("try { var [q] = null; } catch (e) { e.name; }") == "TypeError")
         #expect(try value("try { (function (a = b, b) {})(); } catch (e) { e.name; }") == "ReferenceError")
         #expect(throws: JSError.self) { try JSContext().evaluate("({ a = 1 })") }
@@ -265,28 +301,36 @@ struct LanguageSemanticsTests {
                 var d = Dog.create('Rex');
                 [d.speak(), d.kind, d.upper, d instanceof Animal, typeof Dog, Dog.name, Dog.length,
                  Object.keys(Dog.prototype).length, Object.getPrototypeOf(Dog) === Animal].join('|')
-                """) == "Rex makes a sound, woof|Dog|REX|true|function|Dog|1|0|true")
+                """
+            ) == "Rex makes a sound, woof|Dog|REX|true|function|Dog|1|0|true"
+        )
         #expect(
             try value(
-                "class A extends Array {} var a = new A(); a.push(1, 2); a.length + ',' + (a instanceof A)")
-                == "2,true")
+                "class A extends Array {} var a = new A(); a.push(1, 2); a.length + ',' + (a instanceof A)"
+            )
+                == "2,true"
+        )
         #expect(
             try value(
                 "class E extends Error {} try { throw new E('m'); } catch (e) { (e instanceof E) + e.message; }"
-            ) == "truem")
+            ) == "truem"
+        )
         #expect(
             try value("var o = { __proto__: { f() { return 1; } }, f() { return super.f() + 1; } }; o.f()")
-                == "2")
+                == "2"
+        )
         #expect(try value("try { class A {} A(); } catch (e) { e.name; }") == "TypeError")
         #expect(
             try value(
                 "class A {} class B extends A { constructor() { this.x = 1; } } try { new B(); } catch (e) { e.name; }"
             )
-                == "ReferenceError")
+                == "ReferenceError"
+        )
         #expect(try value("try { C; class C {} } catch (e) { e.name; }") == "ReferenceError")
         #expect(
             try value("function F() { return new.target === F; } [new F() instanceof F, F()].join()")
-                == "true,false")
+                == "true,false"
+        )
         #expect(throws: JSError.self) { try JSContext().evaluate("function f() { super.x; }") }
         #expect(throws: JSError.self) {
             try JSContext().evaluate("class A { constructor() {} constructor() {} }")
@@ -307,10 +351,12 @@ struct LanguageSemanticsTests {
                  new Date(8.64e15 + 1).getTime(), new Date(1999, 11).getFullYear(), new Date(99, 0).getFullYear(),
                  JSON.stringify({ at: new Date(0) }), typeof (new Date(0) + 1), new Date(5) - 2,
                  Object.prototype.toString.call(new Date(0)), String(new Date(NaN))].join('|')
-                """)
+                """
+            )
                 == "2020-02-29T12:30:45.123Z|6|86400000|Thu, 01 Jan 1970 00:00:00 GMT|2:3|1000000000000"
                 + "|-1000000000000|NaN|1999|1999|{\"at\":\"1970-01-01T00:00:00.000Z\"}|string|3"
-                + "|[object Date]|Invalid Date")
+                + "|[object Date]|Invalid Date"
+        )
         #expect(try value("try { new Date(NaN).toISOString(); } catch (e) { e.name; }") == "RangeError")
         #expect(try value("try { Date.prototype.getTime.call({}); } catch (e) { e.name; }") == "TypeError")
     }
@@ -330,8 +376,10 @@ struct LanguageSemanticsTests {
                  'a,b'.match(/[^,]+/g).length, String(/a\/b/), /[\q{ab}c]/v.exec('xab')[0],
                  [...'a1b2'.matchAll(/\d/g)].map(function (m) { return m[0]; }).join(''),
                  /(?:a|ab)(?:c|bcd)(?:d*)/.exec('abcd')[0], /(a*)*/.exec('b')[1], /\p{Lu}+/u.exec('abCDe')[0]].join('|')
-                """#)
-                == "3|2024|05|true|a[B]c|a,b,c|xYZ||42|ll|2|true|2|true|2|/a\\/b/|ab|12|abcd||CD")
+                """#
+            )
+                == "3|2024|05|true|a[B]c|a,b,c|xYZ||42|ll|2|true|2|true|2|/a\\/b/|ab|12|abcd||CD"
+        )
         for source in [
             "/(/", "/a**/", "/\\1/u", "/[b-a]/", "/(?<n>a)(?<n>b)/", "/a/gg", "/{1}/u", "new RegExp('[')",
         ] {
@@ -340,10 +388,12 @@ struct LanguageSemanticsTests {
         // A pattern that needs exponential backtracking ends in the step limit.
         #expect(throws: JSError.self) {
             try JSContext(limits: JSExecutionLimits(maximumSteps: 10_000)).evaluate(
-                "/^(a+)+$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab')")
+                "/^(a+)+$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab')"
+            )
         }
         #expect(
-            try value(#"/(𐐀)\1/iu.test('𐐀𐐨') && /(𐐀)\1/iv.test('𐐀𐐨')"#) == "true")
+            try value(#"/(𐐀)\1/iu.test('𐐀𐐨') && /(𐐀)\1/iv.test('𐐀𐐨')"#) == "true"
+        )
         #expect(try value(#"/(?<=\1(𐐀))x/iu.test('𐐀𐐨x') && !/(?<=\1(𐐀))x/iu.test('b𐐨x')"#) == "true")
     }
 
@@ -351,12 +401,15 @@ struct LanguageSemanticsTests {
     func regularExpressionLimits() throws {
         #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
             try JSContext(limits: .init(maximumSteps: 64)).evaluate(
-                "/z/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")
+                "/z/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')"
+            )
         }
 
         let limited = JSContext(limits: .init(maximumSourceLength: 32))
         limited.setGlobal("pattern", value: .string(String(repeating: "a", count: 64)))
-        #expect(throws: JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")) {
+        #expect(
+            throws: JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")
+        ) {
             try limited.evaluate("new RegExp(pattern)")
         }
 
@@ -390,15 +443,19 @@ struct LanguageSemanticsTests {
                 var c = new Child();
                 [c.next(), Counter.made(), Counter.owns(c), Counter.owns({}), Counter.label, c.extra,
                  Object.keys(c).join(), order.join()].join('|')
-                """) == "3:6|1|true|false|c|3|step,extra|static,field,constructor")
+                """
+            ) == "3:6|1|true|false|c|3|step,extra|static,field,constructor"
+        )
         #expect(
             try value(
                 "class A { #x = 1; static read(o) { return o.#x; } } try { A.read({}); } catch (e) { e.name; }"
-            ) == "TypeError")
+            ) == "TypeError"
+        )
         #expect(
             try value(
                 "class A { #m() {} static write(o) { o.#m = 1; } } try { A.write(new A()); } catch (e) { e.name; }"
-            ) == "TypeError")
+            ) == "TypeError"
+        )
         #expect(try value("#!ignored first line\n1 + 1") == "2")
         for source in [
             "class A { m() { return this.#missing; } }", "class A { #x; #x; }",
@@ -417,9 +474,12 @@ struct LanguageSemanticsTests {
                 function tag(strings, a, b) { return strings.raw.join('|') + a + b + Object.isFrozen(strings); }
                 function site() { return (function (s) { return s; })`x`; }
                 tag`a\\n${1}b${2}` + (site() === site())
-                """) == "a\\n|b|12truetrue")
+                """
+            ) == "a\\n|b|12truetrue"
+        )
         #expect(
-            try value("(function (s) { return s[0] === undefined && s.raw[0]; })`\\unicode`") == "\\unicode")
+            try value("(function (s) { return s[0] === undefined && s.raw[0]; })`\\unicode`") == "\\unicode"
+        )
         #expect(
             try value(
                 """
@@ -427,25 +487,32 @@ struct LanguageSemanticsTests {
                 [Reflect.defineProperty(o, 'a', { value: 1 }), Reflect.set(o, 'a', 2), Reflect.has(o, 'a'),
                  Reflect.ownKeys(o).length, Reflect.apply(Math.max, null, [1, 3]),
                  Reflect.construct(function () { this.t = new.target; }, [], Array).t === Array].join()
-                """) == "true,false,true,1,3,true")
+                """
+            ) == "true,false,true,1,3,true"
+        )
         #expect(
             try value(
                 """
                 JSON.stringify({ a: [1, 'x', null, undefined, function () {}], b: { toJSON() { return 2; } },
                   c: undefined, 'd"': NaN })
-                """) == #"{"a":[1,"x",null,null,null],"b":2,"d\"":null}"#)
+                """
+            ) == #"{"a":[1,"x",null,null,null],"b":2,"d\"":null}"#
+        )
         #expect(try value("JSON.stringify([1, { a: 2 }], null, 1)") == "[\n 1,\n {\n  \"a\": 2\n }\n]")
         #expect(
             try value(#"var v = JSON.parse('{"a":[1,2,{"b":"\\u0041\\n"}],"c":-1.5e2}'); v.a[2].b + v.c"#)
-                == "A\n-150")
+                == "A\n-150"
+        )
         #expect(
             try value(
                 #"JSON.parse('[1,2,3]', function (k, v) { return typeof v === 'number' ? v * 2 : v; }).join()"#
             )
-                == "2,4,6")
+                == "2,4,6"
+        )
         #expect(try value("try { JSON.parse('{a:1}'); } catch (e) { e.name; }") == "SyntaxError")
         #expect(
-            try value("var o = {}; o.o = o; try { JSON.stringify(o); } catch (e) { e.name; }") == "TypeError")
+            try value("var o = {}; o.o = o; try { JSON.stringify(o); } catch (e) { e.name; }") == "TypeError"
+        )
     }
 
     @Test("array methods build their result through the species constructor and the iteration protocol")
@@ -467,7 +534,9 @@ struct LanguageSemanticsTests {
                  [1, 2, 3].findLast(function (n) { return n < 3; }), new Array(3).fill(0).at(-1),
                  Object.keys(Object.groupBy([1, 2, 3], function (n) { return n % 2 ? 'odd' : 'even'; })).join(),
                  Object.fromEntries([['a', 1]]).a].join('|')
-                """#) == "true|true|6,2,4|1|4|1122|xab1|11235|123312|319|2|0|odd,even|1")
+                """#
+            ) == "true|true|6,2,4|1|4|1122|xab1|11235|123312|319|2|0|odd,even|1"
+        )
     }
 
     @Test("Map, Set and their weak counterparts keep insertion order and SameValueZero keys")
@@ -477,7 +546,9 @@ struct LanguageSemanticsTests {
                 #"""
                 const groups = Map.groupBy(['\u00e9', 'e\u0301', -0, +0, NaN, NaN], item => item);
                 [groups.size, groups.get('e\u0301').length, groups.get(0).length, groups.get(NaN).length].join()
-                """#) == "4,1,2,2")
+                """#
+            ) == "4,1,2,2"
+        )
         #expect(
             try value(
                 """
@@ -485,17 +556,21 @@ struct LanguageSemanticsTests {
                 var s = new Set([1, 1, '1', 2]);
                 var seen = []; for (var [k, v] of m) seen.push(k + '=' + v);
                 [m.size, m.get(0), seen.join(';'), s.size, [...s].join(''), s.has('1')].join()
-                """) == "2,3,a=4;0=3,3,112,true")
+                """
+            ) == "2,3,a=4;0=3,3,112,true"
+        )
         #expect(
             try value(
                 "var s = new Set([1, 2]), out = []; for (var v of s) { out.push(v); if (v === 1) s.add(3); } out.join()"
             )
-                == "1,2,3")
+                == "1,2,3"
+        )
         #expect(
             try value(
                 "var k = {}, w = new WeakMap([[k, 1]]), ws = new WeakSet([k]); [w.get(k), w.has({}), ws.has(k)].join()"
             )
-                == "1,false,true")
+                == "1,false,true"
+        )
         #expect(try value("try { new WeakMap().set(1, 1); } catch (e) { e.name; }") == "TypeError")
         #expect(try value("try { Map(); } catch (e) { e.name; }") == "TypeError")
     }
@@ -511,19 +586,24 @@ struct LanguageSemanticsTests {
         #expect(try value("function f() { var v = 1; return delete v; } f()") == "false")
         #expect(
             try value("function f() { let v; { try { eval('var v'); } catch (e) { return e.name; } } } f()")
-                == "SyntaxError")
+                == "SyntaxError"
+        )
         #expect(try value("try { throw 1; } catch (e) { eval('var e = 2'); e; }") == "2")
         #expect(
             try value(
                 """
                 Object.defineProperty(this, 'fixed', { value: 1, writable: false, configurable: false });
                 try { (0, eval)('function fixed() {}'); } catch (e) { e.name; }
-                """) == "TypeError")
+                """
+            ) == "TypeError"
+        )
         #expect(try value("try { for (let k in { k }) {} } catch (e) { e.name; }") == "ReferenceError")
         #expect(
             try value(
-                "var named; (named) = function () {}; var plain = function () {}; named.name + plain.name")
-                == "plain")
+                "var named; (named) = function () {}; var plain = function () {}; named.name + plain.name"
+            )
+                == "plain"
+        )
     }
 
     @Test("property attributes and integrity levels")
@@ -532,19 +612,22 @@ struct LanguageSemanticsTests {
             try value(
                 "var o = {}; Object.defineProperty(o, 'a', { value: 1 }); o.a = 2; delete o.a; o.a + Object.keys(o).length"
             )
-                == "1")
+                == "1"
+        )
         #expect(throws: JSError.self) {
             try JSContext().evaluate(
                 "var o = {}; Object.defineProperty(o, 'a', { value: 1 }); Object.defineProperty(o, 'a', { value: 2 });"
             )
         }
         #expect(
-            try value("var a = [1, 2, 3]; a.length = 1; a[3] = 9; a.length + ':' + a.join()") == "4:1,,,9")
+            try value("var a = [1, 2, 3]; a.length = 1; a[3] = 9; a.length + ':' + a.join()") == "4:1,,,9"
+        )
         #expect(
             try value(
                 "var d = Object.getOwnPropertyDescriptor([], 'length'); [d.writable, d.enumerable, d.configurable].join()"
             )
-                == "true,false,false")
+                == "true,false,false"
+        )
     }
 
     @Test("native recursion, string growth and call depth stay bounded")
@@ -565,7 +648,8 @@ struct LanguageSemanticsTests {
             try value(
                 "function f(n) { return n ? f(n - 1) : 0; } try { f(1000); } catch (e) { e instanceof RangeError; }"
             )
-                == "true")
+                == "true"
+        )
     }
 
     @Test("host objects take part in prototype lookups")
@@ -577,7 +661,8 @@ struct LanguageSemanticsTests {
         context.setGlobal("host", value: .object(host))
         #expect(
             try context.evaluate("host.hasOwnProperty('answer') && typeof host.twice === 'function'")
-                .description == "true")
+                .description == "true"
+        )
         #expect(try context.evaluate("host.twice.call(null, host.answer)").description == "84")
         #expect(try context.evaluate("host.added = [1, 2]; host.added").description == "[1,2]")
         #expect(host["added"] != nil)

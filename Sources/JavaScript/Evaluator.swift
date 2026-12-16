@@ -164,8 +164,11 @@ extension JSInterpreter {
             if let pattern = declarator.pattern {
                 let value = try declarator.initializer.map { try evaluate($0, in: scope) } ?? .undefined
                 try bind(
-                    pattern, to: value, mode: kind == .var ? .variable : .lexical(mutable: kind == .let),
-                    in: scope)
+                    pattern,
+                    to: value,
+                    mode: kind == .var ? .variable : .lexical(mutable: kind == .let),
+                    in: scope
+                )
                 continue
             }
             switch kind {
@@ -177,7 +180,10 @@ extension JSInterpreter {
             case .let, .const:
                 let value = try declarator.initializer.map { try evaluate($0, in: scope) } ?? .undefined
                 scope.bindings[declarator.name] = JSScope.Binding(
-                    value: value, mutable: kind == .let, lexical: true)
+                    value: value,
+                    mutable: kind == .let,
+                    lexical: true
+                )
             }
         }
     }
@@ -233,7 +239,10 @@ extension JSInterpreter {
             headScope = makeScope(parent: scope)
             for name in names {
                 headScope.bindings[name] = JSScope.Binding(
-                    value: .undefined, initialized: false, lexical: true)
+                    value: .undefined,
+                    initialized: false,
+                    lexical: true
+                )
             }
         }
         let subject = try evaluate(objectExpression, in: headScope)
@@ -246,7 +255,10 @@ extension JSInterpreter {
                 bodyScope = makeScope(parent: scope)
                 for name in names {
                     bodyScope.bindings[name] = JSScope.Binding(
-                        value: .undefined, initialized: false, lexical: true)
+                        value: .undefined,
+                        initialized: false,
+                        lexical: true
+                    )
                 }
                 try bind(target, to: item, mode: .lexical(mutable: kind == .let), in: bodyScope)
             } else {
@@ -311,7 +323,9 @@ extension JSInterpreter {
                         handlerScope.isCatchParameter = parameter.isIdentifier
                         for name in parameter.boundNames {
                             handlerScope.bindings[name] = JSScope.Binding(
-                                value: .undefined, initialized: false)
+                                value: .undefined,
+                                initialized: false
+                            )
                         }
                         try bind(parameter, to: thrown, mode: .parameter, in: handlerScope)
                     }
@@ -615,7 +629,11 @@ extension JSInterpreter {
                 function.defineOwn(
                     "name",
                     JSProperty(
-                        slot: .data(.string(prefix + key.functionName)), writable: false, enumerable: false))
+                        slot: .data(.string(prefix + key.functionName)),
+                        writable: false,
+                        enumerable: false
+                    )
+                )
             }
             switch property.kind {
             case .value: object.defineOwn(key, JSProperty(slot: .data(value)))
@@ -635,7 +653,9 @@ extension JSInterpreter {
                 }
                 if property.kind == .getter { getter = function } else { setter = function }
                 object.defineOwn(
-                    key, JSProperty(slot: .accessor(getter: getter, setter: setter), writable: false))
+                    key,
+                    JSProperty(slot: .accessor(getter: getter, setter: setter), writable: false)
+                )
             }
         }
         return .object(object)
@@ -704,7 +724,10 @@ extension JSInterpreter {
         case "??=": return JSInterpreter.isNullish(existing) ? try evaluate(expression, in: scope) : nil
         default:
             return try applyBinary(
-                String(operation.dropLast()), existing, try evaluate(expression, in: scope))
+                String(operation.dropLast()),
+                existing,
+                try evaluate(expression, in: scope)
+            )
         }
     }
 

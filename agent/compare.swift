@@ -8,7 +8,9 @@ struct CompareImages {
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
         guard arguments.count == 3 else {
-            fail("usage: swiftc Sources/PixelTest/PixelDifference.swift agent/compare.swift -o /tmp/browser-compare && /tmp/browser-compare reference.png actual.png difference.png")
+            fail(
+                "usage: swiftc Sources/PixelTest/PixelDifference.swift agent/compare.swift -o /tmp/browser-compare && /tmp/browser-compare reference.png actual.png difference.png"
+            )
         }
 
         let referenceURL = URL(fileURLWithPath: arguments[0])
@@ -39,7 +41,14 @@ struct CompareImages {
     }
 
     private static func writePNG(_ image: CGImage, to url: URL) throws {
-        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+        guard
+            let destination = CGImageDestinationCreateWithURL(
+                url as CFURL,
+                UTType.png.identifier as CFString,
+                1,
+                nil
+            )
+        else {
             throw CompareError.cannotCreateDestination(url)
         }
         CGImageDestinationAddImage(destination, image, nil)
@@ -60,9 +69,9 @@ enum CompareError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case let .cannotCreateDestination(url):
+        case .cannotCreateDestination(let url):
             "cannot create PNG destination: \(url.path)"
-        case let .cannotWriteDestination(url):
+        case .cannotWriteDestination(let url):
             "cannot write PNG destination: \(url.path)"
         }
     }

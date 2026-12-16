@@ -24,11 +24,13 @@ struct KeyboardNavigationTests {
     @Test func revealUsesAllInlineFragmentsAndOnlyMovesWhenNeeded() {
         let node = Node(tag: "a")
         let target = FocusTarget(
-            id: ObjectIdentifier(node), href: "/next",
+            id: ObjectIdentifier(node),
+            href: "/next",
             rects: [
                 CGRect(x: 10, y: 190, width: 20, height: 20), CGRect(x: 10, y: 230, width: 30, height: 20),
             ],
-            tabIndex: nil)
+            tabIndex: nil
+        )
         func reveal(from y: CGFloat, height: CGFloat = 200) -> Double {
             KeyboardNavigation.revealOffset(for: target, in: CGRect(x: 0, y: y, width: 300, height: height))
         }
@@ -41,9 +43,17 @@ struct KeyboardNavigationTests {
     @Test func navigationKeysLeaveUnrelatedShortcutsAlone() {
         func command(_ key: Int, _ flags: NSEvent.ModifierFlags = []) -> KeyboardNavigation.Command? {
             let event = NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
-                windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
-                keyCode: UInt16(key))
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: flags,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "",
+                charactersIgnoringModifiers: "",
+                isARepeat: false,
+                keyCode: UInt16(key)
+            )
             return event.flatMap(KeyboardNavigation.command)
         }
         #expect(command(kVK_Tab) == .focus(.forward))

@@ -16,7 +16,8 @@ extension Box {
         }
         if components.isEmpty { return .zero }
         if components.count <= 2 {
-            var x = components[0], y = components.count == 2 ? components[1] : "center"
+            var x = components[0]
+            var y = components.count == 2 ? components[1] : "center"
             if x == "top" || x == "bottom" || y == "left" || y == "right" { swap(&x, &y) }
             return CGPoint(x: resolve(x, space.width), y: resolve(y, space.height))
         }
@@ -45,8 +46,14 @@ struct BackgroundGeometry {
     let pattern: TilePattern
 
     init?(
-        box: Box, area: CGRect, visible: CGRect, intrinsic: CGSize?, scale: Double,
-        size: String, position: String, repeatValue: String
+        box: Box,
+        area: CGRect,
+        visible: CGRect,
+        intrinsic: CGSize?,
+        scale: Double,
+        size: String,
+        position: String,
+        repeatValue: String
     ) {
         guard !area.isEmpty, !visible.isEmpty else { return nil }
         let repeatTokens = splitWhitespace(repeatValue)
@@ -61,13 +68,15 @@ struct BackgroundGeometry {
         if let image = intrinsic {
             let ratio = image.width / image.height
             if size == "contain" || size == "cover" {
-                let x = area.width / image.width, y = area.height / image.height
+                let x = area.width / image.width
+                let y = area.height / image.height
                 let factor = size == "cover" ? max(x, y) : min(x, y)
                 tile = CGSize(width: image.width * factor, height: image.height * factor)
             } else {
                 tile = CGSize(
                     width: width ?? height.map { $0 * ratio } ?? image.width,
-                    height: height ?? width.map { $0 / ratio } ?? image.height)
+                    height: height ?? width.map { $0 / ratio } ?? image.height
+                )
             }
         } else {
             tile = CGSize(width: width ?? area.width, height: height ?? area.height)
@@ -88,18 +97,32 @@ struct BackgroundGeometry {
         let position = box.position(splitWhitespace(position), in: remaining)
         let offset = CGPoint(x: position.x.snapped(to: scale), y: position.y.snapped(to: scale))
         let x = Self.axis(
-            repeatMode: horizontal, start: area.minX, length: area.width, tile: tile.width,
-            offset: offset.x, visible: visible.minX...visible.maxX)
+            repeatMode: horizontal,
+            start: area.minX,
+            length: area.width,
+            tile: tile.width,
+            offset: offset.x,
+            visible: visible.minX...visible.maxX
+        )
         let y = Self.axis(
-            repeatMode: vertical, start: area.minY, length: area.height, tile: tile.height,
-            offset: offset.y, visible: visible.minY...visible.maxY)
+            repeatMode: vertical,
+            start: area.minY,
+            length: area.height,
+            tile: tile.height,
+            offset: offset.y,
+            visible: visible.minY...visible.maxY
+        )
         bounds = CGRect(x: x.start, y: y.start, width: x.length, height: y.length)
         guard bounds.intersects(visible) else { return nil }
         pattern = TilePattern(size: tile, spacing: CGSize(width: x.gap, height: y.gap))
     }
 
     private static func axis(
-        repeatMode: String, start: Double, length: Double, tile: Double, offset: Double,
+        repeatMode: String,
+        start: Double,
+        length: Double,
+        tile: Double,
+        offset: Double,
         visible: ClosedRange<Double>
     ) -> (start: Double, length: Double, gap: Double) {
         let count = floor(length / tile)

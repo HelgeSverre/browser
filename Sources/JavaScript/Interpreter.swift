@@ -205,7 +205,10 @@ final class JSInterpreter {
         }
         let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex()
         return try JSParser(
-            tokens: tokens, maximumTokens: limits.maximumTokens, strict: strict, context: context
+            tokens: tokens,
+            maximumTokens: limits.maximumTokens,
+            strict: strict,
+            context: context
         )
         .parseProgram()
     }
@@ -320,7 +323,11 @@ final class JSInterpreter {
     func performMicrotaskCheckpoint() -> JSJobCheckpoint {
         guard !isPerformingMicrotaskCheckpoint else {
             return JSJobCheckpoint(
-                jobsRun: 0, pendingJobs: pendingJobCount, uncaughtErrors: [], reachedJobLimit: false)
+                jobsRun: 0,
+                pendingJobs: pendingJobCount,
+                uncaughtErrors: [],
+                reachedJobLimit: false
+            )
         }
 
         isPerformingMicrotaskCheckpoint = true
@@ -351,7 +358,8 @@ final class JSInterpreter {
             jobsRun: jobsRun,
             pendingJobs: pendingJobCount,
             uncaughtErrors: uncaughtErrors,
-            reachedJobLimit: jobsRun == limits.maximumJobsPerCheckpoint && pendingJobCount > 0)
+            reachedJobLimit: jobsRun == limits.maximumJobsPerCheckpoint && pendingJobCount > 0
+        )
     }
 
     // MARK: Property access
@@ -512,10 +520,14 @@ final class JSInterpreter {
             var created: JSProperty
             if descriptor.isAccessor {
                 created = JSProperty(
-                    slot: .accessor(getter: descriptor.getter, setter: descriptor.setter), writable: false)
+                    slot: .accessor(getter: descriptor.getter, setter: descriptor.setter),
+                    writable: false
+                )
             } else {
                 created = JSProperty(
-                    slot: .data(descriptor.value ?? .undefined), writable: descriptor.writable ?? false)
+                    slot: .data(descriptor.value ?? .undefined),
+                    writable: descriptor.writable ?? false
+                )
             }
             created.enumerable = descriptor.enumerable ?? false
             created.configurable = descriptor.configurable ?? false
@@ -556,7 +568,8 @@ final class JSInterpreter {
         if descriptor.isAccessor {
             updated.slot = .accessor(
                 getter: descriptor.hasGetter ? descriptor.getter : currentGetter,
-                setter: descriptor.hasSetter ? descriptor.setter : currentSetter)
+                setter: descriptor.hasSetter ? descriptor.setter : currentSetter
+            )
             updated.writable = false
         } else if descriptor.isData, currentIsAccessor {
             updated.slot = .data(descriptor.value ?? .undefined)
@@ -970,7 +983,13 @@ final class JSInterpreter {
                     return result
                 }
                 let (result, scope) = try runUser(
-                    node, closure: closure, function: constructor, this: nil, arguments, newTarget: target)
+                    node,
+                    closure: closure,
+                    function: constructor,
+                    this: nil,
+                    arguments,
+                    newTarget: target
+                )
                 if case .object = result { return result }
                 guard case .undefined = result else {
                     throw JSError.type("a derived constructor may only return an object or undefined")
@@ -983,8 +1002,13 @@ final class JSInterpreter {
             let object = makeObject(prototype: try self.prototype(forNew: target, default: objectPrototype))
             try initializeInstance(object, of: constructor)
             let (result, _) = try runUser(
-                node, closure: closure, function: constructor, this: .object(object), arguments,
-                newTarget: target)
+                node,
+                closure: closure,
+                function: constructor,
+                this: .object(object),
+                arguments,
+                newTarget: target
+            )
             if case .object = result { return result }
             return .object(object)
         case .builtin(let body, constructs: true):
@@ -996,8 +1020,10 @@ final class JSInterpreter {
             return try body(self, .undefined, arguments, target)
         case .bound(let boundTarget, _, let boundArguments):
             return try construct(
-                boundTarget, boundArguments + arguments,
-                newTarget: target === constructor ? boundTarget : target)
+                boundTarget,
+                boundArguments + arguments,
+                newTarget: target === constructor ? boundTarget : target
+            )
         case .native, .host: return try call(.object(constructor), this: .undefined, arguments)
         default: throw JSError.type("value is not a constructor")
         }
@@ -1024,25 +1050,35 @@ final class JSInterpreter {
         if node.bindsOwnName, let name = node.name {
             closure = makeScope(parent: scope)
             closure.bindings[name] = JSScope.Binding(
-                value: .object(function), mutable: false, throwsOnAssignment: false)
+                value: .object(function),
+                mutable: false,
+                throwsOnAssignment: false
+            )
         }
         function.callable = .user(node, closure)
         function.defineOwn(
             "length",
             JSProperty(
                 slot: .data(.number(Double(node.formals == nil ? node.parameters.count : node.length))),
-                writable: false, enumerable: false))
+                writable: false,
+                enumerable: false
+            )
+        )
         function.defineOwn(
             "name",
             JSProperty(
-                slot: .data(.string(node.name ?? node.inferredName ?? "")), writable: false, enumerable: false
-            ))
+                slot: .data(.string(node.name ?? node.inferredName ?? "")),
+                writable: false,
+                enumerable: false
+            )
+        )
         if !node.isArrow, !node.isMethod {
             let prototype = makeObject()
             prototype.defineOwn("constructor", .hidden(.object(function)))
             function.defineOwn(
                 "prototype",
-                JSProperty(slot: .data(.object(prototype)), enumerable: false, configurable: false))
+                JSProperty(slot: .data(.object(prototype)), enumerable: false, configurable: false)
+            )
         }
         return function
     }
@@ -1115,8 +1151,12 @@ final class JSInterpreter {
                 object.defineOwn(
                     "callee",
                     JSProperty(
-                        slot: .accessor(getter: throwTypeError, setter: throwTypeError), writable: false,
-                        enumerable: false, configurable: false))
+                        slot: .accessor(getter: throwTypeError, setter: throwTypeError),
+                        writable: false,
+                        enumerable: false,
+                        configurable: false
+                    )
+                )
             } else {
                 object.defineOwn("callee", .hidden(.object(function)))
                 object.parameterScope = scope
@@ -1165,7 +1205,11 @@ final class JSInterpreter {
     func instantiate(_ declarations: JSDeclarations, in scope: JSScope) {
         for lexical in declarations.lexicals {
             scope.bindings[lexical.name] = JSScope.Binding(
-                value: .undefined, initialized: false, mutable: !lexical.isConstant, lexical: true)
+                value: .undefined,
+                initialized: false,
+                mutable: !lexical.isConstant,
+                lexical: true
+            )
         }
         for node in declarations.functions {
             guard let name = node.name else { continue }
@@ -1182,7 +1226,8 @@ final class JSInterpreter {
                 || (existing != nil && existing?.configurable == false)
             {
                 throw JSThrow(
-                    value: .object(makeError("SyntaxError", "'\(lexical.name)' has already been declared")))
+                    value: .object(makeError("SyntaxError", "'\(lexical.name)' has already been declared"))
+                )
             }
         }
         for name in program.varNames + functionNames where globalScope.bindings[name] != nil {
@@ -1196,7 +1241,10 @@ final class JSInterpreter {
         }
         for lexical in program.declarations.lexicals {
             globalScope.bindings[lexical.name] = JSScope.Binding(
-                value: .undefined, initialized: false, mutable: !lexical.isConstant)
+                value: .undefined,
+                initialized: false,
+                mutable: !lexical.isConstant
+            )
         }
         for node in program.declarations.functions {
             guard let name = node.name else { continue }
@@ -1369,7 +1417,8 @@ final class JSInterpreter {
                     let name = declared.first(where: { candidate.bindings[$0] != nil })
                 {
                     throw JSThrow(
-                        value: .object(makeError("SyntaxError", "'\(name)' has already been declared")))
+                        value: .object(makeError("SyntaxError", "'\(name)' has already been declared"))
+                    )
                 }
                 current = candidate.parent
             }
@@ -1399,7 +1448,9 @@ final class JSInterpreter {
                 variables.bindings[name]?.value = .object(function)
             } else {
                 variables.bindings[name] = JSScope.Binding(
-                    value: .object(function), deletable: !program.strict)
+                    value: .object(function),
+                    deletable: !program.strict
+                )
             }
         }
         if let object = variables.object {

@@ -9,7 +9,8 @@ struct DeclarationTests {
         let node = Node(tag: "div", attributes: ["class": "parser"])
         let sheet = StyleSheet(
             #".parser { margin: 0 5em 1em; padding: 0 1em; width: 2em; height: 1em; error: \}; background: yellow; color: blue; } .parser { height: 3em; }"#,
-            viewportWidth: 800)
+            viewportWidth: 800
+        )
         let style = sheet.style(for: node)
 
         #expect(style["margin-right"] == "5em")
@@ -26,7 +27,8 @@ struct DeclarationTests {
         let node = Node(tag: "div", attributes: ["class": "parser"])
         let sheet = StyleSheet(
             ".parser { width: 2em; border: 1px solid black; background: yellow; width: 200; border: 5em solid red ! error; background: red pink; }",
-            viewportWidth: 800)
+            viewportWidth: 800
+        )
         let style = sheet.style(for: node)
 
         #expect(style["width"] == "2em")
@@ -41,7 +43,8 @@ struct DeclarationTests {
         let node = Node(tag: "div", attributes: ["class": "picture"])
         let sheet = StyleSheet(
             ".picture { background: red url(example.png) right bottom / cover no-repeat fixed content-box; background: none; }",
-            viewportWidth: 800)
+            viewportWidth: 800
+        )
         let style = sheet.style(for: node)
 
         #expect(style["background-color"] == "transparent")
@@ -59,7 +62,8 @@ struct DeclarationTests {
         let node = Node(tag: "div", attributes: ["class": "edge"])
         let sheet = StyleSheet(
             ".edge { border: solid; border-bottom: red solid; border-top: 0; }",
-            viewportWidth: 800)
+            viewportWidth: 800
+        )
         let style = sheet.style(for: node)
 
         #expect(style["border-left-width"] == "medium")
@@ -80,7 +84,8 @@ struct DeclarationTests {
         let node = Node(tag: "div", attributes: ["class": "safe"])
         let sheet = StyleSheet(
             "/* } .safe { color: broken } */ .safe { color: green; content: \"/* literal */\"; } \(nestedOpen) .safe { color: red; } \(nestedClose)",
-            viewportWidth: 800)
+            viewportWidth: 800
+        )
 
         #expect(sheet.style(for: node)["color"] == "green")
     }

@@ -1,7 +1,8 @@
 import CoreGraphics
 import Graphics
-@testable import Layout
 import Testing
+
+@testable import Layout
 
 @Suite("CSS Values") struct ValuesTests {
     private let lengths = CSSLength(fontSize: 16, viewport: CGSize(width: 800, height: 600))
@@ -35,7 +36,9 @@ import Testing
     }
 
     @Test func rejectsInvalidAndExcessiveExpressions() {
-        for value in ["1e999px", "min(2px,", "max(3px,)", "calc(1px / 0)", String(repeating: "-", count: 4000) + "1px"] {
+        for value in [
+            "1e999px", "min(2px,", "max(3px,)", "calc(1px / 0)", String(repeating: "-", count: 4000) + "1px",
+        ] {
             #expect(lengths.resolve(value, basis: 20) == nil)
         }
         #expect(lengths.resolve("clamp(80px,30px,10px)", basis: 0) == 80)

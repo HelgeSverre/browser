@@ -12,9 +12,11 @@ struct Shell {
     static func main() {
         signal(SIGINT) { _ in _exit(130) }
         let shell = Shell(
-            interactive: isatty(STDIN_FILENO) == 1, nextLine: { readLine() },
+            interactive: isatty(STDIN_FILENO) == 1,
+            nextLine: { readLine() },
             write: { FileHandle.standardOutput.write(Data($0.utf8)) },
-            diagnose: { FileHandle.standardError.write(Data($0.utf8)) })
+            diagnose: { FileHandle.standardError.write(Data($0.utf8)) }
+        )
         exit(shell.run(Array(CommandLine.arguments.dropFirst())))
     }
 
@@ -35,7 +37,8 @@ struct Shell {
                     throw JSError.host("missing VERSION resource")
                 }
                 let version = try String(contentsOf: url, encoding: .utf8).trimmingCharacters(
-                    in: .whitespacesAndNewlines)
+                    in: .whitespacesAndNewlines
+                )
                 write("Browser JavaScript \(version)\n")
             case .completion:
                 write(Invocation.command.zshCompletion)
@@ -146,7 +149,9 @@ struct Shell {
             let label = path.hasPrefix(directory) ? String(path.dropFirst(directory.count)) : path
             do {
                 let results = try JavaScriptTestRunner.run(
-                    String(contentsOf: file, encoding: .utf8), filter: filter)
+                    String(contentsOf: file, encoding: .utf8),
+                    filter: filter
+                )
                 guard !results.isEmpty else { continue }
                 write("\(label)\n")
                 for result in results {

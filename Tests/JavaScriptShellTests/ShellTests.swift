@@ -29,7 +29,9 @@ struct ShellTests {
                 pair.revoke();
                 data.revoked = pair.proxy;
                 data
-                """) == 0)
+                """
+            ) == 0
+        )
         #expect(shell.output.contains(#"[1, "two", -0]"#))
         #expect(shell.output.contains("[Getter]"))
         #expect(shell.output.contains("[Circular]"))
@@ -63,7 +65,9 @@ struct ShellTests {
                 """
                 let p = Promise.reject(17);
                 queueMicrotask(() => p.catch(print));
-                """) == 0)
+                """
+            ) == 0
+        )
         #expect(shell.errors.isEmpty)
         #expect(shell.output == "17\n")
     }
@@ -105,8 +109,10 @@ struct ShellTests {
 
         func run(_ arguments: String...) -> Int32 {
             Shell(
-                interactive: false, nextLine: { self.lines.isEmpty ? nil : self.lines.removeFirst() },
-                write: { self.output += $0 }, diagnose: { self.errors += $0 }
+                interactive: false,
+                nextLine: { self.lines.isEmpty ? nil : self.lines.removeFirst() },
+                write: { self.output += $0 },
+                diagnose: { self.errors += $0 }
             ).run(arguments)
         }
     }

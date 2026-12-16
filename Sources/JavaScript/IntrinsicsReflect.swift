@@ -39,13 +39,17 @@ extension JSInterpreter {
         method(reflect, "deleteProperty", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "deleteProperty")
             return .boolean(
-                try interpreter.deleteProperty(object, try interpreter.toPropertyKey(arguments.at(1))))
+                try interpreter.deleteProperty(object, try interpreter.toPropertyKey(arguments.at(1)))
+            )
         }
         method(reflect, "get", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "get")
             let key = try interpreter.toPropertyKey(arguments.at(1))
             return try interpreter.get(
-                object, key, receiver: arguments.count > 2 ? arguments[2] : arguments[0])
+                object,
+                key,
+                receiver: arguments.count > 2 ? arguments[2] : arguments[0]
+            )
         }
         method(reflect, "getOwnPropertyDescriptor", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "getOwnPropertyDescriptor")
@@ -60,7 +64,8 @@ extension JSInterpreter {
         method(reflect, "has", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "has")
             return .boolean(
-                try interpreter.hasProperty(object, try interpreter.toPropertyKey(arguments.at(1))))
+                try interpreter.hasProperty(object, try interpreter.toPropertyKey(arguments.at(1)))
+            )
         }
         method(reflect, "isExtensible", 1) { interpreter, _, arguments, _ in
             .boolean(try interpreter.isExtensible(try target(arguments, "isExtensible")))

@@ -1,6 +1,6 @@
 #!/usr/bin/env swift
-import Foundation
 import CryptoKit
+import Foundation
 
 enum GeneratorError: Error, CustomStringConvertible {
     case usage
@@ -9,9 +9,11 @@ enum GeneratorError: Error, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .usage: return "usage: generate.swift --input <public_suffix_list.dat> --output <PublicSuffixRules.generated.swift> [--check]"
-        case let .invalidRule(rule): return "invalid public suffix rule: \(rule)"
-        case let .staleOutput(path): return "generated file is stale: \(path)"
+        case .usage:
+            return
+                "usage: generate.swift --input <public_suffix_list.dat> --output <PublicSuffixRules.generated.swift> [--check]"
+        case .invalidRule(let rule): return "invalid public suffix rule: \(rule)"
+        case .staleOutput(let path): return "generated file is stale: \(path)"
         }
     }
 }
@@ -24,7 +26,9 @@ struct Rules {
     mutating func add(_ line: Substring) throws {
         let rule = line.trimmingCharacters(in: .whitespaces).lowercased()
         guard !rule.isEmpty || line.hasPrefix("//") else { return }
-        guard !rule.contains(where: { $0 == " " || $0 == "/" || $0 == ":" }) else { throw GeneratorError.invalidRule(rule) }
+        guard !rule.contains(where: { $0 == " " || $0 == "/" || $0 == ":" }) else {
+            throw GeneratorError.invalidRule(rule)
+        }
         if rule.hasPrefix("!") {
             exception.insert(String(rule.dropFirst()))
         } else if rule.hasPrefix("*.") {
@@ -74,8 +78,12 @@ do {
     while !arguments.isEmpty {
         let argument = arguments.removeFirst()
         switch argument {
-        case "--input": guard !arguments.isEmpty else { throw GeneratorError.usage }; input = URL(fileURLWithPath: arguments.removeFirst())
-        case "--output": guard !arguments.isEmpty else { throw GeneratorError.usage }; output = URL(fileURLWithPath: arguments.removeFirst())
+        case "--input":
+            guard !arguments.isEmpty else { throw GeneratorError.usage }
+            input = URL(fileURLWithPath: arguments.removeFirst())
+        case "--output":
+            guard !arguments.isEmpty else { throw GeneratorError.usage }
+            output = URL(fileURLWithPath: arguments.removeFirst())
         case "--check": check = true
         default: throw GeneratorError.usage
         }
@@ -89,7 +97,9 @@ do {
     }
     let generated = render(rules, sourceDigest: sha256(data))
     if check {
-        guard FileManager.default.fileExists(atPath: output.path), try String(contentsOf: output, encoding: .utf8) == generated else {
+        guard FileManager.default.fileExists(atPath: output.path),
+            try String(contentsOf: output, encoding: .utf8) == generated
+        else {
             throw GeneratorError.staleOutput(output.path)
         }
     } else {

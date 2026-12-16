@@ -13,7 +13,10 @@ public struct TextSpacing: Sendable, Hashable {
 
 /// Measurement, line breaking and painting must use the same shaping settings.
 package func attributedText(
-    _ text: String, font: CTFont, spacing: TextSpacing, color: CGColor? = nil
+    _ text: String,
+    font: CTFont,
+    spacing: TextSpacing,
+    color: CGColor? = nil
 ) -> NSAttributedString {
     var attributes: [NSAttributedString.Key: Any] = [.init(kCTFontAttributeName as String): font]
     // Core Text tracking adds advance after each grapheme, including a final one.
@@ -51,10 +54,20 @@ package func textBounds(_ line: CTLine, at origin: CGPoint) -> CGRect {
     var descent: CGFloat = 0
     var leading: CGFloat = 0
     let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
-    let advance = CGRect(x: origin.x, y: origin.y - ascent, width: max(0, width),
-                         height: max(0, ascent + descent + leading))
+    let advance = CGRect(
+        x: origin.x,
+        y: origin.y - ascent,
+        width: max(0, width),
+        height: max(0, ascent + descent + leading)
+    )
     let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
     guard !ink.isNull, !ink.isEmpty else { return advance }
-    return advance.union(CGRect(x: origin.x + ink.minX, y: origin.y - ink.maxY,
-                                width: ink.width, height: ink.height))
+    return advance.union(
+        CGRect(
+            x: origin.x + ink.minX,
+            y: origin.y - ink.maxY,
+            width: ink.width,
+            height: ink.height
+        )
+    )
 }

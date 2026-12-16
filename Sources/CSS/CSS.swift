@@ -69,7 +69,8 @@ public struct StyleSheet: Sendable {
             rules: matchingRules(for: node).filter {
                 $0.selector.pseudoElement == pseudoElement && $0.selector.matchesOriginating(node)
             },
-            inline: pseudoElement == nil ? node["style"].map(CSSParser.declarations) ?? [] : [])
+            inline: pseudoElement == nil ? node["style"].map(CSSParser.declarations) ?? [] : []
+        )
     }
 
     public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
@@ -82,9 +83,13 @@ public struct StyleSheet: Sendable {
                 candidates[declaration.name, default: []].append(
                     Candidate(
                         declaration: declaration,
-                        layer: rule.layer, inline: false, origin: rule.origin, specificity: specificity,
+                        layer: rule.layer,
+                        inline: false,
+                        origin: rule.origin,
+                        specificity: specificity,
                         order: sourceOrder
-                    ))
+                    )
+                )
             }
         }
 
@@ -93,9 +98,13 @@ public struct StyleSheet: Sendable {
             candidates[declaration.name, default: []].append(
                 Candidate(
                     declaration: declaration,
-                    layer: .unlayered, inline: true, origin: .author, specificity: 1_000_000,
+                    layer: .unlayered,
+                    inline: true,
+                    origin: .author,
+                    specificity: 1_000_000,
                     order: sourceOrder
-                ))
+                )
+            )
         }
         var result: [String: String] = [:]
         var deferred: [Declaration] = []
@@ -142,9 +151,10 @@ public struct StyleSheet: Sendable {
                 continue
             }
             if expansions[shorthand] == nil {
-                expansions[shorthand] = resolver.resolve(name).map {
-                    CSSParser.expand(name: shorthand, value: $0, important: declaration.important)
-                } ?? []
+                expansions[shorthand] =
+                    resolver.resolve(name).map {
+                        CSSParser.expand(name: shorthand, value: $0, important: declaration.important)
+                    } ?? []
             }
             result[name] = expansions[shorthand]?.first { $0.name == name }?.value ?? inherited
         }
@@ -158,14 +168,19 @@ public struct StyleSheet: Sendable {
         return UserActionMatcher(
             document.descendants.filter { !$0.tag.hasPrefix("#") }.flatMap { element in
                 matchingRules(for: element).compactMap { rule in
-                    guard !rule.selector.userActions.isEmpty, rule.mediaMatches(viewportWidth) else { return nil }
+                    guard !rule.selector.userActions.isEmpty, rule.mediaMatches(viewportWidth) else {
+                        return nil
+                    }
                     return UserActionMatcher.Candidate(node: element, selector: rule.selector)
                 }
-            })
+            }
+        )
     }
 
     private static func index(
-        _ parsed: [Rule], actions: inout UserActionState, generated: inout Set<String>
+        _ parsed: [Rule],
+        actions: inout UserActionState,
+        generated: inout Set<String>
     ) -> [String: [SelectorRule]] {
         var index: [String: [SelectorRule]] = [:]
         var sourceOrder = 0
@@ -176,8 +191,14 @@ public struct StyleSheet: Sendable {
                 sourceOrder += 1
                 index[selector.indexKey, default: []].append(
                     SelectorRule(
-                        selector: selector, declarations: rule.declarations, layer: rule.layer,
-                        media: rule.media, origin: rule.origin, sourceOrder: sourceOrder))
+                        selector: selector,
+                        declarations: rule.declarations,
+                        layer: rule.layer,
+                        media: rule.media,
+                        origin: rule.origin,
+                        sourceOrder: sourceOrder
+                    )
+                )
             }
         }
         return index
@@ -232,7 +253,8 @@ package struct UserActionMatcher {
 }
 
 private let inheritedProperties: Set<String> = [
-    "color", "cursor", "pointer-events", "direction", "font-family", "font-size", "font-style", "font-variant",
+    "color", "cursor", "pointer-events", "direction", "font-family", "font-size", "font-style",
+    "font-variant",
     "font-weight", "font-stretch", "letter-spacing", "line-height", "text-align", "text-indent",
     "text-transform", "visibility", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
     "word-spacing", "word-break", "overflow-wrap",
@@ -569,7 +591,11 @@ private struct CSSParser {
     }
 
     private func parseRules(
-        _ source: String, layer: Layer, media: MediaQuery?, layers: inout LayerRegistry, origin: Origin,
+        _ source: String,
+        layer: Layer,
+        media: MediaQuery?,
+        layers: inout LayerRegistry,
+        origin: Origin,
         depth: Int
     ) -> [Rule] {
         guard depth < Self.maximumRuleNesting else { return [] }
@@ -598,18 +624,37 @@ private struct CSSParser {
                 let query = MediaQuery(String(suffix))
                 let combined = media.map { $0.combined(with: query) } ?? query
                 rules += parseRules(
-                    body, layer: layer, media: combined, layers: &layers, origin: origin, depth: depth + 1)
+                    body,
+                    layer: layer,
+                    media: combined,
+                    layers: &layers,
+                    origin: origin,
+                    depth: depth + 1
+                )
             } else if isLayer {
                 let name = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let child = layers.resolve(name, in: layer) else { continue }
                 rules += parseRules(
-                    body, layer: child, media: media, layers: &layers, origin: origin, depth: depth + 1)
+                    body,
+                    layer: child,
+                    media: media,
+                    layers: &layers,
+                    origin: origin,
+                    depth: depth + 1
+                )
             } else if !prelude.hasPrefix("@") {
                 let declarations = Self.declarations(body)
                 let selectors = Selector.list(prelude)
                 if !selectors.isEmpty && !declarations.isEmpty {
-                    rules.append(Rule(
-                        selectors: selectors, declarations: declarations, layer: layer, media: media, origin: origin))
+                    rules.append(
+                        Rule(
+                            selectors: selectors,
+                            declarations: declarations,
+                            layer: layer,
+                            media: media,
+                            origin: origin
+                        )
+                    )
                 }
             }
         }
@@ -730,7 +775,10 @@ private struct CSSParser {
             return [declaration("border-bottom-\(property.dropFirst("border-block-end-".count))", value)]
         case "border-width", "border-style", "border-color":
             return borderQuad(
-                component: String(name.dropFirst("border-".count)), values: values, make: declaration)
+                component: String(name.dropFirst("border-".count)),
+                values: values,
+                make: declaration
+            )
         case "background":
             if value.lowercased().contains("var(") {
                 return backgroundLonghands.map {
@@ -753,28 +801,34 @@ private struct CSSParser {
 
 /// CSS Text 4. Both shorthands set the wrapping mode. Only text-wrap sets the style.
 private func wrapping(
-    _ name: String, values: [String], make: (String, String) -> Declaration
+    _ name: String,
+    values: [String],
+    make: (String, String) -> Declaration
 ) -> [Declaration] {
     let whitespace = name == "white-space"
     let tokens = values.map { $0.lowercased() }
     if tokens.count == 1, let value = tokens.first {
         if ["inherit", "initial", "unset"].contains(value) {
-            let properties = whitespace
+            let properties =
+                whitespace
                 ? ["white-space-collapse", "text-wrap-mode", "white-space-trim"]
                 : ["text-wrap-style", "text-wrap-mode"]
             return properties.map { make($0, value) }
         }
         if whitespace {
-            let legacy: (collapse: String, mode: String)? = switch value {
-            case "normal": ("collapse", "wrap")
-            case "pre": ("preserve", "nowrap")
-            case "pre-wrap": ("preserve", "wrap")
-            case "pre-line": ("preserve-breaks", "wrap")
-            default: nil
-            }
+            let legacy: (collapse: String, mode: String)? =
+                switch value {
+                case "normal": ("collapse", "wrap")
+                case "pre": ("preserve", "nowrap")
+                case "pre-wrap": ("preserve", "wrap")
+                case "pre-line": ("preserve-breaks", "wrap")
+                default: nil
+                }
             if let legacy {
-                return [make("white-space-collapse", legacy.collapse), make("text-wrap-mode", legacy.mode),
-                        make("white-space-trim", "none")]
+                return [
+                    make("white-space-collapse", legacy.collapse), make("text-wrap-mode", legacy.mode),
+                    make("white-space-trim", "none"),
+                ]
             }
         }
     }
@@ -802,12 +856,17 @@ private func wrapping(
     }
     let wrap = make("text-wrap-mode", mode ?? "wrap")
     if !whitespace { return [wrap, make("text-wrap-style", style ?? "auto")] }
-    return [wrap, make("white-space-collapse", collapse ?? "collapse"),
-            make("white-space-trim", trim.isEmpty ? "none" : trim.joined(separator: " "))]
+    return [
+        wrap, make("white-space-collapse", collapse ?? "collapse"),
+        make("white-space-trim", trim.isEmpty ? "none" : trim.joined(separator: " ")),
+    ]
 }
 
 private func twoAxis(
-    prefix: String, values: [String], inline: Bool, make: (String, String) -> Declaration
+    prefix: String,
+    values: [String],
+    inline: Bool,
+    make: (String, String) -> Declaration
 ) -> [Declaration] {
     let first = values.first ?? "0"
     let second = values.dropFirst().first ?? first
@@ -851,7 +910,9 @@ private func extractImportant(from value: String) -> DeclarationPriority? {
     }
     guard let importantIndex else {
         return DeclarationPriority(
-            value: value.trimmingCharacters(in: .whitespacesAndNewlines), important: false)
+            value: value.trimmingCharacters(in: .whitespacesAndNewlines),
+            important: false
+        )
     }
     let suffix = value[value.index(after: importantIndex)...]
         .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -960,7 +1021,7 @@ func lengthComponent(_ token: String) -> (number: Double, unit: String)? {
     let unit = token.suffix(count).lowercased()
     let number = token.dropLast(count)
     guard number.last?.isNumber == true, let value = Double(number), value.isFinite,
-          unit.isEmpty ? value == 0 : lengthUnits.contains(unit)
+        unit.isEmpty ? value == 0 : lengthUnits.contains(unit)
     else { return nil }
     return (value, unit)
 }
@@ -1131,7 +1192,9 @@ func matchingParen(in source: String, from open: String.Index) -> String.Index? 
     matching(in: source, from: open, open: "(", close: ")")
 }
 private func matching(
-    in source: String, from open: String.Index, open openCharacter: Character,
+    in source: String,
+    from open: String.Index,
+    open openCharacter: Character,
     close closeCharacter: Character
 ) -> String.Index? {
     var depth = 0
@@ -1179,7 +1242,7 @@ private func ruleBoundary(in source: String, from start: String.Index) -> String
             case "[": brackets += 1
             case "]": brackets = max(0, brackets - 1)
             default:
-                if (character == "{" || character == ";"), parentheses == 0, brackets == 0 { return index }
+                if character == "{" || character == ";", parentheses == 0, brackets == 0 { return index }
             }
         }
         index = source.index(after: index)
@@ -1281,7 +1344,8 @@ private func mediaComparisonTokens(_ source: String) -> [String] {
 
 private func mediaLength(_ source: String) -> Double? {
     guard let (value, unit) = lengthComponent(source.trimmingCharacters(in: .whitespacesAndNewlines)),
-          value >= 0 else { return nil }
+        value >= 0
+    else { return nil }
     switch unit {
     case "px": return value
     case "em", "rem": return value * 16

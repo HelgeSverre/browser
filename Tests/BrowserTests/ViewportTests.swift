@@ -13,7 +13,10 @@ struct ViewportTests {
         _ = NSApplication.shared
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 240, height: 120),
-            styleMask: [.titled], backing: .buffered, defer: false)
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let viewport = Viewport()
@@ -32,10 +35,20 @@ struct ViewportTests {
         await viewport.pageTasks?.value
         await viewport.drawing?.value
         func space(_ type: NSEvent.EventType, repeated: Bool = false) throws -> NSEvent {
-            try #require(NSEvent.keyEvent(
-                with: type, location: .zero, modifierFlags: [], timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
-                isARepeat: repeated, keyCode: UInt16(kVK_Space)))
+            try #require(
+                NSEvent.keyEvent(
+                    with: type,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    characters: " ",
+                    charactersIgnoringModifiers: " ",
+                    isARepeat: repeated,
+                    keyCode: UInt16(kVK_Space)
+                )
+            )
         }
         for repeated in [false, true] {
             viewport.keyDown(with: try space(.keyDown, repeated: repeated))
@@ -54,7 +67,10 @@ struct ViewportTests {
         _ = NSApplication.shared
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 360, height: 180),
-            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let viewport = Viewport()
@@ -75,10 +91,20 @@ struct ViewportTests {
         await viewport.drawing?.value
         try #require(window.makeFirstResponder(viewport))
         func press(_ key: Int, modifiers: NSEvent.ModifierFlags = [], repeated: Bool = false) throws {
-            let event = try #require(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
-                isARepeat: repeated, keyCode: UInt16(key)))
+            let event = try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    characters: "",
+                    charactersIgnoringModifiers: "",
+                    isARepeat: repeated,
+                    keyCode: UInt16(key)
+                )
+            )
             window.sendEvent(event)
         }
         let initial = try #require(viewport.frameData)
@@ -194,17 +220,34 @@ struct ViewportTests {
     }
 
     private func mouse(
-        _ type: NSEvent.EventType, in viewport: Viewport, at rect: CGRect, modifiers: NSEvent.ModifierFlags = []
+        _ type: NSEvent.EventType,
+        in viewport: Viewport,
+        at rect: CGRect,
+        modifiers: NSEvent.ModifierFlags = []
     ) throws -> NSEvent {
         let window = try #require(viewport.window)
         let point = viewport.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
-        return try #require(NSEvent.mouseEvent(
-            with: type, location: point, modifierFlags: modifiers, timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        return try #require(
+            NSEvent.mouseEvent(
+                with: type,
+                location: point,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            )
+        )
     }
 
-    private func click(_ viewport: Viewport, at down: CGRect, releasingAt up: CGRect? = nil,
-                       modifiers: NSEvent.ModifierFlags = []) throws {
+    private func click(
+        _ viewport: Viewport,
+        at down: CGRect,
+        releasingAt up: CGRect? = nil,
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws {
         viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: down, modifiers: modifiers))
         viewport.mouseUp(with: try mouse(.leftMouseUp, in: viewport, at: up ?? down, modifiers: modifiers))
     }
@@ -238,7 +281,9 @@ struct ViewportTests {
         await viewport.drawing?.value
         #expect(viewport.frameData?.links.first?.rect.width == 110)
         let window = try #require(tab.window)
-        window.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        window.delegate?.windowDidResignKey?(
+            Notification(name: NSWindow.didResignKeyNotification, object: window)
+        )
         await viewport.pageTasks?.value
         await viewport.drawing?.value
         #expect(viewport.frameData?.links.first?.rect.width == 120)
@@ -263,10 +308,20 @@ struct ViewportTests {
         await viewport.pageTasks?.value
         #expect(viewport.focusedTargetID == middle.id)
         func tabKey(_ modifiers: NSEvent.ModifierFlags = []) throws {
-            let event = try #require(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, characters: "\t",
-                charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: UInt16(kVK_Tab)))
+            let event = try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    characters: "\t",
+                    charactersIgnoringModifiers: "\t",
+                    isARepeat: false,
+                    keyCode: UInt16(kVK_Tab)
+                )
+            )
             window.sendEvent(event)
         }
         try tabKey(.shift)
@@ -317,7 +372,9 @@ struct ViewportTests {
         await settle()
         #expect(tab.window?.title == "keyboard")
         #expect(viewport.focusedTargetID == viewport.frameData?.links.last?.nodeID)
-        viewport.mouseMoved(with: try mouse(.mouseMoved, in: viewport, at: CGRect(x: 2, y: 74, width: 1, height: 1)))
+        viewport.mouseMoved(
+            with: try mouse(.mouseMoved, in: viewport, at: CGRect(x: 2, y: 74, width: 1, height: 1))
+        )
         await settle()
         #expect(tab.window?.title == "leave")
         #expect(viewport.frameData?.links.last?.rect.minY == 20)
@@ -352,10 +409,20 @@ struct ViewportTests {
         #expect(viewport.focusedTargetID == link.nodeID)
         viewport.moveFocus(.backward)
         #expect(viewport.focusedTargetID == first.nodeID)
-        let enter = try #require(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: "\\r", charactersIgnoringModifiers: "\\r", isARepeat: false,
-            keyCode: UInt16(kVK_Return)))
+        let enter = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "\\r",
+                charactersIgnoringModifiers: "\\r",
+                isARepeat: false,
+                keyCode: UInt16(kVK_Return)
+            )
+        )
         viewport.keyDown(with: enter)
         await viewport.pageTasks?.value
         await tab.loading?.value
@@ -465,7 +532,10 @@ struct ViewportTests {
         _ = NSApplication.shared
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 800, height: 300),
-            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let viewport = Viewport()
@@ -552,169 +622,170 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
             return
         }
         let cookie = request.value(forHTTPHeaderField: "Cookie") ?? "missing"
-        let body: String = switch url.path {
-        case "/start":
-            "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
-        case "/redirect":
-            """
-            <script>setTimeout(() => {
-              document.cookie = 'answer=kept; Path=/';
-              location.replace('/next');
-            }, 0)</script>
-            """
-        case "/rollover":
-            """
-            <style>
-              body { margin:0; height:1800px } a { display:block; width:120px; height:40px }
-              @media (hover:hover) { a:hover { width:90px; cursor:crosshair } }
-              a:focus-visible { width:150px } a:active { width:110px }
-            </style>
-            <a href="/one">One</a><a href="/two">Two</a>
-            """
-        case "/tab":
-            """
-            <style>body { margin:0 } div { height:1700px } a { display:block; height:30px }</style>
-            <a href="/before">Before</a><div></div><span tabindex="-1">Middle</span><a href="/after">After</a>
-            <script>
-              document.querySelector("span").focus({preventScroll: true});
-              document.addEventListener("mousedown", e => e.preventDefault());
-              document.addEventListener("click", e => e.preventDefault());
-              document.addEventListener("keydown", e => {
-                if (e.shiftKey && e.key === "Tab" && e.target === document.activeElement) {
-                  e.preventDefault();
-                  document.title = "canceled";
-                }
-              }, {once: true});
-            </script>
-            """
-        case "/actions":
-            """
-            <title>Ready</title>
-            <style>
-              body { margin:0 } a { display:block; height:20px }
-              section:hover a { height:32px }
-              section:active a { height:44px }
-            </style>
-            <section><a href="/first"><span>Pointer</span></a></section><a href="/second">Keyboard</a>
-            <script>
-              const section = document.querySelector("section");
-              const link = section.querySelector("a");
-              const next = document.querySelector("section + a");
-              section.addEventListener("mouseenter", e => {
-                if (section.matches(":hover")) document.title = "enter";
-              });
-              section.addEventListener("mouseleave", e => { document.title = "leave"; });
-              section.addEventListener("focusin", e => {
-                if (document.activeElement === link && section.matches(":focus-within")
-                    && !link.matches(":focus-visible")) document.title = "pointer";
-              });
-              link.addEventListener("click", e => {
-                e.preventDefault();
-                if (e.target === document.querySelector("span") && !link.matches(":active")) document.title = "click";
-              });
-              next.addEventListener("focus", e => {
-                if (e.relatedTarget === link && next.matches(":focus-visible")) document.title = "keyboard";
-              });
-              next.addEventListener("blur", e => { if (document.activeElement === document.body) document.title = "blur"; });
-            </script>
-            """
-        case "/links":
-            """
-            <title>Ready</title><style>body { margin:0 } .tall { height:80px }</style>
-            <div id=gap></div><a href="/next">First</a> <a id=other href="/next">Second</a>
-            <script>
-              let ready = true;
-              const pending = location.search ? setTimeout(() => { ready = false; }, 2000) : 0;
-              const other = document.querySelector("#other");
-              other.addEventListener("click", event => {
-                event.preventDefault();
-                clearTimeout(pending);
-                if (ready && event.metaKey && event.button === 0 && event.target === other) {
-                  setTimeout(() => {
+        let body: String =
+            switch url.path {
+            case "/start":
+                "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
+            case "/redirect":
+                """
+                <script>setTimeout(() => {
+                  document.cookie = 'answer=kept; Path=/';
+                  location.replace('/next');
+                }, 0)</script>
+                """
+            case "/rollover":
+                """
+                <style>
+                  body { margin:0; height:1800px } a { display:block; width:120px; height:40px }
+                  @media (hover:hover) { a:hover { width:90px; cursor:crosshair } }
+                  a:focus-visible { width:150px } a:active { width:110px }
+                </style>
+                <a href="/one">One</a><a href="/two">Two</a>
+                """
+            case "/tab":
+                """
+                <style>body { margin:0 } div { height:1700px } a { display:block; height:30px }</style>
+                <a href="/before">Before</a><div></div><span tabindex="-1">Middle</span><a href="/after">After</a>
+                <script>
+                  document.querySelector("span").focus({preventScroll: true});
+                  document.addEventListener("mousedown", e => e.preventDefault());
+                  document.addEventListener("click", e => e.preventDefault());
+                  document.addEventListener("keydown", e => {
+                    if (e.shiftKey && e.key === "Tab" && e.target === document.activeElement) {
+                      e.preventDefault();
+                      document.title = "canceled";
+                    }
+                  }, {once: true});
+                </script>
+                """
+            case "/actions":
+                """
+                <title>Ready</title>
+                <style>
+                  body { margin:0 } a { display:block; height:20px }
+                  section:hover a { height:32px }
+                  section:active a { height:44px }
+                </style>
+                <section><a href="/first"><span>Pointer</span></a></section><a href="/second">Keyboard</a>
+                <script>
+                  const section = document.querySelector("section");
+                  const link = section.querySelector("a");
+                  const next = document.querySelector("section + a");
+                  section.addEventListener("mouseenter", e => {
+                    if (section.matches(":hover")) document.title = "enter";
+                  });
+                  section.addEventListener("mouseleave", e => { document.title = "leave"; });
+                  section.addEventListener("focusin", e => {
+                    if (document.activeElement === link && section.matches(":focus-within")
+                        && !link.matches(":focus-visible")) document.title = "pointer";
+                  });
+                  link.addEventListener("click", e => {
+                    e.preventDefault();
+                    if (e.target === document.querySelector("span") && !link.matches(":active")) document.title = "click";
+                  });
+                  next.addEventListener("focus", e => {
+                    if (e.relatedTarget === link && next.matches(":focus-visible")) document.title = "keyboard";
+                  });
+                  next.addEventListener("blur", e => { if (document.activeElement === document.body) document.title = "blur"; });
+                </script>
+                """
+            case "/links":
+                """
+                <title>Ready</title><style>body { margin:0 } .tall { height:80px }</style>
+                <div id=gap></div><a href="/next">First</a> <a id=other href="/next">Second</a>
+                <script>
+                  let ready = true;
+                  const pending = location.search ? setTimeout(() => { ready = false; }, 2000) : 0;
+                  const other = document.querySelector("#other");
+                  other.addEventListener("click", event => {
+                    event.preventDefault();
+                    clearTimeout(pending);
+                    if (ready && event.metaKey && event.button === 0 && event.target === other) {
+                      setTimeout(() => {
+                        document.title = "clicked";
+                        document.getElementById("gap").className = "tall";
+                      }, 0);
+                    }
+                  });
+                  document.addEventListener("click", event => {
+                    if (event.detail === 0) document.cookie = "origin=key; Path=/";
+                  });
+                </script>
+                """
+            case "/pending":
+                """
+                <a href="/next">Next</a>
+                <script>
+                  document.addEventListener("click", event => {
+                    event.preventDefault();
                     document.title = "clicked";
-                    document.getElementById("gap").className = "tall";
+                  });
+                  setTimeout(() => { document.title = "timer"; }, 0);
+                  fetch("/slow").then(r => r.text()).then(value => { document.title += ":" + value; });
+                </script>
+                """
+            case "/fetch":
+                """
+                <style>body { margin:0 } .updated { height:52px }</style>
+                <div id="gap"></div><a href="/next">Next</a>
+                <script>
+                  document.cookie = 'sent=1; Path=/';
+                  let result = '';
+                  fetch('/answer#hidden').then(response => {
+                    if (response.ok || response.url !== location.origin + '/answer' ||
+                        response.headers.get('set-cookie') !== null || response.headers.get('X-Detail') !== 'shown')
+                      throw new Error();
+                    result = response.status + ':';
+                    return response.text().then(value => {
+                      result += value + ':';
+                      if (response.bodyUsed) return response.json();
+                    });
+                  }).catch(error => {
+                    result += error.name + ':';
+                    return fetch('/invalid').then(response => response.json());
+                  }).catch(error => {
+                    result += error.name + ':';
+                    return window.fetch('data', {credentials:'omit'}).then(response => response.json());
+                  }).then(data => {
+                    document.getElementById('gap').className = data.style;
+                    document.title = result + document.cookie.split('; ')[1];
+                  });
+                </script>
+                """
+            case "/answer": cookie
+            case "/invalid": "{"
+            case "/data":
+                #"""
+                {"style":"updated"}
+                """#
+            case "/rejected":
+                """
+                <script>
+                  const url = location.search === '?cors' || location.search === '?mode'
+                    ? 'https://elsewhere.test/private' : '/private';
+                  const options = location.search === '?method' ? {method:'POST'}
+                    : location.search === '?mode' ? {mode:'same-origin'} : {};
+                  fetch(url, options).then(response => { document.title = 'read'; },
+                    error => { document.title = error.name; });
+                </script>
+                """
+            case "/private":
+                "unshared"
+            case "/timer":
+                """
+                <title>Initial</title>
+                <style>body { margin:0 } .tall { height:140px } a { display:block; height:20px }</style>
+                <div id="block"></div><a href="/next">Next</a>
+                <script>
+                  setTimeout(() => {
+                    document.getElementById("block").className = "tall";
+                    document.title = "Updated";
                   }, 0);
-                }
-              });
-              document.addEventListener("click", event => {
-                if (event.detail === 0) document.cookie = "origin=key; Path=/";
-              });
-            </script>
-            """
-        case "/pending":
-            """
-            <a href="/next">Next</a>
-            <script>
-              document.addEventListener("click", event => {
-                event.preventDefault();
-                document.title = "clicked";
-              });
-              setTimeout(() => { document.title = "timer"; }, 0);
-              fetch("/slow").then(r => r.text()).then(value => { document.title += ":" + value; });
-            </script>
-            """
-        case "/fetch":
-            """
-            <style>body { margin:0 } .updated { height:52px }</style>
-            <div id="gap"></div><a href="/next">Next</a>
-            <script>
-              document.cookie = 'sent=1; Path=/';
-              let result = '';
-              fetch('/answer#hidden').then(response => {
-                if (response.ok || response.url !== location.origin + '/answer' ||
-                    response.headers.get('set-cookie') !== null || response.headers.get('X-Detail') !== 'shown')
-                  throw new Error();
-                result = response.status + ':';
-                return response.text().then(value => {
-                  result += value + ':';
-                  if (response.bodyUsed) return response.json();
-                });
-              }).catch(error => {
-                result += error.name + ':';
-                return fetch('/invalid').then(response => response.json());
-              }).catch(error => {
-                result += error.name + ':';
-                return window.fetch('data', {credentials:'omit'}).then(response => response.json());
-              }).then(data => {
-                document.getElementById('gap').className = data.style;
-                document.title = result + document.cookie.split('; ')[1];
-              });
-            </script>
-            """
-        case "/answer": cookie
-        case "/invalid": "{"
-        case "/data":
-            #"""
-            {"style":"updated"}
-            """#
-        case "/rejected":
-            """
-            <script>
-              const url = location.search === '?cors' || location.search === '?mode'
-                ? 'https://elsewhere.test/private' : '/private';
-              const options = location.search === '?method' ? {method:'POST'}
-                : location.search === '?mode' ? {mode:'same-origin'} : {};
-              fetch(url, options).then(response => { document.title = 'read'; },
-                error => { document.title = error.name; });
-            </script>
-            """
-        case "/private":
-            "unshared"
-        case "/timer":
-            """
-            <title>Initial</title>
-            <style>body { margin:0 } .tall { height:140px } a { display:block; height:20px }</style>
-            <div id="block"></div><a href="/next">Next</a>
-            <script>
-              setTimeout(() => {
-                document.getElementById("block").className = "tall";
-                document.title = "Updated";
-              }, 0);
-            </script>
-            """
-        default:
-            "<title>\(cookie)</title>"
-        }
+                </script>
+                """
+            default:
+                "<title>\(cookie)</title>"
+            }
         respond(body: body)
     }
 
@@ -733,11 +804,18 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
         case "/rejected" where url.query == "fallback":
             headers["Content-Security-Policy"] = "script-src 'unsafe-inline'; default-src 'none'"
         case "/private":
-            #expect(url.host == "elsewhere.test" && request.value(forHTTPHeaderField: "Origin") == "https://example.test")
+            #expect(
+                url.host == "elsewhere.test"
+                    && request.value(forHTTPHeaderField: "Origin") == "https://example.test"
+            )
         default: break
         }
         let response = HTTPURLResponse(
-            url: url, statusCode: url.path == "/answer" ? 404 : 200, httpVersion: nil, headerFields: headers)!
+            url: url,
+            statusCode: url.path == "/answer" ? 404 : 200,
+            httpVersion: nil,
+            headerFields: headers
+        )!
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client.urlProtocol(self, didLoad: Data(body.utf8))
         client.urlProtocolDidFinishLoading(self)

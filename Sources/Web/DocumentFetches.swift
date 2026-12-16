@@ -54,13 +54,18 @@ final class DocumentFetches {
     }
 
     func enqueue(
-        _ promise: JSHostPromise, url: URL, document: URL, credentials: ScriptCredentials,
+        _ promise: JSHostPromise,
+        url: URL,
+        document: URL,
+        credentials: ScriptCredentials,
         policy: ResourceRequestPolicy
     ) throws {
         guard promises.count < 32, remainingBytes > 0 else { throw JSError.type("Fetch capacity exceeded") }
         nextID &+= 1
         promises[nextID] = promise
-        pending.append(Request(id: nextID, url: url, document: document, credentials: credentials, policy: policy))
+        pending.append(
+            Request(id: nextID, url: url, document: document, credentials: credentials, policy: policy)
+        )
     }
 
     /// Start only after document.cookie writes from this turn have committed.
@@ -69,7 +74,11 @@ final class DocumentFetches {
             let request = pending.removeFirst()
             active[request.id] = Task { [inbox] in
                 let response = try? await session.fetchForScript(
-                    request.url, from: request.document, credentials: request.credentials, requestPolicy: request.policy)
+                    request.url,
+                    from: request.document,
+                    credentials: request.credentials,
+                    requestPolicy: request.policy
+                )
                 guard !Task.isCancelled else { return }
                 inbox.post(Reply(id: request.id, response: response, ready: now()))
             }

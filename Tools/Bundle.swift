@@ -4,62 +4,75 @@ let files = FileManager.default
 let root = URL(fileURLWithPath: files.currentDirectoryPath)
 let identifier = "no.helgesverre.browser"
 let arguments = Array(CommandLine.arguments.dropFirst())
-let applications = files.homeDirectoryForCurrentUser.appending(path:"Applications")
-let installed = applications.appending(path:"Browser.app")
-let bundle = root.appending(path:"dist/Browser.app")
+let applications = files.homeDirectoryForCurrentUser.appending(path: "Applications")
+let installed = applications.appending(path: "Browser.app")
+let bundle = root.appending(path: "dist/Browser.app")
 
 func verifyOwnership(_ url: URL) throws {
-    guard files.fileExists(atPath:url.path) else { return }
-    let plist = try Data(contentsOf:url.appending(path:"Contents/Info.plist"))
-    let values = try PropertyListDecoder().decode([String:String].self,from:plist)
+    guard files.fileExists(atPath: url.path) else { return }
+    let plist = try Data(contentsOf: url.appending(path: "Contents/Info.plist"))
+    let values = try PropertyListDecoder().decode([String: String].self, from: plist)
     guard values["CFBundleIdentifier"] == identifier,
-          try url.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink != true else {
-        throw CocoaError(.fileWriteFileExists,userInfo:[NSFilePathErrorKey:url.path])
+        try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true
+    else {
+        throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: url.path])
     }
 }
 
 func replace(_ url: URL, with staged: URL) throws {
     try verifyOwnership(url)
-    if files.fileExists(atPath:url.path) {
-        _ = try files.replaceItemAt(url,withItemAt:staged)
-    } else { try files.moveItem(at:staged,to:url) }
+    if files.fileExists(atPath: url.path) {
+        _ = try files.replaceItemAt(url, withItemAt: staged)
+    } else {
+        try files.moveItem(at: staged, to: url)
+    }
 }
 
 func build(_ configuration: String) throws {
-    let version = try String(contentsOf:root.appending(path:"VERSION"),encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines)
+    let version = try String(contentsOf: root.appending(path: "VERSION"), encoding: .utf8).trimmingCharacters(
+        in: .whitespacesAndNewlines
+    )
     let output = bundle.deletingLastPathComponent()
-    let staged = output.appending(path:"\(UUID()).app")
-    defer { try? files.removeItem(at:staged) }
-    try files.createDirectory(at:staged.appending(path:"Contents/MacOS"),withIntermediateDirectories:true)
-    try files.copyItem(at:root.appending(path:".build/\(configuration)/Browser"),
-                       to:staged.appending(path:"Contents/MacOS/Browser"))
+    let staged = output.appending(path: "\(UUID()).app")
+    defer { try? files.removeItem(at: staged) }
+    try files.createDirectory(at: staged.appending(path: "Contents/MacOS"), withIntermediateDirectories: true)
+    try files.copyItem(
+        at: root.appending(path: ".build/\(configuration)/Browser"),
+        to: staged.appending(path: "Contents/MacOS/Browser")
+    )
     let plist = [
-        "CFBundleIdentifier": identifier, "CFBundleName":"Browser", "CFBundleExecutable":"Browser",
-        "CFBundleDisplayName":"Browser", "CFBundleInfoDictionaryVersion":"6.0", "CFBundlePackageType":"APPL",
-        "CFBundleVersion":version,"CFBundleShortVersionString":version,"LSMinimumSystemVersion":"15.0",
-        "NSPrincipalClass":"NSApplication", "CFBundleIconFile":"AppIcon",
-        "NSHumanReadableCopyright":"Copyright © 2026 Helge Sverre",
-        "LSApplicationCategoryType":"public.app-category.productivity"
+        "CFBundleIdentifier": identifier, "CFBundleName": "Browser", "CFBundleExecutable": "Browser",
+        "CFBundleDisplayName": "Browser", "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundlePackageType": "APPL",
+        "CFBundleVersion": version, "CFBundleShortVersionString": version, "LSMinimumSystemVersion": "15.0",
+        "NSPrincipalClass": "NSApplication", "CFBundleIconFile": "AppIcon",
+        "NSHumanReadableCopyright": "Copyright © 2026 Helge Sverre",
+        "LSApplicationCategoryType": "public.app-category.productivity",
     ]
-    try files.createDirectory(at:staged.appending(path:"Contents/Resources"),withIntermediateDirectories:true)
-    try files.copyItem(at:root.appending(path:"Tools/AppIcon.icns"),
-                       to:staged.appending(path:"Contents/Resources/AppIcon.icns"))
+    try files.createDirectory(
+        at: staged.appending(path: "Contents/Resources"),
+        withIntermediateDirectories: true
+    )
+    try files.copyItem(
+        at: root.appending(path: "Tools/AppIcon.icns"),
+        to: staged.appending(path: "Contents/Resources/AppIcon.icns")
+    )
     let encoder = PropertyListEncoder()
     encoder.outputFormat = .xml
-    try encoder.encode(plist).write(to:staged.appending(path:"Contents/Info.plist"))
+    try encoder.encode(plist).write(to: staged.appending(path: "Contents/Info.plist"))
     let sign = Process()
-    sign.executableURL = URL(fileURLWithPath:"/usr/bin/codesign")
-    sign.arguments = ["--force","--sign","-",staged.path]
+    sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+    sign.arguments = ["--force", "--sign", "-", staged.path]
     try sign.run()
     sign.waitUntilExit()
     guard sign.terminationStatus == 0 else { throw CocoaError(.executableLoad) }
-    try replace(bundle,with:staged)
+    try replace(bundle, with: staged)
     if arguments.last == "install" {
-        try files.createDirectory(at:applications,withIntermediateDirectories:true)
-        let copy = applications.appending(path:"\(UUID()).app")
-        defer { try? files.removeItem(at:copy) }
-        try files.copyItem(at:bundle,to:copy)
-        try replace(installed,with:copy)
+        try files.createDirectory(at: applications, withIntermediateDirectories: true)
+        let copy = applications.appending(path: "\(UUID()).app")
+        defer { try? files.removeItem(at: copy) }
+        try files.copyItem(at: bundle, to: copy)
+        try replace(installed, with: copy)
     }
 }
 
@@ -67,9 +80,11 @@ do {
     switch arguments.first {
     case "uninstall":
         try verifyOwnership(installed)
-        if files.fileExists(atPath:installed.path) { try files.removeItem(at:installed) }
-    case "debug","release": try build(arguments[0])
-    default: print("Usage: swift Tools/Bundle.swift debug | release [install] | uninstall"); exit(2)
+        if files.fileExists(atPath: installed.path) { try files.removeItem(at: installed) }
+    case "debug", "release": try build(arguments[0])
+    default:
+        print("Usage: swift Tools/Bundle.swift debug | release [install] | uninstall")
+        exit(2)
     }
 } catch {
     FileHandle.standardError.write(Data("Bundle error: \(error)\n".utf8))

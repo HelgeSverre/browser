@@ -124,7 +124,8 @@ struct JSRegExpProperty: Sendable {
     /// Resolves the text between the braces of `\p{...}`.
     static func named(_ text: String) throws -> JSRegExpProperty {
         let parts = text.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(
-            String.init)
+            String.init
+        )
         if parts.count == 2 {
             if unavailable.contains(parts[0]) {
                 throw JSSyntaxFailure.unsupported("the Unicode property \(parts[0])")

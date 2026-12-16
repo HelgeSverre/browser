@@ -58,12 +58,13 @@ actor Content {
             page.updateFragment(to: url)
             return (url, page.title, page.diagnosticSummary)
         }
-        let source: NavigationSource = switch action {
-        case .direct: .direct
-        case .scriptReload: .scriptReload
-        case .initiatedBy(let document): .initiatedBy(document)
-        case .userReload: .userReload(page?.navigationContext ?? .sameSite)
-        }
+        let source: NavigationSource =
+            switch action {
+            case .direct: .direct
+            case .scriptReload: .scriptReload
+            case .initiatedBy(let document): .initiatedBy(document)
+            case .userReload: .userReload(page?.navigationContext ?? .sameSite)
+            }
         let loaded = try await Page.load(url, source: source, session: session, viewportWidth: viewportWidth)
         try Task.checkCancellation()
         page?.close()
@@ -90,7 +91,8 @@ actor Content {
         try Task.checkCancellation()
         guard let current = page else { return nil }
         guard var update = try await current.runDueTask(session: session, input: input),
-              page === current else { return nil }
+            page === current
+        else { return nil }
         if update.needsLayout {
             layout = nil
         } else if let layout, layout.updateUserActions(update.userActions) {
@@ -108,7 +110,11 @@ actor Content {
         if let layout {
             layout.resize(to: request.size, scale: request.scale, scrollbarStyle: request.scrollbarStyle)
         } else {
-            layout = page.makeLayout(viewport: request.size, scale: request.scale, scrollbarStyle: request.scrollbarStyle)
+            layout = page.makeLayout(
+                viewport: request.size,
+                scale: request.scale,
+                scrollbarStyle: request.scrollbarStyle
+            )
         }
         guard let layout else { return nil }
         try Task.checkCancellation()
@@ -129,12 +135,18 @@ actor Content {
         var completed = request
         completed.scroll = offset
         return Frame(
-            image: image, links: result.links, focusTargets: result.focusTargets,
-            programmaticFocusTargets: result.programmaticFocusTargets, overridesNativeFocus: result.overridesNativeFocus,
+            image: image,
+            links: result.links,
+            focusTargets: result.focusTargets,
+            programmaticFocusTargets: result.programmaticFocusTargets,
+            overridesNativeFocus: result.overridesNativeFocus,
             hitRegions: result.hitRegions,
-            documentID: ObjectIdentifier(page.document), hasScripts: page.hasScripts, focus: page.takeFocusChange(),
+            documentID: ObjectIdentifier(page.document),
+            hasScripts: page.hasScripts,
+            focus: page.takeFocusChange(),
             height: result.contentHeight,
-            request: completed)
+            request: completed
+        )
     }
 }
 
@@ -205,13 +217,23 @@ final class Viewport: NSView {
         focusOverlay.lineJoin = .round
         focusOverlay.isHidden = true
         layer?.addSublayer(focusOverlay)
-        addTrackingArea(NSTrackingArea(
-            rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited,
-                                   .cursorUpdate, .enabledDuringMouseDrag],
-            owner: self, userInfo: nil))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: .zero,
+                options: [
+                    .inVisibleRect, .activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited,
+                    .cursorUpdate, .enabledDuringMouseDrag,
+                ],
+                owner: self,
+                userInfo: nil
+            )
+        )
         NotificationCenter.default.addObserver(
-            self, selector: #selector(scrollerStyleChanged(_:)),
-            name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+            self,
+            selector: #selector(scrollerStyleChanged(_:)),
+            name: NSScroller.preferredScrollerStyleDidChangeNotification,
+            object: nil
+        )
     }
 
     @objc private func scrollerStyleChanged(_ notification: Notification) {
@@ -308,7 +330,8 @@ final class Viewport: NSView {
     /// Wait on input, network delivery or the earliest timer. A coalesced
     /// signal means recheck the queues, so no wake is lost between actors.
     private func waitForTask(
-        _ signals: inout AsyncStream<Void>.Iterator, wake: AsyncStream<Void>.Continuation
+        _ signals: inout AsyncStream<Void>.Iterator,
+        wake: AsyncStream<Void>.Continuation
     ) async -> Bool {
         while !Task.isCancelled, inputs.isEmpty {
             let (deadline, fetching) = await content.observeTasks(wake)
@@ -367,12 +390,16 @@ final class Viewport: NSView {
     }
 
     private func enqueue(
-        _ action: DocumentInput.Action, key: NSEvent? = nil, disposition: LinkDisposition? = nil
+        _ action: DocumentInput.Action,
+        key: NSEvent? = nil,
+        disposition: LinkDisposition? = nil
     ) {
         guard hasPage, !inputPaused, let frame = frameData else { return }
         let event = ViewportInput(
             input: DocumentInput(documentID: frame.documentID, action: action),
-            key: key, disposition: disposition)
+            key: key,
+            disposition: disposition
+        )
         if applyingKeyDefault {
             // The default action belongs to the keydown that just finished,
             // even if keyup or another Tab is already waiting.
@@ -431,12 +458,18 @@ final class Viewport: NSView {
     override func mouseUp(with event: NSEvent) { track(event, phase: .up) }
 
     override func otherMouseDown(with event: NSEvent) {
-        guard event.buttonNumber == 2 else { super.otherMouseDown(with: event); return }
+        guard event.buttonNumber == 2 else {
+            super.otherMouseDown(with: event)
+            return
+        }
         track(event, phase: .down)
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        guard event.buttonNumber == 2 else { super.otherMouseUp(with: event); return }
+        guard event.buttonNumber == 2 else {
+            super.otherMouseUp(with: event)
+            return
+        }
         track(event, phase: .up)
     }
 
@@ -450,9 +483,13 @@ final class Viewport: NSView {
         if pointer != nil { NSCursor.forCSS(hit?.cursor).set() }
         if phase == .move, !frame.hasScripts, hoveredTargetID == hit?.nodeID { return }
         hoveredTargetID = hit?.nodeID
-        let disposition: LinkDisposition? = mouse.modifiers.metaKey || mouse.button == 1
+        let disposition: LinkDisposition? =
+            mouse.modifiers.metaKey || mouse.button == 1
             ? (mouse.modifiers.shiftKey ? .newTab : .backgroundTab) : nil
-        enqueue(.pointer(phase, target: hit?.nodeID, focus: hit?.focusID, mouse: mouse), disposition: disposition)
+        enqueue(
+            .pointer(phase, target: hit?.nodeID, focus: hit?.focusID, mouse: mouse),
+            disposition: disposition
+        )
     }
 
     private func updatePointer(in frame: Frame, previous: FrameRequest?) {
@@ -517,8 +554,12 @@ final class Viewport: NSView {
         let size = bounds.size
         guard hasPage, size.width > 0, size.height > 0 else { return }
         let request = FrameRequest(
-            size: size, scale: Double(window?.backingScaleFactor ?? 1), scroll: scroll, revision: revision,
-            scrollbarStyle: NSScroller.preferredScrollerStyle == .overlay ? .overlay : .classic)
+            size: size,
+            scale: Double(window?.backingScaleFactor ?? 1),
+            scroll: scroll,
+            revision: revision,
+            scrollbarStyle: NSScroller.preferredScrollerStyle == .overlay ? .overlay : .classic
+        )
         if let active {
             pending = active == request ? nil : request
             return
@@ -554,7 +595,8 @@ final class Viewport: NSView {
         guard let gpu else { return nil }
         let pixels = CGSize(
             width: ceil(request.size.width * request.scale),
-            height: ceil(request.size.height * request.scale))
+            height: ceil(request.size.height * request.scale)
+        )
         guard pixels.width <= 16_384, pixels.height <= 16_384,
             pixels.width * pixels.height <= 67_108_864
         else { return nil }
@@ -604,7 +646,11 @@ final class Viewport: NSView {
     func moveFocus(_ direction: KeyboardNavigation.FocusDirection) {
         guard let frame = frameData,
             let target = KeyboardNavigation.nextTarget(
-                after: focusedTargetID, in: frame.focusTargets, direction: direction, tree: frame.programmaticFocusTargets)
+                after: focusedTargetID,
+                in: frame.focusTargets,
+                direction: direction,
+                tree: frame.programmaticFocusTargets
+            )
         else {
             clearFocus()
             onFocusExit()

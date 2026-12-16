@@ -44,7 +44,11 @@ struct JSRegExpProgram: Sendable {
         let maximumGroups = min(65_536, maximumSourceLength / 2, maximumTokens)
         maximumInstructions = min(1_000_000, max(64, maximumTokens * 8))
         let pattern = try JSRegExpParser.parse(
-            source, flags: flags, maximumSourceLength: maximumSourceLength, maximumGroups: maximumGroups)
+            source,
+            flags: flags,
+            maximumSourceLength: maximumSourceLength,
+            maximumGroups: maximumGroups
+        )
         self.flags = flags
         groupCount = pattern.groupCount
         groupNames = pattern.groupNames
@@ -120,7 +124,12 @@ struct JSRegExpProgram: Sendable {
             try compile(inner, flags: flags, backward: backward)
             try append(.next(counter: counter, min: min, mark: mark, head: head))
             instructions[head] = .loop(
-                counter: counter, min: min, max: max, greedy: greedy, exit: instructions.count)
+                counter: counter,
+                min: min,
+                max: max,
+                greedy: greedy,
+                exit: instructions.count
+            )
         case .lineStart: try append(.lineStart(multiline: flags.contains(.multiline)))
         case .lineEnd: try append(.lineEnd(multiline: flags.contains(.multiline)))
         case .wordBoundary(let negated):
@@ -198,7 +207,10 @@ struct JSRegExpProgram: Sendable {
     /// the operands of a set operation are folded first, so a complement excludes every case variant.
     /// With the `u` flag that also holds for `\W`, whose word characters include the variants.
     private static func isFoldedMember(
-        _ variants: [UInt32], of members: JSRegExpClass, sets: Bool, unicode: Bool
+        _ variants: [UInt32],
+        of members: JSRegExpClass,
+        sets: Bool,
+        unicode: Bool
     ) -> Bool {
         switch members {
         case .union(let parts):
@@ -218,7 +230,10 @@ struct JSRegExpProgram: Sendable {
     }
 
     private static func isMember(
-        _ value: UInt32, of members: JSRegExpClass, ignoreCase: Bool, flags: JSRegExpFlags
+        _ value: UInt32,
+        of members: JSRegExpClass,
+        ignoreCase: Bool,
+        flags: JSRegExpFlags
     )
         -> Bool
     {
@@ -230,8 +245,11 @@ struct JSRegExpProgram: Sendable {
             return members.contains(value) || members.contains(other)
         }
         return isFoldedMember(
-            orbit(of: value, unicode: flags.isUnicode), of: members, sets: flags.contains(.unicodeSets),
-            unicode: flags.isUnicode)
+            orbit(of: value, unicode: flags.isUnicode),
+            of: members,
+            sets: flags.contains(.unicodeSets),
+            unicode: flags.isUnicode
+        )
     }
 
     // MARK: Matching
@@ -318,7 +336,9 @@ struct JSRegExpProgram: Sendable {
         }
 
         mutating func foldedBackreference(
-            _ range: Range<Int>, at position: Int, backward isBackward: Bool
+            _ range: Range<Int>,
+            at position: Int,
+            backward isBackward: Bool
         ) throws -> Int? {
             var capturePosition = isBackward ? range.upperBound : range.lowerBound
             var inputPosition = position
@@ -379,7 +399,11 @@ struct JSRegExpProgram: Sendable {
                 case .set(let index, let negated, let ignoreCase, let isBackward):
                     if let (value, length) = read(position, backward: isBackward),
                         JSRegExpProgram.isMember(
-                            value, of: program.sets[index], ignoreCase: ignoreCase, flags: program.flags)
+                            value,
+                            of: program.sets[index],
+                            ignoreCase: ignoreCase,
+                            flags: program.flags
+                        )
                             != negated
                     {
                         position += isBackward ? -length : length
@@ -451,7 +475,8 @@ struct JSRegExpProgram: Sendable {
                     pc += 1
                     guard let range, !range.isEmpty else { break }
                     if unicode, ignoreCase {
-                        guard let end = try foldedBackreference(range, at: position, backward: isBackward) else {
+                        guard let end = try foldedBackreference(range, at: position, backward: isBackward)
+                        else {
                             matched = false
                             break
                         }
@@ -516,10 +541,14 @@ struct JSRegExpProgram: Sendable {
     func firstMatch(in input: [UInt16], from start: Int, tick: @escaping () throws -> Void) throws -> [Int]? {
         guard start <= input.count else { return nil }
         var machine = Machine(
-            program: self, input: input, unicode: flags.isUnicode,
+            program: self,
+            input: input,
+            unicode: flags.isUnicode,
             captures: Array(repeating: -1, count: (groupCount + 1) * 2),
             counters: Array(repeating: 0, count: counters),
-            marks: Array(repeating: -1, count: marks), tick: tick)
+            marks: Array(repeating: -1, count: marks),
+            tick: tick
+        )
         var index = start
         while true {
             // Short attempts can finish before the first periodic budget check.

@@ -11,8 +11,11 @@ public struct Command: Sendable {
     static let helpFlag = Flag("help", short: "h", help: "Show this help.")
 
     public init(
-        _ name: String, summary: String, parameters: [any CommandParameter] = [],
-        subcommands: [Command] = [], discussion: String = ""
+        _ name: String,
+        summary: String,
+        parameters: [any CommandParameter] = [],
+        subcommands: [Command] = [],
+        discussion: String = ""
     ) {
         self.name = name
         self.summary = summary

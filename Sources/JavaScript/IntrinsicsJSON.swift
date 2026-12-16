@@ -129,7 +129,9 @@ private struct JSONParser {
             case "u":
                 guard index + 4 <= scalars.count,
                     let unit = UInt16(
-                        String(String.UnicodeScalarView(scalars[index..<index + 4])), radix: 16),
+                        String(String.UnicodeScalarView(scalars[index..<index + 4])),
+                        radix: 16
+                    ),
                     scalars[index..<index + 4].allSatisfy({ $0.properties.isASCIIHexDigit })
                 else { throw failure("invalid unicode escape") }
                 index += 4
@@ -216,7 +218,9 @@ extension JSInterpreter {
             switch space {
             case .number(let count):
                 state.gap = String(
-                    repeating: " ", count: Int(min(10, max(0, JSNumber.toIntegerOrInfinity(count)))))
+                    repeating: " ",
+                    count: Int(min(10, max(0, JSNumber.toIntegerOrInfinity(count))))
+                )
             case .string(let text): state.gap = String(decoding: Array(text.utf16.prefix(10)), as: UTF16.self)
             default: break
             }

@@ -2,13 +2,18 @@ import AppKit
 import CoreText
 import Foundation
 import Testing
+
 @testable import Layout
 
 @Suite("CSS font resolution")
 struct FontsTests {
     @Test("CSS font-family parser retains quoted commas and removes quotes")
     func parsesFamilyList() {
-        #expect(FontBook.cssFamilyList("'Example, Sans', Menlo, system-ui") == ["Example, Sans", "Menlo", "system-ui"])
+        #expect(
+            FontBook.cssFamilyList("'Example, Sans', Menlo, system-ui") == [
+                "Example, Sans", "Menlo", "system-ui",
+            ]
+        )
     }
 
     @Test("generic monospace resolves to a usable font")
@@ -20,7 +25,12 @@ struct FontsTests {
 
     @Test("a missing family moves through fallback list")
     func fallsBack() {
-        let font = FontBook(fonts: [:]).font(family: "Definitely Missing Browser Face, Menlo", size: 13, weight: 700, italic: true)
+        let font = FontBook(fonts: [:]).font(
+            family: "Definitely Missing Browser Face, Menlo",
+            size: 13,
+            weight: 700,
+            italic: true
+        )
         #expect(CTFontGetSize(font) == 13)
         #expect((CTFontCopyFamilyName(font) as String) != "LastResort")
     }
@@ -34,7 +44,10 @@ struct FontsTests {
             let font = book.font(family: family, size: 15, weight: weight, italic: false)
             let expected = NSFont.systemFont(ofSize: 15, weight: nativeWeight)
             #expect(CTFontGetSize(font) == 15)
-            #expect(CTFontCopyPostScriptName(font) as String == CTFontCopyPostScriptName(expected as CTFont) as String)
+            #expect(
+                CTFontCopyPostScriptName(font) as String == CTFontCopyPostScriptName(expected as CTFont)
+                    as String
+            )
         }
     }
 

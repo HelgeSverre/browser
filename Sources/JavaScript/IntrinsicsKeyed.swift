@@ -143,7 +143,8 @@ extension JSInterpreter {
         let getter = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
         constructor.defineOwn(
             .symbol(symbols.species),
-            JSProperty(slot: .accessor(getter: getter, setter: nil), writable: false, enumerable: false))
+            JSProperty(slot: .accessor(getter: getter, setter: nil), writable: false, enumerable: false)
+        )
     }
 
     /// Fills a new collection from the iterable given to its constructor through its `adder` method.
@@ -177,13 +178,21 @@ extension JSInterpreter {
             let name = isSet ? "Set" : "Map"
             let prototype = makeObject()
             let constructor = constructor(name, 0, prototype: prototype) {
-                interpreter, _, arguments, newTarget in
+                interpreter,
+                _,
+                arguments,
+                newTarget in
                 guard let newTarget else { throw JSError.type("\(name) requires 'new'") }
                 let object = interpreter.makeObject(
-                    prototype: try interpreter.prototype(forNew: newTarget, default: prototype))
+                    prototype: try interpreter.prototype(forNew: newTarget, default: prototype)
+                )
                 object.collection = JSCollection(isSet: isSet)
                 try interpreter.populate(
-                    object, from: arguments.at(0), adder: isSet ? "add" : "set", pairs: !isSet)
+                    object,
+                    from: arguments.at(0),
+                    adder: isSet ? "add" : "set",
+                    pairs: !isSet
+                )
                 return .object(object)
             }
             speciesGetter(constructor)
@@ -200,23 +209,30 @@ extension JSInterpreter {
             } else {
                 method(prototype, "get", 1) { interpreter, this, arguments, _ in
                     try interpreter.collection(this, isSet: false, "Map.prototype.get").value(
-                        for: arguments.at(0)) ?? .undefined
+                        for: arguments.at(0)
+                    ) ?? .undefined
                 }
                 method(prototype, "set", 2) { interpreter, this, arguments, _ in
                     try interpreter.collection(this, isSet: false, "Map.prototype.set").set(
-                        arguments.at(0), arguments.at(1))
+                        arguments.at(0),
+                        arguments.at(1)
+                    )
                     return this
                 }
             }
             method(prototype, "has", 1) { interpreter, this, arguments, _ in
                 .boolean(
                     try interpreter.collection(this, isSet: isSet, "\(name).prototype.has").value(
-                        for: arguments.at(0)) != nil)
+                        for: arguments.at(0)
+                    ) != nil
+                )
             }
             method(prototype, "delete", 1) { interpreter, this, arguments, _ in
                 .boolean(
                     try interpreter.collection(this, isSet: isSet, "\(name).prototype.delete").remove(
-                        arguments.at(0)))
+                        arguments.at(0)
+                    )
+                )
             }
             method(prototype, "clear", 0) { interpreter, this, _, _ in
                 try interpreter.collection(this, isSet: isSet, "\(name).prototype.clear").removeAll()
@@ -224,7 +240,8 @@ extension JSInterpreter {
             }
             let size = getter(prototype, "size") { interpreter, this, _, _ in
                 .number(
-                    Double(try interpreter.collection(this, isSet: isSet, "\(name).prototype.size").count))
+                    Double(try interpreter.collection(this, isSet: isSet, "\(name).prototype.size").count)
+                )
             }
             prototype.defineOwn(
                 "size",
@@ -240,7 +257,10 @@ extension JSInterpreter {
                     try interpreter.step()
                     if let entry = collection.entries[index] {
                         _ = try interpreter.call(
-                            arguments.at(0), this: arguments.at(1), [entry.value, entry.key, this])
+                            arguments.at(0),
+                            this: arguments.at(1),
+                            [entry.value, entry.key, this]
+                        )
                     }
                     index += 1
                 }
@@ -272,7 +292,10 @@ extension JSInterpreter {
             func iterator(_ method: String, _ kind: JSIterationState.Kind) -> JSObject {
                 makeBuiltin(method, 0) { interpreter, this, _, _ in
                     let collection = try interpreter.collection(
-                        this, isSet: isSet, "\(name).prototype.\(method)")
+                        this,
+                        isSet: isSet,
+                        "\(name).prototype.\(method)"
+                    )
                     let iterator = interpreter.makeObject(prototype: collectionIteratorPrototype)
                     let state = JSIterationState(target: nil, kind: kind)
                     state.collection = collection
@@ -298,11 +321,16 @@ extension JSInterpreter {
             constructor(name, 0, prototype: prototype) { interpreter, _, arguments, newTarget in
                 guard let newTarget else { throw JSError.type("\(name) requires 'new'") }
                 let object = interpreter.makeObject(
-                    prototype: try interpreter.prototype(forNew: newTarget, default: prototype))
+                    prototype: try interpreter.prototype(forNew: newTarget, default: prototype)
+                )
                 object.weakCollection = JSWeakCollection()
                 object.weakCollectionIsSet = isSet
                 try interpreter.populate(
-                    object, from: arguments.at(0), adder: isSet ? "add" : "set", pairs: !isSet)
+                    object,
+                    from: arguments.at(0),
+                    adder: isSet ? "add" : "set",
+                    pairs: !isSet
+                )
                 return .object(object)
             }
             defineTag(prototype, name)
@@ -317,18 +345,23 @@ extension JSInterpreter {
             if !isSet {
                 method(prototype, "get", 1) { interpreter, this, arguments, _ in
                     try interpreter.weakCollection(this, isSet: false, "WeakMap.prototype.get").value(
-                        for: arguments.at(0)) ?? .undefined
+                        for: arguments.at(0)
+                    ) ?? .undefined
                 }
             }
             method(prototype, "has", 1) { interpreter, this, arguments, _ in
                 .boolean(
                     try interpreter.weakCollection(this, isSet: isSet, "\(name).prototype.has").value(
-                        for: arguments.at(0)) != nil)
+                        for: arguments.at(0)
+                    ) != nil
+                )
             }
             method(prototype, "delete", 1) { interpreter, this, arguments, _ in
                 .boolean(
                     try interpreter.weakCollection(this, isSet: isSet, "\(name).prototype.delete").remove(
-                        arguments.at(0)))
+                        arguments.at(0)
+                    )
+                )
             }
         }
         installWeak(isSet: false)

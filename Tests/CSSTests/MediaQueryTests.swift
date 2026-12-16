@@ -38,7 +38,10 @@ struct MediaQueryTests {
             #expect(MediaQuery("not (any-pointer: coarse)").matches(viewportWidth: width))
             #expect(!MediaQuery("(hover: none), (pointer: coarse)").matches(viewportWidth: width))
             #expect(!MediaQuery("not (hover: fine)").matches(viewportWidth: width))
-            #expect(MediaQuery("(hover: hover) and (width > 200px)").matches(viewportWidth: width) == (width > 200))
+            #expect(
+                MediaQuery("(hover: hover) and (width > 200px)").matches(viewportWidth: width)
+                    == (width > 200)
+            )
         }
     }
 
@@ -56,7 +59,8 @@ struct MediaQueryTests {
         let node = Node(tag: "div", attributes: ["class": "tile"])
         let sheet = StyleSheet(
             ".tile { color: black } @media (30em <= width <= 50rem) { .tile { color: green } }",
-            viewportWidth: 400)
+            viewportWidth: 400
+        )
         let matched = sheet.match(node)
 
         #expect(sheet.style(for: matched, inheriting: [:])["color"] == "black")

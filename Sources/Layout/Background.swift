@@ -24,8 +24,12 @@ extension Box {
 
 extension Engine {
     func paintBackground(
-        _ box: Box, rect: CGRect, in space: PaintSpace, radius: Double,
-        root: Box? = nil, commands: inout [DrawCommand]
+        _ box: Box,
+        rect: CGRect,
+        in space: PaintSpace,
+        radius: Double,
+        root: Box? = nil,
+        commands: inout [DrawCommand]
     ) {
         let color = box.backgroundColor
         let image = box["background-image"]
@@ -61,14 +65,23 @@ extension Engine {
             let area = attachments[index] == "fixed" ? canvas : space.snapped(positioningBox)
             let source = cssResourceURLs(in: layer).first.flatMap { images[$0.value] }
             let intrinsic = source.map { CGSize(width: $0.width, height: $0.height) }
-            guard let geometry = BackgroundGeometry(
-                box: box, area: area, visible: bounds.intersection(canvas), intrinsic: intrinsic, scale: scale,
-                size: sizes[index], position: positions[index], repeatValue: repeats[index]
-            ) else { continue }
+            guard
+                let geometry = BackgroundGeometry(
+                    box: box,
+                    area: area,
+                    visible: bounds.intersection(canvas),
+                    intrinsic: intrinsic,
+                    scale: scale,
+                    size: sizes[index],
+                    position: positions[index],
+                    repeatValue: repeats[index]
+                )
+            else { continue }
 
             let command: DrawCommand
             if let source {
-                command = repeats[index] == "no-repeat"
+                command =
+                    repeats[index] == "no-repeat"
                     ? .image(source, geometry.bounds)
                     : .tile(source, geometry.bounds, pattern: geometry.pattern)
             } else if let gradient = Gradient(layer.lowercased(), box: box, geometry: geometry) {
@@ -93,10 +106,12 @@ private struct BackgroundValues {
     subscript(index: Int) -> String { values[index % values.count] }
 }
 
-private extension Gradient {
-    init?(_ layer: String, box: Box, geometry: BackgroundGeometry) {
+extension Gradient {
+    fileprivate init?(_ layer: String, box: Box, geometry: BackgroundGeometry) {
         let size = geometry.pattern.size
-        guard let open = layer.firstIndex(of: "("), layer.last == ")", size.width > 0, size.height > 0 else { return nil }
+        guard let open = layer.firstIndex(of: "("), layer.last == ")", size.width > 0, size.height > 0 else {
+            return nil
+        }
         var parts = splitTopLevel(String(layer[layer.index(after: open)...].dropLast()), separator: ",")
         var origin = SIMD2<Double>(size.width / 2, size.height / 2)
         var direction: SIMD2<Double>?
@@ -107,8 +122,12 @@ private extension Gradient {
             if let first = parts.first {
                 let words = splitWhitespace(first)
                 if let start = words.first,
-                   ["circle", "ellipse", "at", "closest-side", "closest-corner", "farthest-side", "farthest-corner"].contains(start)
-                    || box.length(start, size.width) != nil {
+                    [
+                        "circle", "ellipse", "at", "closest-side", "closest-corner", "farthest-side",
+                        "farthest-corner",
+                    ].contains(start)
+                        || box.length(start, size.width) != nil
+                {
                     header = words
                     parts.removeFirst()
                 }
@@ -120,11 +139,20 @@ private extension Gradient {
             }
             let near = header.contains { $0.hasPrefix("closest-") }
             let side = header.contains { $0.hasSuffix("-side") }
-            let x = near ? min(abs(origin.x), abs(size.width - origin.x)) : max(abs(origin.x), abs(size.width - origin.x))
-            let y = near ? min(abs(origin.y), abs(size.height - origin.y)) : max(abs(origin.y), abs(size.height - origin.y))
-            let lengths = header.filter { $0 != "circle" && $0 != "ellipse" && !$0.hasSuffix("-side") && !$0.hasSuffix("-corner") }
+            let x =
+                near
+                ? min(abs(origin.x), abs(size.width - origin.x))
+                : max(abs(origin.x), abs(size.width - origin.x))
+            let y =
+                near
+                ? min(abs(origin.y), abs(size.height - origin.y))
+                : max(abs(origin.y), abs(size.height - origin.y))
+            let lengths = header.filter {
+                $0 != "circle" && $0 != "ellipse" && !$0.hasSuffix("-side") && !$0.hasSuffix("-corner")
+            }
             if lengths.count == 2, let rx = box.lengths.resolve(lengths[0], basis: size.width),
-               let ry = box.lengths.resolve(lengths[1], basis: size.height) {
+                let ry = box.lengths.resolve(lengths[1], basis: size.height)
+            {
                 guard rx > 0, ry > 0 else { return nil }
                 extent = rx
                 aspectRatio = rx / ry
@@ -141,7 +169,8 @@ private extension Gradient {
         } else if layer.contains("linear-gradient(") {
             var axis = SIMD2<Double>(0, 1)
             if let head = parts.first, let degrees = cssAngle(head),
-               degrees == 0 || head.last?.isLetter == true {
+                degrees == 0 || head.last?.isLetter == true
+            {
                 let angle = degrees * .pi / 180
                 axis = SIMD2(sin(angle), -cos(angle))
                 parts.removeFirst()
@@ -155,12 +184,16 @@ private extension Gradient {
             extent = abs(axis.x * size.width) + abs(axis.y * size.height)
             origin -= axis * (extent / 2)
             direction = axis
-        } else { return nil }
+        } else {
+            return nil
+        }
 
         var raw: [(Double?, Color)] = []
         for part in parts {
             let tokens = splitWhitespace(part)
-            guard let name = tokens.first, var color = name.lowercased() == "currentcolor" ? box.color : parseColor(name) else { return nil }
+            guard let name = tokens.first,
+                var color = name.lowercased() == "currentcolor" ? box.color : parseColor(name)
+            else { return nil }
             color *= SIMD4(color.w, color.w, color.w, 1)
             let positions = tokens.dropFirst().compactMap { box.lengths.resolve($0, basis: extent) }
             if positions.isEmpty { raw.append((nil, color)) }
@@ -181,8 +214,13 @@ private extension Gradient {
             }
             last = end
         }
-        self.init(origin: origin, direction: direction, repeating: layer.hasPrefix("repeating-"),
-                  stops: stops, aspectRatio: aspectRatio,
-                  pattern: size == geometry.bounds.size ? nil : geometry.pattern)
+        self.init(
+            origin: origin,
+            direction: direction,
+            repeating: layer.hasPrefix("repeating-"),
+            stops: stops,
+            aspectRatio: aspectRatio,
+            pattern: size == geometry.bounds.size ? nil : geometry.pattern
+        )
     }
 }

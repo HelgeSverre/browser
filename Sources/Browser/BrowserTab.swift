@@ -19,7 +19,10 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
         viewport = Viewport(session: session)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 940),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
         super.init(window: window)
         window.delegate = self
         window.title = "New Tab"
@@ -120,7 +123,8 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
 
     private func follow(_ href: String, disposition: Viewport.LinkDisposition) {
         guard let current, let url = URL(string: href, relativeTo: current)?.absoluteURL,
-              url.isWebAddress else { return }
+            url.isWebAddress
+        else { return }
         let destination: BrowserTab?
         switch disposition {
         case .currentTab: destination = self
@@ -137,7 +141,9 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
         case #selector(NSResponder.insertBacktab(_:)): direction = .backward
         default: return false
         }
-        guard let frame = viewport.frameData, window?.makeFirstResponder(viewport) == true else { return false }
+        guard let frame = viewport.frameData, window?.makeFirstResponder(viewport) == true else {
+            return false
+        }
         if !frame.focusTargets.isEmpty { viewport.moveFocus(direction) }
         return true
     }
@@ -160,7 +166,9 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
     }
 
     private func navigate(
-        _ url: URL, action: NavigationAction = .direct, replacing entry: NavigationHistory.Entry? = nil
+        _ url: URL,
+        action: NavigationAction = .direct,
+        replacing entry: NavigationHistory.Entry? = nil
     ) {
         guard url.isWebAddress else {
             NSSound.beep()
@@ -182,7 +190,7 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
                 window?.title = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
                 if address.stringValue == url.absoluteString { address.stringValue = page.url.absoluteString }
                 #if DEBUG
-                address.toolTip = page.diagnostics
+                    address.toolTip = page.diagnostics
                 #endif
                 viewport.startPage()
             } catch {

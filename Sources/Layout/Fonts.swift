@@ -15,7 +15,7 @@ final class FontBook {
     private static let systemFontMatching = NSLock()
     private static let cacheLimit = 512
     private static let minimumPointSize = 0.1
-    private static let weightAxisTag: UInt32 = 0x7767_6874 // OpenType 'wght'
+    private static let weightAxisTag: UInt32 = 0x7767_6874  // OpenType 'wght'
     private static let italicMismatchPenalty: CGFloat = 100
     private static let systemFamilies: Set<String> = [
         "system-ui", "-apple-system", "blinkmacsystemfont", "ui-sans-serif",
@@ -184,12 +184,12 @@ final class FontBook {
     private func variableFont(descriptor: CTFontDescriptor, size: CGFloat, cssWeight: Double) -> CTFont? {
         let base = CTFontCreateWithFontDescriptor(descriptor, size, nil)
         guard let axes = CTFontCopyVariationAxes(base) as? [[CFString: Any]],
-              let weightAxis = axes.first(where: {
-                  ($0[kCTFontVariationAxisIdentifierKey] as? NSNumber)?.uint32Value == Self.weightAxisTag
-              }),
-              let identifier = weightAxis[kCTFontVariationAxisIdentifierKey] as? NSNumber,
-              let minimum = weightAxis[kCTFontVariationAxisMinimumValueKey] as? NSNumber,
-              let maximum = weightAxis[kCTFontVariationAxisMaximumValueKey] as? NSNumber
+            let weightAxis = axes.first(where: {
+                ($0[kCTFontVariationAxisIdentifierKey] as? NSNumber)?.uint32Value == Self.weightAxisTag
+            }),
+            let identifier = weightAxis[kCTFontVariationAxisIdentifierKey] as? NSNumber,
+            let minimum = weightAxis[kCTFontVariationAxisMinimumValueKey] as? NSNumber,
+            let maximum = weightAxis[kCTFontVariationAxisMaximumValueKey] as? NSNumber
         else {
             return nil
         }
@@ -202,7 +202,9 @@ final class FontBook {
         return CTFontCreateWithFontDescriptor(adjusted, size, nil)
     }
 
-    private static func faceDistance(_ descriptor: CTFontDescriptor, desiredWeight: CGFloat, italic: Bool) -> CGFloat {
+    private static func faceDistance(_ descriptor: CTFontDescriptor, desiredWeight: CGFloat, italic: Bool)
+        -> CGFloat
+    {
         let traits = CTFontDescriptorCopyAttribute(descriptor, kCTFontTraitsAttribute) as? [CFString: Any]
         let actualWeight = (traits?[kCTFontWeightTrait] as? NSNumber)?.doubleValue ?? 0
         let symbolic = (traits?[kCTFontSymbolicTrait] as? NSNumber)?.uint32Value ?? 0
@@ -232,9 +234,13 @@ final class FontBook {
                 continue
             }
             if character == "\"" || character == "'" {
-                if quote == character { quote = nil }
-                else if quote == nil { quote = character }
-                else { part.append(character) }
+                if quote == character {
+                    quote = nil
+                } else if quote == nil {
+                    quote = character
+                } else {
+                    part.append(character)
+                }
                 continue
             }
             if character == ",", quote == nil {

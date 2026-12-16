@@ -13,13 +13,24 @@ struct SVGImageTests {
         let svg = Node(tag: "svg", attributes: ["viewbox": "0 0 20 10"])
         svg.append(
             Node(
-                tag: "rect", attributes: ["x": "0", "y": "0", "width": "10", "height": "10", "fill": "#f00"]))
+                tag: "rect",
+                attributes: ["x": "0", "y": "0", "width": "10", "height": "10", "fill": "#f00"]
+            )
+        )
         svg.append(
             Node(
-                tag: "rect", attributes: ["x": "10", "y": "0", "width": "10", "height": "5", "fill": "#00f"]))
+                tag: "rect",
+                attributes: ["x": "10", "y": "0", "width": "10", "height": "5", "fill": "#00f"]
+            )
+        )
         let image = try #require(
             SVGImage.rasterize(
-                svg, size: CGSize(width: 40, height: 20), currentColor: Color(0, 0, 0, 1), sheet: sheet))
+                svg,
+                size: CGSize(width: 40, height: 20),
+                currentColor: Color(0, 0, 0, 1),
+                sheet: sheet
+            )
+        )
         #expect(pixel(image, 2, 2) == [255, 0, 0, 255])
         #expect(pixel(image, 30, 2) == [0, 0, 255, 255])
         #expect(pixel(image, 30, 15) == [0, 0, 0, 0])
@@ -33,12 +44,19 @@ struct SVGImageTests {
                 tag: "circle",
                 attributes: [
                     "class": "dot", "cx": "5", "cy": "5", "r": "4", "stroke": "#00ff00", "stroke-width": "2",
-                ]))
+                ]
+            )
+        )
         svg.append(group)
         let styles = StyleSheet(".dot { fill: currentColor }", viewportWidth: 30)
         let image = try #require(
             SVGImage.rasterize(
-                svg, size: CGSize(width: 30, height: 30), currentColor: Color(0, 0, 1, 1), sheet: styles))
+                svg,
+                size: CGSize(width: 30, height: 30),
+                currentColor: Color(0, 0, 1, 1),
+                sheet: styles
+            )
+        )
         #expect(pixel(image, 15, 15) == [255, 0, 0, 255])
         #expect(pixel(image, 3, 15) == [0, 255, 0, 255])
     }
@@ -52,10 +70,17 @@ struct SVGImageTests {
                     "transform": "translate(1 1) scale(.9)",
                     "d": "M 2 2 22 2 22 22 2 22 z M 6 12 Q 12 2 18 12 T 18 20 A 4 4 0 0 1 6 20 Z",
                     "fill": "#123456", "fill-rule": "evenodd",
-                ]))
+                ]
+            )
+        )
         let image = try #require(
             SVGImage.rasterize(
-                svg, size: CGSize(width: 48, height: 48), currentColor: Color(0, 0, 0, 1), sheet: sheet))
+                svg,
+                size: CGSize(width: 48, height: 48),
+                currentColor: Color(0, 0, 0, 1),
+                sheet: sheet
+            )
+        )
         #expect(pixel(image, 8, 8) == [18, 52, 86, 255])
         #expect(pixel(image, 24, 24)[3] == 0)
         #expect(pixel(image, 42, 42)[3] == 0)
@@ -69,11 +94,18 @@ struct SVGImageTests {
                 tag: "path",
                 attributes: [
                     "d": "M1 8 A4 4 0 0110 8 L1 8 Z", "fill": "#ff0000",
-                ]))
+                ]
+            )
+        )
         svg.append(group)
         let image = try #require(
             SVGImage.rasterize(
-                svg, size: CGSize(width: 40, height: 20), currentColor: Color(0, 0, 0, 1), sheet: sheet))
+                svg,
+                size: CGSize(width: 40, height: 20),
+                currentColor: Color(0, 0, 0, 1),
+                sheet: sheet
+            )
+        )
         #expect(pixel(image, 4, 15) == [128, 0, 0, 128])
     }
 
@@ -84,12 +116,22 @@ struct SVGImageTests {
         malformed.append(Node(tag: "path", attributes: ["d": String(repeating: "M 0 0 ", count: 9_000)]))
         #expect(
             SVGImage.rasterize(
-                malformed, size: CGSize(width: 20, height: 20), currentColor: Color(0, 0, 0, 1), sheet: sheet)
-                != nil)
+                malformed,
+                size: CGSize(width: 20, height: 20),
+                currentColor: Color(0, 0, 0, 1),
+                sheet: sheet
+            )
+                != nil
+        )
         #expect(
             SVGImage.rasterize(
-                svg, size: CGSize(width: 8_000, height: 2), currentColor: Color(0, 0, 0, 1), sheet: sheet)
-                == nil)
+                svg,
+                size: CGSize(width: 8_000, height: 2),
+                currentColor: Color(0, 0, 0, 1),
+                sheet: sheet
+            )
+                == nil
+        )
     }
 
     private var sheet: StyleSheet { StyleSheet("", viewportWidth: 100) }

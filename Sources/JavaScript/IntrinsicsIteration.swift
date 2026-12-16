@@ -41,7 +41,9 @@ extension JSInterpreter {
     func installIteration() {
         let iteratorPrototype = makeObject()
         symbolMethod(
-            iteratorPrototype, symbols.iterator, makeBuiltin("[Symbol.iterator]", 0) { _, this, _, _ in this }
+            iteratorPrototype,
+            symbols.iterator,
+            makeBuiltin("[Symbol.iterator]", 0) { _, this, _, _ in this }
         )
 
         let arrayIteratorPrototype = makeObject(prototype: iteratorPrototype)
@@ -105,15 +107,20 @@ extension JSInterpreter {
         }
         defineTag(stringIteratorPrototype, "String Iterator")
         symbolMethod(
-            stringPrototype, symbols.iterator,
+            stringPrototype,
+            symbols.iterator,
             makeBuiltin("[Symbol.iterator]", 0) { interpreter, this, _, _ in
                 if JSInterpreter.isNullish(this) {
                     throw JSError.type("String.prototype[Symbol.iterator] requires a value")
                 }
                 let iterator = interpreter.makeObject(prototype: stringIteratorPrototype)
                 iterator.iteration = JSIterationState(
-                    target: nil, units: Array(try interpreter.toString(this).utf16), kind: .values)
+                    target: nil,
+                    units: Array(try interpreter.toString(this).utf16),
+                    kind: .values
+                )
                 return .object(iterator)
-            })
+            }
+        )
     }
 }

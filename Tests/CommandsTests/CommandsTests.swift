@@ -87,7 +87,8 @@ struct CommandsTests {
             (["-e", "--"], "Option '-e' requires <script>"),
             (["-e", "--check"], "Option '-e' requires <script>"),
             (["-e1", "--eval=2"], "Option '--eval' may only be specified once"),
-        ])
+        ]
+    )
     func diagnostics(_ tokens: [String], _ reason: String) {
         expectError(shell, tokens, reason)
     }
@@ -101,7 +102,10 @@ struct CommandsTests {
         }
         expectError(command([check, duplicate]), [], "Duplicate option declaration '-c'")
         expectError(
-            command([Flag("help", help: "Display help.")]), [], "Duplicate option declaration '--help'")
+            command([Flag("help", help: "Display help.")]),
+            [],
+            "Duplicate option declaration '--help'"
+        )
         expectError(command([args, file]), [], "Remaining arguments must come last")
         expectError(command([file, required]), [], "Required arguments must precede optional arguments")
     }

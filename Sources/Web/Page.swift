@@ -26,7 +26,11 @@ public final class Page {
 
     private var styleSheet: StyleSheet {
         if let parsedSheet { return parsedSheet.resized(to: viewportWidth) }
-        let sheet = LayoutEngine.styleSheet(css: styles, scriptingEnabled: scriptingEnabled, viewportWidth: viewportWidth)
+        let sheet = LayoutEngine.styleSheet(
+            css: styles,
+            scriptingEnabled: scriptingEnabled,
+            viewportWidth: viewportWidth
+        )
         parsedSheet = sheet
         return sheet
     }
@@ -43,7 +47,10 @@ public final class Page {
     }
 
     public init(
-        html: String, url: URL, scripting: Bool = true, navigationContext: NavigationContext = .sameSite
+        html: String,
+        url: URL,
+        scripting: Bool = true,
+        navigationContext: NavigationContext = .sameSite
     ) {
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
         interaction = DocumentInteraction(document: document)
@@ -74,12 +81,20 @@ public final class Page {
     }
 
     public func makeLayout(
-        viewport: CGSize, scale: Double = 1, scrollbarStyle: ScrollbarStyle = .overlay
+        viewport: CGSize,
+        scale: Double = 1,
+        scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutEngine {
         _ = viewportDidResize(to: viewport.width)
         return LayoutEngine(
-            document, sheet: styleSheet, viewport: viewport, images: images, fonts: fonts,
-            scale: scale, scrollbarStyle: scrollbarStyle)
+            document,
+            sheet: styleSheet,
+            viewport: viewport,
+            images: images,
+            fonts: fonts,
+            scale: scale,
+            scrollbarStyle: scrollbarStyle
+        )
     }
 
     public func scrollOffset(forFragment fragment: String, viewport: CGSize) -> Double {
@@ -87,7 +102,10 @@ public final class Page {
     }
 
     public func layout(
-        viewport: CGSize, scroll: Double? = nil, scale: Double = 1, scrollbarStyle: ScrollbarStyle = .overlay
+        viewport: CGSize,
+        scroll: Double? = nil,
+        scale: Double = 1,
+        scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutResult {
         let layout = makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         let offset = scroll ?? url.fragment.map { layout.scrollOffset(forFragment: $0) } ?? 0
@@ -95,8 +113,11 @@ public final class Page {
     }
 
     public static func load(
-        _ url: URL, source: NavigationSource = .direct, session: BrowserSession = BrowserSession(),
-        scripting: Bool = true, viewportWidth: Double = 0
+        _ url: URL,
+        source: NavigationSource = .direct,
+        session: BrowserSession = BrowserSession(),
+        scripting: Bool = true,
+        viewportWidth: Double = 0
     ) async throws -> sending Page {
         var target = url
         var navigationSource = source
@@ -104,7 +125,12 @@ public final class Page {
         for _ in 0...maximumScriptNavigations {
             try Task.checkCancellation()
             let page = try await loadDocument(
-                target, source: navigationSource, session: session, scripting: scripting, viewportWidth: viewportWidth)
+                target,
+                source: navigationSource,
+                session: session,
+                scripting: scripting,
+                viewportWidth: viewportWidth
+            )
             try Task.checkCancellation()
             switch page.navigation {
             case .none:
@@ -126,7 +152,11 @@ public final class Page {
     }
 
     private static func loadDocument(
-        _ url: URL, source: NavigationSource, session: BrowserSession, scripting: Bool, viewportWidth: Double
+        _ url: URL,
+        source: NavigationSource,
+        session: BrowserSession,
+        scripting: Bool,
+        viewportWidth: Double
     ) async throws -> sending Page {
         let response: Response
         if url.isFileURL {
@@ -137,34 +167,54 @@ public final class Page {
         try Task.checkCancellation()
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
         let page = Page(
-            html: String(decoding: response.data, as: UTF8.self), url: response.url,
-            scripting: scripting, navigationContext: response.navigationContext)
+            html: String(decoding: response.data, as: UTF8.self),
+            url: response.url,
+            scripting: scripting,
+            navigationContext: response.navigationContext
+        )
         page.viewportWidth = viewportWidth
         try await page.prepare(
-            session: session, scripting: scripting,
+            session: session,
+            scripting: scripting,
             policyHeaders: response.headerValues(for: "Content-Security-Policy"),
-            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first)
+            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
+        )
         return page
     }
 
     public func prepare(
-        session: BrowserSession, scripting: Bool = true, policyHeaders: [String] = [], embedderPolicy: String? = nil,
+        session: BrowserSession,
+        scripting: Bool = true,
+        policyHeaders: [String] = [],
+        embedderPolicy: String? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
         let scripting = scripting && elements.contains { $0.tag == "script" && $0.scriptKind != nil }
-        let sheets = Set(elements.compactMap { node in
-            node.tag == "link" && Self.isStyleSheet(node) ? node["href"] : nil
-        })
+        let sheets = Set(
+            elements.compactMap { node in
+                node.tag == "link" && Self.isStyleSheet(node) ? node["href"] : nil
+            }
+        )
         let fetched = try await resources.fetch(sheets)
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
-        var policy = ScriptPolicy(documentURL: url, headerValues: policyHeaders, embedderPolicy: embedderPolicy)
-        let bridge = scripting && scriptingEnabled
+        var policy = ScriptPolicy(
+            documentURL: url,
+            headerValues: policyHeaders,
+            embedderPolicy: embedderPolicy
+        )
+        let bridge =
+            scripting && scriptingEnabled
             ? ScriptBridge(
-                document: document, url: url, policy: policy, now: now, focus: interaction.focus,
-                viewportWidth: viewportWidth)
+                document: document,
+                url: url,
+                policy: policy,
+                now: now,
+                focus: interaction.focus,
+                viewportWidth: viewportWidth
+            )
             : nil
         scripts = bridge
         bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
@@ -184,7 +234,10 @@ public final class Page {
                 }
             case "link" where Self.isStyleSheet(node):
                 if let path = node["href"], let response = fetched[path] {
-                    css = try Self.rebaseStyleSheet(String(decoding: response.data, as: UTF8.self), at: response.url)
+                    css = try Self.rebaseStyleSheet(
+                        String(decoding: response.data, as: UTF8.self),
+                        at: response.url
+                    )
                 }
             case "meta" where node.parent?.tag == "head":
                 if node["http-equiv"]?.lowercased() == "content-security-policy",
@@ -279,12 +332,15 @@ public final class Page {
     /// User input and timers share the cookie view and microtask checkpoint.
     /// Recheck the realm after suspensions that can replace the document.
     package func runDueTask(
-        session: BrowserSession, input: DocumentInput? = nil,
+        session: BrowserSession,
+        input: DocumentInput? = nil,
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
         if let input {
             guard input.documentID == ObjectIdentifier(document) else { return nil }
-        } else if scripts?.hasDueTask != true { return nil }
+        } else if scripts?.hasDueTask != true {
+            return nil
+        }
 
         var outcome = DocumentInteraction.Result()
         var focus: FocusChange?
@@ -312,11 +368,15 @@ public final class Page {
         outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         return TaskUpdate(
-            needsLayout: scripts?.needsLayout == true, userActions: outcome.changes,
-            focus: focus, canceled: outcome.canceled,
+            needsLayout: scripts?.needsLayout == true,
+            userActions: outcome.changes,
+            focus: focus,
+            canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,
             title: scripts?.titleChanged == true ? title : nil,
-            navigation: scripts?.location.takeRequest(), link: outcome.link)
+            navigation: scripts?.location.takeRequest(),
+            link: outcome.link
+        )
     }
 
     package func updateFragment(to destination: URL) {
@@ -354,7 +414,10 @@ public final class Page {
     }
 
     private func execute(
-        _ node: Node, using bridge: ScriptBridge, policy: ScriptPolicy, resources: inout Resources
+        _ node: Node,
+        using bridge: ScriptBridge,
+        policy: ScriptPolicy,
+        resources: inout Resources
     ) async throws {
         let source: String
         if let path = node["src"] {
@@ -381,7 +444,9 @@ public final class Page {
     }
 
     private func runTask(
-        using bridge: ScriptBridge?, session: BrowserSession, _ operation: () throws -> Void
+        using bridge: ScriptBridge?,
+        session: BrowserSession,
+        _ operation: () throws -> Void
     ) async throws {
         try Task.checkCancellation()
         guard let bridge else { return try operation() }
@@ -392,7 +457,9 @@ public final class Page {
     }
 
     private func commit(
-        _ writes: [String], using bridge: ScriptBridge, session: BrowserSession,
+        _ writes: [String],
+        using bridge: ScriptBridge,
+        session: BrowserSession,
         isolation: isolated (any Actor)? = #isolation
     ) async throws {
         if !writes.isEmpty { await session.applyDocumentCookies(writes, for: url) }
@@ -402,7 +469,9 @@ public final class Page {
     }
 
     private func performTask(
-        using bridge: ScriptBridge, cookies: CookieView, _ operation: () throws -> Void
+        using bridge: ScriptBridge,
+        cookies: CookieView,
+        _ operation: () throws -> Void
     ) -> [String] {
         bridge.cookies = cookies
         defer {
@@ -470,7 +539,9 @@ public final class Page {
     private static func fontSources(_ css: String) -> [(name: String, source: String)] {
         css.matches(of: /@font-face\s*\{([^}]+)\}/.ignoresCase()).compactMap { face in
             let content = face.output.1
-            guard let name = content.firstMatch(of: /font-family\s*:\s*['"]?([^;'"\}]+)/.ignoresCase())?.output.1,
+            guard
+                let name = content.firstMatch(of: /font-family\s*:\s*['"]?([^;'"\}]+)/.ignoresCase())?.output
+                    .1,
                 let source = cssResourceURLs(in: String(content)).first
             else { return nil }
             return (name.trimmingCharacters(in: .whitespacesAndNewlines), source.value)
@@ -478,16 +549,16 @@ public final class Page {
     }
 }
 
-private extension BrowserSession {
-    func applyDocumentCookies(_ writes: [String], for url: URL) {
+extension BrowserSession {
+    fileprivate func applyDocumentCookies(_ writes: [String], for url: URL) {
         for value in writes { setDocumentCookie(value, for: url) }
     }
 }
 
-private extension Node {
-    enum ScriptKind { case classic, module }
+extension Node {
+    fileprivate enum ScriptKind { case classic, module }
 
-    var scriptKind: ScriptKind? {
+    fileprivate var scriptKind: ScriptKind? {
         let type = self["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         if type == "module" { return .module }
         guard type.isEmpty || ScriptPolicy.javaScriptTypes.contains(type) else { return nil }

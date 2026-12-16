@@ -14,7 +14,9 @@ struct WPTTreeConstructionTests {
             let cases = try #require(fixtures[entry.fixture])
             for index in entry.indices {
                 let testCase = try #require(cases[safe: index])
-                let actual = serialize(HTMLParser.parse(testCase.source, scriptingEnabled: testCase.scriptingEnabled))
+                let actual = serialize(
+                    HTMLParser.parse(testCase.source, scriptingEnabled: testCase.scriptingEnabled)
+                )
                 #expect(actual == testCase.expected, "\(entry.fixture) case \(index)")
             }
         }
@@ -29,7 +31,9 @@ struct WPTTreeConstructionTests {
             let cases = try #require(fixtures[entry.fixture])
             for index in entry.indices {
                 let testCase = try #require(cases[safe: index])
-                let actual = serialize(HTMLParser.parse(testCase.source, scriptingEnabled: testCase.scriptingEnabled))
+                let actual = serialize(
+                    HTMLParser.parse(testCase.source, scriptingEnabled: testCase.scriptingEnabled)
+                )
                 #expect(actual != testCase.expected, "\(entry.fixture) case \(index): \(entry.reason)")
             }
         }
@@ -60,15 +64,18 @@ private func loadPilot() throws -> [PilotEntry] {
 }
 
 private func loadFixtures(named names: Set<String>) throws -> [String: [TreeCase]] {
-    try Dictionary(uniqueKeysWithValues: names.map { name in
-        let contents = try String(contentsOf: specificationURL(named: name), encoding: .utf8)
-        return (name, parseCases(contents))
-    })
+    try Dictionary(
+        uniqueKeysWithValues: names.map { name in
+            let contents = try String(contentsOf: specificationURL(named: name), encoding: .utf8)
+            return (name, parseCases(contents))
+        }
+    )
 }
 
 private func specificationURL(named fileName: String) -> URL {
     let sourceDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    return sourceDirectory
+    return
+        sourceDirectory
         .deletingLastPathComponent()
         .deletingLastPathComponent()
         .appending(path: "agent/specs/html/wpt")
@@ -112,7 +119,13 @@ private func parseCases(_ contents: String) -> [TreeCase] {
             }
             index += 1
         }
-        result.append(TreeCase(source: source.joined(separator: "\n"), expected: expected, scriptingEnabled: scriptingEnabled))
+        result.append(
+            TreeCase(
+                source: source.joined(separator: "\n"),
+                expected: expected,
+                scriptingEnabled: scriptingEnabled
+            )
+        )
     }
     return result
 }
@@ -154,8 +167,8 @@ private func wptName(for node: Node) -> String {
     }
 }
 
-private extension Array {
-    subscript(safe index: Int) -> Element? {
+extension Array {
+    fileprivate subscript(safe index: Int) -> Element? {
         indices.contains(index) ? self[index] : nil
     }
 }

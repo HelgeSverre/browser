@@ -23,7 +23,9 @@ import Web
                   document.title = '  ' + p.textContent + '   test  ';
                   document.cookie = 'theme=dark; Path=/';
                 </script>
-                """, url: origin)
+                """,
+            url: origin
+        )
         try await page.prepare(session: session)
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "Hello 4 test")
@@ -36,33 +38,37 @@ import Web
             result.displayList.commands.contains { command in
                 if case .fill(_, let color, _) = command { return color == Color(1, 0, 0, 1) }
                 return false
-            })
+            }
+        )
         #expect(await session.documentCookie(for: origin) == "theme=dark")
     }
 
     @Test func mediaQueriesReportOnlyMatchingStateTransitions() async throws {
-        let page = Page(html: """
-            <title>unset</title><script>
-              const query = matchMedia(' (min-width: 500px) ');
-              const later = matchMedia('(max-width: 450px)');
-              const hover = matchMedia('(hover: hover)');
-              const pointer = matchMedia('(pointer: fine)');
-              function removed() { document.title += ':removed'; }
-              function changed(event) {
-                const fresh = matchMedia('(max-width: 450px)');
-                document.title += ':' + event.matches + ':' + event.media + ':' +
-                  (event.target === query) + ':' + (event.currentTarget === query) +
-                  ':' + later.matches + ':' + fresh.matches;
-                query.removeEventListener('change', changed);
-                query.onchange = null;
-              }
-              query.addEventListener('change', changed);
-              query.addListener(removed);
-              query.removeListener(removed);
-              document.title = query.matches && hover.matches && pointer.matches &&
-                query.media === '(min-width: 500px)' ? 'initial' : 'wrong';
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <title>unset</title><script>
+                  const query = matchMedia(' (min-width: 500px) ');
+                  const later = matchMedia('(max-width: 450px)');
+                  const hover = matchMedia('(hover: hover)');
+                  const pointer = matchMedia('(pointer: fine)');
+                  function removed() { document.title += ':removed'; }
+                  function changed(event) {
+                    const fresh = matchMedia('(max-width: 450px)');
+                    document.title += ':' + event.matches + ':' + event.media + ':' +
+                      (event.target === query) + ':' + (event.currentTarget === query) +
+                      ':' + later.matches + ':' + fresh.matches;
+                    query.removeEventListener('change', changed);
+                    query.onchange = null;
+                  }
+                  query.addEventListener('change', changed);
+                  query.addListener(removed);
+                  query.removeListener(removed);
+                  document.title = query.matches && hover.matches && pointer.matches &&
+                    query.media === '(min-width: 500px)' ? 'initial' : 'wrong';
+                </script>
+                """,
+            url: origin
+        )
         _ = page.viewportDidResize(to: 600)
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "initial")
@@ -81,14 +87,17 @@ import Web
     }
 
     @Test func mediaQueryChangesReportLayoutMutations() async throws {
-        let page = Page(html: """
-            <p id=target>before</p><script>
-              const target = document.getElementById('target');
-              matchMedia('(min-width: 500px)').addEventListener('change', event => {
-                if (!event.matches) target.textContent = 'after';
-              });
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <p id=target>before</p><script>
+                  const target = document.getElementById('target');
+                  matchMedia('(min-width: 500px)').addEventListener('change', event => {
+                    if (!event.matches) target.textContent = 'after';
+                  });
+                </script>
+                """,
+            url: origin
+        )
         _ = page.viewportDidResize(to: 600)
         try await page.prepare(session: BrowserSession())
         #expect(page.viewportDidResize(to: 400))
@@ -97,119 +106,137 @@ import Web
     }
 
     @Test func selectorsUseDocumentOrderScopeAndStableNodeIdentity() async throws {
-        let page = Page(html: """
-            <section id=scope><p id=first class=pick>first</p><div><p id=second class=pick>second</p></div></section>
-            <p id=outside class=pick>outside</p>
-            <script>
-              let scope = document.querySelector('#scope');
-              let first = scope.querySelector(':scope > .pick');
-              let all = document.querySelectorAll('.pick');
-              let contained = scope.querySelectorAll('.pick');
-              let direct = scope.querySelectorAll(':is(:scope) > .pick');
-              first.className = 'chosen';
-              let chosen = document.querySelectorAll('.chosen');
-              let invalid = (() => { try { document.querySelector('['); return 'missed'; } catch (error) { return error.name; } })();
-              if (all.length === 3 && contained.length === 2 && direct.length === 1 &&
-                  first === all[0] && first === direct.item(0) && all.item(3) === null &&
-                  scope.querySelector('#scope') === null && first.matches('.chosen:scope') &&
-                  first.closest('#scope') === scope && chosen[0] === first)
-                document.title = all[1].id + ':' + invalid;
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <section id=scope><p id=first class=pick>first</p><div><p id=second class=pick>second</p></div></section>
+                <p id=outside class=pick>outside</p>
+                <script>
+                  let scope = document.querySelector('#scope');
+                  let first = scope.querySelector(':scope > .pick');
+                  let all = document.querySelectorAll('.pick');
+                  let contained = scope.querySelectorAll('.pick');
+                  let direct = scope.querySelectorAll(':is(:scope) > .pick');
+                  first.className = 'chosen';
+                  let chosen = document.querySelectorAll('.chosen');
+                  let invalid = (() => { try { document.querySelector('['); return 'missed'; } catch (error) { return error.name; } })();
+                  if (all.length === 3 && contained.length === 2 && direct.length === 1 &&
+                      first === all[0] && first === direct.item(0) && all.item(3) === null &&
+                      scope.querySelector('#scope') === null && first.matches('.chosen:scope') &&
+                      first.closest('#scope') === scope && chosen[0] === first)
+                    document.title = all[1].id + ':' + invalid;
+                </script>
+                """,
+            url: origin
+        )
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "second:SyntaxError")
         #expect(page.diagnostics.isEmpty)
     }
 
     @Test func scriptMutatesTheDocumentTreeAndAttributesWithoutExecutingInsertedScripts() async throws {
-        let page = Page(html: """
-            <style>#created.live { height: 27px; background: #00ff00 }</style>
-            <div id=source><span id=moved>old</span></div>
-            <script>
-              let created = document.createElement('SECTION');
-              let text = document.createTextNode('new');
-              created.setAttribute('id', 'created');
-              created.setAttribute('class', 'live');
-              let moved = document.getElementById('moved');
-              let source = document.getElementById('source');
-              let appendResult = created.appendChild(text);
-              created.appendChild(moved);
-              document.body.appendChild(created);
-              let same = document.documentElement.querySelector('#created') === created && appendResult === text &&
-                created.querySelector('#moved') === moved && moved.parentNode === created;
-              created.removeChild(moved);
-              source.appendChild(moved);
-              let transient = document.createElement('i');
-              created.appendChild(transient); transient.remove();
-              created.removeAttribute('class');
-              let attributeRemoved = !created.hasAttribute('class');
-              created.setAttribute('class', 'live');
-              if (same && document.body.parentNode === document.documentElement &&
-                  moved.parentNode === source && transient.parentNode === null &&
-                  created.hasAttribute('class') && attributeRemoved && created.getAttribute('missing') === null &&
-                  created.querySelector('i') === null) document.title = created.textContent;
-              let injected = document.createElement('script');
-              injected.textContent = "document.title = 'unexpected'";
-              document.body.appendChild(injected);
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <style>#created.live { height: 27px; background: #00ff00 }</style>
+                <div id=source><span id=moved>old</span></div>
+                <script>
+                  let created = document.createElement('SECTION');
+                  let text = document.createTextNode('new');
+                  created.setAttribute('id', 'created');
+                  created.setAttribute('class', 'live');
+                  let moved = document.getElementById('moved');
+                  let source = document.getElementById('source');
+                  let appendResult = created.appendChild(text);
+                  created.appendChild(moved);
+                  document.body.appendChild(created);
+                  let same = document.documentElement.querySelector('#created') === created && appendResult === text &&
+                    created.querySelector('#moved') === moved && moved.parentNode === created;
+                  created.removeChild(moved);
+                  source.appendChild(moved);
+                  let transient = document.createElement('i');
+                  created.appendChild(transient); transient.remove();
+                  created.removeAttribute('class');
+                  let attributeRemoved = !created.hasAttribute('class');
+                  created.setAttribute('class', 'live');
+                  if (same && document.body.parentNode === document.documentElement &&
+                      moved.parentNode === source && transient.parentNode === null &&
+                      created.hasAttribute('class') && attributeRemoved && created.getAttribute('missing') === null &&
+                      created.querySelector('i') === null) document.title = created.textContent;
+                  let injected = document.createElement('script');
+                  injected.textContent = "document.title = 'unexpected'";
+                  document.body.appendChild(injected);
+                </script>
+                """,
+            url: origin
+        )
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "new")
         #expect(page.diagnostics.isEmpty)
         let created = try #require(page.document.descendants.first { $0["id"] == "created" })
         let result = page.layout(viewport: CGSize(width: 200, height: 100))
         #expect(result.frames[ObjectIdentifier(created)]?.height == 27)
-        #expect(result.displayList.commands.contains {
-            if case .fill(_, let color, _) = $0 { return color == Color(0, 1, 0, 1) }
-            return false
-        })
+        #expect(
+            result.displayList.commands.contains {
+                if case .fill(_, let color, _) = $0 { return color == Color(0, 1, 0, 1) }
+                return false
+            }
+        )
     }
 
     @Test func invalidMutationsPreserveTheOriginalTree() async throws {
-        let page = Page(html: """
-            <div id=outer><p id=inner></p></div>
-            <script>
-              let parent = document.getElementById('outer');
-              let child = document.getElementById('inner');
-              let text = document.createTextNode('text');
-              let errors = [];
-              function check(operation) {
-                try { operation(); } catch (error) { errors.push(error.name); }
-              }
-              check(() => document.createElement('#document'));
-              check(() => child.setAttribute('a=b', 'c'));
-              check(() => child.appendChild(parent));
-              check(() => text.appendChild(child));
-              check(() => document.appendChild(text));
-              check(() => child.removeChild(text));
-              check(() => parent.appendChild({}));
-              if (child.parentNode === parent && parent.parentNode === document.body &&
-                  text.parentNode === null && !child.hasAttribute('a=b')) document.title = errors.join(' ');
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <div id=outer><p id=inner></p></div>
+                <script>
+                  let parent = document.getElementById('outer');
+                  let child = document.getElementById('inner');
+                  let text = document.createTextNode('text');
+                  let errors = [];
+                  function check(operation) {
+                    try { operation(); } catch (error) { errors.push(error.name); }
+                  }
+                  check(() => document.createElement('#document'));
+                  check(() => child.setAttribute('a=b', 'c'));
+                  check(() => child.appendChild(parent));
+                  check(() => text.appendChild(child));
+                  check(() => document.appendChild(text));
+                  check(() => child.removeChild(text));
+                  check(() => parent.appendChild({}));
+                  if (child.parentNode === parent && parent.parentNode === document.body &&
+                      text.parentNode === null && !child.hasAttribute('a=b')) document.title = errors.join(' ');
+                </script>
+                """,
+            url: origin
+        )
         try await page.prepare(session: BrowserSession())
-        #expect(page.title == "InvalidCharacterError InvalidCharacterError HierarchyRequestError " +
-                "HierarchyRequestError HierarchyRequestError NotFoundError TypeError")
+        #expect(
+            page.title == "InvalidCharacterError InvalidCharacterError HierarchyRequestError "
+                + "HierarchyRequestError HierarchyRequestError NotFoundError TypeError"
+        )
         #expect(page.diagnostics.isEmpty)
     }
 
     @Test func laterTreeMutationInvalidatesThePageForLayout() async throws {
         let session = BrowserSession()
-        let page = Page(html: """
-            <style>p { margin: 0 } .later { height: 19px }</style>
-            <script>
-              setTimeout(() => {
-                let node = document.createElement('p');
-                node.setAttribute('class', 'later');
-                node.appendChild(document.createTextNode('later'));
-                document.body.appendChild(node);
-              }, 0);
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <style>p { margin: 0 } .later { height: 19px }</style>
+                <script>
+                  setTimeout(() => {
+                    let node = document.createElement('p');
+                    node.setAttribute('class', 'later');
+                    node.appendChild(document.createTextNode('later'));
+                    document.body.appendChild(node);
+                  }, 0);
+                </script>
+                """,
+            url: origin
+        )
         try await page.prepare(session: session)
         #expect(try await page.runDueTask(session: session)?.needsLayout == true)
         let node = try #require(page.document.descendants.first { $0.textContent == "later" })
-        #expect(page.layout(viewport: CGSize(width: 120, height: 80)).frames[ObjectIdentifier(node)]?.height == 19)
+        #expect(
+            page.layout(viewport: CGSize(width: 120, height: 80)).frames[ObjectIdentifier(node)]?.height == 19
+        )
     }
 
     @Test(arguments: [
@@ -229,7 +256,9 @@ import Web
                 <script>let malformed = ;</script>
                 <script>missingCall()</script>
                 <script type=" TEXT/JAVASCRIPT ">document.title='finished'</script>
-                """, url: URL(string: "https://user:secret@example.org/path?token=value#private")!)
+                """,
+            url: URL(string: "https://user:secret@example.org/path?token=value#private")!
+        )
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "finished")
         #expect(page.diagnostics == [.unsupportedScript, .scriptSyntaxFailure, .scriptRuntimeFailure])
@@ -251,22 +280,25 @@ import Web
     }
 
     @Test func elementListenersSurviveLoadingAndDetachOnClose() async throws {
-        let page = Page(html: """
-            <title>ready</title><button id=action></button><script>
-              const target = document.getElementById('action');
-              function removed() { document.title = 'error'; }
-              target.addEventListener('click', removed);
-              target.removeEventListener('click', removed, {passive: true});
-              target.addEventListener('click', function(event) {
-                if (this === target) event.preventDefault();
-                throw new Error('during listener');
-              }, {once: true});
-              document.addEventListener('click', function(event) {
-                event.preventDefault();
-                if (event.target === target) document.title += '!';
-              }, {passive: true});
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <title>ready</title><button id=action></button><script>
+                  const target = document.getElementById('action');
+                  function removed() { document.title = 'error'; }
+                  target.addEventListener('click', removed);
+                  target.removeEventListener('click', removed, {passive: true});
+                  target.addEventListener('click', function(event) {
+                    if (this === target) event.preventDefault();
+                    throw new Error('during listener');
+                  }, {once: true});
+                  document.addEventListener('click', function(event) {
+                    event.preventDefault();
+                    if (event.target === target) document.title += '!';
+                  }, {passive: true});
+                </script>
+                """,
+            url: origin
+        )
         try await page.prepare(session: BrowserSession())
         let target = try #require(page.document.descendants.first { $0["id"] == "action" })
         func click() throws -> Bool {
@@ -282,21 +314,24 @@ import Web
     }
 
     @Test func microtasksShareThePromiseQueueBeforeTheNextScriptAndLoad() async throws {
-        let page = Page(html: """
-            <title>start</title>
-            <script>
-              window.queueMicrotask(() => { document.title += 'A'; throw new Error('job'); });
-              Promise.resolve('B').then(value => { document.title += value; });
-              queueMicrotask(() => { document.title += 'C'; });
-              document.addEventListener('DOMContentLoaded', () => {
-                document.title += 'D';
-                queueMicrotask(() => { document.title += 'E'; });
-              });
-              document.addEventListener('DOMContentLoaded', () => { document.title += 'F'; });
-              addEventListener('load', () => { document.title += 'G'; });
-            </script>
-            <script>document.title += '-';</script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <title>start</title>
+                <script>
+                  window.queueMicrotask(() => { document.title += 'A'; throw new Error('job'); });
+                  Promise.resolve('B').then(value => { document.title += value; });
+                  queueMicrotask(() => { document.title += 'C'; });
+                  document.addEventListener('DOMContentLoaded', () => {
+                    document.title += 'D';
+                    queueMicrotask(() => { document.title += 'E'; });
+                  });
+                  document.addEventListener('DOMContentLoaded', () => { document.title += 'F'; });
+                  addEventListener('load', () => { document.title += 'G'; });
+                </script>
+                <script>document.title += '-';</script>
+                """,
+            url: origin
+        )
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "startABC-DEFG")
         #expect(page.diagnostics == [.scriptRuntimeFailure])
@@ -305,23 +340,26 @@ import Web
     @Test func timersShareIDsAndRespectDeadlinesCancellationAndDocumentLifetime() async throws {
         let session = BrowserSession()
         let time = Mutex(ContinuousClock.now)
-        let page = Page(html: """
-            <title>ready</title><p id="label">old</p>
-            <script>
-              clearInterval(window.setTimeout(() => { document.title = 'cancelled'; }, 0));
-              const interval = setInterval(function(value) {
-                if (this === window) document.title += value;
-                clearTimeout(interval);
-              }, "2", "A");
-              window.setTimeout(() => {
-                document.title += "B";
-                document.getElementById("label").textContent = document.cookie;
-                document.cookie = "result=yes; Path=/";
-              }, 2);
-              setTimeout(() => { queueMicrotask(() => { document.title += "0"; }); }, -5);
-              setTimeout(() => { document.title = 'late'; }, 20);
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <title>ready</title><p id="label">old</p>
+                <script>
+                  clearInterval(window.setTimeout(() => { document.title = 'cancelled'; }, 0));
+                  const interval = setInterval(function(value) {
+                    if (this === window) document.title += value;
+                    clearTimeout(interval);
+                  }, "2", "A");
+                  window.setTimeout(() => {
+                    document.title += "B";
+                    document.getElementById("label").textContent = document.cookie;
+                    document.cookie = "result=yes; Path=/";
+                  }, 2);
+                  setTimeout(() => { queueMicrotask(() => { document.title += "0"; }); }, -5);
+                  setTimeout(() => { document.title = 'late'; }, 20);
+                </script>
+                """,
+            url: origin
+        )
         try await page.prepare(session: session, now: { time.withLock { $0 } })
         #expect(page.title == "ready")
         #expect(try await page.runDueTask(session: session)?.needsLayout == false)
@@ -346,17 +384,20 @@ import Web
     func longMicrotaskChainsKeepTheirRealmAndYieldToTimers(unbounded: Bool) async throws {
         let session = BrowserSession()
         let now = ContinuousClock.now
-        let page = Page(html: """
-            <title>start</title><script>
-              let count = 0, stopped = false;
-              function next() {
-                if (!stopped && (\(unbounded) || ++count < 300)) queueMicrotask(next);
-                else document.title += " jobs";
-              }
-              setTimeout(() => queueMicrotask(next), 0);
-              setTimeout(() => { stopped = true; document.title += " timer"; }, 0);
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <title>start</title><script>
+                  let count = 0, stopped = false;
+                  function next() {
+                    if (!stopped && (\(unbounded) || ++count < 300)) queueMicrotask(next);
+                    else document.title += " jobs";
+                  }
+                  setTimeout(() => queueMicrotask(next), 0);
+                  setTimeout(() => { stopped = true; document.title += " timer"; }, 0);
+                </script>
+                """,
+            url: origin
+        )
         try await page.prepare(session: session, now: { now })
         for _ in 0..<5 where page.nextTaskDeadline != nil {
             _ = try await page.runDueTask(session: session)
@@ -369,14 +410,17 @@ import Web
     @Test func nestedTimersClampTheirDelayAndBoundPendingWork() async throws {
         let now = ContinuousClock.now
         let session = BrowserSession()
-        let page = Page(html: """
-            <title>ticks</title><script>
-              const tick = () => { document.title += '.'; };
-              setInterval(tick, 0);
-              for (let i = 0; i < 1100; ++i) setTimeout(tick, 5000);
-              document.title = 'unbounded';
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <title>ticks</title><script>
+                  const tick = () => { document.title += '.'; };
+                  setInterval(tick, 0);
+                  for (let i = 0; i < 1100; ++i) setTimeout(tick, 5000);
+                  document.title = 'unbounded';
+                </script>
+                """,
+            url: origin
+        )
         try await page.prepare(session: session, now: { now })
         #expect(page.diagnostics == [.scriptRuntimeFailure])
         for _ in 0..<6 { _ = try await page.runDueTask(session: session) }
@@ -400,7 +444,9 @@ import Web
                 <script>document.title = 'before'</script>
                 <meta http-equiv='Content-Security-Policy' content="DEFAULT-SRC 'none'">
                 <script>document.title = 'blocked'</script><script>document.title = 'also blocked'</script>
-                """, url: origin)
+                """,
+            url: origin
+        )
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "before")
         #expect(page.diagnostics == [.scriptPolicyRejected])
@@ -411,9 +457,9 @@ import Web
         let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
         defer { try? FileManager.default.removeItem(at: file) }
         try """
-            <title>Static</title><body><noscript><a href="/plain">Alternative</a></noscript>
-            <script>document.title = 'Dynamic';</script>
-            """.write(to: file, atomically: true, encoding: .utf8)
+        <title>Static</title><body><noscript><a href="/plain">Alternative</a></noscript>
+        <script>document.title = 'Dynamic';</script>
+        """.write(to: file, atomically: true, encoding: .utf8)
         let page = try await Page.load(file, scripting: scripting)
         #expect(page.title == (scripting ? "Dynamic" : "Static"))
         let links = page.layout(viewport: CGSize(width: 300, height: 200)).links
@@ -434,7 +480,9 @@ import Web
                     document.cookie = 'live=; Max-Age=0; Path=/';
                     document.title = document.title + '/' + document.cookie;
                 </script>
-                """, url: origin)
+                """,
+            url: origin
+        )
         try await page.prepare(session: session)
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "live=1/")
@@ -447,7 +495,10 @@ import Web
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         try "p{height:42px}".write(
-            to: directory.appending(path: "site.css"), atomically: true, encoding: .utf8)
+            to: directory.appending(path: "site.css"),
+            atomically: true,
+            encoding: .utf8
+        )
         let page = Page(
             html: """
                 <link rel="preload\tStyleSheet" as="style" href="site.css" media="(min-width: 360px)">
@@ -455,7 +506,9 @@ import Web
                 <link rel="stylesheet" disabled href="off.css">
                 <link rel="preload" href="suggestion.css" as="style">
                 <style media="print">p{height:100px}</style><p>Visible</p>
-                """, url: directory.appending(path: "index.html"))
+                """,
+            url: directory.appending(path: "index.html")
+        )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         let paragraph = try #require(page.document.descendants.first { $0.tag == "p" })
@@ -469,7 +522,9 @@ import Web
             html: """
                 <link rel="stylesheet" href="data:text/css,body%7Bmargin%3A0%7D%20section%7Bheight%3A137px%7D">
                 <section></section><section id="letter é"></section><section></section>
-                """, url: URL(string: "https://example.org/start#letter%20%C3%A9")!)
+                """,
+            url: URL(string: "https://example.org/start#letter%20%C3%A9")!
+        )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         let target = try #require(page.document.descendants.first { $0["id"] != nil })
@@ -488,7 +543,9 @@ import Web
                 <link rel="stylesheet" href="data:application/json,h1%7Bcolor:red%7D">
                 <link rel="stylesheet" href="data:text/css;base64,!!!!">
                 <link rel="stylesheet" href="data:text/css;base64,Ym9keXt9">
-                """, url: origin)
+                """,
+            url: origin
+        )
         try await page.prepare(session: BrowserSession())
         #expect(page.styles == "body{}\n")
         #expect(page.diagnostics == [.resourceLoadFailure])
@@ -496,8 +553,12 @@ import Web
 
     private var pixel: Data {
         get throws {
-            try #require(Data(base64Encoded:
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLq9wAAAABJRU5ErkJggg=="))
+            try #require(
+                Data(
+                    base64Encoded:
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLq9wAAAABJRU5ErkJggg=="
+                )
+            )
         }
     }
 
@@ -512,22 +573,26 @@ import Web
         let font = Data([0, 1, 2, 3])
         try font.write(to: styles.appending(path: "face font.woff2"))
         try """
-            div { height: 8px; background: url("icon).png") }
-            @font-face { font-family: 'Test Data'; src: url('face font.woff2') }
-            """.write(to: styles.appending(path: "style.css"), atomically: true, encoding: .utf8)
+        div { height: 8px; background: url("icon).png") }
+        @font-face { font-family: 'Test Data'; src: url('face font.woff2') }
+        """.write(to: styles.appending(path: "style.css"), atomically: true, encoding: .utf8)
         let page = Page(
             html: """
                 <link rel="stylesheet" href="styles/style.css">
                 <img src="icon).png"><div></div>
-                """, url: root.appending(path: "index.html"))
+                """,
+            url: root.appending(path: "index.html")
+        )
         try await page.prepare(session: BrowserSession())
         let result = page.layout(viewport: CGSize(width: 200, height: 100))
         let image = try #require(page.document.descendants.first { $0.tag == "img" })
         #expect(result.frames[ObjectIdentifier(image)]?.width == 2)
-        #expect(result.displayList.commands.contains { command in
-            if case .tile(let tile, _, _) = command { return tile.width == 1 }
-            return false
-        })
+        #expect(
+            result.displayList.commands.contains { command in
+                if case .tile(let tile, _, _) = command { return tile.width == 1 }
+                return false
+            }
+        )
         #expect(page.fonts["Test Data"] == [font])
         #expect(page.diagnostics.isEmpty)
     }
@@ -544,7 +609,9 @@ import Web
                 </object>
                 <video poster="\(source)"></video>
                 <div style="\(inline)"></div>
-                """, url: origin)
+                """,
+            url: origin
+        )
         try await page.prepare(session: BrowserSession())
         let result = page.layout(viewport: CGSize(width: 200, height: 100))
         #expect(page.diagnostics.isEmpty)
@@ -552,12 +619,14 @@ import Web
         for tag in ["object", "video", "div"] {
             let node = try #require(page.document.descendants.last { $0.tag == tag })
             let frame = try #require(result.frames[ObjectIdentifier(node)])
-            #expect(result.displayList.commands.contains { command in
-                switch command {
-                case .image(_, let rect), .tile(_, let rect, _): return rect.origin == frame.origin
-                default: return false
+            #expect(
+                result.displayList.commands.contains { command in
+                    switch command {
+                    case .image(_, let rect), .tile(_, let rect, _): return rect.origin == frame.origin
+                    default: return false
+                    }
                 }
-            })
+            )
         }
         #expect(page.document.descendants.first { $0.tag == "div" }?["style"] == inline)
     }
@@ -565,14 +634,21 @@ import Web
     @Test func resourceBoundaries() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(
-            at: dir.appending(path: "site"), withIntermediateDirectories: true)
+            at: dir.appending(path: "site"),
+            withIntermediateDirectories: true
+        )
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appending(path: "site/index.html")
         try "body{color:red}".write(to: dir.appending(path: "private.css"), atomically: true, encoding: .utf8)
         try "body{color:blue}".write(
-            to: dir.appending(path: "site/public.css"), atomically: true, encoding: .utf8)
+            to: dir.appending(path: "site/public.css"),
+            atomically: true,
+            encoding: .utf8
+        )
         try FileManager.default.createSymbolicLink(
-            at: dir.appending(path: "site/alias.css"), withDestinationURL: dir.appending(path: "private.css"))
+            at: dir.appending(path: "site/alias.css"),
+            withDestinationURL: dir.appending(path: "private.css")
+        )
         let html = ["public.css", "alias.css", "../private.css", "https://example.org/global.css"].map {
             "<link rel='stylesheet' href='\($0)'>"
         }.joined()

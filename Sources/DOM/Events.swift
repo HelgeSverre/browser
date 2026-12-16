@@ -148,7 +148,9 @@ public class DOMEventTarget {
 
     /// HTML's window load event exposes the document as its legacy target.
     @discardableResult
-    package func dispatchEvent(_ event: DOMEvent, targetOverride: DOMEventTarget?) throws(DOMEventError) -> Bool {
+    package func dispatchEvent(_ event: DOMEvent, targetOverride: DOMEventTarget?) throws(DOMEventError)
+        -> Bool
+    {
         guard !event.dispatching else { throw .alreadyDispatching }
         event.dispatching = true
         event.target = targetOverride ?? self

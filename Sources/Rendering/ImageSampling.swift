@@ -57,12 +57,17 @@ enum ImageSampling {
             self.init(width: source.width, height: source.height)
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
             let success = pixels.withUnsafeMutableBytes { storage in
-                guard let context = CGContext(
-                    data: storage.baseAddress, width: width, height: height,
-                    bitsPerComponent: RenderLimits.bitsPerComponent,
-                    bytesPerRow: width * RenderLimits.bytesPerPixel,
-                    space: RenderLimits.colorSpace, bitmapInfo: RenderLimits.bitmapInfo.rawValue
-                ) else { return false }
+                guard
+                    let context = CGContext(
+                        data: storage.baseAddress,
+                        width: width,
+                        height: height,
+                        bitsPerComponent: RenderLimits.bitsPerComponent,
+                        bytesPerRow: width * RenderLimits.bytesPerPixel,
+                        space: RenderLimits.colorSpace,
+                        bitmapInfo: RenderLimits.bitmapInfo.rawValue
+                    )
+                else { return false }
                 context.interpolationQuality = .none
                 context.draw(source, in: bounds)
                 return true
@@ -145,16 +150,25 @@ final class ImageResourceCache<Resource> {
     }
 
     /// A nil reduction lets the software renderer reuse the original image directly.
-    func resource(for source: CGImage, size: CGSize, make: (Raster?) throws -> Resource) rethrows -> Resource {
+    func resource(for source: CGImage, size: CGSize, make: (Raster?) throws -> Resource) rethrows -> Resource
+    {
         let reduced = ImageSampling.reductionSize(for: source, to: size)
         let pixels = reduced ?? CGSize(width: source.width, height: source.height)
-        let key = Key(identity: ObjectIdentifier(source), width: Int(pixels.width), height: Int(pixels.height))
+        let key = Key(
+            identity: ObjectIdentifier(source),
+            width: Int(pixels.width),
+            height: Int(pixels.height)
+        )
         return try cache.value(for: key) {
-            let reduction = reduced == nil ? nil : ImageSampling.resize(source, width: key.width, height: key.height)
+            let reduction =
+                reduced == nil ? nil : ImageSampling.resize(source, width: key.width, height: key.height)
             let resource = try make(reduction)
             let (sourceBytes, overflow) = source.bytesPerRow.multipliedReportingOverflow(by: source.height)
-            guard !overflow, let resourceBytes = try? checkedByteCount(
-                width: reduction?.width ?? source.width, height: reduction?.height ?? source.height),
+            guard !overflow,
+                let resourceBytes = try? checkedByteCount(
+                    width: reduction?.width ?? source.width,
+                    height: reduction?.height ?? source.height
+                ),
                 resourceBytes <= Int.max - sourceBytes
             else { return ((source, resource), 0) }
             return ((source, resource), sourceBytes + resourceBytes)

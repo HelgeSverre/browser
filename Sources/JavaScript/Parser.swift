@@ -533,7 +533,11 @@ final class JSParser {
             }
             declarators.append(
                 JSVariableDeclarator(
-                    name: name, pattern: name.isEmpty ? pattern : nil, initializer: initializer))
+                    name: name,
+                    pattern: name.isEmpty ? pattern : nil,
+                    initializer: initializer
+                )
+            )
         } while consume(",")
         return declarators
     }
@@ -590,7 +594,11 @@ final class JSParser {
                             JSPatternProperty(
                                 key: key,
                                 element: JSPatternElement(
-                                    pattern: .target(.identifier(name)), initializer: initializer)))
+                                    pattern: .target(.identifier(name)),
+                                    initializer: initializer
+                                )
+                            )
+                        )
                     }
                     if !isPunctuator("}") { try expect(",") }
                 }
@@ -646,7 +654,8 @@ final class JSParser {
                         throw JSSyntaxFailure("invalid assignment target")
                     }
                     members.append(
-                        JSPatternProperty(key: property.key, element: try toPatternElement(property.value)))
+                        JSPatternProperty(key: property.key, element: try toPatternElement(property.value))
+                    )
                 case .spread:
                     guard position == properties.count - 1 else {
                         throw JSSyntaxFailure("a rest element must be last")
@@ -781,8 +790,12 @@ final class JSParser {
                 let object = isOf ? try assignment() : try expression()
                 try expect(")")
                 let loop = JSStatement.forIn(
-                    kind: kind, target: declarators[0].pattern ?? .target(.identifier(declarators[0].name)),
-                    object: object, body: try loopBody(), isOf: isOf)
+                    kind: kind,
+                    target: declarators[0].pattern ?? .target(.identifier(declarators[0].name)),
+                    object: object,
+                    body: try loopBody(),
+                    isOf: isOf
+                )
                 guard hasInitializer else { return loop }
                 return .block(JSBlockNode(statements: [.variable(.var, declarators), loop]))
             }
@@ -817,8 +830,12 @@ final class JSParser {
         let update = isPunctuator(")") ? nil : try expression()
         try expect(")")
         return .for(
-            initializer: initializer, test: test, update: update, body: try loopBody(),
-            perIteration: perIteration)
+            initializer: initializer,
+            test: test,
+            update: update,
+            body: try loopBody(),
+            perIteration: perIteration
+        )
     }
 
     private func jumpStatement() throws -> JSStatement {
@@ -864,7 +881,9 @@ final class JSParser {
         // A label keeps the position of a statement list. Anywhere else its item is a plain statement,
         // so a labelled function cannot be the body of an `if`, a loop or a `with`.
         return .labeled(
-            name, try statement(position == .list || position == .labelledItem ? .labelledItem : .body))
+            name,
+            try statement(position == .list || position == .labelledItem ? .labelledItem : .body)
+        )
     }
 
     private func tryStatement() throws -> JSStatement {
@@ -969,7 +988,8 @@ final class JSParser {
             if consume("...") {
                 let pattern = try bindingPattern { node.parameters.append($0) }
                 formals.append(
-                    JSParameter(element: JSPatternElement(pattern: pattern, initializer: nil), isRest: true))
+                    JSParameter(element: JSPatternElement(pattern: pattern, initializer: nil), isRest: true)
+                )
                 isSimple = false
                 guard consume(")") else { throw JSSyntaxFailure("a rest parameter must be last") }
                 break
@@ -1070,8 +1090,13 @@ final class JSParser {
                         }
                         members.append(
                             JSClassMember(
-                                key: .fixed(""), privateName: nil, kind: .staticBlock, isStatic: true,
-                                function: block))
+                                key: .fixed(""),
+                                privateName: nil,
+                                kind: .staticBlock,
+                                isStatic: true,
+                                function: block
+                            )
+                        )
                         continue
                     default:
                         isStatic = true
@@ -1132,8 +1157,13 @@ final class JSParser {
                     try consumeSemicolon()
                     members.append(
                         JSClassMember(
-                            key: key, privateName: privateName, kind: .field, isStatic: isStatic,
-                            function: initializer))
+                            key: key,
+                            privateName: privateName,
+                            kind: .field,
+                            isStatic: isStatic,
+                            function: initializer
+                        )
+                    )
                     continue
                 }
 
@@ -1143,8 +1173,10 @@ final class JSParser {
                     }
                     guard constructor == nil else { throw JSSyntaxFailure("duplicate class constructor") }
                     constructor = try function(
-                        name: name, isMethod: true,
-                        kind: heritage == nil ? .baseConstructor : .derivedConstructor)
+                        name: name,
+                        isMethod: true,
+                        kind: heritage == nil ? .baseConstructor : .derivedConstructor
+                    )
                     continue
                 }
                 if privateName == nil, isStatic, fixedName == "prototype" {
@@ -1159,13 +1191,20 @@ final class JSParser {
                 if let privateName { try privateNames.declare(privateName, kind, isStatic: isStatic) }
                 members.append(
                     JSClassMember(
-                        key: key, privateName: privateName, kind: kind, isStatic: isStatic, function: node))
+                        key: key,
+                        privateName: privateName,
+                        kind: kind,
+                        isStatic: isStatic,
+                        function: node
+                    )
+                )
             }
             let frame = privateNames.frames.removeLast()
             isOpen = false
             for name in frame.used where frame.declared[name] == nil { try privateNames.use(name) }
             let node = JSClassNode(
-                constructor: constructor ?? defaultConstructor(name, derived: heritage != nil))
+                constructor: constructor ?? defaultConstructor(name, derived: heritage != nil)
+            )
             node.name = name
             node.heritage = heritage
             node.members = members
@@ -1306,7 +1345,9 @@ final class JSParser {
     }
 
     private func assignmentTail(
-        _ left: JSExpression, from start: Int, allowIn: Bool
+        _ left: JSExpression,
+        from start: Int,
+        allowIn: Bool
     ) throws -> JSExpression {
         if isPunctuator("=>") { throw JSSyntaxFailure("invalid arrow function parameter list") }
         guard case .punctuator(let operation) = current.kind,
@@ -1389,7 +1430,9 @@ final class JSParser {
             let rightStart = index
             let right = try recursing {
                 try binary(
-                    minimumPrecedence: operation == "**" ? precedence : precedence + 1, allowIn: allowIn)
+                    minimumPrecedence: operation == "**" ? precedence : precedence + 1,
+                    allowIn: allowIn
+                )
             }
             if operation == "??" {
                 let rightParenthesized = isParenthesized(from: rightStart)
@@ -1496,7 +1539,10 @@ final class JSParser {
                     advance()
                     let (parts, expressions) = try templateParts(raw, tagged: true)
                     callee = .taggedTemplate(
-                        callee, JSTemplateSite(cooked: parts.strings, raw: parts.raw), expressions)
+                        callee,
+                        JSTemplateSite(cooked: parts.strings, raw: parts.raw),
+                        expressions
+                    )
                 } else {
                     break
                 }
@@ -1554,7 +1600,10 @@ final class JSParser {
                 advance()
                 let (parts, expressions) = try templateParts(raw, tagged: true)
                 value = .taggedTemplate(
-                    value, JSTemplateSite(cooked: parts.strings, raw: parts.raw), expressions)
+                    value,
+                    JSTemplateSite(cooked: parts.strings, raw: parts.raw),
+                    expressions
+                )
             } else {
                 break
             }
@@ -1661,7 +1710,8 @@ final class JSParser {
             try checkIdentifier(name, token: token)
             if name == "arguments", state.forbidsArguments {
                 throw JSSyntaxFailure(
-                    "'arguments' is not allowed in a class field initializer or static block")
+                    "'arguments' is not allowed in a class field initializer or static block"
+                )
             }
             if name == "arguments" || name == "eval" { state.usesArguments = true }
             advance()
@@ -1802,8 +1852,8 @@ final class JSParser {
     }
 }
 
-private extension JSExpression {
-    func inferName(_ name: String?) {
+extension JSExpression {
+    fileprivate func inferName(_ name: String?) {
         switch self {
         case .function(let node) where node.name == nil: node.inferredName = name
         case .class(let node) where node.name == nil: node.inferredName = name

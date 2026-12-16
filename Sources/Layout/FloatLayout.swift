@@ -17,8 +17,12 @@ extension Engine {
             guard !inlineRun.isEmpty else { return }
             let top = y + adjoining.value
             let lineHeight = inline(
-                inlineRun, in: box, y: top, width: width,
-                floats: !context.records.isEmpty && context.bottom > top ? context : nil)
+                inlineRun,
+                in: box,
+                y: top,
+                width: width,
+                floats: !context.records.isEmpty && context.bottom > top ? context : nil
+            )
             if lineHeight > 0 {
                 hasInFlowBox = true
                 y = top + lineHeight
@@ -83,7 +87,8 @@ extension Engine {
             }
             child.frame.origin = CGPoint(x: child.margin.left, y: top)
             if top == hypothetical, child.frame.height == 0, child.display == "block",
-                child.lines.isEmpty, !child.isReplaced {
+                child.lines.isEmpty, !child.isReplaced
+            {
                 // No border, padding, line or clearance separates the margins.
                 // Preserve both signed extrema until a real box ends the chain.
                 adjoining.include(child.emptyMargins)
@@ -96,11 +101,13 @@ extension Engine {
         }
         flushInlineRun()
 
-        let containsFloats = box.display == "flow-root" || box.display == "inline-block"
+        let containsFloats =
+            box.display == "flow-root" || box.display == "inline-block"
             || box.display == "table-cell" || box.outOfFlow || floatSide(of: box) != nil
             || ["hidden", "scroll", "auto"].contains(box["overflow"]) || box.node.tag == "html"
         if !hasInFlowBox, !containsFloats, box.extras.height == 0, box.display == "block",
-           context.records.isEmpty, height == nil || height == 0 {
+            context.records.isEmpty, height == nil || height == 0
+        {
             box.emptyMargins = adjoining
             return 0
         }
@@ -146,8 +153,12 @@ extension Engine {
 
         func cleared(_ y: Double, by clear: ClearMode) -> Double {
             guard clear != .none else { return y }
-            return records
-                .filter { clear == .both || ($0.side == .left && clear == .left) || ($0.side == .right && clear == .right) }
+            return
+                records
+                .filter {
+                    clear == .both || ($0.side == .left && clear == .left)
+                        || ($0.side == .right && clear == .right)
+                }
                 .filter { Double($0.marginBox.maxY) > y }
                 .map { Double($0.marginBox.maxY) }
                 .max() ?? y
@@ -167,8 +178,13 @@ extension Engine {
     }
 }
 
-private extension Engine {
-    func placeFloat(_ child: Box, in context: inout FloatContext, at initialY: Double, height: Double?) {
+extension Engine {
+    fileprivate func placeFloat(
+        _ child: Box,
+        in context: inout FloatContext,
+        at initialY: Double,
+        height: Double?
+    ) {
         guard let side = floatSide(of: child) else { return }
         let margin = preparedMargin(of: child, available: context.width)
         var y = context.cleared(initialY, by: clearMode(of: child))
@@ -180,7 +196,12 @@ private extension Engine {
             if preferred > span.width, span.width < context.width, let next = context.nextBottom(after: y) {
                 y = next
             } else {
-                layout(child, width: availableContent, height: height, forcedWidth: max(0, preferred - margin.horizontal))
+                layout(
+                    child,
+                    width: availableContent,
+                    height: height,
+                    forcedWidth: max(0, preferred - margin.horizontal)
+                )
                 let outerWidth = Double(child.frame.width) + margin.horizontal
                 let x: Double
                 switch side {
@@ -200,7 +221,7 @@ private extension Engine {
         }
     }
 
-    func floatOuterWidth(_ child: Box, available: Double, containingWidth: Double) -> Double {
+    fileprivate func floatOuterWidth(_ child: Box, available: Double, containingWidth: Double) -> Double {
         if let specified = child.dimension("width", containingWidth) {
             return specified + child.margin.horizontal
         }
@@ -212,12 +233,12 @@ private extension Engine {
         return min(max(0, available), max(0, preferred))
     }
 
-    func preparedMargin(of child: Box, available: Double) -> Edges {
+    fileprivate func preparedMargin(of child: Box, available: Double) -> Edges {
         prepare(child, width: available)
         return child.margin
     }
 
-    func floatSide(of box: Box) -> FloatSide? {
+    fileprivate func floatSide(of box: Box) -> FloatSide? {
         switch box["float"].lowercased() {
         case "left", "inline-start": return .left
         case "right", "inline-end": return .right
@@ -225,7 +246,7 @@ private extension Engine {
         }
     }
 
-    func blockifyFloat(_ box: Box) {
+    fileprivate func blockifyFloat(_ box: Box) {
         switch box.display {
         case "inline": box.display = "block"
         case "inline-table": box.display = "table"
@@ -235,22 +256,22 @@ private extension Engine {
         }
     }
 
-    func isTransparentFloatCarrier(_ box: Box) -> Bool {
+    fileprivate func isTransparentFloatCarrier(_ box: Box) -> Bool {
         let directFlow = box.flow
         guard !directFlow.isEmpty,
-              directFlow.allSatisfy({ floatSide(of: $0) != nil }),
-              !box.display.contains("flex"), !box.display.contains("grid"), box.display != "table",
-              !["hidden", "scroll", "auto", "clip"].contains(box["overflow"]),
-              box["position"].isEmpty || box["position"] == "static",
-              box["clear"].isEmpty || box["clear"] == "none",
-              box["height"].isEmpty || box["height"] == "auto"
+            directFlow.allSatisfy({ floatSide(of: $0) != nil }),
+            !box.display.contains("flex"), !box.display.contains("grid"), box.display != "table",
+            !["hidden", "scroll", "auto", "clip"].contains(box["overflow"]),
+            box["position"].isEmpty || box["position"] == "static",
+            box["clear"].isEmpty || box["clear"] == "none",
+            box["height"].isEmpty || box["height"] == "auto"
         else { return false }
         return box.margin.horizontal == 0 && box.margin.vertical == 0
             && box.padding.horizontal == 0 && box.padding.vertical == 0
             && box.border.horizontal == 0 && box.border.vertical == 0
     }
 
-    func clearMode(of box: Box) -> ClearMode {
+    fileprivate func clearMode(of box: Box) -> ClearMode {
         switch box["clear"].lowercased() {
         case "left", "inline-start": return .left
         case "right", "inline-end": return .right

@@ -17,7 +17,8 @@ let package = Package(
         .target(name: "CSS", dependencies: ["DOM"]),
         .target(name: "JavaScript"),
         .target(
-            name: "JavaScriptTesting", dependencies: ["JavaScript"],
+            name: "JavaScriptTesting",
+            dependencies: ["JavaScript"],
             resources: [.copy("harness.js")]
         ),
         .target(name: "Networking"),
@@ -25,12 +26,19 @@ let package = Package(
         .target(name: "Layout", dependencies: ["CSS", "DOM", "Graphics"]),
         .target(name: "Rendering", dependencies: ["Graphics"]),
         .target(name: "PixelTest"),
-        .target(name: "Web", dependencies: [
-            "DOM", "HTML", "CSS", "JavaScript", "Networking", "Layout", "Graphics",
-        ]),
-        .executableTarget(name: "Browser", dependencies: ["Web", "Rendering", "Networking", "Layout", "DOM"]),
+        .target(
+            name: "Web",
+            dependencies: [
+                "DOM", "HTML", "CSS", "JavaScript", "Networking", "Layout", "Graphics",
+            ]
+        ),
         .executableTarget(
-            name: "JavaScriptShell", dependencies: ["Commands", "JavaScript", "JavaScriptTesting"],
+            name: "Browser",
+            dependencies: ["Web", "Rendering", "Networking", "Layout", "DOM"]
+        ),
+        .executableTarget(
+            name: "JavaScriptShell",
+            dependencies: ["Commands", "JavaScript", "JavaScriptTesting"],
             resources: [.copy("../../VERSION")]
         ),
         .executableTarget(name: "Snapshot", dependencies: ["Web", "Layout", "Rendering", "PixelTest"]),
@@ -40,16 +48,24 @@ let package = Package(
         .testTarget(name: "HTMLTests", dependencies: ["HTML", "DOM"]),
         .testTarget(name: "CSSTests", dependencies: ["CSS", "DOM"]),
         .testTarget(
-            name: "JavaScriptTests", dependencies: ["JavaScript", "JavaScriptTesting"], exclude: ["Runtime"]
+            name: "JavaScriptTests",
+            dependencies: ["JavaScript", "JavaScriptTesting"],
+            exclude: ["Runtime"]
         ),
         .testTarget(name: "NetworkingTests", dependencies: ["Networking"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
-        .testTarget(name: "WebTests", dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking"]),
+        .testTarget(
+            name: "WebTests",
+            dependencies: ["Web", "Layout", "Graphics", "HTML", "DOM", "Networking"]
+        ),
         .testTarget(name: "PixelTestTests", dependencies: ["PixelTest"]),
         .testTarget(name: "BrowserTests", dependencies: ["Browser", "DOM", "Layout", "Networking"]),
-        .testTarget(name: "AcidTests", dependencies: [
-            "Web", "DOM", "HTML", "CSS", "Graphics", "Layout", "Rendering", "PixelTest", "Networking",
-        ]),
+        .testTarget(
+            name: "AcidTests",
+            dependencies: [
+                "Web", "DOM", "HTML", "CSS", "Graphics", "Layout", "Rendering", "PixelTest", "Networking",
+            ]
+        ),
     ]
 )

@@ -42,7 +42,7 @@ private struct Viewport {
 
     init(name: String, size: [Int], reference: URL? = nil) {
         guard !name.isEmpty, !name.contains("/"), size.count == 2,
-              size.allSatisfy({ (1...8192).contains($0) }), size[0] * size[1] <= 16_777_216
+            size.allSatisfy({ (1...8192).contains($0) }), size[0] * size[1] <= 16_777_216
         else { fail("Invalid viewport \(name) \(size)") }
         self.name = name
         width = size[0]
@@ -53,9 +53,10 @@ private struct Viewport {
 
 private let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 private let configuredFixtures = ProcessInfo.processInfo.environment["ACCEPTANCE_FIXTURES"]
-private let fixtures = configuredFixtures.map {
-    URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL
-} ?? root.appending(path: "agent/output/sites")
+private let fixtures =
+    configuredFixtures.map {
+        URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL
+    } ?? root.appending(path: "agent/output/sites")
 private let output = root.appending(path: "agent/output/acceptance")
 private let snapshot = root.appending(path: ".build/release/Snapshot")
 
@@ -82,9 +83,12 @@ private func checksum(_ bytes: Data) -> String {
 private func validateAsset(_ asset: Asset, in fixture: URL) -> URL {
     let url = fixtureURL(fixture, path: asset.path)
     let bytes: Data
-    do { bytes = try Data(contentsOf: url) }
-    catch { fail("Missing fixture input \(asset.path): \(error.localizedDescription)") }
-    guard let digest = asset.fixtureSHA256 ?? asset.sha256 else { fail("Fixture input has no digest: \(asset.path)") }
+    do { bytes = try Data(contentsOf: url) } catch {
+        fail("Missing fixture input \(asset.path): \(error.localizedDescription)")
+    }
+    guard let digest = asset.fixtureSHA256 ?? asset.sha256 else {
+        fail("Fixture input has no digest: \(asset.path)")
+    }
     validate(checksum(bytes) == digest, "Unexpected fixture drift in \(asset.path)")
     if let expectedSize = asset.bytes {
         validate(bytes.count == expectedSize, "Unexpected byte count in \(asset.path)")
@@ -94,14 +98,18 @@ private func validateAsset(_ asset: Asset, in fixture: URL) -> URL {
 
 private func dimensions(of url: URL) -> (width: Int, height: Int) {
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else {
         fail("Unreadable reference image: \(url.path)")
     }
     return (image.width, image.height)
 }
 
 private func render(
-    _ viewport: Viewport, input: URL, name: String, flags: [String] = []
+    _ viewport: Viewport,
+    input: URL,
+    name: String,
+    flags: [String] = []
 ) -> (image: URL, differs: Bool) {
     let image = output.appending(path: "\(name).png")
     let process = Process()
@@ -112,12 +120,15 @@ private func render(
     }
     process.arguments = arguments
     print("Rendering \(name) at \(viewport.width) × \(viewport.height)")
-    do { try process.run() }
-    catch { fail("Could not launch Snapshot for \(name): \(error.localizedDescription)") }
+    do { try process.run() } catch {
+        fail("Could not launch Snapshot for \(name): \(error.localizedDescription)")
+    }
     process.waitUntilExit()
     let differs = viewport.reference != nil && process.terminationStatus == 3
-    validate(process.terminationReason == .exit && (process.terminationStatus == 0 || differs),
-             "Snapshot \(name) failed with status \(process.terminationStatus)")
+    validate(
+        process.terminationReason == .exit && (process.terminationStatus == 0 || differs),
+        "Snapshot \(name) failed with status \(process.terminationStatus)"
+    )
     validate(dimensions(of: image) == (viewport.width, viewport.height), "Unexpected dimensions for \(name)")
     return (image, differs)
 }
@@ -132,7 +143,8 @@ private func viewports(for plan: FixturePlan, manifest: Manifest, fixture: URL) 
     var names = Set<String>()
     var viewports = references.map { reference in
         guard let name = reference.name ?? (references.count == 1 ? "desktop" : nil),
-              names.insert(name).inserted, plan.smoke[name] == nil else {
+            names.insert(name).inserted, plan.smoke[name] == nil
+        else {
             fail("Missing or duplicate viewport name for \(reference.path)")
         }
         let declared = manifest.rendering.viewportsCSSPixels?[name] ?? manifest.rendering.viewportCSSPixels
@@ -141,7 +153,10 @@ private func viewports(for plan: FixturePlan, manifest: Manifest, fixture: URL) 
         }
         let url = validateAsset(reference, in: fixture)
         let viewport = Viewport(name: name, size: size, reference: url)
-        validate(dimensions(of: url) == (viewport.width, viewport.height), "Reference size changed for \(name)")
+        validate(
+            dimensions(of: url) == (viewport.width, viewport.height),
+            "Reference size changed for \(name)"
+        )
         return viewport
     }
     validate(plan.exact.isSubset(of: names), "Missing required reference for \(plan.directory)")
@@ -178,24 +193,34 @@ private func runScriptSmokeTest(metal: Bool) {
 
 private func checkPaint(_ image: URL, expected: [UInt8]) {
     guard let source = CGImageSourceCreateWithURL(image as CFURL, nil),
-          let outputImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
-          let space = CGColorSpace(name: CGColorSpace.sRGB),
-          let context = CGContext(
-              data: nil, width: outputImage.width, height: outputImage.height,
-              bitsPerComponent: 8, bytesPerRow: outputImage.width * 4, space: space,
-              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-          ), let data = context.data else { fail("Could not inspect script smoke test") }
+        let outputImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+        let space = CGColorSpace(name: CGColorSpace.sRGB),
+        let context = CGContext(
+            data: nil,
+            width: outputImage.width,
+            height: outputImage.height,
+            bitsPerComponent: 8,
+            bytesPerRow: outputImage.width * 4,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let data = context.data
+    else { fail("Could not inspect script smoke test") }
     context.draw(outputImage, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
     let pixels = UnsafeRawBufferPointer(start: data, count: context.bytesPerRow * context.height)
     for index in stride(from: 0, to: pixels.count, by: 4) {
-        validate(pixels[index..<(index + 4)].elementsEqual(expected),
-                 "Script-driven CSS paint failed in \(image.lastPathComponent) at pixel \(index / 4)")
+        validate(
+            pixels[index..<(index + 4)].elementsEqual(expected),
+            "Script-driven CSS paint failed in \(image.lastPathComponent) at pixel \(index / 4)"
+        )
     }
 }
 
 private func run() throws {
     let arguments = CommandLine.arguments.dropFirst()
-    validate(arguments.isEmpty || arguments.elementsEqual(["--sites"]), "Usage: swift Tools/Acceptance.swift [--sites]")
+    validate(
+        arguments.isEmpty || arguments.elementsEqual(["--sites"]),
+        "Usage: swift Tools/Acceptance.swift [--sites]"
+    )
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     validate(FileManager.default.isExecutableFile(atPath: snapshot.path), "Build the release Snapshot first")
     let metal = MTLCreateSystemDefaultDevice() != nil
@@ -205,10 +230,14 @@ private func run() throws {
         print("Self-contained checks passed. Use --sites for exact comparisons with local captures.")
         return
     }
-    validate(FileManager.default.fileExists(atPath: fixtures.path),
-             "Missing local captures at \(fixtures.path). Set ACCEPTANCE_FIXTURES to the capture directory.")
+    validate(
+        FileManager.default.fileExists(atPath: fixtures.path),
+        "Missing local captures at \(fixtures.path). Set ACCEPTANCE_FIXTURES to the capture directory."
+    )
     let plans = try JSONDecoder().decode(
-        [FixturePlan].self, from: Data(contentsOf: root.appending(path: "agent/fixtures/acceptance.json")))
+        [FixturePlan].self,
+        from: Data(contentsOf: root.appending(path: "agent/fixtures/acceptance.json"))
+    )
     validate(plans.contains { !$0.exact.isEmpty }, "Missing exact-match gate")
     var failures = [String]()
     for plan in plans {
@@ -232,5 +261,4 @@ private func run() throws {
     }
 }
 
-do { try run() }
-catch { fail("Acceptance could not finish: \(error)") }
+do { try run() } catch { fail("Acceptance could not finish: \(error)") }

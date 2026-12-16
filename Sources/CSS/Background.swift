@@ -62,8 +62,10 @@ private struct BackgroundLayer {
                     sawAttachment = true
                 case "repeat", "no-repeat", "space", "round", "repeat-x", "repeat-y":
                     let directional = ["repeat-x", "repeat-y"]
-                    guard repeatParts.isEmpty || (repeatParts.count == 1
-                        && !directional.contains(lower) && !directional.contains(repeatParts[0]))
+                    guard
+                        repeatParts.isEmpty
+                            || (repeatParts.count == 1
+                                && !directional.contains(lower) && !directional.contains(repeatParts[0]))
                     else { return nil }
                     repeatParts.append(lower)
                 case "border-box", "padding-box", "content-box":
@@ -78,7 +80,8 @@ private struct BackgroundLayer {
                     color = token
                 case _ where section == 0:
                     guard positionParts.count < 4,
-                        ["left", "right", "top", "bottom", "center"].contains(lower) || isLengthOrPercentage(lower)
+                        ["left", "right", "top", "bottom", "center"].contains(lower)
+                            || isLengthOrPercentage(lower)
                     else { return nil }
                     positionParts.append(lower)
                 default:
@@ -89,7 +92,7 @@ private struct BackgroundLayer {
         }
         if sections.count == 2 {
             guard !positionParts.isEmpty, !sizeParts.isEmpty,
-                  sizeParts.count == 1 || !sizeParts.contains(where: { $0 == "cover" || $0 == "contain" })
+                sizeParts.count == 1 || !sizeParts.contains(where: { $0 == "cover" || $0 == "contain" })
             else { return nil }
         }
         if !positionParts.isEmpty { position = positionParts.joined(separator: " ") }

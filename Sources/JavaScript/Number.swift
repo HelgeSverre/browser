@@ -160,7 +160,9 @@ enum JSNumber {
         var normalized = String(literal)
         if normalized.hasPrefix(".") { normalized = "0" + normalized }
         normalized = normalized.replacingOccurrences(of: ".e", with: ".0e").replacingOccurrences(
-            of: ".E", with: ".0E")
+            of: ".E",
+            with: ".0E"
+        )
         if normalized.hasSuffix(".") { normalized += "0" }
         guard let magnitude = Double(normalized) else { return nil }
         return negative ? -magnitude : magnitude
@@ -176,7 +178,9 @@ enum JSNumber {
         var buffer = [CChar](repeating: 0, count: 832)
         let length = withVaList([value]) { vsnprintf(&buffer, buffer.count, "%.800e", $0) }
         let text = String(
-            decoding: buffer.prefix(max(0, Int(length))).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            decoding: buffer.prefix(max(0, Int(length))).map { UInt8(bitPattern: $0) },
+            as: UTF8.self
+        )
         let parts = text.split(separator: "e")
         guard parts.count == 2 else { return ([48], 0) }
         var digits = Array(parts[0].utf8.filter { $0 != 46 })

@@ -59,11 +59,15 @@ enum JSTime {
         let weekday = (dayNumber + 4).truncatingRemainder(dividingBy: 7)
         let withinDay = timeWithinDay(time)
         return Components(
-            year: year, month: month - 1, date: date, weekday: Int(weekday < 0 ? weekday + 7 : weekday),
+            year: year,
+            month: month - 1,
+            date: date,
+            weekday: Int(weekday < 0 ? weekday + 7 : weekday),
             hour: (withinDay / 3_600_000).rounded(.down),
             minute: (withinDay / 60_000).rounded(.down).truncatingRemainder(dividingBy: 60),
             second: (withinDay / 1000).rounded(.down).truncatingRemainder(dividingBy: 60),
-            millisecond: withinDay.truncatingRemainder(dividingBy: 1000))
+            millisecond: withinDay.truncatingRemainder(dividingBy: 1000)
+        )
     }
 
     static func makeTime(_ hour: Double, _ minute: Double, _ second: Double, _ millisecond: Double) -> Double
@@ -337,13 +341,17 @@ extension JSInterpreter {
         for position in 0..<min(arguments.count, 7) { fields[position] = try toNumber(arguments[position]) }
         return JSTime.makeDate(
             JSTime.makeDay(JSTime.fullYear(fields[0]), fields[1], fields[2]),
-            JSTime.makeTime(fields[3], fields[4], fields[5], fields[6]))
+            JSTime.makeTime(fields[3], fields[4], fields[5], fields[6])
+        )
     }
 
     func installDate() {
         let prototype = makeObject()
         let constructor = constructor("Date", 7, prototype: prototype) {
-            interpreter, _, arguments, newTarget in
+            interpreter,
+            _,
+            arguments,
+            newTarget in
             guard let newTarget else { return .string(JSTime.string(JSTime.now())) }
             let time: Double
             if arguments.isEmpty {
@@ -363,7 +371,9 @@ extension JSInterpreter {
                 time = JSTime.timeClip(JSTime.utc(fromLocal: try interpreter.dateFields(arguments)))
             }
             let object = interpreter.makeObject(
-                prototype: try interpreter.prototype(forNew: newTarget, default: prototype), kind: .date)
+                prototype: try interpreter.prototype(forNew: newTarget, default: prototype),
+                kind: .date
+            )
             object.dateValue = time
             return .object(object)
         }
@@ -428,7 +438,9 @@ extension JSInterpreter {
                     var fields = [parts.hour, parts.minute, parts.second, parts.millisecond]
                     for (position, value) in values.enumerated() { fields[first + position] = value }
                     let updated = JSTime.makeDate(
-                        JSTime.day(local), JSTime.makeTime(fields[0], fields[1], fields[2], fields[3]))
+                        JSTime.day(local),
+                        JSTime.makeTime(fields[0], fields[1], fields[2], fields[3])
+                    )
                     return store(this, updated, isUTC: isUTC)
                 }
             }
@@ -451,7 +463,9 @@ extension JSInterpreter {
                     var fields = [parts.year, parts.month, parts.date]
                     for (position, value) in values.enumerated() { fields[first + position] = value }
                     let updated = JSTime.makeDate(
-                        JSTime.makeDay(fields[0], fields[1], fields[2]), JSTime.timeWithinDay(time))
+                        JSTime.makeDay(fields[0], fields[1], fields[2]),
+                        JSTime.timeWithinDay(time)
+                    )
                     return store(this, updated, isUTC: isUTC)
                 }
             }
@@ -466,7 +480,9 @@ extension JSInterpreter {
             time = time.isNaN ? 0 : JSTime.local(time)
             let parts = JSTime.components(time)
             let updated = JSTime.makeDate(
-                JSTime.makeDay(JSTime.fullYear(year), parts.month, parts.date), JSTime.timeWithinDay(time))
+                JSTime.makeDay(JSTime.fullYear(year), parts.month, parts.date),
+                JSTime.timeWithinDay(time)
+            )
             return store(this, updated, isUTC: false)
         }
 
@@ -511,6 +527,7 @@ extension JSInterpreter {
         }
         prototype.defineOwn(
             .symbol(symbols.toPrimitive),
-            JSProperty(slot: .data(.object(toPrimitive)), writable: false, enumerable: false))
+            JSProperty(slot: .data(.object(toPrimitive)), writable: false, enumerable: false)
+        )
     }
 }

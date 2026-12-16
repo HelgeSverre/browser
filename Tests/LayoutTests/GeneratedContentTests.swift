@@ -12,14 +12,17 @@ struct GeneratedContentTests {
         let result = LayoutEngine.render(
             document,
             css: "*::before { content:'+'; display:block; height:5px } body { margin:0 }",
-            viewport: CGSize(width: 120, height: 90))
+            viewport: CGSize(width: 120, height: 90)
+        )
         let root = try #require(document.children.first { $0.tag == "html" })
         #expect(result.frames[ObjectIdentifier(root)]?.minY == 0)
         let markers = result.displayList.commands.filter {
             if case .text("+", _, _, _, _) = $0 { return true }
             return false
         }
-        #expect(markers.count == document.descendants.filter { ["html", "body", "main"].contains($0.tag) }.count)
+        #expect(
+            markers.count == document.descendants.filter { ["html", "body", "main"].contains($0.tag) }.count
+        )
     }
 
     @Test func pseudoElementsCascadeInOrderAndUseOriginAttributes() throws {
@@ -27,25 +30,31 @@ struct GeneratedContentTests {
         let result = LayoutEngine.render(
             document,
             css: """
-            body { margin:0; font:16px Times }
-            a { color:#010203 }
-            a::before { content:'[' ATTR(DATA-label) ']'; color:red }
-            a:after { content:'!'; color:blue }
-            """,
-            viewport: CGSize(width: 180, height: 80))
+                body { margin:0; font:16px Times }
+                a { color:#010203 }
+                a::before { content:'[' ATTR(DATA-label) ']'; color:red }
+                a:after { content:'!'; color:blue }
+                """,
+            viewport: CGSize(width: 180, height: 80)
+        )
         let text = result.displayList.commands.compactMap { command -> (String, Color)? in
-            if case let .text(value, _, color, _, _) = command { return (value, color) }
+            if case .text(let value, _, let color, _, _) = command { return (value, color) }
             return nil
         }
         #expect(text.map(\.0) == ["[tip]", "body", "!"])
-        #expect(text.map(\.1) == [
-            Color(1, 0, 0, 1), Color(Float(1) / 255, Float(2) / 255, Float(3) / 255, 1), Color(0, 0, 1, 1),
-        ])
+        #expect(
+            text.map(\.1) == [
+                Color(1, 0, 0, 1), Color(Float(1) / 255, Float(2) / 255, Float(3) / 255, 1),
+                Color(0, 0, 1, 1),
+            ]
+        )
         let link = try #require(result.links.first)
         #expect(link.href == "/next")
         let plain = LayoutEngine.render(
-            document, css: "body { margin:0; font:16px Times } a { color:#010203 }",
-            viewport: CGSize(width: 180, height: 80))
+            document,
+            css: "body { margin:0; font:16px Times } a { color:#010203 }",
+            viewport: CGSize(width: 180, height: 80)
+        )
         let generatedBounds = result.links.map(\.rect).reduce(CGRect.null) { $0.union($1) }
         let plainBounds = plain.links.map(\.rect).reduce(CGRect.null) { $0.union($1) }
         #expect(generatedBounds.width > plainBounds.width)
@@ -61,16 +70,25 @@ struct GeneratedContentTests {
             @media (min-width:100px) { p::before { height:13px } }
             """
         let engine = LayoutEngine(
-            document, css: style, viewport: CGSize(width: 80, height: 80), images: [:], fonts: [:])
+            document,
+            css: style,
+            viewport: CGSize(width: 80, height: 80),
+            images: [:],
+            fonts: [:]
+        )
         let compact = engine.paint(scroll: 0)
         engine.resize(to: CGSize(width: 160, height: 80))
         let wide = engine.paint(scroll: 0)
         let paragraphFrame = try #require(compact.frames[ObjectIdentifier(paragraph)])
         #expect(paragraphFrame.height >= 11)
-        #expect(compact.displayList.commands.contains {
-            if case let .stroke(_, color, width, _) = $0 { return color == Color(1, 0, 0, 1) && width == 2 }
-            return false
-        })
+        #expect(
+            compact.displayList.commands.contains {
+                if case .stroke(_, let color, let width, _) = $0 {
+                    return color == Color(1, 0, 0, 1) && width == 2
+                }
+                return false
+            }
+        )
         #expect(document.descendants.filter { $0.tag == "#generated" }.isEmpty)
         #expect(try #require(wide.frames[ObjectIdentifier(paragraph)]?.height) == paragraphFrame.height + 6)
     }

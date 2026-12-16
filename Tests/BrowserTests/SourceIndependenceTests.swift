@@ -12,7 +12,8 @@ struct SourceIndependenceTests {
         let sourceRoot = root.appending(path: directory)
         let list = try String(
             contentsOf: root.appending(path: "agent").appending(path: "fixtures/site-markers.txt"),
-            encoding: .utf8)
+            encoding: .utf8
+        )
         let markers = list.split(whereSeparator: \.isNewline).map { $0.lowercased() }
         try #require(!markers.isEmpty)
         let files = try FileManager.default.subpathsOfDirectory(atPath: sourceRoot.path)
@@ -25,7 +26,8 @@ struct SourceIndependenceTests {
             let source = String(decoding: try Data(contentsOf: url), as: UTF8.self)
             for marker in matches(in: path + "\n" + source, markers: markers) {
                 Issue.record(
-                    "\(directory)/\(path) contains '\(marker)'. Reduce the case to neutral inputs.")
+                    "\(directory)/\(path) contains '\(marker)'. Reduce the case to neutral inputs."
+                )
             }
         }
     }

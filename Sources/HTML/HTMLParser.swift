@@ -83,7 +83,9 @@ private struct Tokenizer {
         let value = String(input[position..<end])
         if !value.isEmpty {
             // RCDATA decodes references. RAWTEXT and script data preserve them.
-            tokens.append(.text(tag == "title" || tag == "textarea" ? decodeCharacterReferences(in: value) : value))
+            tokens.append(
+                .text(tag == "title" || tag == "textarea" ? decodeCharacterReferences(in: value) : value)
+            )
         }
         position = end
         rawTextTag = nil
@@ -150,7 +152,7 @@ private struct Tokenizer {
                 return comment
             }
             // The HTML tokenizer's abrupt-closing-of-empty-comment recovery.
-            if (hasPrefix("->") || hasPrefix(">")), position == start {
+            if hasPrefix("->") || hasPrefix(">"), position == start {
                 position += hasPrefix("->") ? 2 : 1
                 return ""
             }
@@ -217,8 +219,10 @@ private struct Tokenizer {
 
         guard !name.isEmpty else { return }
         tokens.append(.startTag(name: name, attributes: attributes, selfClosing: selfClosing))
-        if !selfClosing, ["script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext", "title", "textarea"].contains(name) ||
-            (name == "noscript" && scriptingEnabled) {
+        if !selfClosing,
+            ["script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext", "title", "textarea"]
+                .contains(name) || (name == "noscript" && scriptingEnabled)
+        {
             rawTextTag = name
         }
     }
@@ -298,7 +302,8 @@ private struct Tokenizer {
         let start = offset ?? position
         let characters = Array(prefix)
         guard start + characters.count <= input.count else { return false }
-        for index in characters.indices where input[start + index].lowercased() != characters[index].lowercased() {
+        for index in characters.indices
+        where input[start + index].lowercased() != characters[index].lowercased() {
             return false
         }
         return true
@@ -316,7 +321,8 @@ private struct Tokenizer {
     }
 
     private func isNameCharacter(_ character: Character) -> Bool {
-        character.isASCII && (character.isLetter || character.isNumber || character == "-" || character == ":")
+        character.isASCII
+            && (character.isLetter || character.isNumber || character == "-" || character == ":")
     }
 
     private func decodeCharacterReferences(in value: String, inAttribute: Bool = false) -> String {
@@ -339,11 +345,20 @@ private struct Tokenizer {
                 }
             }
             var end = start
-            while end < characters.count, characters[end].isASCII, (characters[end].isLetter || characters[end].isNumber) { end += 1 }
+            while end < characters.count, characters[end].isASCII,
+                characters[end].isLetter || characters[end].isNumber
+            { end += 1 }
             if end > start {
                 var matched: (String, Int)?
                 // The complete name, including a semicolon when present, wins.
-                for candidateEnd in stride(from: min(end + (end < characters.count && characters[end] == ";" ? 1 : 0), characters.count), through: start + 1, by: -1) {
+                for candidateEnd in stride(
+                    from: min(
+                        end + (end < characters.count && characters[end] == ";" ? 1 : 0),
+                        characters.count
+                    ),
+                    through: start + 1,
+                    by: -1
+                ) {
                     let name = String(characters[start..<candidateEnd])
                     if let replacement = NamedEntities.values[name] {
                         matched = (replacement, candidateEnd)
@@ -352,8 +367,11 @@ private struct Tokenizer {
                 }
                 if let matched {
                     let hasSemicolon = matched.1 > start && characters[matched.1 - 1] == ";"
-                    let nextIsAmbiguous = matched.1 < characters.count &&
-                        (characters[matched.1].isASCII && (characters[matched.1].isLetter || characters[matched.1].isNumber || characters[matched.1] == "="))
+                    let nextIsAmbiguous =
+                        matched.1 < characters.count
+                        && (characters[matched.1].isASCII
+                            && (characters[matched.1].isLetter || characters[matched.1].isNumber
+                                || characters[matched.1] == "="))
                     if hasSemicolon || !inAttribute || !nextIsAmbiguous {
                         result += matched.0
                         index = matched.1
@@ -367,7 +385,9 @@ private struct Tokenizer {
         return result
     }
 
-    private func decodeNumericReference(_ characters: [Character], start: Int) -> (value: String, nextIndex: Int)? {
+    private func decodeNumericReference(_ characters: [Character], start: Int) -> (
+        value: String, nextIndex: Int
+    )? {
         var index = start + 1
         var radix = 10
         if index < characters.count, characters[index] == "x" || characters[index] == "X" {
@@ -376,7 +396,8 @@ private struct Tokenizer {
         }
         let digitsStart = index
         while index < characters.count, characters[index].isASCII,
-              (characters[index].isNumber || (radix == 16 && characters[index].isHexDigit)) {
+            characters[index].isNumber || (radix == 16 && characters[index].isHexDigit)
+        {
             index += 1
         }
         guard index > digitsStart else { return nil }
@@ -440,11 +461,26 @@ private final class Builder {
     private var html: Node?
     private var head: Node?
     private var body: Node?
-    private let voidElements: Set<String> = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
-    private let headElements: Set<String> = ["base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style", "template", "title"]
-    private let blockElements: Set<String> = ["address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "section", "summary", "table", "ul"]
-    private let formattingElements: Set<String> = ["a", "b", "big", "code", "em", "font", "i", "s", "small", "strike", "strong", "tt", "u"]
-    private let fosterParentedElements: Set<String> = ["a", "b", "big", "code", "em", "font", "i", "s", "small", "span", "strike", "strong", "tt", "u"]
+    private let voidElements: Set<String> = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+        "track", "wbr",
+    ]
+    private let headElements: Set<String> = [
+        "base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style", "template",
+        "title",
+    ]
+    private let blockElements: Set<String> = [
+        "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl",
+        "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+        "hgroup", "hr", "listing", "main", "menu", "nav", "ol", "p", "pre", "section", "summary", "table",
+        "ul",
+    ]
+    private let formattingElements: Set<String> = [
+        "a", "b", "big", "code", "em", "font", "i", "s", "small", "strike", "strong", "tt", "u",
+    ]
+    private let fosterParentedElements: Set<String> = [
+        "a", "b", "big", "code", "em", "font", "i", "s", "small", "span", "strike", "strong", "tt", "u",
+    ]
 
     init(tokens: [Token], scriptingEnabled: Bool) {
         self.tokens = tokens
@@ -455,10 +491,10 @@ private final class Builder {
     func build() -> Node {
         for token in tokens {
             switch token {
-            case let .startTag(name, attributes, selfClosing): start(name, attributes, selfClosing)
-            case let .endTag(name): end(name)
-            case let .text(value): text(value)
-            case let .comment(value): current.append(Node(tag: "#comment", data: value))
+            case .startTag(let name, let attributes, let selfClosing): start(name, attributes, selfClosing)
+            case .endTag(let name): end(name)
+            case .text(let value): text(value)
+            case .comment(let value): current.append(Node(tag: "#comment", data: value))
             }
         }
         ensureBody()
@@ -470,7 +506,9 @@ private final class Builder {
     private func start(_ name: String, _ attributes: [String: String], _ selfClosing: Bool) {
         if name == "html" {
             if let html {
-                for (key, value) in attributes where html.attributes[key] == nil { html.attributes[key] = value }
+                for (key, value) in attributes where html.attributes[key] == nil {
+                    html.attributes[key] = value
+                }
             } else {
                 let node = Node(tag: name, attributes: attributes)
                 document.append(node)
@@ -551,8 +589,9 @@ private final class Builder {
             if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
             return
         }
-        if (name == "caption" && hasTableAncestorAboveCurrent) ||
-            (["tr", "td", "th"].contains(name) && hasSelectOrOptionAboveTable) {
+        if (name == "caption" && hasTableAncestorAboveCurrent)
+            || (["tr", "td", "th"].contains(name) && hasSelectOrOptionAboveTable)
+        {
             popToTable()
         }
         if name == "caption", current.tag == "table" {
@@ -578,11 +617,13 @@ private final class Builder {
         let node = makeElement(name, attributes: attributes)
         let parent = stack.count < Self.maximumTreeDepth ? current : stack[Self.maximumTreeDepth - 2]
         parent.append(node)
-        if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
+        if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
+            stack.append(node)
+        }
     }
 
     private func end(_ name: String) {
-        if (name == "body" || name == "html"), stack.contains(where: { $0.tag == "table" }) {
+        if name == "body" || name == "html", stack.contains(where: { $0.tag == "table" }) {
             return
         }
         if formattingElements.contains(name), let index = stack.lastIndex(where: { $0.tag == name }) {
@@ -653,7 +694,8 @@ private final class Builder {
             return
         }
 
-        if let block = afterFormatting.first(where: { blockElements.contains($0.tag) || $0.tag == "button" }) {
+        if let block = afterFormatting.first(where: { blockElements.contains($0.tag) || $0.tag == "button" })
+        {
             move(block, after: formatting, in: parent)
             let clone = Node(tag: formatting.tag, attributes: formatting.attributes)
             let previousChildren = block.children
@@ -728,7 +770,8 @@ private final class Builder {
 
     private func fosterAppend(_ node: Node) {
         guard let tableIndex, let parent = stack[tableIndex].parent,
-              let insertionIndex = parent.children.firstIndex(where: { $0 === stack[tableIndex] }) else {
+            let insertionIndex = parent.children.firstIndex(where: { $0 === stack[tableIndex] })
+        else {
             current.append(node)
             return
         }
@@ -738,7 +781,8 @@ private final class Builder {
 
     private func fosterText(_ value: String) {
         guard let tableIndex, let parent = stack[tableIndex].parent,
-              let insertionIndex = parent.children.firstIndex(where: { $0 === stack[tableIndex] }) else {
+            let insertionIndex = parent.children.firstIndex(where: { $0 === stack[tableIndex] })
+        else {
             current.append(Node(tag: "#text", data: value))
             return
         }
@@ -774,7 +818,12 @@ private final class Builder {
 
     private func shouldExitForeignContent(for tag: String) -> Bool {
         guard current.namespace != .html else { return false }
-        return ["b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table", "td", "th", "tr", "tt", "u", "ul", "var"].contains(tag)
+        return [
+            "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed",
+            "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta",
+            "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table",
+            "td", "th", "tr", "tt", "u", "ul", "var",
+        ].contains(tag)
     }
 
     private func popForeignContent() {

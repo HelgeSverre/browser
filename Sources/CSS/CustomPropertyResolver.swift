@@ -48,13 +48,17 @@ struct CustomPropertyResolver {
             let arguments = value[value.index(after: open)..<close]
             let comma = arguments.firstIndex(of: ",")
             let name = arguments[..<(comma ?? close)].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard name.hasPrefix("--"), name.count > 2, !name.contains(where: \.isWhitespace) else { return nil }
+            guard name.hasPrefix("--"), name.count > 2, !name.contains(where: \.isWhitespace) else {
+                return nil
+            }
 
             var replacement = resolve(name, depth: depth + 1)
             // Only a selected fallback creates dependencies. Keep all commas
             // after the first, and distinguish an empty fallback from no fallback.
             if replacement == nil, let comma {
-                let fallback = arguments[value.index(after: comma)...].trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallback = arguments[value.index(after: comma)...].trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                )
                 replacement = substitute(fallback, depth: depth + 1)
             }
             if let replacement {
@@ -74,8 +78,8 @@ struct CustomPropertyResolver {
     }
 }
 
-private extension String {
-    func nextVariable(from start: Index) -> Index? {
+extension String {
+    fileprivate func nextVariable(from start: Index) -> Index? {
         var quote: Character?
         var escaped = false
         for index in self[start...].indices {
@@ -91,7 +95,9 @@ private extension String {
             {
                 if index != startIndex {
                     let previous = self[self.index(before: index)]
-                    if previous.isLetter || previous.isNumber || previous == "_" || previous == "-" { continue }
+                    if previous.isLetter || previous.isNumber || previous == "_" || previous == "-" {
+                        continue
+                    }
                 }
                 return index
             }

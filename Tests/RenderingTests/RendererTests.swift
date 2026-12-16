@@ -5,489 +5,603 @@ import Graphics
 import HTML
 import Layout
 import Metal
-@testable import Rendering
 import XCTest
 
+@testable import Rendering
+
 final class RendererTests: XCTestCase {
-  func testTiledImagesRetainPhaseAndPixelOrder() throws {
-    let tile = try rgbaImage(width: 2, height: 2, pixels: [
-      255,0,0,255, 0,255,0,255,
-      0,0,255,255, 0,0,0,255
-    ])
-    let list = DisplayList(size: CGSize(width: 8, height: 8), commands: [
-      .tile(tile, CGRect(x: 1, y: 1, width: 6, height: 6), pattern: TilePattern(size: CGSize(width: 2, height: 2)))
-    ])
-    let image = try SoftwareRenderer.render(list)
-    XCTAssertEqual(pixel(image, x: 1, y: 1), [255,0,0,255])
-    XCTAssertEqual(pixel(image, x: 6, y: 5), [0,255,0,255])
-    XCTAssertEqual(pixel(image, x: 5, y: 6), [0,0,255,255])
-    try requireMetal()
-    XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
-  }
-
-  func testRepeatingRadialAndLinearGradients() throws {
-    let stops = [(0.0, color(1,0,0)), (1.0, color(1,0,0)), (1.0, color(0,0,1)), (2.0, color(0,0,1))]
-    let radial = try XCTUnwrap(Gradient(origin: SIMD2(0.5,0.5), repeating: true, stops: stops))
-    let linear = try XCTUnwrap(Gradient(origin: .zero, direction: SIMD2(1,0), repeating: false, stops: stops))
-    let list = DisplayList(size: CGSize(width: 8, height: 6), commands: [
-      .gradient(radial, CGRect(x: 0, y: 0, width: 8, height: 3)),
-      .gradient(linear, CGRect(x: 0, y: 3, width: 8, height: 3))
-    ])
-    let image = try SoftwareRenderer.render(list)
-    XCTAssertEqual(pixel(image, x: 2, y: 0), [255,0,0,255])
-    XCTAssertEqual(pixel(image, x: 3, y: 0), [0,0,255,255])
-    XCTAssertEqual(pixel(image, x: 2, y: 3), [0,0,255,255])
-    try requireMetal()
-    XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
-  }
-
-  func testBackgroundTilesUseThePositioningBoxAndPaintOnlyInsideTheClip() throws {
-    let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
-    let list = LayoutEngine.render(document, css: """
-      body { margin: 0 }
-      div {
-        width: 34px; height: 12px; padding: 3px; border: 2px solid transparent;
-        background-image: linear-gradient(to right, red 50%, blue 50%);
-        background-size: 25%100%; background-clip: content-box;
-      }
-      """, viewport: CGSize(width: 44, height: 22)).displayList
-    for scale in [1.0, 2.0] {
-      let image = try SoftwareRenderer.render(list, scale: scale)
-      // Tiles start at the padding edge (2) while the clip starts at the content edge (5).
-      let row = [4, 5, 7, 12, 32, 39].map { pixel(image, x: $0 * Int(scale), y: 7 * Int(scale)) }
-      let white: [UInt8] = [255,255,255,255], red: [UInt8] = [255,0,0,255], blue: [UInt8] = [0,0,255,255]
-      XCTAssertEqual(row, [white, red, blue, red, red, white])
-      if MTLCreateSystemDefaultDevice() != nil {
-        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list, scale: scale)), rgbaBytes(image))
-      }
+    func testTiledImagesRetainPhaseAndPixelOrder() throws {
+        let tile = try rgbaImage(
+            width: 2,
+            height: 2,
+            pixels: [
+                255, 0, 0, 255, 0, 255, 0, 255,
+                0, 0, 255, 255, 0, 0, 0, 255,
+            ]
+        )
+        let list = DisplayList(
+            size: CGSize(width: 8, height: 8),
+            commands: [
+                .tile(
+                    tile,
+                    CGRect(x: 1, y: 1, width: 6, height: 6),
+                    pattern: TilePattern(size: CGSize(width: 2, height: 2))
+                )
+            ]
+        )
+        let image = try SoftwareRenderer.render(list)
+        XCTAssertEqual(pixel(image, x: 1, y: 1), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 6, y: 5), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(image, x: 5, y: 6), [0, 0, 255, 255])
+        try requireMetal()
+        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
-  }
 
-  func testTranslatedGradientCoversEachBoundaryOnce() throws {
-    let list = LayoutEngine.render(HTMLParser.parse("<div></div>"), css: """
-      body { margin: 0 }
-      div { width: 2px; height: 1px; translate: .75px;
-            background: linear-gradient(to right, red 50%, blue 50%) }
-      """, viewport: CGSize(width: 3, height: 1)).displayList
-    // The outer pixels see one quarter red and three quarters blue on white.
-    func check(_ image: CGImage) {
-      XCTAssertEqual(pixel(image, x: 0, y: 0), [255, 192, 192, 255])
-      XCTAssertEqual(pixel(image, x: 1, y: 0), [255, 0, 0, 255])
-      XCTAssertEqual(pixel(image, x: 2, y: 0), [64, 64, 255, 255])
+    func testRepeatingRadialAndLinearGradients() throws {
+        let stops = [
+            (0.0, color(1, 0, 0)), (1.0, color(1, 0, 0)), (1.0, color(0, 0, 1)), (2.0, color(0, 0, 1)),
+        ]
+        let radial = try XCTUnwrap(Gradient(origin: SIMD2(0.5, 0.5), repeating: true, stops: stops))
+        let linear = try XCTUnwrap(
+            Gradient(origin: .zero, direction: SIMD2(1, 0), repeating: false, stops: stops)
+        )
+        let list = DisplayList(
+            size: CGSize(width: 8, height: 6),
+            commands: [
+                .gradient(radial, CGRect(x: 0, y: 0, width: 8, height: 3)),
+                .gradient(linear, CGRect(x: 0, y: 3, width: 8, height: 3)),
+            ]
+        )
+        let image = try SoftwareRenderer.render(list)
+        XCTAssertEqual(pixel(image, x: 2, y: 0), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 3, y: 0), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(image, x: 2, y: 3), [0, 0, 255, 255])
+        try requireMetal()
+        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
-    check(try SoftwareRenderer.render(list))
-    try requireMetal()
-    check(try MetalRenderer().render(list))
-  }
 
-  func testRoundRepeatBlendsAcrossAFractionalTileBoundary() throws {
-    let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
-    let list = LayoutEngine.render(document, css: """
-      body { margin: 0 }
-      div { width: 5px; height: 1px;
-            background: linear-gradient(to right, red 50%, blue 50%) 0 0 / 3px 100% round no-repeat }
-      """, viewport: CGSize(width: 5, height: 1)).displayList
-    // Two tiles fill five pixels. The middle pixel straddles the red/blue seam.
-    let midpoint: [UInt8] = [128, 0, 128, 255]
-    XCTAssertEqual(pixel(try SoftwareRenderer.render(list), x: 2, y: 0), midpoint)
-    try requireMetal()
-    XCTAssertEqual(pixel(try MetalRenderer().render(list), x: 2, y: 0), midpoint)
-  }
-
-  func testDefaultRadialGradientIsAnEllipseThroughTheFarthestCorner() throws {
-    let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
-    let list = LayoutEngine.render(document, css: """
-      body { margin: 0 }
-      div { width: 40px; height: 10px; background-image: radial-gradient(red 50%, blue 50%) }
-      """, viewport: CGSize(width: 40, height: 10)).displayList
-    let image = try SoftwareRenderer.render(list)
-    // Halfway to the corner gives radii of 10√2 horizontally and 2.5√2 vertically.
-    XCTAssertEqual(pixel(image, x: 20, y: 0), [0,0,255,255])
-    XCTAssertEqual(pixel(image, x: 31, y: 5), [255,0,0,255])
-    try requireMetal()
-    XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
-  }
-
-  func testSoftwareRendererUsesTopLeftCSSCoordinates() throws {
-    let image = try SoftwareRenderer.render(
-      DisplayList(
-        size: CGSize(width: 4, height: 4),
-        commands: [.fill(CGRect(x: 0, y: 0, width: 2, height: 2), color(1, 0, 0), radius: 0)]
-      ))
-
-    XCTAssertEqual(pixel(image, x: 0, y: 0), [255, 0, 0, 255])
-    XCTAssertEqual(pixel(image, x: 0, y: 3), [0, 0, 0, 0])
-  }
-
-  func testSoftwareRendererHonorsNestedClipAndRestore() throws {
-    let list = DisplayList(
-      size: CGSize(width: 8, height: 8),
-      commands: [
-        .fill(CGRect(x: 0, y: 0, width: 8, height: 8), color(0, 0, 1), radius: 0),
-        .clip(CGRect(x: 2, y: 2, width: 2, height: 2), radius: 0),
-        .fill(CGRect(x: 0, y: 0, width: 8, height: 8), color(1, 0, 0), radius: 0),
-        .restore,
-        .fill(CGRect(x: 6, y: 6, width: 2, height: 2), color(0, 1, 0), radius: 0),
-      ])
-    let image = try SoftwareRenderer.render(list)
-
-    XCTAssertEqual(pixel(image, x: 2, y: 2), [255, 0, 0, 255])
-    XCTAssertEqual(pixel(image, x: 0, y: 0), [0, 0, 255, 255])
-    XCTAssertEqual(pixel(image, x: 7, y: 7), [0, 255, 0, 255])
-  }
-
-  func testOpacityCompositesOverlappingDescendantsAsOneGroup() throws {
-    let document = HTMLParser.parse("<div><i></i></div>")
-    let list = LayoutEngine.render(document, css: """
-      body { margin: 0; background: blue }
-      div { width: 4px; height: 2px; background: red; opacity: 50%; box-shadow: 2px 0 black }
-      i { display: block; width: 2px; height: 2px; background: lime }
-      """, viewport: CGSize(width: 6, height: 2)).displayList
-
-    // The child occludes the red background before the group blends with blue.
-    func check(_ image: CGImage) {
-      XCTAssertEqual(pixel(image, x: 1, y: 1), [0, 128, 127, 255])
-      XCTAssertEqual(pixel(image, x: 3, y: 1), [128, 0, 127, 255])
-      XCTAssertEqual(pixel(image, x: 5, y: 1), [0, 0, 127, 255])
+    func testBackgroundTilesUseThePositioningBoxAndPaintOnlyInsideTheClip() throws {
+        let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                div {
+                  width: 34px; height: 12px; padding: 3px; border: 2px solid transparent;
+                  background-image: linear-gradient(to right, red 50%, blue 50%);
+                  background-size: 25%100%; background-clip: content-box;
+                }
+                """,
+            viewport: CGSize(width: 44, height: 22)
+        ).displayList
+        for scale in [1.0, 2.0] {
+            let image = try SoftwareRenderer.render(list, scale: scale)
+            // Tiles start at the padding edge (2) while the clip starts at the content edge (5).
+            let row = [4, 5, 7, 12, 32, 39].map { pixel(image, x: $0 * Int(scale), y: 7 * Int(scale)) }
+            let white: [UInt8] = [255, 255, 255, 255]
+            let red: [UInt8] = [255, 0, 0, 255]
+            let blue: [UInt8] = [0, 0, 255, 255]
+            XCTAssertEqual(row, [white, red, blue, red, red, white])
+            if MTLCreateSystemDefaultDevice() != nil {
+                XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list, scale: scale)), rgbaBytes(image))
+            }
+        }
     }
-    check(try SoftwareRenderer.render(list))
-    if MTLCreateSystemDefaultDevice() != nil {
-      check(try MetalRenderer().render(list))
+
+    func testTranslatedGradientCoversEachBoundaryOnce() throws {
+        let list = LayoutEngine.render(
+            HTMLParser.parse("<div></div>"),
+            css: """
+                body { margin: 0 }
+                div { width: 2px; height: 1px; translate: .75px;
+                      background: linear-gradient(to right, red 50%, blue 50%) }
+                """,
+            viewport: CGSize(width: 3, height: 1)
+        ).displayList
+        // The outer pixels see one quarter red and three quarters blue on white.
+        func check(_ image: CGImage) {
+            XCTAssertEqual(pixel(image, x: 0, y: 0), [255, 192, 192, 255])
+            XCTAssertEqual(pixel(image, x: 1, y: 0), [255, 0, 0, 255])
+            XCTAssertEqual(pixel(image, x: 2, y: 0), [64, 64, 255, 255])
+        }
+        check(try SoftwareRenderer.render(list))
+        try requireMetal()
+        check(try MetalRenderer().render(list))
     }
-  }
 
-  func testOpacityGroupsRespectNestedClipsAtBackingScales() throws {
-    let group = DrawCommand.opacityGroup(
-      bounds: CGRect(x: 1, y: 1, width: 2, height: 2), value: 0.5,
-      commands: [
-        .fill(CGRect(x: 1, y: 1, width: 2, height: 2), color(1, 0, 0), radius: 0),
-        .opacityGroup(
-          bounds: CGRect(x: 2, y: 2, width: 1, height: 1), value: 0.5,
-          commands: [.fill(CGRect(x: 2, y: 2, width: 1, height: 1), color(0, 1, 0), radius: 0)])
-      ])
-    let list = DisplayList(size: CGSize(width: 4, height: 4), commands: [
-      .fill(CGRect(x: 0, y: 0, width: 4, height: 4), color(0, 0, 1), radius: 0),
-      .clip(CGRect(x: 1, y: 1, width: 2, height: 2), radius: 0), group, .restore
-    ])
-    for scale in [1.0, 2.0] {
-      let software = try SoftwareRenderer.render(list, scale: scale)
-      let factor = Int(scale)
-      XCTAssertEqual(pixel(software, x: 0, y: 0), [0, 0, 255, 255])
-      XCTAssertEqual(pixel(software, x: factor, y: factor), [128, 0, 127, 255])
-      XCTAssertEqual(pixel(software, x: 2 * factor, y: 2 * factor), [64, 64, 127, 255])
-      if MTLCreateSystemDefaultDevice() != nil {
-        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list, scale: scale)), rgbaBytes(software))
-      }
+    func testRoundRepeatBlendsAcrossAFractionalTileBoundary() throws {
+        let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                div { width: 5px; height: 1px;
+                      background: linear-gradient(to right, red 50%, blue 50%) 0 0 / 3px 100% round no-repeat }
+                """,
+            viewport: CGSize(width: 5, height: 1)
+        ).displayList
+        // Two tiles fill five pixels. The middle pixel straddles the red/blue seam.
+        let midpoint: [UInt8] = [128, 0, 128, 255]
+        XCTAssertEqual(pixel(try SoftwareRenderer.render(list), x: 2, y: 0), midpoint)
+        try requireMetal()
+        XCTAssertEqual(pixel(try MetalRenderer().render(list), x: 2, y: 0), midpoint)
     }
-  }
 
-  func testOpacityGroupKeepsItsOriginAtAFractionalBackingScale() throws {
-    let origin = 2.0 / 3.0
-    let list = DisplayList(size: CGSize(width: 4, height: 4), commands: [
-      .fill(CGRect(x: 0, y: 0, width: 4, height: 4), color(0, 0, 1), radius: 0),
-      .opacityGroup(
-        bounds: CGRect(x: origin, y: origin, width: 2, height: 2), value: 0.5,
-        commands: [.fill(CGRect(x: origin, y: origin, width: 2, height: 2), color(1, 0, 0), radius: 0)])
-    ])
-    let software = try SoftwareRenderer.render(list, scale: 1.5)
-    XCTAssertEqual(pixel(software, x: 2, y: 2), [128, 0, 127, 255])
-    if MTLCreateSystemDefaultDevice() != nil {
-      XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list, scale: 1.5)), rgbaBytes(software))
+    func testDefaultRadialGradientIsAnEllipseThroughTheFarthestCorner() throws {
+        let document = HTMLParser.parse("<!doctype html><body><div></div></body>")
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                div { width: 40px; height: 10px; background-image: radial-gradient(red 50%, blue 50%) }
+                """,
+            viewport: CGSize(width: 40, height: 10)
+        ).displayList
+        let image = try SoftwareRenderer.render(list)
+        // Halfway to the corner gives radii of 10√2 horizontally and 2.5√2 vertically.
+        XCTAssertEqual(pixel(image, x: 20, y: 0), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(image, x: 31, y: 5), [255, 0, 0, 255])
+        try requireMetal()
+        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
-  }
 
-  func testGroupOpacityPreservesSpacedGlyphInk() throws {
-    func render(opacity: Double) throws -> [UInt8] {
-      let document = HTMLParser.parse("<div>H\u{00a0}H</div>")
-      let list = LayoutEngine.render(document, css: """
-        body { margin: 0; background: white }
-        div { font: 16px/24px Times; word-spacing: 26px; color: black; opacity: \(opacity) }
-        """, viewport: CGSize(width: 72, height: 24)).displayList
-      return rgbaBytes(try SoftwareRenderer.render(list))
+    func testSoftwareRendererUsesTopLeftCSSCoordinates() throws {
+        let image = try SoftwareRenderer.render(
+            DisplayList(
+                size: CGSize(width: 4, height: 4),
+                commands: [.fill(CGRect(x: 0, y: 0, width: 2, height: 2), color(1, 0, 0), radius: 0)]
+            )
+        )
+
+        XCTAssertEqual(pixel(image, x: 0, y: 0), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 0, y: 3), [0, 0, 0, 0])
     }
-    let solid = try render(opacity: 1)
-    let translucent = try render(opacity: 0.5)
-    // Every pixel covered by the second glyph should retain half its ink.
-    let ink = solid.indices.filter { $0 % 4 == 0 && $0 / 4 % 72 > 36 && solid[$0] < 160 }
-    XCTAssertFalse(ink.isEmpty)
-    XCTAssertTrue(ink.allSatisfy { abs(2 * Int(translucent[$0]) - Int(solid[$0]) - 255) <= 2 })
-  }
 
-  func testNestedInlineOpacityBlendsOverlappingLinesOnceAndKeepsLinks() throws {
-    let document = HTMLParser.parse("<a href='#next'><span>HH HH HH</span></a>")
-    func layout(_ alpha: Double) -> LayoutResult {
-      LayoutEngine.render(document, css: """
-        body { margin:0; background:white; font:20px/10px Helvetica }
-        a, span { opacity:\(alpha); color:black; text-decoration:line-through; text-decoration-thickness:6px }
-        """, viewport: CGSize(width: 40, height: 40))
+    func testSoftwareRendererHonorsNestedClipAndRestore() throws {
+        let list = DisplayList(
+            size: CGSize(width: 8, height: 8),
+            commands: [
+                .fill(CGRect(x: 0, y: 0, width: 8, height: 8), color(0, 0, 1), radius: 0),
+                .clip(CGRect(x: 2, y: 2, width: 2, height: 2), radius: 0),
+                .fill(CGRect(x: 0, y: 0, width: 8, height: 8), color(1, 0, 0), radius: 0),
+                .restore,
+                .fill(CGRect(x: 6, y: 6, width: 2, height: 2), color(0, 1, 0), radius: 0),
+            ]
+        )
+        let image = try SoftwareRenderer.render(list)
+
+        XCTAssertEqual(pixel(image, x: 2, y: 2), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 0, y: 0), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(image, x: 7, y: 7), [0, 255, 0, 255])
     }
-    let faded = layout(0.5)
-    XCTAssertGreaterThan(faded.links.count, 1)
-    XCTAssertEqual(faded.links, layout(1).links)
-    func check(_ image: CGImage) {
-      let pixels = rgbaBytes(image)
-      let darkest = stride(from: 0, to: pixels.count, by: 4).map { pixels[$0] }.min()
-      XCTAssertEqual(darkest, 191)
+
+    func testOpacityCompositesOverlappingDescendantsAsOneGroup() throws {
+        let document = HTMLParser.parse("<div><i></i></div>")
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: blue }
+                div { width: 4px; height: 2px; background: red; opacity: 50%; box-shadow: 2px 0 black }
+                i { display: block; width: 2px; height: 2px; background: lime }
+                """,
+            viewport: CGSize(width: 6, height: 2)
+        ).displayList
+
+        // The child occludes the red background before the group blends with blue.
+        func check(_ image: CGImage) {
+            XCTAssertEqual(pixel(image, x: 1, y: 1), [0, 128, 127, 255])
+            XCTAssertEqual(pixel(image, x: 3, y: 1), [128, 0, 127, 255])
+            XCTAssertEqual(pixel(image, x: 5, y: 1), [0, 0, 127, 255])
+        }
+        check(try SoftwareRenderer.render(list))
+        if MTLCreateSystemDefaultDevice() != nil {
+            check(try MetalRenderer().render(list))
+        }
     }
-    check(try SoftwareRenderer.render(faded.displayList))
-    if MTLCreateSystemDefaultDevice() != nil {
-      check(try MetalRenderer().render(faded.displayList))
+
+    func testOpacityGroupsRespectNestedClipsAtBackingScales() throws {
+        let group = DrawCommand.opacityGroup(
+            bounds: CGRect(x: 1, y: 1, width: 2, height: 2),
+            value: 0.5,
+            commands: [
+                .fill(CGRect(x: 1, y: 1, width: 2, height: 2), color(1, 0, 0), radius: 0),
+                .opacityGroup(
+                    bounds: CGRect(x: 2, y: 2, width: 1, height: 1),
+                    value: 0.5,
+                    commands: [.fill(CGRect(x: 2, y: 2, width: 1, height: 1), color(0, 1, 0), radius: 0)]
+                ),
+            ]
+        )
+        let list = DisplayList(
+            size: CGSize(width: 4, height: 4),
+            commands: [
+                .fill(CGRect(x: 0, y: 0, width: 4, height: 4), color(0, 0, 1), radius: 0),
+                .clip(CGRect(x: 1, y: 1, width: 2, height: 2), radius: 0), group, .restore,
+            ]
+        )
+        for scale in [1.0, 2.0] {
+            let software = try SoftwareRenderer.render(list, scale: scale)
+            let factor = Int(scale)
+            XCTAssertEqual(pixel(software, x: 0, y: 0), [0, 0, 255, 255])
+            XCTAssertEqual(pixel(software, x: factor, y: factor), [128, 0, 127, 255])
+            XCTAssertEqual(pixel(software, x: 2 * factor, y: 2 * factor), [64, 64, 127, 255])
+            if MTLCreateSystemDefaultDevice() != nil {
+                XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list, scale: scale)), rgbaBytes(software))
+            }
+        }
     }
-  }
 
-  func testOpacityGroupHonorsItsInternalClip() throws {
-    let document = HTMLParser.parse("<div><i></i></div>")
-    let list = LayoutEngine.render(document, css: """
-      body { margin: 0; background: blue }
-      div { width: 1px; height: 1px; overflow: hidden; opacity: .5 }
-      i { display: block; width: 5000px; height: 5000px; background: red }
-      """, viewport: CGSize(width: 2, height: 2)).displayList
-    let software = try SoftwareRenderer.render(list)
-    XCTAssertEqual(pixel(software, x: 0, y: 0), [128, 0, 127, 255])
-    XCTAssertEqual(pixel(software, x: 1, y: 1), [0, 0, 255, 255])
-    if MTLCreateSystemDefaultDevice() != nil {
-      XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(software))
+    func testOpacityGroupKeepsItsOriginAtAFractionalBackingScale() throws {
+        let origin = 2.0 / 3.0
+        let list = DisplayList(
+            size: CGSize(width: 4, height: 4),
+            commands: [
+                .fill(CGRect(x: 0, y: 0, width: 4, height: 4), color(0, 0, 1), radius: 0),
+                .opacityGroup(
+                    bounds: CGRect(x: origin, y: origin, width: 2, height: 2),
+                    value: 0.5,
+                    commands: [
+                        .fill(CGRect(x: origin, y: origin, width: 2, height: 2), color(1, 0, 0), radius: 0)
+                    ]
+                ),
+            ]
+        )
+        let software = try SoftwareRenderer.render(list, scale: 1.5)
+        XCTAssertEqual(pixel(software, x: 2, y: 2), [128, 0, 127, 255])
+        if MTLCreateSystemDefaultDevice() != nil {
+            XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list, scale: 1.5)), rgbaBytes(software))
+        }
     }
-  }
 
-  func testSoftwareRendererScalesTheBackingStore() throws {
-    let image = try SoftwareRenderer.render(
-      DisplayList(
-        size: CGSize(width: 3, height: 2),
-        commands: [.fill(CGRect(x: 0, y: 0, width: 3, height: 2), color(1, 1, 1), radius: 0)]),
-      scale: 2
-    )
-
-    XCTAssertEqual(image.width, 6)
-    XCTAssertEqual(image.height, 4)
-    XCTAssertEqual(pixel(image, x: 5, y: 3), [255, 255, 255, 255])
-  }
-
-  func testFractionalTextOriginsPreserveGlyphCoverageAcrossFrames() throws {
-    let font = CTFontCreateWithName("Helvetica" as CFString, 17, nil)
-    let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
-    func sample(
-      _ text: String = "Leaf gy", x: Double = 8.25, y: Double = 19.25,
-      ink: Color = SIMD4(1, 0, 0, 1), spacing: TextSpacing = .init(letter: 0.25)
-    ) -> DisplayList {
-      DisplayList(
-        size: CGSize(width: 88, height: 32),
-        commands: [.text(text, font, ink, origin: CGPoint(x: x, y: y), spacing: spacing)])
+    func testGroupOpacityPreservesSpacedGlyphInk() throws {
+        func render(opacity: Double) throws -> [UInt8] {
+            let document = HTMLParser.parse("<div>H\u{00a0}H</div>")
+            let list = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin: 0; background: white }
+                    div { font: 16px/24px Times; word-spacing: 26px; color: black; opacity: \(opacity) }
+                    """,
+                viewport: CGSize(width: 72, height: 24)
+            ).displayList
+            return rgbaBytes(try SoftwareRenderer.render(list))
+        }
+        let solid = try render(opacity: 1)
+        let translucent = try render(opacity: 0.5)
+        // Every pixel covered by the second glyph should retain half its ink.
+        let ink = solid.indices.filter { $0 % 4 == 0 && $0 / 4 % 72 > 36 && solid[$0] < 160 }
+        XCTAssertFalse(ink.isEmpty)
+        XCTAssertTrue(ink.allSatisfy { abs(2 * Int(translucent[$0]) - Int(solid[$0]) - 255) <= 2 })
     }
-    for scale in [1.0, 2.0] {
-      func glyph(at phase: Double) throws -> [UInt8] {
-        let frame = sample("H", x: 8 + phase / scale)
-        return rgbaBytes(try SoftwareRenderer.render(frame, scale: scale))
-      }
-      XCTAssertTrue(try glyph(at: 0) == glyph(at: 0.0625))
-      XCTAssertTrue(try glyph(at: 0.125) == glyph(at: 0.25))
-      XCTAssertFalse(try glyph(at: 0) == glyph(at: 0.25))
 
-      let image = try SoftwareRenderer.render(sample(), scale: scale)
-      let baseline = (19.25 * scale).rounded() / scale
-      let aligned = try SoftwareRenderer.render(sample(y: baseline), scale: scale)
-      let shifted = try SoftwareRenderer.render(sample(x: 8, y: baseline), scale: scale)
-      XCTAssertTrue(rgbaBytes(image) == rgbaBytes(aligned), "Vertical baselines snap to device pixels")
-      XCTAssertFalse(rgbaBytes(image) == rgbaBytes(shifted), "Horizontal positions retain subpixel precision")
-      XCTAssertGreaterThan(numberOfOpaquePixels(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)), 0)
-      guard let renderer else { continue }
-      let frames = [
-        sample(), sample(x: 11.25, y: 22.25), sample(x: 8), sample(y: 19.75),
-        sample("Wind"), sample(ink: color(0, 0, 1)), sample(spacing: .init(letter: 1)),
-        sample(spacing: .init(letter: 0.25, word: 3)),
-      ]
-      for (index, frame) in frames.enumerated() {
-        let gpu = try renderer.render(frame, scale: scale)
-        let cpu = try SoftwareRenderer.render(frame, scale: scale)
-        XCTAssertTrue(rgbaBytes(gpu) == rgbaBytes(cpu), "Text coverage changed in frame \(index) at scale \(scale)")
-      }
+    func testNestedInlineOpacityBlendsOverlappingLinesOnceAndKeepsLinks() throws {
+        let document = HTMLParser.parse("<a href='#next'><span>HH HH HH</span></a>")
+        func layout(_ alpha: Double) -> LayoutResult {
+            LayoutEngine.render(
+                document,
+                css: """
+                    body { margin:0; background:white; font:20px/10px Helvetica }
+                    a, span { opacity:\(alpha); color:black; text-decoration:line-through; text-decoration-thickness:6px }
+                    """,
+                viewport: CGSize(width: 40, height: 40)
+            )
+        }
+        let faded = layout(0.5)
+        XCTAssertGreaterThan(faded.links.count, 1)
+        XCTAssertEqual(faded.links, layout(1).links)
+        func check(_ image: CGImage) {
+            let pixels = rgbaBytes(image)
+            let darkest = stride(from: 0, to: pixels.count, by: 4).map { pixels[$0] }.min()
+            XCTAssertEqual(darkest, 191)
+        }
+        check(try SoftwareRenderer.render(faded.displayList))
+        if MTLCreateSystemDefaultDevice() != nil {
+            check(try MetalRenderer().render(faded.displayList))
+        }
     }
-  }
 
-  func testImageRowOrderIsPreservedInSoftwareAndMetal() throws {
-    try requireMetal()
-    let source = try rgbaImage(
-      width: 2, height: 2,
-      pixels: [
-        255, 0, 0, 255, 0, 255, 0, 255,
-        0, 0, 255, 255, 255, 255, 255, 255,
-      ])
-    let list = DisplayList(
-      size: CGSize(width: 2, height: 2),
-      commands: [
-        .image(source, CGRect(x: 0, y: 0, width: 2, height: 2))
-      ])
-    let software = try SoftwareRenderer.render(list)
-    let metal = try MetalRenderer().render(list)
-
-    XCTAssertEqual(pixel(software, x: 0, y: 0), [255, 0, 0, 255])
-    XCTAssertEqual(pixel(software, x: 1, y: 0), [0, 255, 0, 255])
-    XCTAssertEqual(pixel(software, x: 0, y: 1), [0, 0, 255, 255])
-    XCTAssertEqual(pixel(software, x: 1, y: 1), [255, 255, 255, 255])
-    XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
-  }
-
-  func testMetalCompositorMatchesSoftwareForPixelAlignedFill() throws {
-    try requireMetal()
-    let list = DisplayList(
-      size: CGSize(width: 8, height: 8),
-      commands: [.fill(CGRect(x: 0, y: 0, width: 4, height: 4), color(1, 0, 0), radius: 0)])
-
-    XCTAssertEqual(
-      rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(try SoftwareRenderer.render(list)))
-  }
-
-  func testMetalCompositorHonorsClipStack() throws {
-    try requireMetal()
-    let list = DisplayList(
-      size: CGSize(width: 8, height: 8),
-      commands: [
-        .clip(CGRect(x: 2, y: 2, width: 3, height: 3), radius: 0),
-        .fill(CGRect(x: 0, y: 0, width: 8, height: 8), color(0, 1, 0), radius: 0),
-        .restore,
-      ])
-    let image = try MetalRenderer().render(list)
-
-    XCTAssertEqual(pixel(image, x: 2, y: 2), [0, 255, 0, 255])
-    XCTAssertEqual(pixel(image, x: 1, y: 1), [0, 0, 0, 0])
-  }
-
-  func testMetalCompositorAppliesBackingScaleToGeometry() throws {
-    try requireMetal()
-    let list = DisplayList(
-      size: CGSize(width: 3, height: 2),
-      commands: [.fill(CGRect(x: 1, y: 0, width: 1, height: 1), color(0, 0, 1), radius: 0)])
-    let image = try MetalRenderer().render(list, scale: 2)
-
-    XCTAssertEqual(image.width, 6)
-    XCTAssertEqual(image.height, 4)
-    XCTAssertEqual(pixel(image, x: 2, y: 0), [0, 0, 255, 255])
-    XCTAssertEqual(pixel(image, x: 1, y: 0), [0, 0, 0, 0])
-  }
-
-  func testMixedBordersKeepDotAndDashGapsAtEachScale() throws {
-    let document = HTMLParser.parse("<div></div>")
-    let css = """
-      body { margin: 0 }
-      div { box-sizing: border-box; width: 33px; height: 28px;
-            border-top: .5px dotted black; border-left: 4px dotted red; border-right: 3px dashed blue }
-      """
-    let white: [UInt8] = [255, 255, 255, 255]
-    for scale in [1, 2] {
-      let list = LayoutEngine.render(
-        document, css: css, viewport: CGSize(width: 33, height: 28), scale: Double(scale)).displayList
-      func check(_ image: CGImage) {
-        let top = (8 * scale..<24 * scale).map { pixel(image, x: $0, y: 0) }
-        XCTAssertTrue(top.contains([0, 0, 0, 255]) && top.contains(white))
-        XCTAssertEqual(pixel(image, x: 2 * scale, y: 10 * scale), [255, 0, 0, 255])
-        XCTAssertEqual(pixel(image, x: 2 * scale, y: 6 * scale), white)
-        XCTAssertNotEqual(pixel(image, x: 0, y: 8 * scale), [255, 0, 0, 255])
-        let dashes = (3 * scale..<25 * scale).map { pixel(image, x: 31 * scale, y: $0) }
-        XCTAssertTrue(dashes.contains(white))
-        XCTAssertTrue(dashes.split { $0 != [0, 0, 255, 255] }.contains { $0.count >= 4 * scale })
-      }
-      check(try SoftwareRenderer.render(list, scale: Double(scale)))
-      if MTLCreateSystemDefaultDevice() != nil {
-        check(try MetalRenderer().render(list, scale: Double(scale)))
-      }
+    func testOpacityGroupHonorsItsInternalClip() throws {
+        let document = HTMLParser.parse("<div><i></i></div>")
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; background: blue }
+                div { width: 1px; height: 1px; overflow: hidden; opacity: .5 }
+                i { display: block; width: 5000px; height: 5000px; background: red }
+                """,
+            viewport: CGSize(width: 2, height: 2)
+        ).displayList
+        let software = try SoftwareRenderer.render(list)
+        XCTAssertEqual(pixel(software, x: 0, y: 0), [128, 0, 127, 255])
+        XCTAssertEqual(pixel(software, x: 1, y: 1), [0, 0, 255, 255])
+        if MTLCreateSystemDefaultDevice() != nil {
+            XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(software))
+        }
     }
-  }
 
-  func testMetalCompositorRendersAnInsideStroke() throws {
-    try requireMetal()
-    let list = DisplayList(
-      size: CGSize(width: 8, height: 8),
-      commands: [
-        .stroke(CGRect(x: 1, y: 1, width: 6, height: 6), color(1, 0, 1), width: 2, radius: 0)
-      ])
-    let image = try MetalRenderer().render(list)
+    func testSoftwareRendererScalesTheBackingStore() throws {
+        let image = try SoftwareRenderer.render(
+            DisplayList(
+                size: CGSize(width: 3, height: 2),
+                commands: [.fill(CGRect(x: 0, y: 0, width: 3, height: 2), color(1, 1, 1), radius: 0)]
+            ),
+            scale: 2
+        )
 
-    XCTAssertEqual(pixel(image, x: 1, y: 1), [255, 0, 255, 255])
-    XCTAssertEqual(pixel(image, x: 4, y: 4), [0, 0, 0, 0])
-  }
-
-  func testShadowsRespectSpreadAndClipToTheOriginalBoxAtEachScale() throws {
-    let rect = CGRect(x: 10, y: 10, width: 8, height: 8)
-    let list = DisplayList(
-      size: CGSize(width: 32, height: 32),
-      commands: [
-        .fill(CGRect(x: 10, y: 21, width: 2, height: 1), color(64/255, 128/255, 192/255), radius: 0),
-        .shadow(BoxShadow(rect, color: color(0, 0, 0, 0.8), blur: 1, offset: CGSize(width: 0, height: 5))),
-        .shadow(BoxShadow(rect, color: color(1, 0, 0), spread: 2)),
-        .shadow(BoxShadow(rect, color: color(0, 1, 0), spread: 1, inset: true)),
-      ])
-    for scale in [1, 2] {
-      let software = try SoftwareRenderer.render(list, scale: Double(scale))
-      XCTAssertEqual(pixel(software, x: 14 * scale, y: 7 * scale), [0, 0, 0, 0])
-      XCTAssertEqual(pixel(software, x: 14 * scale, y: 8 * scale), [255, 0, 0, 255])
-      XCTAssertEqual(pixel(software, x: 14 * scale, y: 10 * scale), [0, 255, 0, 255])
-      XCTAssertEqual(pixel(software, x: 14 * scale, y: 14 * scale), [0, 0, 0, 0])
-      XCTAssertGreaterThan(pixel(software, x: 14 * scale, y: 21 * scale)[3], 180)
-      XCTAssertEqual(pixel(software, x: 11 * scale, y: 21 * scale), [13, 26, 39, 255])
-      if MTLCreateSystemDefaultDevice()?.supportsFamily(.apple2) == true {
-        let metal = try MetalRenderer().render(list, scale: Double(scale))
-        XCTAssertTrue(rgbaBytes(metal) == rgbaBytes(software))
-      }
+        XCTAssertEqual(image.width, 6)
+        XCTAssertEqual(image.height, 4)
+        XCTAssertEqual(pixel(image, x: 5, y: 3), [255, 255, 255, 255])
     }
-  }
 
-  func testInvalidScaleIsRejected() {
-    XCTAssertThrowsError(
-      try SoftwareRenderer.render(DisplayList(size: CGSize(width: 1, height: 1)), scale: 0))
-    XCTAssertThrowsError(
-      try SoftwareRenderer.render(DisplayList(size: CGSize(width: 1, height: 1)), scale: .infinity))
-    XCTAssertThrowsError(
-      try SoftwareRenderer.render(DisplayList(size: CGSize(width: 20_000, height: 20_000))))
-    if MTLCreateSystemDefaultDevice() != nil {
-      XCTAssertThrowsError(
-        try MetalRenderer().render(DisplayList(size: CGSize(width: 20_000, height: 20_000))))
+    func testFractionalTextOriginsPreserveGlyphCoverageAcrossFrames() throws {
+        let font = CTFontCreateWithName("Helvetica" as CFString, 17, nil)
+        let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        func sample(
+            _ text: String = "Leaf gy",
+            x: Double = 8.25,
+            y: Double = 19.25,
+            ink: Color = SIMD4(1, 0, 0, 1),
+            spacing: TextSpacing = .init(letter: 0.25)
+        ) -> DisplayList {
+            DisplayList(
+                size: CGSize(width: 88, height: 32),
+                commands: [.text(text, font, ink, origin: CGPoint(x: x, y: y), spacing: spacing)]
+            )
+        }
+        for scale in [1.0, 2.0] {
+            func glyph(at phase: Double) throws -> [UInt8] {
+                let frame = sample("H", x: 8 + phase / scale)
+                return rgbaBytes(try SoftwareRenderer.render(frame, scale: scale))
+            }
+            XCTAssertTrue(try glyph(at: 0) == glyph(at: 0.0625))
+            XCTAssertTrue(try glyph(at: 0.125) == glyph(at: 0.25))
+            XCTAssertFalse(try glyph(at: 0) == glyph(at: 0.25))
+
+            let image = try SoftwareRenderer.render(sample(), scale: scale)
+            let baseline = (19.25 * scale).rounded() / scale
+            let aligned = try SoftwareRenderer.render(sample(y: baseline), scale: scale)
+            let shifted = try SoftwareRenderer.render(sample(x: 8, y: baseline), scale: scale)
+            XCTAssertTrue(rgbaBytes(image) == rgbaBytes(aligned), "Vertical baselines snap to device pixels")
+            XCTAssertFalse(
+                rgbaBytes(image) == rgbaBytes(shifted),
+                "Horizontal positions retain subpixel precision"
+            )
+            XCTAssertGreaterThan(
+                numberOfOpaquePixels(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height)),
+                0
+            )
+            guard let renderer else { continue }
+            let frames = [
+                sample(), sample(x: 11.25, y: 22.25), sample(x: 8), sample(y: 19.75),
+                sample("Wind"), sample(ink: color(0, 0, 1)), sample(spacing: .init(letter: 1)),
+                sample(spacing: .init(letter: 0.25, word: 3)),
+            ]
+            for (index, frame) in frames.enumerated() {
+                let gpu = try renderer.render(frame, scale: scale)
+                let cpu = try SoftwareRenderer.render(frame, scale: scale)
+                XCTAssertTrue(
+                    rgbaBytes(gpu) == rgbaBytes(cpu),
+                    "Text coverage changed in frame \(index) at scale \(scale)"
+                )
+            }
+        }
     }
-  }
 
-  func testAlignedReadbackByteCountDoesNotQuadruple() throws {
-    let bytesPerRow = alignedBytesPerRow(for: 100)
-    XCTAssertEqual(bytesPerRow, 512)
-    XCTAssertEqual(try checkedByteCount(bytesPerRow: bytesPerRow, height: 10), 5_120)
-    XCTAssertEqual(try checkedByteCount(width: 100, height: 10), 4_000)
-  }
+    func testImageRowOrderIsPreservedInSoftwareAndMetal() throws {
+        try requireMetal()
+        let source = try rgbaImage(
+            width: 2,
+            height: 2,
+            pixels: [
+                255, 0, 0, 255, 0, 255, 0, 255,
+                0, 0, 255, 255, 255, 255, 255, 255,
+            ]
+        )
+        let list = DisplayList(
+            size: CGSize(width: 2, height: 2),
+            commands: [
+                .image(source, CGRect(x: 0, y: 0, width: 2, height: 2))
+            ]
+        )
+        let software = try SoftwareRenderer.render(list)
+        let metal = try MetalRenderer().render(list)
 
-  func testMetalQuantizesEachOpacityGroupBeforeCompositing() throws {
-    try requireMetal()
-    let pixelBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
-    let list = DisplayList(size: pixelBounds.size, commands: [
-      .fill(pixelBounds, color(0.2, 0.4, 0.7), radius: 0),
-      .opacityGroup(
-        bounds: pixelBounds, value: 0.37,
-        commands: [.fill(pixelBounds, color(0.8, 0.1, 0.3), radius: 0)]),
-      .opacityGroup(
-        bounds: pixelBounds, value: 0.61,
-        commands: [.fill(pixelBounds, color(0.1, 0.9, 0.4), radius: 0)]),
-    ])
-    let software = try SoftwareRenderer.render(list)
-    XCTAssertEqual(pixel(software, x: 0, y: 0), [58, 170, 117, 255])
-    XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(software))
-  }
-
-  private func requireMetal() throws {
-    try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "This macOS host has no Metal device.")
-  }
-
-  private func color(_ red: Float, _ green: Float, _ blue: Float, _ alpha: Float = 1) -> Color {
-    SIMD4(red, green, blue, alpha)
-  }
-
-  private func pixel(_ image: CGImage, x: Int, y: Int) -> [UInt8] {
-    let bytes = rgbaBytes(image)
-    let offset = (y * image.width + x) * 4
-    return Array(bytes[offset..<offset + 4])
-  }
-
-  private func numberOfOpaquePixels(_ image: CGImage, in rect: CGRect) -> Int {
-    let bytes = rgbaBytes(image)
-    return (Int(rect.minY)..<Int(rect.maxY)).reduce(into: 0) { count, y in
-      count += (Int(rect.minX)..<Int(rect.maxX)).reduce(into: 0) { rowCount, x in
-        if bytes[(y * image.width + x) * 4 + 3] > 0 { rowCount += 1 }
-      }
+        XCTAssertEqual(pixel(software, x: 0, y: 0), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(software, x: 1, y: 0), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(software, x: 0, y: 1), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(software, x: 1, y: 1), [255, 255, 255, 255])
+        XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
     }
-  }
+
+    func testMetalCompositorMatchesSoftwareForPixelAlignedFill() throws {
+        try requireMetal()
+        let list = DisplayList(
+            size: CGSize(width: 8, height: 8),
+            commands: [.fill(CGRect(x: 0, y: 0, width: 4, height: 4), color(1, 0, 0), radius: 0)]
+        )
+
+        XCTAssertEqual(
+            rgbaBytes(try MetalRenderer().render(list)),
+            rgbaBytes(try SoftwareRenderer.render(list))
+        )
+    }
+
+    func testMetalCompositorHonorsClipStack() throws {
+        try requireMetal()
+        let list = DisplayList(
+            size: CGSize(width: 8, height: 8),
+            commands: [
+                .clip(CGRect(x: 2, y: 2, width: 3, height: 3), radius: 0),
+                .fill(CGRect(x: 0, y: 0, width: 8, height: 8), color(0, 1, 0), radius: 0),
+                .restore,
+            ]
+        )
+        let image = try MetalRenderer().render(list)
+
+        XCTAssertEqual(pixel(image, x: 2, y: 2), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(image, x: 1, y: 1), [0, 0, 0, 0])
+    }
+
+    func testMetalCompositorAppliesBackingScaleToGeometry() throws {
+        try requireMetal()
+        let list = DisplayList(
+            size: CGSize(width: 3, height: 2),
+            commands: [.fill(CGRect(x: 1, y: 0, width: 1, height: 1), color(0, 0, 1), radius: 0)]
+        )
+        let image = try MetalRenderer().render(list, scale: 2)
+
+        XCTAssertEqual(image.width, 6)
+        XCTAssertEqual(image.height, 4)
+        XCTAssertEqual(pixel(image, x: 2, y: 0), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(image, x: 1, y: 0), [0, 0, 0, 0])
+    }
+
+    func testMixedBordersKeepDotAndDashGapsAtEachScale() throws {
+        let document = HTMLParser.parse("<div></div>")
+        let css = """
+            body { margin: 0 }
+            div { box-sizing: border-box; width: 33px; height: 28px;
+                  border-top: .5px dotted black; border-left: 4px dotted red; border-right: 3px dashed blue }
+            """
+        let white: [UInt8] = [255, 255, 255, 255]
+        for scale in [1, 2] {
+            let list = LayoutEngine.render(
+                document,
+                css: css,
+                viewport: CGSize(width: 33, height: 28),
+                scale: Double(scale)
+            ).displayList
+            func check(_ image: CGImage) {
+                let top = (8 * scale..<24 * scale).map { pixel(image, x: $0, y: 0) }
+                XCTAssertTrue(top.contains([0, 0, 0, 255]) && top.contains(white))
+                XCTAssertEqual(pixel(image, x: 2 * scale, y: 10 * scale), [255, 0, 0, 255])
+                XCTAssertEqual(pixel(image, x: 2 * scale, y: 6 * scale), white)
+                XCTAssertNotEqual(pixel(image, x: 0, y: 8 * scale), [255, 0, 0, 255])
+                let dashes = (3 * scale..<25 * scale).map { pixel(image, x: 31 * scale, y: $0) }
+                XCTAssertTrue(dashes.contains(white))
+                XCTAssertTrue(dashes.split { $0 != [0, 0, 255, 255] }.contains { $0.count >= 4 * scale })
+            }
+            check(try SoftwareRenderer.render(list, scale: Double(scale)))
+            if MTLCreateSystemDefaultDevice() != nil {
+                check(try MetalRenderer().render(list, scale: Double(scale)))
+            }
+        }
+    }
+
+    func testMetalCompositorRendersAnInsideStroke() throws {
+        try requireMetal()
+        let list = DisplayList(
+            size: CGSize(width: 8, height: 8),
+            commands: [
+                .stroke(CGRect(x: 1, y: 1, width: 6, height: 6), color(1, 0, 1), width: 2, radius: 0)
+            ]
+        )
+        let image = try MetalRenderer().render(list)
+
+        XCTAssertEqual(pixel(image, x: 1, y: 1), [255, 0, 255, 255])
+        XCTAssertEqual(pixel(image, x: 4, y: 4), [0, 0, 0, 0])
+    }
+
+    func testShadowsRespectSpreadAndClipToTheOriginalBoxAtEachScale() throws {
+        let rect = CGRect(x: 10, y: 10, width: 8, height: 8)
+        let list = DisplayList(
+            size: CGSize(width: 32, height: 32),
+            commands: [
+                .fill(
+                    CGRect(x: 10, y: 21, width: 2, height: 1),
+                    color(64 / 255, 128 / 255, 192 / 255),
+                    radius: 0
+                ),
+                .shadow(
+                    BoxShadow(rect, color: color(0, 0, 0, 0.8), blur: 1, offset: CGSize(width: 0, height: 5))
+                ),
+                .shadow(BoxShadow(rect, color: color(1, 0, 0), spread: 2)),
+                .shadow(BoxShadow(rect, color: color(0, 1, 0), spread: 1, inset: true)),
+            ]
+        )
+        for scale in [1, 2] {
+            let software = try SoftwareRenderer.render(list, scale: Double(scale))
+            XCTAssertEqual(pixel(software, x: 14 * scale, y: 7 * scale), [0, 0, 0, 0])
+            XCTAssertEqual(pixel(software, x: 14 * scale, y: 8 * scale), [255, 0, 0, 255])
+            XCTAssertEqual(pixel(software, x: 14 * scale, y: 10 * scale), [0, 255, 0, 255])
+            XCTAssertEqual(pixel(software, x: 14 * scale, y: 14 * scale), [0, 0, 0, 0])
+            XCTAssertGreaterThan(pixel(software, x: 14 * scale, y: 21 * scale)[3], 180)
+            XCTAssertEqual(pixel(software, x: 11 * scale, y: 21 * scale), [13, 26, 39, 255])
+            if MTLCreateSystemDefaultDevice()?.supportsFamily(.apple2) == true {
+                let metal = try MetalRenderer().render(list, scale: Double(scale))
+                XCTAssertTrue(rgbaBytes(metal) == rgbaBytes(software))
+            }
+        }
+    }
+
+    func testInvalidScaleIsRejected() {
+        XCTAssertThrowsError(
+            try SoftwareRenderer.render(DisplayList(size: CGSize(width: 1, height: 1)), scale: 0)
+        )
+        XCTAssertThrowsError(
+            try SoftwareRenderer.render(DisplayList(size: CGSize(width: 1, height: 1)), scale: .infinity)
+        )
+        XCTAssertThrowsError(
+            try SoftwareRenderer.render(DisplayList(size: CGSize(width: 20_000, height: 20_000)))
+        )
+        if MTLCreateSystemDefaultDevice() != nil {
+            XCTAssertThrowsError(
+                try MetalRenderer().render(DisplayList(size: CGSize(width: 20_000, height: 20_000)))
+            )
+        }
+    }
+
+    func testAlignedReadbackByteCountDoesNotQuadruple() throws {
+        let bytesPerRow = alignedBytesPerRow(for: 100)
+        XCTAssertEqual(bytesPerRow, 512)
+        XCTAssertEqual(try checkedByteCount(bytesPerRow: bytesPerRow, height: 10), 5_120)
+        XCTAssertEqual(try checkedByteCount(width: 100, height: 10), 4_000)
+    }
+
+    func testMetalQuantizesEachOpacityGroupBeforeCompositing() throws {
+        try requireMetal()
+        let pixelBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let list = DisplayList(
+            size: pixelBounds.size,
+            commands: [
+                .fill(pixelBounds, color(0.2, 0.4, 0.7), radius: 0),
+                .opacityGroup(
+                    bounds: pixelBounds,
+                    value: 0.37,
+                    commands: [.fill(pixelBounds, color(0.8, 0.1, 0.3), radius: 0)]
+                ),
+                .opacityGroup(
+                    bounds: pixelBounds,
+                    value: 0.61,
+                    commands: [.fill(pixelBounds, color(0.1, 0.9, 0.4), radius: 0)]
+                ),
+            ]
+        )
+        let software = try SoftwareRenderer.render(list)
+        XCTAssertEqual(pixel(software, x: 0, y: 0), [58, 170, 117, 255])
+        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(software))
+    }
+
+    private func requireMetal() throws {
+        try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "This macOS host has no Metal device.")
+    }
+
+    private func color(_ red: Float, _ green: Float, _ blue: Float, _ alpha: Float = 1) -> Color {
+        SIMD4(red, green, blue, alpha)
+    }
+
+    private func pixel(_ image: CGImage, x: Int, y: Int) -> [UInt8] {
+        let bytes = rgbaBytes(image)
+        let offset = (y * image.width + x) * 4
+        return Array(bytes[offset..<offset + 4])
+    }
+
+    private func numberOfOpaquePixels(_ image: CGImage, in rect: CGRect) -> Int {
+        let bytes = rgbaBytes(image)
+        return (Int(rect.minY)..<Int(rect.maxY)).reduce(into: 0) { count, y in
+            count += (Int(rect.minX)..<Int(rect.maxX)).reduce(into: 0) { rowCount, x in
+                if bytes[(y * image.width + x) * 4 + 3] > 0 { rowCount += 1 }
+            }
+        }
+    }
 }

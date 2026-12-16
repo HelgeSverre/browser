@@ -11,8 +11,9 @@ package struct HTTPOrigin: Equatable, Sendable {
 
     package init?(_ url: URL) {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host?.lowercased(), !host.isEmpty,
-              url.port.map({ UInt16(exactly: $0) != nil }) ?? true else { return nil }
+            let host = url.host?.lowercased(), !host.isEmpty,
+            url.port.map({ UInt16(exactly: $0) != nil }) ?? true
+        else { return nil }
         self.scheme = scheme
         hostname = host.contains(":") ? "[\(host)]" : host
         let defaultPort = scheme == "https" ? 443 : 80
@@ -61,7 +62,7 @@ struct ScriptRequest {
         }
         let allowed = singleValue("access-control-allow-origin")
         guard allowed == originHeader || (credentials != .include && allowed == "*"),
-              credentials != .include || singleValue("access-control-allow-credentials") == "true"
+            credentials != .include || singleValue("access-control-allow-credentials") == "true"
         else { throw BrowserSessionError.corsRejected }
 
         let exposed = fields["access-control-expose-headers", default: []].flatMap {
@@ -73,6 +74,7 @@ struct ScriptRequest {
     }
 
     private static let safelisted: Set<String> = [
-        "cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma",
+        "cache-control", "content-language", "content-length", "content-type", "expires", "last-modified",
+        "pragma",
     ]
 }

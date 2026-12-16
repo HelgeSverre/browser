@@ -22,8 +22,11 @@ extension ScriptBridge {
                 let callback = try context.callback(from: arguments[1])
                 let options = DOMEventListenerOptions(arguments.dropFirst(2).first, adding: adding)
                 let listener = Listener(
-                    target: ObjectIdentifier(target), type: arguments[0].description,
-                    callback: callback, capture: options.capture)
+                    target: ObjectIdentifier(target),
+                    type: arguments[0].description,
+                    callback: callback,
+                    capture: options.capture
+                )
                 if adding {
                     try add(listener, to: target, options: options)
                 } else if let removed = listeners.removeValue(forKey: listener) {
@@ -35,7 +38,9 @@ extension ScriptBridge {
     }
 
     func add(
-        _ listener: Listener, to target: DOMEventTarget, options: DOMEventListenerOptions
+        _ listener: Listener,
+        to target: DOMEventTarget,
+        options: DOMEventListenerOptions
     ) throws {
         guard listeners[listener] == nil else { return }
         guard listeners.count < 4096 else { throw JSError.budgetExceeded("Too many event listeners") }
@@ -45,7 +50,10 @@ extension ScriptBridge {
             defer { checkpoint() }
             do {
                 try context.invoke(
-                    listener.callback, this: wrap(event.currentTarget), arguments: [.object(wrap(event))])
+                    listener.callback,
+                    this: wrap(event.currentTarget),
+                    arguments: [.object(wrap(event))]
+                )
             } catch {
                 reportException()
             }
@@ -77,7 +85,8 @@ extension ScriptBridge {
                     }
                 }
                 eventHandlers[handler] = (target, token, value)
-            })
+            }
+        )
     }
 
     /// All listeners see one object. A retained event reads live DOM state,
@@ -114,8 +123,14 @@ extension ScriptBridge {
         object.defineAccessor("eventPhase", getter: { .number(Double(event.eventPhase.rawValue)) })
         object.defineAccessor("defaultPrevented", getter: { .boolean(event.defaultPrevented) })
         object.defineAccessor("target", getter: { [weak self] in self?.wrap(event.target) ?? .null })
-        object.defineAccessor("relatedTarget", getter: { [weak self] in self?.wrap(event.relatedTarget) ?? .null })
-        object.defineAccessor("currentTarget", getter: { [weak self] in self?.wrap(event.currentTarget) ?? .null })
+        object.defineAccessor(
+            "relatedTarget",
+            getter: { [weak self] in self?.wrap(event.relatedTarget) ?? .null }
+        )
+        object.defineAccessor(
+            "currentTarget",
+            getter: { [weak self] in self?.wrap(event.currentTarget) ?? .null }
+        )
         object.defineHostFunction("preventDefault") { _ in
             event.preventDefault()
             return .undefined
@@ -132,13 +147,14 @@ extension ScriptBridge {
     }
 }
 
-private extension DOMEventListenerOptions {
-    init(_ value: JSValue?, adding: Bool) {
+extension DOMEventListenerOptions {
+    fileprivate init(_ value: JSValue?, adding: Bool) {
         if case .object(let dictionary) = value {
             self.init(
                 capture: dictionary["capture"]?.isTruthy ?? false,
                 once: adding && dictionary["once"]?.isTruthy == true,
-                passive: adding && dictionary["passive"]?.isTruthy == true)
+                passive: adding && dictionary["passive"]?.isTruthy == true
+            )
         } else {
             self.init(capture: value?.isTruthy ?? false)
         }

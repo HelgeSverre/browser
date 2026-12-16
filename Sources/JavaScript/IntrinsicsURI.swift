@@ -2,7 +2,8 @@ import Foundation
 
 extension JSInterpreter {
     private static let uriUnreserved = Set(
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()".unicodeScalars)
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()".unicodeScalars
+    )
     private static let uriReserved = Set(";/?:@&=+$,#".unicodeScalars)
 
     private func uriError(_ message: String) -> JSThrow {
@@ -81,7 +82,8 @@ extension JSInterpreter {
         }
         method(globalObject, "encodeURIComponent", 1) { interpreter, _, arguments, _ in
             .string(
-                try interpreter.encodeURI(try interpreter.toString(arguments.at(0)), unescaped: component))
+                try interpreter.encodeURI(try interpreter.toString(arguments.at(0)), unescaped: component)
+            )
         }
         method(globalObject, "decodeURI", 1) { interpreter, _, arguments, _ in
             let text = try interpreter.toString(arguments.at(0))

@@ -52,9 +52,15 @@ struct Test262ConformanceTests {
         }
         if environment["TEST262_RECORD"] != nil {
             try Test262Corpus.expectations(for: results).write(
-                to: corpus.expectationsFile, atomically: true, encoding: .utf8)
+                to: corpus.expectationsFile,
+                atomically: true,
+                encoding: .utf8
+            )
             try Test262Corpus.status(for: results).write(
-                to: corpus.statusFile, atomically: true, encoding: .utf8)
+                to: corpus.statusFile,
+                atomically: true,
+                encoding: .utf8
+            )
             return
         }
 
@@ -113,7 +119,8 @@ struct Test262ConformanceTests {
                   type: SyntaxError
                 ---*/
                 $DONOTEVALUATE();
-                """)
+                """
+        )
         #expect(metadata.flags == ["onlyStrict", "async"])
         #expect(metadata.includes == ["compareArray.js", "propertyHelper.js"])
         #expect(metadata.features == ["let", "Symbol.iterator"])

@@ -20,7 +20,10 @@ public final class ParameterDefinition: Sendable, Hashable {
     let convert: @Sendable (String) -> (any Sendable)?
 
     fileprivate init(
-        _ name: String, short: Character? = nil, help: String, kind: Kind,
+        _ name: String,
+        short: Character? = nil,
+        help: String,
+        kind: Kind,
         convert: @escaping @Sendable (String) -> (any Sendable)? = { $0 }
     ) {
         self.name = name
@@ -53,18 +56,29 @@ public struct Option<Value: Sendable>: CommandParameter {
     public let definition: ParameterDefinition
 
     public init(
-        _ name: String, short: Character? = nil, valueName: String, repeatable: Bool = false, help: String
+        _ name: String,
+        short: Character? = nil,
+        valueName: String,
+        repeatable: Bool = false,
+        help: String
     ) where Value: LosslessStringConvertible {
         self.init(name, short: short, valueName: valueName, repeatable: repeatable, help: help) { Value($0) }
     }
 
     /// Return nil from the converter to reject the supplied value.
     public init(
-        _ name: String, short: Character? = nil, valueName: String, repeatable: Bool = false, help: String,
+        _ name: String,
+        short: Character? = nil,
+        valueName: String,
+        repeatable: Bool = false,
+        help: String,
         transform: @escaping @Sendable (String) -> Value?
     ) {
         definition = ParameterDefinition(
-            name, short: short, help: help, kind: .option(valueName: valueName, repeatable: repeatable),
+            name,
+            short: short,
+            help: help,
+            kind: .option(valueName: valueName, repeatable: repeatable),
             convert: transform
         )
     }
@@ -78,11 +92,17 @@ public struct Argument<Value: Sendable>: CommandParameter {
     }
 
     public init(
-        _ name: String, required: Bool = true, help: String,
+        _ name: String,
+        required: Bool = true,
+        help: String,
         transform: @escaping @Sendable (String) -> Value?
     ) {
         definition = ParameterDefinition(
-            name, help: help, kind: .argument(required: required), convert: transform)
+            name,
+            help: help,
+            kind: .argument(required: required),
+            convert: transform
+        )
     }
 }
 

@@ -78,7 +78,10 @@ extension JSInterpreter {
     func installArray() {
         let arrayPrototype = arrayPrototype
         let array = constructor("Array", 1, prototype: arrayPrototype) {
-            interpreter, _, arguments, newTarget in
+            interpreter,
+            _,
+            arguments,
+            newTarget in
             let result = interpreter.makeArray()
             result.prototype = try interpreter.prototype(forNew: newTarget, default: arrayPrototype)
             if arguments.count == 1, case .number(let length) = arguments[0] {
@@ -164,7 +167,10 @@ extension JSInterpreter {
                 let name = interpreter.arrayKey(index)
                 if try interpreter.hasProperty(object, name) {
                     try interpreter.createDataProperty(
-                        result, interpreter.arrayKey(position), try interpreter.get(object, name))
+                        result,
+                        interpreter.arrayKey(position),
+                        try interpreter.get(object, name)
+                    )
                 }
                 index += 1
                 position += 1
@@ -194,7 +200,10 @@ extension JSInterpreter {
                 let name = interpreter.arrayKey(start + offset)
                 if try interpreter.hasProperty(object, name) {
                     try interpreter.createDataProperty(
-                        removed, interpreter.arrayKey(offset), try interpreter.get(object, name))
+                        removed,
+                        interpreter.arrayKey(offset),
+                        try interpreter.get(object, name)
+                    )
                 }
                 offset += 1
             }
@@ -238,7 +247,10 @@ extension JSInterpreter {
                     let name = interpreter.arrayKey(index)
                     if try interpreter.hasProperty(source, name) {
                         try interpreter.createDataProperty(
-                            result, interpreter.arrayKey(position + index), try interpreter.get(source, name))
+                            result,
+                            interpreter.arrayKey(position + index),
+                            try interpreter.get(source, name)
+                        )
                     }
                     index += 1
                 }
@@ -347,8 +359,9 @@ extension JSInterpreter {
             while index < length {
                 try interpreter.step()
                 if JSInterpreter.sameValueZero(
-                    try interpreter.get(object, interpreter.arrayKey(index)), arguments.at(0))
-                {
+                    try interpreter.get(object, interpreter.arrayKey(index)),
+                    arguments.at(0)
+                ) {
                     return .boolean(true)
                 }
                 index += 1
@@ -436,7 +449,10 @@ extension JSInterpreter {
                     guard try visitsHoles || interpreter.hasProperty(object, key) else { continue }
                     let value = try interpreter.get(object, key)
                     let result = try interpreter.call(
-                        callback, this: arguments.at(1), [value, .number(index), .object(object)])
+                        callback,
+                        this: arguments.at(1),
+                        [value, .number(index), .object(object)]
+                    )
                     let accepted = JSInterpreter.toBoolean(result)
                     switch kind {
                     case .forEach: break
@@ -477,7 +493,10 @@ extension JSInterpreter {
                     let value = try interpreter.get(object, key)
                     if let current = accumulator {
                         accumulator = try interpreter.call(
-                            callback, this: .undefined, [current, value, .number(index), .object(object)])
+                            callback,
+                            this: .undefined,
+                            [current, value, .number(index), .object(object)]
+                        )
                     } else {
                         accumulator = value
                     }
@@ -519,7 +538,10 @@ extension JSInterpreter {
     func installString() {
         let stringPrototype = stringPrototype
         let string = constructor("String", 1, prototype: stringPrototype) {
-            interpreter, _, arguments, newTarget in
+            interpreter,
+            _,
+            arguments,
+            newTarget in
             if newTarget == nil, case .symbol(let symbol) = arguments.at(0) {
                 return .string(symbol.description)
             }
@@ -590,7 +612,8 @@ extension JSInterpreter {
             }
             let needle = Array(try interpreter.toString(arguments.at(0)).utf16)
             let start = Int(
-                min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), Double(units.count)))
+                min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), Double(units.count))
+            )
             return .boolean(units[start...].starts(with: needle))
         }
         method(stringPrototype, "endsWith", 1) { interpreter, this, arguments, _ in

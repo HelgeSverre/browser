@@ -63,7 +63,9 @@ enum KeyboardNavigation {
     }
 
     static func nextTarget(
-        after current: ObjectIdentifier?, in targets: [FocusTarget], direction: FocusDirection,
+        after current: ObjectIdentifier?,
+        in targets: [FocusTarget],
+        direction: FocusDirection,
         tree: [FocusTarget] = []
     ) -> FocusTarget? {
         guard let current, let index = targets.firstIndex(where: { $0.id == current }) else {

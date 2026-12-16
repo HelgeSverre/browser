@@ -3,46 +3,53 @@ import Foundation
 import Graphics
 import Networking
 import Testing
+
 @testable import Web
 
 @Suite struct FocusTests {
     private let origin = URL(string: "https://example.test/")!
 
     @Test func scriptCannotFocusNonRenderedElementsBeforeFirstPaint() async throws {
-        let page = Page(html: """
-            <style>section { display:none } input { visibility:hidden }</style>
-            <section><button>Hidden</button></section><input>
-            <script>
-              document.querySelector("button").focus();
-              document.querySelector("input").focus();
-              document.title = String(document.activeElement === document.body);
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <style>section { display:none } input { visibility:hidden }</style>
+                <section><button>Hidden</button></section><input>
+                <script>
+                  document.querySelector("button").focus();
+                  document.querySelector("input").focus();
+                  document.title = String(document.activeElement === document.body);
+                </script>
+                """,
+            url: origin
+        )
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "true")
     }
 
     @Test func scriptFocusTracksTheActiveElementAndDispatchesTransitions() async throws {
-        let page = Page(html: """
-            <style>
-              #second:focus-visible { height: 23px }
-              #container:focus-within { width: 41px }
-            </style>
-            <div id=container><button id=first></button><div id=second tabindex=-1></div></div>
-            <script>
-              let first = document.getElementById('first');
-              let second = document.getElementById('second');
-              let events = '';
-              first.addEventListener('blur', event => { events += event.relatedTarget === second ? 'b' : 'B'; });
-              first.addEventListener('focusout', event => { events += event.relatedTarget === second ? 'o' : 'O'; });
-              second.addEventListener('focus', event => { events += event.relatedTarget === first ? 'f' : 'F'; });
-              second.addEventListener('focusin', event => { events += event.relatedTarget === first ? 'i' : 'I'; });
-              first.focus();
-              if (!first.matches(':focus-visible')) events += 'missing-ring';
-              second.focus({ preventScroll: true, focusVisible: true });
-              document.title = (document.activeElement === second) + ':' + second.tabIndex + ':' + events;
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <style>
+                  #second:focus-visible { height: 23px }
+                  #container:focus-within { width: 41px }
+                </style>
+                <div id=container><button id=first></button><div id=second tabindex=-1></div></div>
+                <script>
+                  let first = document.getElementById('first');
+                  let second = document.getElementById('second');
+                  let events = '';
+                  first.addEventListener('blur', event => { events += event.relatedTarget === second ? 'b' : 'B'; });
+                  first.addEventListener('focusout', event => { events += event.relatedTarget === second ? 'o' : 'O'; });
+                  second.addEventListener('focus', event => { events += event.relatedTarget === first ? 'f' : 'F'; });
+                  second.addEventListener('focusin', event => { events += event.relatedTarget === first ? 'i' : 'I'; });
+                  first.focus();
+                  if (!first.matches(':focus-visible')) events += 'missing-ring';
+                  second.focus({ preventScroll: true, focusVisible: true });
+                  document.title = (document.activeElement === second) + ':' + second.tabIndex + ':' + events;
+                </script>
+                """,
+            url: origin
+        )
 
         try await page.prepare(session: BrowserSession())
 
@@ -100,8 +107,10 @@ import Testing
         let button = Node(tag: "button")
         let checkbox = Node(tag: "input", attributes: ["type": "checkbox"])
         let plain = Node(tag: "div", attributes: ["tabindex": "0"])
-        for (parent, child) in [(document, root), (root, body), (body, link), (body, button),
-                                (body, checkbox), (body, plain)] {
+        for (parent, child) in [
+            (document, root), (root, body), (body, link), (body, button),
+            (body, checkbox), (body, plain),
+        ] {
             #expect(parent.append(child))
         }
         let interaction = DocumentInteraction(document: document)
@@ -129,7 +138,9 @@ import Testing
         let down = try interaction.handle(.key(space, down: true))
         #expect(down.handledKeyboardActivation)
         #expect(button.userActionState.contains(.active))
-        let unrelatedKeyUp = try interaction.handle(.key(KeyboardEventDetails(key: "ArrowDown", code: "ArrowDown"), down: false))
+        let unrelatedKeyUp = try interaction.handle(
+            .key(KeyboardEventDetails(key: "ArrowDown", code: "ArrowDown"), down: false)
+        )
         #expect(!unrelatedKeyUp.changes.contains(.active))
         #expect(button.userActionState.contains(.active))
         let up = try interaction.handle(.key(space, down: false))

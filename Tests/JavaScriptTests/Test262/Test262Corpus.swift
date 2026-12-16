@@ -31,7 +31,8 @@ struct Test262Corpus {
     static let pinned = Test262Corpus(
         root: URL(filePath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appending(path: "agent/specs/ecma/test262"))
+            .deletingLastPathComponent().appending(path: "agent/specs/ecma/test262")
+    )
 
     /// Test files in a stable order. Files named `_FIXTURE` are module dependencies, not tests.
     func testPaths() throws -> [String] {
@@ -53,7 +54,8 @@ struct Test262Corpus {
         return Test262Runner.modes(for: metadata).map { mode in
             Result(
                 scenario: Scenario(path: path, mode: mode),
-                outcome: runner.run(source: source, metadata: metadata, mode: mode))
+                outcome: runner.run(source: source, metadata: metadata, mode: mode)
+            )
         }
     }
 
@@ -120,7 +122,8 @@ struct Test262Corpus {
         ]
         for (group, tally) in groups {
             lines.append(
-                "| `\(group)` | \(tally.files) | \(tally.passed) | \(tally.skipped) | \(tally.failed) |")
+                "| `\(group)` | \(tally.files) | \(tally.passed) | \(tally.skipped) | \(tally.failed) |"
+            )
             total.files += tally.files
             total.passed += tally.passed
             total.skipped += tally.skipped
@@ -163,7 +166,8 @@ struct Test262Corpus {
         var seen: Set<String> = []
         for directory in ["harness", "selected/test"] {
             for subpath in try FileManager.default.subpathsOfDirectory(
-                atPath: root.appending(path: directory).path)
+                atPath: root.appending(path: directory).path
+            )
             where subpath.hasSuffix(".js") {
                 let path = "\(directory)/\(subpath)"
                 seen.insert(path)

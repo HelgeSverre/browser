@@ -26,8 +26,10 @@ package enum JavaScriptTestRunner {
             let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
             if values.isDirectory == true {
                 let children = try FileManager.default.contentsOfDirectory(
-                    at: url, includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
-                    options: [.skipsHiddenFiles])
+                    at: url,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                )
                 for child in children { try collect(child) }
             } else if values.isRegularFile == true, url.pathExtension == "js" {
                 files.insert(url.standardizedFileURL)

@@ -113,7 +113,9 @@ extension JSInterpreter {
 
     /// `CopyDataProperties`.
     func copyDataProperties(
-        from value: JSValue, to target: JSObject, excluding excluded: Set<JSPropertyKey> = []
+        from value: JSValue,
+        to target: JSObject,
+        excluding excluded: Set<JSPropertyKey> = []
     )
         throws
     {

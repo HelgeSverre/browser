@@ -13,12 +13,27 @@ extension Engine {
         let rowGap = gridGap(box, axis: .row, basis: height ?? width)
         let items = Array(box.flow.lazy.filter { $0.display != "contents" }.prefix(Self.gridTrackLimit))
         let areas = gridAreas(box["grid-template-areas"])
-        var columnAxis = gridAxis(.column, in: box, items: items, basis: width,
-                                  minimum: areas.values.map { $0.columns.upperBound }.max() ?? 0)
-        var rowAxis = gridAxis(.row, in: box, items: items, basis: height ?? width,
-                               minimum: areas.values.map { $0.rows.upperBound }.max() ?? 0)
+        var columnAxis = gridAxis(
+            .column,
+            in: box,
+            items: items,
+            basis: width,
+            minimum: areas.values.map { $0.columns.upperBound }.max() ?? 0
+        )
+        var rowAxis = gridAxis(
+            .row,
+            in: box,
+            items: items,
+            basis: height ?? width,
+            minimum: areas.values.map { $0.rows.upperBound }.max() ?? 0
+        )
         let placements = gridPlacements(
-            items, columns: &columnAxis, rows: &rowAxis, areas: areas, flow: box["grid-auto-flow"])
+            items,
+            columns: &columnAxis,
+            rows: &rowAxis,
+            areas: areas,
+            flow: box["grid-auto-flow"]
+        )
         let columns = columnAxis.tracks
         let rows = rowAxis.tracks
 
@@ -56,7 +71,9 @@ extension Engine {
             let stretch = gridSelf(item, axis: .column, container: box) == "stretch"
             let forced = stretch ? max(0, cellWidth - item.margin.horizontal) : nil
             layout(item, width: max(0, cellWidth - item.margin.horizontal), forcedWidth: forced)
-            if placement.rows.count == 1, placement.rows.lowerBound < rowSizes.count, rows[placement.rows.lowerBound].isIntrinsic {
+            if placement.rows.count == 1, placement.rows.lowerBound < rowSizes.count,
+                rows[placement.rows.lowerBound].isIntrinsic
+            {
                 let row = placement.rows.lowerBound
                 rowSizes[row] = max(rowSizes[row], Double(item.frame.height) + item.margin.vertical)
             }
@@ -69,60 +86,94 @@ extension Engine {
         let contentWidth = trackTotal(columnSizes, gap: columnGap)
         let contentHeight = trackTotal(rowSizes, gap: rowGap)
         let columnOrigin = Self.distributeContent(
-            box["justify-content"], free: max(0, width - contentWidth), count: columnSizes.count, baseGap: columnGap)
+            box["justify-content"],
+            free: max(0, width - contentWidth),
+            count: columnSizes.count,
+            baseGap: columnGap
+        )
         let rowOrigin = Self.distributeContent(
-            box["align-content"], free: max(0, (height ?? contentHeight) - contentHeight), count: rowSizes.count, baseGap: rowGap)
+            box["align-content"],
+            free: max(0, (height ?? contentHeight) - contentHeight),
+            count: rowSizes.count,
+            baseGap: rowGap
+        )
 
         for (index, item) in items.enumerated() {
             let placement = placements[index]
-            let x = columnOrigin.start + gridBefore(placement.columns.lowerBound, sizes: columnSizes, gap: columnOrigin.gap)
-            let y = rowOrigin.start + gridBefore(placement.rows.lowerBound, sizes: rowSizes, gap: rowOrigin.gap)
+            let x =
+                columnOrigin.start
+                + gridBefore(placement.columns.lowerBound, sizes: columnSizes, gap: columnOrigin.gap)
+            let y =
+                rowOrigin.start + gridBefore(placement.rows.lowerBound, sizes: rowSizes, gap: rowOrigin.gap)
             let cellWidth = trackSpan(columnSizes, range: placement.columns, gap: columnOrigin.gap)
             let cellHeight = trackSpan(rowSizes, range: placement.rows, gap: rowOrigin.gap)
             let horizontal = gridSelf(item, axis: .column, container: box)
             let vertical = gridSelf(item, axis: .row, container: box)
             let stretchWidth = horizontal == "stretch" ? max(0, cellWidth - item.margin.horizontal) : nil
             let stretchHeight = vertical == "stretch" ? max(0, cellHeight - item.margin.vertical) : nil
-            if stretchHeight != nil || (stretchWidth != nil && abs(Double(item.frame.width) - (stretchWidth ?? 0)) > Self.gridRelayoutTolerance) {
-                layout(item, width: max(0, cellWidth - item.margin.horizontal), height: max(0, cellHeight - item.margin.vertical), forcedWidth: stretchWidth, forcedHeight: stretchHeight)
+            if stretchHeight != nil
+                || (stretchWidth != nil
+                    && abs(Double(item.frame.width) - (stretchWidth ?? 0)) > Self.gridRelayoutTolerance)
+            {
+                layout(
+                    item,
+                    width: max(0, cellWidth - item.margin.horizontal),
+                    height: max(0, cellHeight - item.margin.vertical),
+                    forcedWidth: stretchWidth,
+                    forcedHeight: stretchHeight
+                )
             }
-            item.frame.origin.x = CGFloat(x + gridAlignOffset(horizontal, available: cellWidth - item.margin.horizontal, used: Double(item.frame.width)) + item.margin.left)
-            item.frame.origin.y = CGFloat(y + gridAlignOffset(vertical, available: cellHeight - item.margin.vertical, used: Double(item.frame.height)) + item.margin.top)
+            item.frame.origin.x = CGFloat(
+                x
+                    + gridAlignOffset(
+                        horizontal,
+                        available: cellWidth - item.margin.horizontal,
+                        used: Double(item.frame.width)
+                    ) + item.margin.left
+            )
+            item.frame.origin.y = CGFloat(
+                y
+                    + gridAlignOffset(
+                        vertical,
+                        available: cellHeight - item.margin.vertical,
+                        used: Double(item.frame.height)
+                    ) + item.margin.top
+            )
         }
         return contentHeight
     }
 }
 
-private extension Engine {
-    static let gridTrackLimit = 4_096
-    static let gridNestingLimit = 16
-    static let gridRelayoutTolerance = 0.01
-    static let gridGrowthTolerance = 0.0001
+extension Engine {
+    fileprivate static let gridTrackLimit = 4_096
+    fileprivate static let gridNestingLimit = 16
+    fileprivate static let gridRelayoutTolerance = 0.01
+    fileprivate static let gridGrowthTolerance = 0.0001
 
-    enum GridAxis { case row, column }
+    fileprivate enum GridAxis { case row, column }
 
-    struct GridCell: Hashable {
+    fileprivate struct GridCell: Hashable {
         let row: Int
         let column: Int
     }
 
-    struct GridPlacement {
+    fileprivate struct GridPlacement {
         var columns: Range<Int>
         var rows: Range<Int>
     }
 
-    struct GridAxisPlacement {
+    fileprivate struct GridAxisPlacement {
         let range: Range<Int>?
         let span: Int
 
         init(start: Int?, end: Int?, span: Int) {
             self.span = span
             switch (start, end) {
-            case let (start?, end?) where start != end:
+            case (let start?, let end?) where start != end:
                 range = min(start, end)..<max(start, end)
-            case let (start?, _):
+            case (let start?, _):
                 range = start..<(start + span)
-            case let (nil, end?):
+            case (nil, let end?):
                 range = (end - span)..<end
             case (nil, nil):
                 range = nil
@@ -130,7 +181,7 @@ private extension Engine {
         }
     }
 
-    struct GridTrackList {
+    fileprivate struct GridTrackList {
         var tracks: [GridTrack]
         let implicit: GridTrack
         let offset: Int
@@ -146,7 +197,7 @@ private extension Engine {
         }
     }
 
-    indirect enum GridTrack: Equatable {
+    fileprivate indirect enum GridTrack: Equatable {
         case fixed(Double)
         case percentage(Double)
         case flex(Double)
@@ -159,13 +210,13 @@ private extension Engine {
         var isIntrinsic: Bool {
             switch self {
             case .auto, .minContent, .maxContent: return true
-            case let .minmax(minimum, _): return minimum.isIntrinsic
+            case .minmax(let minimum, _): return minimum.isIntrinsic
             default: return false
             }
         }
     }
 
-    func gridGap(_ box: Box, axis: GridAxis, basis: Double) -> Double {
+    fileprivate func gridGap(_ box: Box, axis: GridAxis, basis: Double) -> Double {
         let property = axis == .column ? "column-gap" : "row-gap"
         let value = box[property].isEmpty ? box["gap"] : box[property]
         guard !value.isEmpty, value != "normal" else { return 0 }
@@ -178,7 +229,9 @@ private extension Engine {
         return box.length(token, basis) ?? 0
     }
 
-    func gridTracks(_ template: String, basis: Double, fontSize: Double, depth: Int = 0) -> [GridTrack] {
+    fileprivate func gridTracks(_ template: String, basis: Double, fontSize: Double, depth: Int = 0)
+        -> [GridTrack]
+    {
         guard !template.isEmpty, template != "none", depth < Self.gridNestingLimit else { return [] }
         let tokens = gridTrackTokens(template)
         var result: [GridTrack] = []
@@ -208,7 +261,7 @@ private extension Engine {
         return result
     }
 
-    func gridTrack(_ token: String, basis: Double, fontSize: Double) -> GridTrack {
+    fileprivate func gridTrack(_ token: String, basis: Double, fontSize: Double) -> GridTrack {
         let value = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if value == "auto" { return .auto }
         if value == "min-content" { return .minContent }
@@ -216,7 +269,12 @@ private extension Engine {
         if value.hasSuffix("fr"), let amount = Double(value.dropLast(2)) { return .flex(max(0, amount)) }
         if value.hasPrefix("minmax(") && value.hasSuffix(")") {
             let parts = gridCommaParts(String(value.dropFirst(7).dropLast()))
-            if parts.count == 2 { return .minmax(gridTrack(parts[0], basis: basis, fontSize: fontSize), gridTrack(parts[1], basis: basis, fontSize: fontSize)) }
+            if parts.count == 2 {
+                return .minmax(
+                    gridTrack(parts[0], basis: basis, fontSize: fontSize),
+                    gridTrack(parts[1], basis: basis, fontSize: fontSize)
+                )
+            }
         }
         if value.hasPrefix("fit-content(") && value.hasSuffix(")") {
             return .fit(gridLength(String(value.dropFirst(12).dropLast()), basis: basis, fontSize: fontSize))
@@ -225,40 +283,45 @@ private extension Engine {
         return .fixed(gridLength(value, basis: basis, fontSize: fontSize))
     }
 
-    func gridLength(_ value: String, basis: Double, fontSize: Double) -> Double {
+    fileprivate func gridLength(_ value: String, basis: Double, fontSize: Double) -> Double {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return CSSLength(fontSize: fontSize, viewport: viewport).resolve(trimmed, basis: basis) ?? 0
     }
 
-    func gridMinimum(_ track: GridTrack, basis: Double) -> Double {
+    fileprivate func gridMinimum(_ track: GridTrack, basis: Double) -> Double {
         switch track {
-        case let .fixed(value): return value
-        case let .percentage(value): return basis * value
-        case let .fit(value): return value
-        case let .minmax(minimum, _): return gridMinimum(minimum, basis: basis)
+        case .fixed(let value): return value
+        case .percentage(let value): return basis * value
+        case .fit(let value): return value
+        case .minmax(let minimum, _): return gridMinimum(minimum, basis: basis)
         default: return 0
         }
     }
 
-    func gridBaseSizes(_ tracks: [GridTrack], basis: Double, gap: Double) -> [Double] {
+    fileprivate func gridBaseSizes(_ tracks: [GridTrack], basis: Double, gap: Double) -> [Double] {
         let usable = max(0, basis - gap * Double(max(0, tracks.count - 1)))
         return tracks.map { track in
             switch track {
-            case let .percentage(percent): return usable * percent
+            case .percentage(let percent): return usable * percent
             default: return gridMinimum(track, basis: usable)
             }
         }
     }
 
-    func gridExpandFlexible(_ sizes: inout [Double], tracks: [GridTrack], available: Double, gap: Double) {
+    fileprivate func gridExpandFlexible(
+        _ sizes: inout [Double],
+        tracks: [GridTrack],
+        available: Double,
+        gap: Double
+    ) {
         guard available > 0 else { return }
         let used = trackTotal(sizes, gap: gap)
         guard used < available else { return }
         let flexible = tracks.enumerated().compactMap { index, track -> (Int, Double)? in
             switch track {
-            case let .flex(value): return (index, value)
-            case let .minmax(_, maximum):
-                if case let .flex(value) = maximum { return (index, value) }
+            case .flex(let value): return (index, value)
+            case .minmax(_, let maximum):
+                if case .flex(let value) = maximum { return (index, value) }
                 return nil
             default: return nil
             }
@@ -269,12 +332,17 @@ private extension Engine {
         for (index, factor) in flexible { sizes[index] = max(sizes[index], unit * factor) }
     }
 
-    func gridUsesStretchContent(_ value: String) -> Bool {
+    fileprivate func gridUsesStretchContent(_ value: String) -> Bool {
         let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return normalized.isEmpty || normalized == "normal" || normalized == "stretch"
     }
 
-    func gridStretchAutomatic(_ sizes: inout [Double], tracks: [GridTrack], available: Double, gap: Double) {
+    fileprivate func gridStretchAutomatic(
+        _ sizes: inout [Double],
+        tracks: [GridTrack],
+        available: Double,
+        gap: Double
+    ) {
         guard available > 0 else { return }
         let free = available - trackTotal(sizes, gap: gap)
         guard free > 0 else { return }
@@ -284,11 +352,17 @@ private extension Engine {
         for index in automatic where index < sizes.count { sizes[index] += increment }
     }
 
-    func gridMaximizeFinite(_ sizes: inout [Double], tracks: [GridTrack], available: Double, gap: Double) {
+    fileprivate func gridMaximizeFinite(
+        _ sizes: inout [Double],
+        tracks: [GridTrack],
+        available: Double,
+        gap: Double
+    ) {
         guard available > 0 else { return }
         var free = max(0, available - trackTotal(sizes, gap: gap))
         var candidates = tracks.enumerated().compactMap { index, track -> (Int, Double)? in
-            guard let limit = gridMaximum(track, basis: available), index < sizes.count, limit > sizes[index] else { return nil }
+            guard let limit = gridMaximum(track, basis: available), index < sizes.count, limit > sizes[index]
+            else { return nil }
             return (index, limit)
         }
         while free > Self.gridGrowthTolerance, !candidates.isEmpty {
@@ -307,34 +381,46 @@ private extension Engine {
         }
     }
 
-    func gridMaximum(_ track: GridTrack, basis: Double) -> Double? {
+    fileprivate func gridMaximum(_ track: GridTrack, basis: Double) -> Double? {
         switch track {
-        case let .fixed(value), let .fit(value): return value
-        case let .percentage(value): return basis * value
-        case let .minmax(_, maximum): return gridMaximum(maximum, basis: basis)
+        case .fixed(let value), .fit(let value): return value
+        case .percentage(let value): return basis * value
+        case .minmax(_, let maximum): return gridMaximum(maximum, basis: basis)
         default: return nil
         }
     }
 
-    func gridAxis(
-        _ axis: GridAxis, in container: Box, items: [Box], basis: Double, minimum: Int
+    fileprivate func gridAxis(
+        _ axis: GridAxis,
+        in container: Box,
+        items: [Box],
+        basis: Double,
+        minimum: Int
     ) -> GridTrackList {
         let name = axis == .column ? "column" : "row"
         let auto = container["grid-auto-\(name)s"]
         let implicit = gridTrack(auto.isEmpty ? "auto" : auto, basis: basis, fontSize: container.fontSize)
-        var tracks = gridTracks(container["grid-template-\(name)s"], basis: basis, fontSize: container.fontSize)
+        var tracks = gridTracks(
+            container["grid-template-\(name)s"],
+            basis: basis,
+            fontSize: container.fontSize
+        )
         while tracks.count < minimum { tracks.append(implicit) }
 
         // Resolve all lines against the explicit grid before growing it in either direction.
         let property = "grid-\(name)"
         let placements = items.map { item in
-            let parts = item[property].split(separator: "/", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            let parts = item[property].split(separator: "/", maxSplits: 1).map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
             let start = item["\(property)-start"].isEmpty ? parts.first ?? "" : item["\(property)-start"]
-            let end = item["\(property)-end"].isEmpty ? parts.dropFirst().first ?? "" : item["\(property)-end"]
+            let end =
+                item["\(property)-end"].isEmpty ? parts.dropFirst().first ?? "" : item["\(property)-end"]
             return GridAxisPlacement(
                 start: gridLinePosition(start, explicitTrackCount: tracks.count),
                 end: gridLinePosition(end, explicitTrackCount: tracks.count),
-                span: gridSpanValue(start) ?? gridSpanValue(end) ?? 1)
+                span: gridSpanValue(start) ?? gridSpanValue(end) ?? 1
+            )
         }
         let first = placements.compactMap { $0.range?.lowerBound }.min() ?? 0
         let offset = min(Self.gridTrackLimit - tracks.count, max(0, -first))
@@ -343,9 +429,12 @@ private extension Engine {
         return GridTrackList(tracks: tracks, implicit: implicit, offset: offset, placements: placements)
     }
 
-    func gridPlacements(
-        _ items: [Box], columns: inout GridTrackList, rows: inout GridTrackList,
-        areas: [String: GridPlacement], flow: String
+    fileprivate func gridPlacements(
+        _ items: [Box],
+        columns: inout GridTrackList,
+        rows: inout GridTrackList,
+        areas: [String: GridPlacement],
+        flow: String
     ) -> [GridPlacement] {
         var used: Set<GridCell> = []
         var cursor = (row: 0, column: 0)
@@ -365,22 +454,48 @@ private extension Engine {
                 placement = GridPlacement(columns: columnRange, rows: rowRange)
             } else if let rowRange {
                 let start = gridFind(
-                    used: used, rows: rowRange, columnSpan: columnSpan, startColumn: dense ? 0 : cursor.column)
+                    used: used,
+                    rows: rowRange,
+                    columnSpan: columnSpan,
+                    startColumn: dense ? 0 : cursor.column
+                )
                 placement = GridPlacement(columns: start..<(start + columnSpan), rows: rowRange)
             } else if let columnRange {
                 let start = gridFindRow(
-                    used: used, columns: columnRange, rowSpan: rowSpan, startRow: dense ? 0 : cursor.row)
+                    used: used,
+                    columns: columnRange,
+                    rowSpan: rowSpan,
+                    startRow: dense ? 0 : cursor.row
+                )
                 placement = GridPlacement(columns: columnRange, rows: start..<(start + rowSpan))
             } else if columnFlow {
-                let start = gridFindRow(used: used, columns: 0..<columnSpan, rowSpan: rowSpan, startRow: dense ? 0 : cursor.row)
+                let start = gridFindRow(
+                    used: used,
+                    columns: 0..<columnSpan,
+                    rowSpan: rowSpan,
+                    startRow: dense ? 0 : cursor.row
+                )
                 placement = GridPlacement(columns: 0..<columnSpan, rows: start..<(start + rowSpan))
             } else {
-                let start = gridFind(used: used, rows: 0..<rowSpan, columnSpan: columnSpan, startColumn: dense ? 0 : cursor.column)
+                let start = gridFind(
+                    used: used,
+                    rows: 0..<rowSpan,
+                    columnSpan: columnSpan,
+                    startColumn: dense ? 0 : cursor.column
+                )
                 placement = GridPlacement(columns: start..<(start + columnSpan), rows: 0..<rowSpan)
                 if start + columnSpan > columns.tracks.count || gridIntersects(used, placement) {
                     let nextRow = min(Self.gridTrackLimit - rowSpan, cursor.row + 1)
-                    let nextColumn = gridFind(used: used, rows: nextRow..<(nextRow + rowSpan), columnSpan: columnSpan, startColumn: 0)
-                    placement = GridPlacement(columns: nextColumn..<(nextColumn + columnSpan), rows: nextRow..<(nextRow + rowSpan))
+                    let nextColumn = gridFind(
+                        used: used,
+                        rows: nextRow..<(nextRow + rowSpan),
+                        columnSpan: columnSpan,
+                        startColumn: 0
+                    )
+                    placement = GridPlacement(
+                        columns: nextColumn..<(nextColumn + columnSpan),
+                        rows: nextRow..<(nextRow + rowSpan)
+                    )
                 }
             }
             // A cursor search above can land on a cell made occupied by earlier
@@ -401,7 +516,7 @@ private extension Engine {
         return result
     }
 
-    func gridLinePosition(_ value: String, explicitTrackCount: Int) -> Int? {
+    fileprivate func gridLinePosition(_ value: String, explicitTrackCount: Int) -> Int? {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let line = Int(value), line != 0 else { return nil }
         // Grid author-facing lines are one-based. A negative line counts back
@@ -411,47 +526,55 @@ private extension Engine {
         return max(-Self.gridTrackLimit, explicitTrackCount + line + 1)
     }
 
-    func gridSpanValue(_ value: String) -> Int? {
+    fileprivate func gridSpanValue(_ value: String) -> Int? {
         let pieces = value.split(whereSeparator: \.isWhitespace)
         guard pieces.first == "span" else { return nil }
         return pieces.dropFirst().first.flatMap { Int($0) }.map { min(Self.gridTrackLimit, max(1, $0)) }
     }
 
-    func gridFind(used: Set<GridCell>, rows: Range<Int>, columnSpan: Int, startColumn: Int) -> Int {
+    fileprivate func gridFind(used: Set<GridCell>, rows: Range<Int>, columnSpan: Int, startColumn: Int) -> Int
+    {
         let span = min(Self.gridTrackLimit, max(1, columnSpan))
         var column = min(Self.gridTrackLimit - span, max(0, startColumn))
         while column + span <= Self.gridTrackLimit,
-              (0..<span).contains(where: { used.contains(GridCell(row: rows.lowerBound, column: column + $0)) }) { column += 1 }
+            (0..<span).contains(where: { used.contains(GridCell(row: rows.lowerBound, column: column + $0)) })
+        { column += 1 }
         return min(Self.gridTrackLimit - span, column)
     }
 
-    func gridFindRow(used: Set<GridCell>, columns: Range<Int>, rowSpan: Int, startRow: Int) -> Int {
+    fileprivate func gridFindRow(used: Set<GridCell>, columns: Range<Int>, rowSpan: Int, startRow: Int) -> Int
+    {
         let span = min(Self.gridTrackLimit, max(1, rowSpan))
         var row = min(Self.gridTrackLimit - span, max(0, startRow))
         while row + span <= Self.gridTrackLimit,
-              (0..<span).contains(where: { offset in columns.contains { used.contains(GridCell(row: row + offset, column: $0)) } }) { row += 1 }
+            (0..<span).contains(where: { offset in
+                columns.contains { used.contains(GridCell(row: row + offset, column: $0)) }
+            })
+        { row += 1 }
         return min(Self.gridTrackLimit - span, row)
     }
 
-    func gridIntersects(_ used: Set<GridCell>, _ placement: GridPlacement) -> Bool {
+    fileprivate func gridIntersects(_ used: Set<GridCell>, _ placement: GridPlacement) -> Bool {
         for row in placement.rows {
-            for column in placement.columns where used.contains(GridCell(row: row, column: column)) { return true }
+            for column in placement.columns where used.contains(GridCell(row: row, column: column)) {
+                return true
+            }
         }
         return false
     }
 
-    func gridOccupy(_ placement: GridPlacement, used: inout Set<GridCell>) {
+    fileprivate func gridOccupy(_ placement: GridPlacement, used: inout Set<GridCell>) {
         for row in placement.rows {
             for column in placement.columns { used.insert(GridCell(row: row, column: column)) }
         }
     }
 
-    func gridBefore(_ index: Int, sizes: [Double], gap: Double) -> Double {
+    fileprivate func gridBefore(_ index: Int, sizes: [Double], gap: Double) -> Double {
         guard index > 0 else { return 0 }
         return sizes.prefix(index).reduce(0, +) + gap * Double(index)
     }
 
-    func gridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {
+    fileprivate func gridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {
         let itemProperty = axis == .column ? item["justify-self"] : item["align-self"]
         let containerProperty = axis == .column ? container["justify-items"] : container["align-items"]
         let itemPlace = gridAlignment(item["place-self"], axis: axis)
@@ -469,7 +592,7 @@ private extension Engine {
         return resolved.isEmpty || resolved == "normal" ? "stretch" : resolved
     }
 
-    func gridAlignment(_ value: String, axis: GridAxis) -> String {
+    fileprivate func gridAlignment(_ value: String, axis: GridAxis) -> String {
         let parts = gridTrackTokens(value)
         guard let first = parts.first else { return "" }
         // place-{items,self} is `align / justify`, so a single value applies to
@@ -478,7 +601,7 @@ private extension Engine {
         return parts.dropFirst().first ?? first
     }
 
-    func gridAlignOffset(_ value: String, available: Double, used: Double) -> Double {
+    fileprivate func gridAlignOffset(_ value: String, available: Double, used: Double) -> Double {
         switch value {
         case "center": return max(0, (available - used) / 2)
         case "end", "self-end", "flex-end", "right", "bottom": return max(0, available - used)
@@ -486,27 +609,34 @@ private extension Engine {
         }
     }
 
-    func gridAreas(_ template: String) -> [String: GridPlacement] {
-        let rows = template.split(separator: "\"").filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    fileprivate func gridAreas(_ template: String) -> [String: GridPlacement] {
+        let rows = template.split(separator: "\"").filter {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
         var cells: [String: [GridCell]] = [:]
         for (row, text) in rows.prefix(Self.gridTrackLimit).enumerated() {
-            for (column, name) in text.split(whereSeparator: \.isWhitespace).prefix(Self.gridTrackLimit).enumerated() where name != "." {
+            for (column, name) in text.split(whereSeparator: \.isWhitespace).prefix(Self.gridTrackLimit)
+                .enumerated() where name != "."
+            {
                 cells[String(name), default: []].append(GridCell(row: row, column: column))
             }
         }
         var result: [String: GridPlacement] = [:]
         for (name, coordinates) in cells {
             guard let lowerRow = coordinates.map(\.row).min(),
-                  let upperRow = coordinates.map(\.row).max(),
-                  let lowerColumn = coordinates.map(\.column).min(),
-                  let upperColumn = coordinates.map(\.column).max()
+                let upperRow = coordinates.map(\.row).max(),
+                let lowerColumn = coordinates.map(\.column).min(),
+                let upperColumn = coordinates.map(\.column).max()
             else { continue }
-            result[name] = GridPlacement(columns: lowerColumn..<(upperColumn + 1), rows: lowerRow..<(upperRow + 1))
+            result[name] = GridPlacement(
+                columns: lowerColumn..<(upperColumn + 1),
+                rows: lowerRow..<(upperRow + 1)
+            )
         }
         return result
     }
 
-    func gridTrackTokens(_ value: String) -> [String] {
+    fileprivate func gridTrackTokens(_ value: String) -> [String] {
         var tokens: [String] = []
         var current = ""
         var depth = 0
@@ -517,7 +647,10 @@ private extension Engine {
             if character == "[" { bracketDepth += 1 }
             if character == "]" { bracketDepth = max(0, bracketDepth - 1) }
             if character.isWhitespace && depth == 0 && bracketDepth == 0 {
-                if !current.isEmpty { tokens.append(current); current = "" }
+                if !current.isEmpty {
+                    tokens.append(current)
+                    current = ""
+                }
             } else {
                 current.append(character)
                 // CSS whitespace is optional between an ending functional track
@@ -534,14 +667,19 @@ private extension Engine {
         return tokens
     }
 
-    func gridCommaParts(_ value: String) -> [String] {
+    fileprivate func gridCommaParts(_ value: String) -> [String] {
         var result: [String] = []
         var current = ""
         var depth = 0
         for character in value {
             if character == "(" { depth += 1 }
             if character == ")" { depth = max(0, depth - 1) }
-            if character == "," && depth == 0 { result.append(current.trimmingCharacters(in: .whitespaces)); current = "" } else { current.append(character) }
+            if character == "," && depth == 0 {
+                result.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(character)
+            }
         }
         if !current.isEmpty { result.append(current.trimmingCharacters(in: .whitespaces)) }
         return result

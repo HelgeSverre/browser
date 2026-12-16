@@ -16,10 +16,12 @@ struct FocusTargetTests {
             <a tabindex="2" href="/tie">Tie</a>
             <a tabindex="-1" href="/click">Pointer</a>
             <a tabindex="invalid" href="/invalid">Invalid</a>
-            """)
+            """
+        )
         let result = render(document)
         #expect(
-            result.focusTargets.map(\.href) == ["/first", "/second", "/tie", "/natural", "/zero", "/invalid"])
+            result.focusTargets.map(\.href) == ["/first", "/second", "/tie", "/natural", "/zero", "/invalid"]
+        )
         #expect(result.focusTargets.map(\.tabIndex) == [1, 2, 2, nil, 0, nil])
         #expect(result.links.contains { $0.href == "/click" })
     }
@@ -29,11 +31,16 @@ struct FocusTargetTests {
             """
             <a href="/same">The <b>first</b> link spans a few lines</a>
             <br><a href="/same">Two</a>
-            """)
+            """
+        )
         let elements = document.descendants.filter { $0.tag == "a" }
         let engine = LayoutEngine(
-            document, css: "body { margin:0; font:16px/20px monospace; }",
-            viewport: CGSize(width: 94, height: 45), images: [:], fonts: [:])
+            document,
+            css: "body { margin:0; font:16px/20px monospace; }",
+            viewport: CGSize(width: 94, height: 45),
+            images: [:],
+            fonts: [:]
+        )
         let initial = engine.paint(scroll: 0)
         let narrow = initial.focusTargets
         #expect(initial.links.map(\.rect) == narrow.flatMap(\.rects))
@@ -54,26 +61,37 @@ struct FocusTargetTests {
 
     @Test func nestedTranslationsMoveLocalPaintAndUnsnappedFocusTogether() {
         let document = parse("<div><a href='/go'></a></div>")
-        let result = LayoutEngine.render(document, css: """
-            body { margin: 0 }
-            div { position: relative; left: 2.25px; top: 4.25px; overflow: hidden;
-                  width: 11px; height: 8px; translate: 10% }
-            a { display: block; height: 6px; translate: 0 .375px; background: red }
-            """, viewport: CGSize(width: 30, height: 20), scroll: 1)
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                div { position: relative; left: 2.25px; top: 4.25px; overflow: hidden;
+                      width: 11px; height: 8px; translate: 10% }
+                a { display: block; height: 6px; translate: 0 .375px; background: red }
+                """,
+            viewport: CGSize(width: 30, height: 20),
+            scroll: 1
+        )
 
         let target = CGRect(x: 3.35, y: 3.625, width: 11, height: 6)
         #expect(result.focusTargets.first?.rects == [target])
         #expect(result.links.first?.rect == target)
         // Local box edges snap to pixels before ancestor and child translations.
         let commands = result.displayList.commands
-        #expect(commands.contains {
-            if case .clip(let rect, _) = $0 { return rect == CGRect(x: 3.1, y: 3, width: 11, height: 8) }
-            return false
-        })
-        #expect(commands.contains {
-            if case .fill(let rect, _, _) = $0 { return rect == CGRect(x: 3.1, y: 3.375, width: 11, height: 6) }
-            return false
-        })
+        #expect(
+            commands.contains {
+                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 3.1, y: 3, width: 11, height: 8) }
+                return false
+            }
+        )
+        #expect(
+            commands.contains {
+                if case .fill(let rect, _, _) = $0 {
+                    return rect == CGRect(x: 3.1, y: 3.375, width: 11, height: 6)
+                }
+                return false
+            }
+        )
     }
 
     @Test func omitsUnavailableTargetsButRetainsFocusableTransparentContent() {
@@ -89,7 +107,9 @@ struct FocusTargetTests {
                 <details><a href="/closed">Closed</a></details>
                 <a style="opacity:0" href="/transparent">Transparent</a>
                 <a href="">Same page</a>
-                """))
+                """
+            )
+        )
         #expect(result.focusTargets.map(\.href) == ["/transparent", ""])
         #expect(result.links.map(\.href) == ["/transparent", ""])
     }
@@ -102,7 +122,8 @@ struct FocusTargetTests {
             <div id=z tabindex="2" style="height:40px">Section</div>
             <fieldset disabled><legend><button id=w>Legend</button></legend>
             <button>Blocked</button></fieldset>
-            """)
+            """
+        )
         let expected = ["z", "x", "y", "w"].compactMap { id in
             document.descendants.first { $0["id"] == id }.map(ObjectIdentifier.init)
         }
@@ -114,10 +135,15 @@ struct FocusTargetTests {
             """
             <a href="/fixed" style="position:fixed;display:block;top:7px;left:5px;width:80px;height:20px">Fixed</a>
             <div style="height:410px"></div><a href="/below">Offscreen</a>
-            """)
+            """
+        )
         let engine = LayoutEngine(
-            document, css: "body { margin:0 }", viewport: CGSize(width: 240, height: 90),
-            images: [:], fonts: [:])
+            document,
+            css: "body { margin:0 }",
+            viewport: CGSize(width: 240, height: 90),
+            images: [:],
+            fonts: [:]
+        )
         let first = engine.paint(scroll: 0).focusTargets
         let second = engine.paint(scroll: 300).focusTargets
         #expect(first.first?.rects == second.first?.rects)
@@ -132,10 +158,13 @@ struct FocusTargetTests {
             """
             <a id=link href="/next"><span id=descendant>Several words that wrap onto later lines</span></a>
             <span id=programmatic tabindex=-1>Programmatic target</span>
-            """)
+            """
+        )
         let result = LayoutEngine.render(
-            document, css: "body { margin:0; font:16px/20px monospace }",
-            viewport: CGSize(width: 80, height: 120))
+            document,
+            css: "body { margin:0; font:16px/20px monospace }",
+            viewport: CGSize(width: 80, height: 120)
+        )
         let link = try #require(document.descendants.first { $0["id"] == "link" })
         let descendant = try #require(document.descendants.first { $0["id"] == "descendant" })
         let programmatic = try #require(document.descendants.first { $0["id"] == "programmatic" })
@@ -145,9 +174,15 @@ struct FocusTargetTests {
         #expect(wrapped.allSatisfy { $0.linkID == ObjectIdentifier(link) })
         #expect(wrapped.allSatisfy { $0.cursor == "pointer" })
         #expect(result.focusTargets.map(\.id) == [ObjectIdentifier(link)])
-        #expect(result.programmaticFocusTargets.map(\.id) == [ObjectIdentifier(link), ObjectIdentifier(programmatic)])
+        #expect(
+            result.programmaticFocusTargets.map(\.id) == [
+                ObjectIdentifier(link), ObjectIdentifier(programmatic),
+            ]
+        )
         let point = CGPoint(x: wrapped[0].rect.midX, y: wrapped[0].rect.midY)
-        #expect(result.hitRegions.last(where: { $0.rect.contains(point) })?.nodeID == ObjectIdentifier(descendant))
+        #expect(
+            result.hitRegions.last(where: { $0.rect.contains(point) })?.nodeID == ObjectIdentifier(descendant)
+        )
     }
 
     @Test func hitRegionsRespectPointerEventsInertnessVisibilityAndClipping() throws {
@@ -159,10 +194,13 @@ struct FocusTargetTests {
             <span id=hidden style="visibility:hidden">Hidden</span>
             <div style="position:relative; overflow:hidden; width:20px; height:10px"><span id=clipped style="position:absolute; top:20px">Clipped</span></div>
             <div style="overflow:hidden;width:15px;height:10px"><span id=fragment>Overflow</span></div>
-            """)
+            """
+        )
         let result = LayoutEngine.render(
-            document, css: "body { margin:0; font:16px/20px monospace }",
-            viewport: CGSize(width: 180, height: 120))
+            document,
+            css: "body { margin:0; font:16px/20px monospace }",
+            viewport: CGSize(width: 180, height: 120)
+        )
         func id(_ value: String) throws -> ObjectIdentifier {
             ObjectIdentifier(try #require(document.descendants.first { $0["id"] == value }))
         }
