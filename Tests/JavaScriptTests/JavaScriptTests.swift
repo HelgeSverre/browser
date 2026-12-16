@@ -42,6 +42,25 @@ struct JavaScriptTests {
         #expect(title == "Updated")
     }
 
+    @Test("a host accessor can report a native exception to JavaScript")
+    func throwingHostAccessor() throws {
+        let context = JSContext()
+        let host = JSObject()
+        host.defineThrowingAccessor("value") {
+            throw JSHostException("SecurityError", "Access denied")
+        }
+        context.setGlobal("host", value: .object(host))
+
+        #expect(
+            try context.evaluate(
+                """
+                const descriptor = Object.getOwnPropertyDescriptor(host, "value");
+                try { host.value } catch (error) { typeof descriptor.get + "/" + error.name }
+                """
+            ).description == "function/SecurityError"
+        )
+    }
+
     @Test("undefined identifiers and malformed programs report engine errors")
     func errors() throws {
         let context = JSContext()
@@ -84,6 +103,122 @@ struct JavaScriptTests {
             try context.evaluate("let b = []; b['9223372036854775807'] = 1; b.length").description
                 == "0"
         )
+    }
+
+    @Test("ArrayBuffer validates byte lengths, copies slices, and releases detached storage")
+    func arrayBuffers() throws {
+        let context = JSContext()
+        #expect(try context.evaluate("new ArrayBuffer().byteLength").description == "0")
+        #expect(try context.evaluate("new ArrayBuffer(3.9).byteLength").description == "3")
+        #expect(
+            try context.evaluate("Object.prototype.toString.call(new ArrayBuffer(1))").description
+                == "[object ArrayBuffer]"
+        )
+        #expect(try context.evaluate("ArrayBuffer.isView(new ArrayBuffer(1))").description == "false")
+        #expect(throws: JSError.self) { try context.evaluate("ArrayBuffer(1)") }
+        #expect(throws: JSError.self) { try context.evaluate("new ArrayBuffer(-1)") }
+        #expect(throws: JSError.self) { try context.evaluate("new ArrayBuffer(Infinity)") }
+        #expect(throws: JSError.self) { try context.evaluate("new ArrayBuffer(2 ** 53)") }
+
+        let source = try context.interpreter.makeArrayBuffer(copying: [1, 2, 3, 4])
+        context.setGlobal("source", value: .object(source))
+        guard case .object(let sliced) = try context.evaluate("source.slice(1, -1)") else {
+            Issue.record("ArrayBuffer.prototype.slice did not return an object")
+            return
+        }
+        try context.interpreter.replaceArrayBufferBytes(.object(source), with: [9], at: 1)
+        #expect(try context.interpreter.copiedArrayBufferBytes(.object(sliced)) == [2, 3])
+
+        try context.interpreter.detachArrayBuffer(.object(source))
+        #expect(try context.evaluate("source.byteLength").description == "0")
+        #expect(try context.evaluate("source.detached").description == "true")
+        #expect(throws: JSError.self) { try context.evaluate("source.slice(0)") }
+        #expect(throws: JSError.self) {
+            try context.interpreter.copiedArrayBufferBytes(.object(source))
+        }
+    }
+
+    @Test("host ArrayBuffer copies remain readable in their owning realm")
+    func hostArrayBufferCopies() throws {
+        let context = JSContext()
+        let buffer = try context.makeArrayBuffer(copying: [0, 1, 127, 255])
+        context.setGlobal("buffer", value: buffer)
+        #expect(try context.evaluate("buffer instanceof ArrayBuffer && buffer.byteLength").description == "4")
+        #expect(try context.copiedArrayBufferBytes(buffer) == [0, 1, 127, 255])
+    }
+
+    @Test("ArrayBuffer slices use the receiving realm and invalidate released source storage")
+    func arrayBufferCrossRealmLifetime() throws {
+        let source = JSContext()
+        let target = JSContext()
+        let buffer = try source.evaluate("new ArrayBuffer(4)")
+        target.setGlobal("buffer", value: buffer)
+        #expect(
+            try target.evaluate("ArrayBuffer.prototype.slice.call(buffer, 1).byteLength").description == "3"
+        )
+        source.invalidate()
+        #expect(throws: JSError.self) {
+            try target.evaluate("ArrayBuffer.prototype.slice.call(buffer, 0)")
+        }
+    }
+
+    @Test("typed views share backing bytes, preserve overlaps, and validate detached ranges")
+    func typedViews() throws {
+        let context = JSContext()
+        let output = try context.evaluate(
+            """
+                const values = new Uint8Array([1, 2, 3, 4]);
+                values.set(values.subarray(0, 3), 1);
+                const bytes = new ArrayBuffer(12);
+                const view = new Uint8Array(bytes, 2, 4);
+                view[0] = 258;
+                view[1] = -1;
+                const data = new DataView(bytes);
+                data.setInt16(2, -2, true);
+                data.setFloat32(4, 1.5, true);
+                data.setUint32(8, 0x01020304);
+                values[0] + ',' + values[1] + ',' + values[2] + ',' + values[3] + ';' +
+                    view[0] + ',' + view[1] + ',' + view[2] + ',' + view[3] + ';' +
+                    data.getFloat32(4, true) + ',' + data.getUint32(8) + ';' +
+                    (view.buffer === bytes) + ',' + view.byteOffset + ',' + view.byteLength + ',' +
+                    view.length + ',' + ArrayBuffer.isView(view) + ',' + ArrayBuffer.isView(data)
+            """
+        )
+        #expect(output.description == "1,1,2,3;254,255,0,0;1.5,16909060;true,2,4,4,true,true")
+        let byteSource = try context.interpreter.bufferSource(
+            of: try context.evaluate("view"),
+            operation: "test"
+        )
+        #expect(try byteSource.copiedBytes() == [254, 255, 0, 0])
+        try byteSource.replaceBytes([7], at: 2)
+        #expect(try context.evaluate("view[2]").description == "7")
+        #expect(
+            try context.evaluate("data.setUint16(1, 0x1234); data.getUint16(1)").description == "4660"
+        )
+        #expect(try context.evaluate("data.setInt32(0, -1); data.getInt32(0)").description == "-1")
+        #expect(throws: JSError.self) { try context.evaluate("data.getFloat64(5)") }
+        #expect(try context.evaluate("Object.keys(new Uint8Array(2)).join(',')").description == "0,1")
+        #expect(
+            try context.evaluate("let outside = new Uint8Array(1); outside[1] = 9; outside[1]").description
+                == "undefined"
+        )
+        #expect(
+            try context.evaluate(
+                "let indexed = new Uint8Array(1); indexed[-1] = 9; indexed['01'] = 4; indexed[-1] === undefined && indexed['01'] === 4"
+            ).description == "true"
+        )
+        #expect(throws: JSError.self) { try context.evaluate("new Uint8Array(new ArrayBuffer(2), 3)") }
+        #expect(throws: JSError.self) { try context.evaluate("new DataView(new ArrayBuffer(2), 1, 2)") }
+
+        let backing = try context.evaluate(
+            "const detached = new ArrayBuffer(2); const detachedTyped = new Uint8Array(detached); const detachedData = new DataView(detached); detached"
+        )
+        try context.interpreter.detachArrayBuffer(backing)
+        #expect(
+            try context.evaluate("detachedTyped[0] === undefined && detachedTyped.length === 0").description
+                == "true"
+        )
+        #expect(throws: JSError.self) { try context.evaluate("detachedData.getUint8(0)") }
     }
 
     @Test("parser accepts ordinary nested expressions within its safety limit")
@@ -498,6 +633,123 @@ struct JavaScriptTests {
         context.invalidate()
         #expect(payload == nil)
         #expect(throws: JSError.self) { try context.performMicrotaskCheckpoint() }
+    }
+
+    @Test(
+        "a cycle pass frees unreachable cycles while the context stays in use",
+        arguments: [
+            "const node = {}; node.self = node; return node",
+            "const list = [1, 2]; list.push({ list }); return list",
+            "function counter() { return counter.calls++ } counter.calls = 0; return counter",
+            "class Pair { #twin = this; index = new Map([[this, new Set([this])]]) } return new Pair",
+            "const key = {}; key.cache = new WeakMap([[key, key]]); return key",
+            "const target = {}; target.proxy = new Proxy(target, {}); return target",
+            "const owner = {}; owner.values = [owner].values(); return owner",
+            "const owner = {}; owner.settled = Promise.resolve(owner); return owner",
+            "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
+            "const owner = {}; (function () { owner.arguments = arguments })(owner); return owner",
+        ]
+    )
+    func cyclePassFreesUnreachableCycles(body: String) throws {
+        let context = JSContext()
+        weak var cyclic: JSObject?
+        do {
+            guard case .object(let object) = try context.evaluate("(() => { \(body) })()") else {
+                Issue.record("expected an object")
+                return
+            }
+            cyclic = object
+        }
+        #expect(cyclic != nil)
+        #expect(context.collectCycles().reclaimed > 0)
+        #expect(cyclic == nil)
+        #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
+    }
+
+    @Test("a single cycle pass frees a module's closures and self-referential metadata")
+    func cyclePassReclaimsModuleMetadata() throws {
+        let context = JSContext()
+        weak var retained: JSObject?
+        do {
+            let metadata = JSObject(prototype: nil)
+            metadata["self"] = .object(metadata)
+            retained = metadata
+            try context.evaluateModule(
+                "const read = () => import.meta; read.self = read",
+                sourceName: "entry.js",
+                importMeta: metadata
+            )
+        }
+        #expect(retained != nil)
+        context.collectCycles()
+        #expect(retained == nil)
+    }
+
+    @Test("a cycle pass keeps everything the global object, the host and queued jobs still hold")
+    func cyclePassKeepsReachableValues() throws {
+        let context = JSContext()
+        try context.evaluate("var kept = { name: 'global' }; kept.self = kept; var log = []")
+
+        // The host holds only the function. Its scope and the cycle through it must stay intact.
+        let callback = try context.callback(
+            from: context.evaluate(
+                "(() => { const state = { count: 0 }; state.bump = () => ++state.count; return state.bump })()"
+            )
+        )
+        let returned = try context.evaluate(
+            "(() => { const ring = { label: 'returned' }; ring.self = ring; return ring })()"
+        )
+
+        // The host array and the script array start out sharing storage.
+        let shared: [JSValue] = try [context.evaluate("({ label: 'shared' })")]
+        context.setGlobal("holder", value: try context.makeArray(shared))
+        try context.evaluate("holder.self = holder; holder = undefined")
+
+        let queued = try context.callback(
+            from: context.evaluate("(function (entry) { log.push(entry.label) })")
+        )
+        try context.enqueueMicrotask(queued, arguments: [context.evaluate("({ label: 'job' })")])
+        try context.evaluate(
+            "Promise.resolve({ label: 'reaction' }).then(entry => { log.push(entry.label) })"
+        )
+        let pending = try context.makePromise()
+        context.setGlobal("pending", value: pending.value)
+        try context.evaluate("pending.then(entry => { log.push(entry.label) }); pending = undefined")
+
+        #expect(context.collectCycles().reclaimed > 0)
+
+        #expect(try context.evaluate("kept.self.name").description == "global")
+        #expect(try context.invoke(callback).description == "1")
+        #expect(try context.invoke(callback).description == "2")
+        let ring = try context.property("self", of: returned)
+        #expect(try context.property("label", of: ring).description == "returned")
+        #expect(try context.property("label", of: shared[0]).description == "shared")
+        try context.resolve(pending, with: context.evaluate("({ label: 'host promise' })"))
+        try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("log.join()").description == "job,reaction,host promise")
+    }
+
+    @Test("a long-lived context frees cycles by itself as allocations accumulate")
+    func cyclesAreFreedWithoutHostRequest() throws {
+        let context = JSContext()
+        weak var cyclic: JSObject?
+        do {
+            let node = try context.evaluate("(() => { const node = {}; node.self = node; return node })()")
+            guard case .object(let object) = node else {
+                Issue.record("expected an object")
+                return
+            }
+            cyclic = object
+        }
+        try context.evaluate("var survivor = { self: null }; survivor.self = survivor")
+        #expect(cyclic != nil)
+        for _ in 0..<4 {
+            try context.evaluate(
+                "for (let index = 0; index < 5000; index++) { const node = { index }; node.self = node }"
+            )
+        }
+        #expect(cyclic == nil)
+        #expect(try context.evaluate("survivor.self === survivor").description == "true")
     }
 }
 

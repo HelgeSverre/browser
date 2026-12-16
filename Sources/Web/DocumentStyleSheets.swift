@@ -4,15 +4,26 @@ import Foundation
 /// The author sources seen by scripts and layout. Parser-inserted sheets become
 /// available in order. Script-inserted styles belong to the tree immediately.
 final class DocumentStyleSheets {
+    struct Sheet {
+        let node: Node
+        let source: String
+        let href: URL?
+        let originClean: Bool
+    }
+
     struct Snapshot {
         var text = ""
-        var inline: [Node] = []
+        var sheets: [Sheet] = []
         var exceededLimit = false
+
+        func sheet(for node: Node) -> Sheet? {
+            sheets.first { $0.node === node }
+        }
     }
 
     private let document: Node
     private var pending: Set<ObjectIdentifier> = []
-    private var linked: [String: String] = [:]
+    private var linked: [ObjectIdentifier: Sheet] = [:]
     private var edits: [ObjectIdentifier: (source: String, text: String)] = [:]
     private var cached: Snapshot? = Snapshot()
 
@@ -29,8 +40,8 @@ final class DocumentStyleSheets {
         cached = nil
     }
 
-    func activate(_ node: Node, externalSource: String? = nil) {
-        if let externalSource, let path = node["href"] { linked[path] = externalSource }
+    func activate(_ node: Node, externalSheet: Sheet? = nil) {
+        if let externalSheet { linked[ObjectIdentifier(node)] = externalSheet }
         pending.remove(ObjectIdentifier(node))
         invalidate()
     }
@@ -61,26 +72,27 @@ final class DocumentStyleSheets {
         var result = Snapshot()
         let xhtml = document.children.first { $0.tag == "html" }?["xmlns"] == "http://www.w3.org/1999/xhtml"
         for node in document.descendants where node.tag == "style" || node.tag == "link" {
-            guard !pending.contains(ObjectIdentifier(node)) else { continue }
-            let css: String
+            let id = ObjectIdentifier(node)
+            guard !pending.contains(id) else { continue }
+            let sheet: Sheet
             if node.tag == "style" {
                 let type = node["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
                 guard type.isEmpty || type == "text/css" else { continue }
-                result.inline.append(node)
-                let source = node.textContent
-                let text = xhtml ? source.trimmingCharacters(in: .whitespacesAndNewlines) : source
-                if let edit = edits[ObjectIdentifier(node)], edit.source == source {
-                    css = edit.text
-                } else if xhtml, text.hasPrefix("<![CDATA["), text.hasSuffix("]]>") {
-                    css = String(text.dropFirst(9).dropLast(3))
-                } else {
-                    css = source
-                }
+                sheet = Sheet(node: node, source: node.textContent, href: nil, originClean: true)
             } else {
-                guard Self.isStyleSheet(node), let href = node["href"], let source = linked[href] else {
-                    continue
+                guard Self.isStyleSheet(node), let external = linked[id] else { continue }
+                sheet = external
+            }
+            result.sheets.append(sheet)
+
+            var css = sheet.source
+            if let edit = edits[id], edit.source == css {
+                css = edit.text
+            } else if xhtml, node.tag == "style" {
+                let text = css.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.hasPrefix("<![CDATA["), text.hasSuffix("]]>") {
+                    css = String(text.dropFirst(9).dropLast(3))
                 }
-                css = source
             }
 
             let media = node["media"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

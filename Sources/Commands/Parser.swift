@@ -131,6 +131,24 @@ struct Parser {
                     value = tokens.removeFirst()
                 }
                 return try store(value, for: option, label: "\(spelling) <\(valueName)>")
+            case .values(let names):
+                guard !names.isEmpty else {
+                    throw result.error("Option '--\(option.name)' must declare at least one value.")
+                }
+                if result.values[option] != nil {
+                    throw result.error("Option '--\(option.name)' may only be specified once.")
+                }
+                let label = names.map { "<\($0)>" }.joined(separator: " ")
+                guard suffix.isEmpty else {
+                    throw result.error("Option '\(spelling)' takes \(label) as separate arguments.")
+                }
+                for _ in names {
+                    guard let next = tokens.first, next != "--", options[next] == nil else {
+                        throw result.error("Option '\(spelling)' requires \(label).")
+                    }
+                    try store(tokens.removeFirst(), for: option, label: "\(spelling) \(label)")
+                }
+                return
             default: break
             }
         } while !suffix.isEmpty

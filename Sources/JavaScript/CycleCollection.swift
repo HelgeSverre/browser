@@ -1,0 +1,249 @@
+import Foundation
+
+/// The outcome of one cycle pass over a realm.
+package struct JSCycleCollection: Equatable, Sendable {
+    /// The objects, scopes and internal records inspected.
+    package let examined: Int
+    /// How many of them were unreachable and had their references released.
+    package let reclaimed: Int
+}
+
+/// An engine type whose stored references the cycle pass can enumerate.
+protocol JSReferenceHolder: AnyObject {
+    /// Reports each strong reference stored in this instance, once per stored copy.
+    ///
+    /// The pass compares these reports with retain counts, so an array or dictionary must be
+    /// uniquely referenced before its contents are reported. Leaving a reference out only keeps
+    /// its target alive. Reporting one twice, or from shared storage, can release a live target.
+    func visitReferences(_ graph: inout JSReferenceGraph)
+
+    /// Drops the stored references. Records that die with their owner keep the default.
+    func releaseReferences()
+}
+
+extension JSReferenceHolder {
+    func releaseReferences() {}
+}
+
+/// Finds the holders that only other unreachable holders retain.
+///
+/// Swift has no tracing collector and the engine cannot see into the closures, host tables and
+/// call frames that hold script values. The pass therefore works backwards from retain counts:
+/// a holder with more retains than the references reported to it is held from outside the graph
+/// and is a root. Whatever no root reaches is garbage that only a reference cycle keeps alive.
+struct JSReferenceGraph {
+    private var holders: [any JSReferenceHolder] = []
+    private var positions: [ObjectIdentifier: Int] = [:]
+    /// The reported targets of every holder, concatenated in holder order.
+    private var targets: [Int] = []
+    /// Where each holder's targets start. One trailing entry closes the last range.
+    private var firstTarget: [Int] = []
+
+    init() {
+        // A holder nothing else references measures the retains the pass itself adds.
+        enroll(JSScope(parent: nil))
+    }
+
+    /// Adds a holder to the graph. Registered objects and scopes are enrolled before the pass runs.
+    mutating func enroll(_ holder: (some JSReferenceHolder)?) {
+        guard let holder, positions[ObjectIdentifier(holder)] == nil else { return }
+        positions[ObjectIdentifier(holder)] = holders.count
+        holders.append(holder)
+    }
+
+    /// Reports a reference to an object. One that no realm registry enrolled is skipped, which
+    /// leaves everything it references pinned.
+    mutating func visit(_ object: JSObject?) {
+        guard let object, let position = positions[ObjectIdentifier(object)] else { return }
+        targets.append(position)
+    }
+
+    mutating func visit(_ scope: JSScope?) {
+        guard let scope, let position = positions[ObjectIdentifier(scope)] else { return }
+        targets.append(position)
+    }
+
+    mutating func visit(_ value: JSValue?) {
+        if case .object(let object) = value { visit(object) }
+    }
+
+    mutating func visit(_ property: JSProperty) {
+        switch property.slot {
+        case .data(let value): visit(value)
+        case .accessor(let getter, let setter):
+            visit(getter)
+            visit(setter)
+        case .host: break
+        }
+    }
+
+    /// Reports a reference to an internal record, enrolling it the first time it is seen.
+    mutating func visit(record: (some JSReferenceHolder)?) {
+        guard let record else { return }
+        enroll(record)
+        if let position = positions[ObjectIdentifier(record)] { targets.append(position) }
+    }
+
+    /// Releases the references of every holder no root reaches.
+    mutating func releaseUnreachable() -> JSCycleCollection {
+        var position = 0
+        while position < holders.count {
+            firstTarget.append(targets.count)
+            let holder = holders[position]
+            holder.visitReferences(&self)
+            position += 1
+        }
+        firstTarget.append(targets.count)
+
+        // Every holder is read the same way, so the unreferenced first holder gives the count that
+        // this array and this loop contribute.
+        let retainCounts = holders.map { CFGetRetainCount($0) }
+        let examined = holders.count - 1
+        var incoming = [Int](repeating: 0, count: holders.count)
+        for target in targets { incoming[target] += 1 }
+
+        var reachable = [Bool](repeating: false, count: holders.count)
+        reachable[0] = true
+        var pending: [Int] = []
+        for position in holders.indices.dropFirst() {
+            let outside = retainCounts[position] - retainCounts[0] - incoming[position]
+            guard outside >= 0 else {
+                assertionFailure("a holder reported more references than its target retains")
+                return JSCycleCollection(examined: examined, reclaimed: 0)
+            }
+            if outside > 0 {
+                reachable[position] = true
+                pending.append(position)
+            }
+        }
+        while let position = pending.popLast() {
+            let reported = targets[firstTarget[position]..<firstTarget[position + 1]]
+            for target in reported where !reachable[target] {
+                reachable[target] = true
+                pending.append(target)
+            }
+        }
+
+        var reclaimed = 0
+        for (position, holder) in holders.enumerated() where !reachable[position] {
+            holder.releaseReferences()
+            reclaimed += 1
+        }
+        return JSCycleCollection(examined: examined, reclaimed: reclaimed)
+    }
+}
+
+extension Array {
+    /// Gives this array storage that no other value shares.
+    mutating func claimStorage() {
+        if !isEmpty { withUnsafeMutableBufferPointer { _ in } }
+    }
+}
+
+extension Dictionary {
+    /// Gives this dictionary storage that no other value shares. Writing an entry requires that.
+    mutating func claimStorage() {
+        if let entry = first { updateValue(entry.value, forKey: entry.key) }
+    }
+}
+
+extension JSObject: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        elements.claimStorage()
+        storage.claimStorage()
+        symbolStorage.claimStorage()
+        privateElements.claimStorage()
+
+        graph.visit(prototype)
+        graph.visit(homeObject)
+        graph.visit(parameterScope)
+        graph.visit(primitive)
+        for element in elements { graph.visit(element) }
+        for property in storage.values { graph.visit(property) }
+        for property in symbolStorage.values { graph.visit(property) }
+        for property in privateElements.values { graph.visit(property) }
+        switch callable {
+        case .user(_, let scope): graph.visit(scope)
+        case .bound(let target, let thisValue, _):
+            // The argument array cannot be claimed inside the payload, so its values stay pinned.
+            graph.visit(target)
+            graph.visit(thisValue)
+        case .native, .host, .builtin, .proxy, nil: break
+        }
+        graph.visit(record: classElements)
+        graph.visit(record: iteration)
+        graph.visit(record: regExpIteration)
+        graph.visit(record: collection)
+        graph.visit(record: weakCollection)
+        graph.visit(record: promise)
+        graph.visit(record: proxy)
+    }
+}
+
+extension JSScope: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        bindings.claimStorage()
+        graph.visit(parent)
+        graph.visit(object)
+        graph.visit(thisValue)
+        graph.visit(importMeta)
+        graph.visit(function)
+        graph.visit(newTarget)
+        for binding in bindings.values {
+            graph.visit(binding.value)
+            graph.visit(binding.imported?.scope)
+        }
+    }
+}
+
+extension JSClassElements: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        privateMethods.claimStorage()
+        fields.claimStorage()
+        for (_, property) in privateMethods { graph.visit(property) }
+        for field in fields { graph.visit(field.initializer) }
+    }
+}
+
+extension JSIterationState: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(target)
+        graph.visit(record: collection)
+    }
+}
+
+extension JSRegExpIteration: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(matcher) }
+}
+
+extension JSProxy: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(target)
+        graph.visit(handler)
+    }
+}
+
+extension JSPromise: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        fulfillReactions.claimStorage()
+        rejectReactions.claimStorage()
+        graph.visit(result)
+        for reaction in fulfillReactions { graph.visit(record: reaction) }
+        for reaction in rejectReactions { graph.visit(record: reaction) }
+    }
+}
+
+extension JSPromiseReaction: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(handler)
+        graph.visit(record: capability)
+    }
+}
+
+extension JSPromiseCapability: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(promise)
+        graph.visit(resolve)
+        graph.visit(reject)
+    }
+}

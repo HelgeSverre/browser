@@ -1,7 +1,7 @@
 import Foundation
 import Networking
 
-/// Enforced CSP decisions for classic script elements and script-initiated connections.
+/// Enforced CSP decisions for script elements and script-initiated connections.
 ///
 /// This focused policy supports `script-src-elem`, `script-src` and
 /// `default-src`. Every serialized policy must allow a script. It deliberately
@@ -9,37 +9,32 @@ import Networking
 /// not yet validate element nonces or script digests.
 struct ScriptPolicy: Sendable {
     private let documentURL: URL
-    private var sourceLists: [SourceList] = []
-    private var connectionLists: [SourceList] = []
+    private var sourceLists: [CSPSourceList] = []
+    private var connectionLists: [CSPSourceList] = []
     private let embedderPolicy: String?
 
     init(documentURL: URL, headerValues: [String], embedderPolicy: String? = nil) {
         self.documentURL = documentURL
         self.embedderPolicy = embedderPolicy?.split(separator: ";", maxSplits: 1).first?
             .trimmingCharacters(in: .whitespaces)
-        for policy in headerValues.flatMap(splitPolicies) { enforce(meta: policy) }
+        for policy in headerValues.flatMap(splitCSPPolicies) { enforce(meta: policy) }
     }
 
     mutating func enforce(meta value: String) {
-        var directives: [String: [String]] = [:]
-        for segment in value.split(separator: ";") {
-            let fields = segment.split(whereSeparator: { $0.isWhitespace })
-            guard let name = fields.first?.lowercased(), directives[name] == nil else { continue }
-            directives[name] = fields.dropFirst().map(String.init)
-        }
+        let directives = cspDirectives(in: value)
         if let scripts = directives["script-src-elem"] ?? directives["script-src"]
             ?? directives["default-src"]
         {
-            sourceLists.append(SourceList(tokens: scripts))
+            sourceLists.append(CSPSourceList(tokens: scripts))
         }
         if let connections = directives["connect-src"] ?? directives["default-src"] {
-            connectionLists.append(SourceList(tokens: connections))
+            connectionLists.append(CSPSourceList(tokens: connections))
         }
     }
 
     func connectionPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {
         ResourceRequestPolicy { url in
-            (!sameOriginOnly || matchesOrigin(url, documentURL))
+            (!sameOriginOnly || matchesCSPOrigin(url, documentURL))
                 && connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
         }
     }
@@ -48,22 +43,30 @@ struct ScriptPolicy: Sendable {
         sourceLists.allSatisfy(\.allowsInline)
     }
 
-    /// Classic scripts without a CORS setting use no-cors fetching. Keep
-    /// CORS-mode, credentialless and integrity-bound loads on the same origin
-    /// until their request and verification algorithms are implemented.
-    func externalScriptRequestPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {
+    /// Module scripts use CORS, so their responses never depend on the
+    /// embedding exceptions for opaque classic scripts.
+    func externalScriptRequestPolicy(for kind: ScriptKind) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
+                let permitsRemote: Bool =
+                    switch kind {
+                    case .classic(let sameOriginOnly): !sameOriginOnly && embedderPolicy != "credentialless"
+                    case .module: true
+                    }
                 guard
-                    matchesOrigin(url, documentURL)
-                        || (!sameOriginOnly && embedderPolicy != "credentialless"
+                    matchesCSPOrigin(url, documentURL)
+                        || (permitsRemote
                             && documentURL.isWebAddress && url.isWebAddress
                             && url.user == nil && url.password == nil)
                 else { return false }
                 return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
             },
             checkResponse: { response in
-                let local = matchesOrigin(response.url, documentURL)
+                if case .module = kind {
+                    return !(200..<300).contains(response.status)
+                        || Self.javaScriptTypes.contains(Self.mimeType(of: response))
+                }
+                let local = matchesCSPOrigin(response.url, documentURL)
                 guard local || allowsEmbedding(response) else { return false }
                 guard (200..<300).contains(response.status) else { return true }
                 return Self.allowsScriptType(response, opaque: !local)
@@ -84,11 +87,14 @@ struct ScriptPolicy: Sendable {
         }
     }
 
-    private static func allowsScriptType(_ response: Response, opaque: Bool) -> Bool {
-        let type =
-            response.headerValues(for: "Content-Type").last?
+    private static func mimeType(of response: Response) -> String {
+        response.headerValues(for: "Content-Type").last?
             .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
             .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+    }
+
+    private static func allowsScriptType(_ response: Response, opaque: Bool) -> Bool {
+        let type = mimeType(of: response)
         if javaScriptTypes.contains(type) { return true }
         // Only accept an explicitly recognized script type for opaque bodies
         // until the broader opaque response blocking algorithm is available.
@@ -112,7 +118,7 @@ struct ScriptPolicy: Sendable {
     ]
 }
 
-private struct SourceList: Sendable {
+struct CSPSourceList: Sendable {
     let tokens: [String]
 
     var allowsInline: Bool {
@@ -122,7 +128,7 @@ private struct SourceList: Sendable {
 
     func allowsExternal(_ url: URL, documentURL: URL) -> Bool {
         guard !requiresUnsupportedAuthorization else { return false }
-        return tokens.contains { sourceMatches($0, url: url, documentURL: documentURL) }
+        return tokens.contains { cspSourceMatches($0, url: url, documentURL: documentURL) }
     }
 
     private var requiresUnsupportedAuthorization: Bool {
@@ -133,11 +139,11 @@ private struct SourceList: Sendable {
     }
 }
 
-private func sourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
+func cspSourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
     let normalized = source.lowercased()
     switch normalized {
     case "'self'":
-        return matchesOrigin(url, documentURL)
+        return matchesCSPOrigin(url, documentURL)
     case "*":
         return true
     case "'none'", "'unsafe-inline'", "'strict-dynamic'":
@@ -194,17 +200,27 @@ private func hostMatches(_ pattern: String, _ host: String) -> Bool {
     return host == pattern
 }
 
-private func matchesOrigin(_ url: URL, _ documentURL: URL) -> Bool {
+func matchesCSPOrigin(_ url: URL, _ documentURL: URL) -> Bool {
     // The local loader separately confines files to the document's directory.
     if documentURL.isFileURL { return url.isFileURL && url.host == documentURL.host }
     guard let origin = HTTPOrigin(documentURL) else { return false }
     return HTTPOrigin(url) == origin
 }
 
-private func splitPolicies(_ value: String) -> [String] {
+func splitCSPPolicies(_ value: String) -> [String] {
     // CSP fields serialize separate enforced policies with commas. Source
     // expressions do not use commas, so this can happen before token parsing.
     value.split(separator: ",", omittingEmptySubsequences: true).map {
         $0.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+}
+
+func cspDirectives(in value: String) -> [String: [String]] {
+    var directives: [String: [String]] = [:]
+    for segment in value.split(separator: ";") {
+        let fields = segment.split(whereSeparator: { $0.isWhitespace })
+        guard let name = fields.first?.lowercased(), directives[name] == nil else { continue }
+        directives[name] = fields.dropFirst().map(String.init)
+    }
+    return directives
 }

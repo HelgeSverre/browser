@@ -160,6 +160,65 @@ public final class JSContext {
         try perform { try interpreter.run(try interpreter.parse(source, sourceName: sourceName)) }
     }
 
+    /// Evaluates a standalone module with bindings isolated from the global script environment.
+    /// Module linking is not implemented yet, so import and export declarations are rejected.
+    @discardableResult
+    package func evaluateModule(_ source: String, sourceName: String, importMeta: JSObject) throws -> JSValue
+    {
+        try perform {
+            guard importMeta.realm == nil || importMeta.realm === interpreter.realm else {
+                throw JSError.type("import metadata belongs to a different context")
+            }
+            interpreter.realm.adopt(.object(importMeta))
+            let program = try interpreter.parse(source, sourceName: sourceName, goal: .module)
+            guard program.moduleRequests.isEmpty, program.moduleExports.isEmpty else {
+                throw JSError.syntax("module linking is required for imports and exports")
+            }
+            return try interpreter.runModule(program, importMeta: importMeta)
+        }
+    }
+
+    /// Parses module source without linking or evaluation. The host resolves `requestedSpecifiers`.
+    package func parseModule(_ source: String, sourceName: String, importMeta: JSObject) throws
+        -> JSModuleRecord
+    {
+        try perform {
+            guard importMeta.realm == nil || importMeta.realm === interpreter.realm else {
+                throw JSError.type("import metadata belongs to a different context")
+            }
+            interpreter.realm.adopt(.object(importMeta))
+            let program = try interpreter.parse(source, sourceName: sourceName, goal: .module)
+            return JSModuleRecord(
+                program: program,
+                requestedSpecifiers: program.moduleRequests,
+                imports: program.moduleImports,
+                exports: program.moduleExports,
+                importMeta: importMeta,
+                context: self
+            )
+        }
+    }
+
+    /// Creates a reusable linked-module graph. The host owns both identities and request resolution.
+    package func makeModuleGraph(
+        records: [String: JSModuleRecord],
+        resolve: @escaping (String, String) throws -> String
+    ) throws -> JSModuleGraph {
+        try requireLive()
+        return JSModuleGraph(context: self, records: records, resolve: resolve)
+    }
+
+    func performModuleGraph(_ graph: JSModuleGraph, entry: String) throws -> JSValue {
+        try perform {
+            try interpreter.withActivation {
+                let savedStrict = interpreter.strict
+                interpreter.strict = true
+                defer { interpreter.strict = savedStrict }
+                return try graph.run(entry, depth: 0)
+            }
+        }
+    }
+
     /// Parse without instantiating declarations or executing any statements.
     package func checkSyntax(_ source: String, sourceName: String? = nil) throws {
         _ = try perform { try interpreter.parse(source, sourceName: sourceName) }
@@ -186,6 +245,29 @@ public final class JSContext {
             interpreter.realm.adopt(value)
         }
         return .object(interpreter.makeArray(elements))
+    }
+
+    /// Installed by a host with an independent lifetime, such as a worker.
+    /// The check runs on the executing thread and must never call into the realm.
+    package func setInterruptionCheck(_ check: @escaping @Sendable () -> Bool) {
+        interpreter.interruptionRequested = check
+    }
+
+    package func serializeStructuredClone(
+        _ value: JSValue,
+        limits: JSStructuredCloneLimits = .default
+    ) throws -> JSStructuredClone {
+        try perform {
+            try interpreter.withActivation {
+                try JSStructuredCloneSerializer(interpreter: interpreter, limits: limits).serialize(value)
+            }
+        }
+    }
+
+    package func reconstructStructuredClone(_ clone: JSStructuredClone) throws -> JSValue {
+        try perform {
+            try JSStructuredCloneReconstructor(interpreter: interpreter).reconstruct(clone)
+        }
     }
 
     /// The host may perform a checkpoint after unwinding the outermost callback.
@@ -267,7 +349,7 @@ public final class JSContext {
     @discardableResult
     public func performMicrotaskCheckpoint() throws -> JSJobCheckpoint {
         try requireLive()
-        defer { releaseIfIdle() }
+        defer { settle() }
         return interpreter.performMicrotaskCheckpoint()
     }
 
@@ -316,12 +398,33 @@ public final class JSContext {
         }
     }
 
+    /// Creates a realm-owned fixed-length buffer with a copy of host-provided bytes.
+    package func makeArrayBuffer(copying bytes: [UInt8]) throws -> JSValue {
+        try perform { .object(try interpreter.makeArrayBuffer(copying: bytes)) }
+    }
+
+    /// Copies the bytes from a realm-owned `ArrayBuffer` for a host boundary.
+    package func copiedArrayBufferBytes(_ value: JSValue) throws -> [UInt8] {
+        try perform { try interpreter.copiedArrayBufferBytes(value) }
+    }
+
     /// Releases script references after the owning document has finished using its realm.
     public func invalidate() {
         guard !invalidated else { return }
         invalidated = true
         interpreter.discardJobs()
-        releaseIfIdle()
+        settle()
+    }
+
+    /// Frees script objects that only reference cycles keep alive. The context does this by itself
+    /// as allocations accumulate, so a host calls it only to reclaim memory at a time it chooses.
+    /// Nothing is freed while script is running.
+    @discardableResult
+    package func collectCycles() -> JSCycleCollection {
+        guard !invalidated, interpreter.activations == 0 else {
+            return JSCycleCollection(examined: 0, reclaimed: 0)
+        }
+        return interpreter.realm.collectCycles()
     }
 
     /// Installs an explicit bridge from JavaScript to the embedding application.
@@ -335,7 +438,29 @@ public final class JSContext {
         interpreter.globalObject.defineOwn(name, JSProperty(slot: .data(.object(function))))
     }
 
+    /// Installs the embedding operation used by `import()` expressions in this realm.
+    /// The resolver's result becomes the fulfilled value of the returned Promise.
+    package func setDynamicImportHandler(_ handler: @escaping JSDynamicImportHandler) {
+        guard !invalidated else { return }
+        interpreter.dynamicImportHandler = handler
+    }
+
     package var globalObject: JSObject { interpreter.globalObject }
+
+    /// Register a host interface whose instances are supplied by the embedder.
+    /// Its intrinsic prototype remains valid if script replaces the global.
+    package func installHostInterface(_ name: String, inheriting parent: JSObject? = nil) -> JSObject {
+        let prototype = interpreter.makeObject(prototype: parent ?? interpreter.objectPrototype)
+        interpreter.defineTag(prototype, name)
+        interpreter.constructor(name, 0, prototype: prototype) { _, _, _, _ in
+            throw JSError.type("\(name) cannot be constructed directly")
+        }
+        return prototype
+    }
+
+    package func makeHostObject(prototype: JSObject) -> JSObject {
+        interpreter.makeObject(prototype: prototype)
+    }
 
     /// Publish a realm-local error type for native bindings. Treat the constructor
     /// as a public name only. Throwing must never execute script that replaced it.
@@ -419,11 +544,17 @@ public final class JSContext {
 
     private func perform<Result>(_ operation: () throws -> Result) throws -> Result {
         try requireLive()
-        defer { releaseIfIdle() }
+        defer { settle() }
         do { return try operation() } catch { throw interpreter.hostError(for: error) }
     }
 
-    private func releaseIfIdle() {
-        if invalidated && interpreter.activations == 0 { interpreter.releaseObjectGraph() }
+    /// Runs once the outermost script activation has unwound, when no call frame holds a value.
+    private func settle() {
+        guard interpreter.activations == 0 else { return }
+        if invalidated {
+            interpreter.releaseObjectGraph()
+        } else if interpreter.realm.isDueForCollection {
+            interpreter.realm.collectCycles()
+        }
     }
 }

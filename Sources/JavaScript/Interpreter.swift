@@ -64,6 +64,7 @@ final class JSInterpreter {
     let limits: JSExecutionLimits
     let realm = JSRealm()
     var stepsRemaining = 0
+    var interruptionRequested: (@Sendable () -> Bool)?
     var activations = 0
     private var stackLimit = JSStackLimit()
     var callDepth = 0
@@ -82,6 +83,10 @@ final class JSInterpreter {
     let symbolPrototype: JSObject
     let promisePrototype: JSObject
     let regExpPrototype: JSObject
+    let arrayBufferPrototype: JSObject
+    let typedArrayPrototype: JSObject
+    let uint8ArrayPrototype: JSObject
+    let dataViewPrototype: JSObject
     let symbols = JSWellKnownSymbols()
     /// The global symbol registry behind `Symbol.for`.
     var symbolRegistry: [String: JSSymbol] = [:]
@@ -102,16 +107,13 @@ final class JSInterpreter {
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     var makeHostException: ((JSInterpreter, JSHostException) -> JSObject)?
     var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
+    var dynamicImportHandler: JSDynamicImportHandler?
     /// A FIFO with a moving read index. Cleared slots release consumed callbacks and reactions eagerly;
     /// compaction only moves the remaining suffix after enough entries have been consumed.
     private var jobs: [JSJob?] = []
     private var nextJobIndex = 0
     private var isPerformingMicrotaskCheckpoint = false
     var promiseRejectionTracker: ((JSPromiseRejectionEvent) -> Void)?
-
-    private struct WeakScope { weak var scope: JSScope? }
-    private var trackedScopes: [WeakScope] = []
-    private var scopeCompactionThreshold = 4096
 
     init(limits: JSExecutionLimits) {
         self.limits = limits
@@ -124,6 +126,10 @@ final class JSInterpreter {
         symbolPrototype = JSObject(prototype: objectPrototype)
         promisePrototype = JSObject(prototype: objectPrototype)
         regExpPrototype = JSObject(prototype: objectPrototype)
+        arrayBufferPrototype = JSObject(prototype: objectPrototype)
+        typedArrayPrototype = JSObject(prototype: objectPrototype)
+        uint8ArrayPrototype = JSObject(prototype: typedArrayPrototype)
+        dataViewPrototype = JSObject(prototype: objectPrototype)
         errorPrototype = JSObject(prototype: objectPrototype)
         globalObject = JSObject(prototype: objectPrototype)
         globalObjectScope = JSScope(parent: nil)
@@ -138,11 +144,13 @@ final class JSInterpreter {
         for object in [
             objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
             booleanPrototype, symbolPrototype, regExpPrototype, errorPrototype, globalObject,
-            promisePrototype,
+            promisePrototype, arrayBufferPrototype, typedArrayPrototype, uint8ArrayPrototype,
+            dataViewPrototype,
         ] {
             realm.register(object)
         }
-        trackedScopes = [WeakScope(scope: globalObjectScope), WeakScope(scope: globalScope)]
+        realm.register(globalObjectScope)
+        realm.register(globalScope)
         installIntrinsics()
     }
 
@@ -158,11 +166,7 @@ final class JSInterpreter {
 
     func makeScope(parent: JSScope?) -> JSScope {
         let scope = JSScope(parent: parent)
-        trackedScopes.append(WeakScope(scope: scope))
-        if trackedScopes.count > scopeCompactionThreshold {
-            trackedScopes.removeAll { $0.scope == nil }
-            scopeCompactionThreshold = max(4096, trackedScopes.count * 2)
-        }
+        realm.register(scope)
         return scope
     }
 
@@ -183,11 +187,10 @@ final class JSInterpreter {
     /// values obtained from it lose their properties.
     func releaseObjectGraph() {
         realm.releaseReferences()
-        for entry in trackedScopes { entry.scope?.releaseReferences() }
-        trackedScopes = []
         nativeErrorPrototypes = [:]
         makeHostException = nil
         hostFunctions = [:]
+        dynamicImportHandler = nil
         symbolRegistry = [:]
         discardJobs()
         evalFunction = nil
@@ -201,6 +204,7 @@ final class JSInterpreter {
     func parse(
         _ source: String,
         sourceName: String? = nil,
+        goal: JSParser.Goal = .script,
         strict: Bool = false,
         context: JSParser.EvalContext = JSParser.EvalContext()
     ) throws -> JSProgramNode {
@@ -212,13 +216,17 @@ final class JSInterpreter {
             let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex(
                 recording: locations
             )
-            return try JSParser(
+            let program = try JSParser(
                 tokens: tokens,
                 maximumTokens: limits.maximumTokens,
                 strict: strict,
+                goal: goal,
+                sourceName: sourceName,
                 context: context
             )
             .parseProgram()
+            program.sourceName = sourceName
+            return program
         } catch let failure as JSSyntaxFailure {
             guard let locations else { throw failure }
             throw locations.diagnostic(failure, source: source)
@@ -234,8 +242,32 @@ final class JSInterpreter {
             activations -= 1
             strict = savedStrict
         }
+        globalScope.dynamicImportReferrer = .script(program.sourceName)
         try instantiateGlobalDeclarations(of: program)
         if case .normal(let value) = try executeList(program.body, in: globalScope) {
+            return value ?? .undefined
+        }
+        return .undefined
+    }
+
+    /// Evaluates an already-parsed module in its own environment record. The scope remains the
+    /// closure parent of functions created by the module, but its bindings never become globals.
+    func runModule(_ program: JSProgramNode, importMeta: JSObject) throws -> JSValue {
+        beginActivation()
+        let savedStrict = strict
+        strict = true
+        defer {
+            activations -= 1
+            strict = savedStrict
+        }
+
+        let scope = makeScope(parent: globalScope)
+        scope.isVarScope = true
+        scope.thisValue = .undefined
+        scope.importMeta = importMeta
+        scope.dynamicImportReferrer = .module(program.sourceName)
+        instantiateModuleDeclarations(of: program, in: scope)
+        if case .normal(let value) = try executeList(program.body, in: scope) {
             return value ?? .undefined
         }
         return .undefined
@@ -244,9 +276,13 @@ final class JSInterpreter {
     /// Calls a host-retained callback. The outermost invocation starts an execution
     /// budget while nested invocations deliberately retain the existing one.
     func invoke(_ function: JSObject, this receiver: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+        try withActivation { try call(.object(function), this: receiver, arguments) }
+    }
+
+    func withActivation<T>(_ body: () throws -> T) rethrows -> T {
         beginActivation()
         defer { activations -= 1 }
-        return try call(.object(function), this: receiver, arguments)
+        return try body()
     }
 
     /// Converts an internal failure into the public error type.
@@ -295,6 +331,10 @@ final class JSInterpreter {
     func step() throws {
         guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
         guard stepsRemaining > 0 else { throw JSError.budgetExceeded("maximumSteps reached") }
+        // Poll at bounded intervals to keep host synchronization off the hot path.
+        if stepsRemaining & 255 == 0, interruptionRequested?() == true {
+            throw JSError.budgetExceeded("execution interrupted")
+        }
         stepsRemaining -= 1
     }
 
@@ -400,6 +440,10 @@ final class JSInterpreter {
     }
 
     func get(_ object: JSObject, _ key: JSPropertyKey, receiver: JSValue) throws -> JSValue {
+        if let integerIndex = integerIndexedProperty(object, key) {
+            guard case .index(let index) = integerIndex else { return .undefined }
+            return try typedArrayGet(object, index: index)
+        }
         var current: JSObject? = object
         while let holder = current {
             if let proxy = holder.proxy { return try get(proxy: proxy, key, receiver: receiver) }
@@ -446,6 +490,11 @@ final class JSInterpreter {
     }
 
     func hasProperty(_ object: JSObject, _ key: JSPropertyKey) throws -> Bool {
+        if let integerIndex = integerIndexedProperty(object, key) {
+            guard case .index(let index) = integerIndex else { return false }
+            guard let view = object.typedArray else { return false }
+            return !view.isDetached && index < view.length
+        }
         var current: JSObject? = object
         while let holder = current {
             if let proxy = holder.proxy { return try hasProperty(proxy: proxy, key) }
@@ -461,6 +510,10 @@ final class JSInterpreter {
     }
 
     func set(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
+        if let integerIndex = integerIndexedProperty(object, key) {
+            guard case .index(let index) = integerIndex else { return false }
+            return try typedArraySet(object, index: index, value: value)
+        }
         var current: JSObject? = object
         search: while let holder = current {
             if let proxy = holder.proxy { return try set(proxy: proxy, key, value, receiver: receiver) }
@@ -509,6 +562,10 @@ final class JSInterpreter {
     }
 
     func deleteProperty(_ object: JSObject, _ key: JSPropertyKey) throws -> Bool {
+        if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
+            guard case .index(let index) = integerIndex else { return true }
+            return view.isDetached || index >= view.length
+        }
         if let proxy = object.proxy { return try deleteProperty(proxy: proxy, key) }
         guard let property = object.ownProperty(key) else { return true }
         guard property.configurable else { return false }
@@ -527,6 +584,15 @@ final class JSInterpreter {
         throws -> Bool
     {
         if let proxy = object.proxy { return try defineOwnProperty(proxy: proxy, key, descriptor) }
+        if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
+            guard case .index(let index) = integerIndex else { return false }
+            guard !view.isDetached, index < view.length else { return false }
+            guard !descriptor.isAccessor, descriptor.configurable != true, descriptor.enumerable != false,
+                descriptor.writable != false
+            else { return false }
+            guard let value = descriptor.value else { return true }
+            return try typedArraySet(object, index: index, value: value)
+        }
         if object.kind == .array, case .string(let name) = key {
             if name == "length" { return try defineArrayLength(object, descriptor) }
             if let index = JSObject.arrayIndex(name), index >= object.arrayLength, !object.lengthWritable {
@@ -1067,8 +1133,12 @@ final class JSInterpreter {
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
         let function = makeObject(prototype: functionPrototype, kind: .function)
         var closure = scope
+        if let referrer = node.dynamicImportReferrer {
+            closure = makeScope(parent: closure)
+            closure.dynamicImportReferrer = referrer
+        }
         if node.bindsOwnName, let name = node.name {
-            closure = makeScope(parent: scope)
+            closure = makeScope(parent: closure)
             closure.bindings[name] = JSScope.Binding(
                 value: .object(function),
                 mutable: false,
@@ -1313,6 +1383,13 @@ final class JSInterpreter {
         }
     }
 
+    func instantiateModuleDeclarations(of program: JSProgramNode, in scope: JSScope) {
+        for name in program.varNames {
+            scope.declare(name, .undefined)
+        }
+        instantiate(program.declarations, in: scope)
+    }
+
     /// `GlobalDeclarationInstantiation`.
     private func instantiateGlobalDeclarations(of program: JSProgramNode) throws {
         let functionNames = program.declarations.functions.compactMap(\.name)
@@ -1408,6 +1485,7 @@ final class JSInterpreter {
             return try get(object, name)
         }
         guard let binding = holder.bindings[name] else { return .undefined }
+        if let imported = binding.imported { return try readBinding(imported.name, in: imported.scope) }
         guard binding.initialized else {
             throw JSError.reference("cannot access '\(name)' before initialization")
         }
@@ -1462,6 +1540,24 @@ final class JSInterpreter {
         return .undefined
     }
 
+    func importMeta(in scope: JSScope) throws -> JSValue {
+        var current: JSScope? = scope
+        while let candidate = current {
+            if let metadata = candidate.importMeta { return .object(metadata) }
+            current = candidate.parent
+        }
+        throw JSError.syntax("'import.meta' is only valid in modules")
+    }
+
+    func dynamicImportReferrer(in scope: JSScope) -> JSDynamicImportReferrer {
+        var current: JSScope? = scope
+        while let candidate = current {
+            if let referrer = candidate.dynamicImportReferrer { return referrer }
+            current = candidate.parent
+        }
+        return .script(nil)
+    }
+
     func varScope(of scope: JSScope) -> JSScope {
         var current = scope
         while !current.isVarScope, let parent = current.parent { current = parent }
@@ -1477,6 +1573,7 @@ final class JSInterpreter {
         let program: JSProgramNode
         do {
             var context = JSParser.EvalContext()
+            if let callerScope { context.dynamicImportReferrer = dynamicImportReferrer(in: callerScope) }
             if let callerScope, let function = functionScope(of: callerScope)?.function {
                 context.allowsNewTarget = true
                 context.allowsSuperProperty = function.homeObject != nil

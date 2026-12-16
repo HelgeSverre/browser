@@ -4,6 +4,12 @@ import HTML
 import JavaScript
 import Networking
 
+extension JSExecutionLimits {
+    /// A dense script can have many short tokens. With a 40-byte token and
+    /// an 8-byte source offset, this allows 12 MiB of entries at full capacity.
+    static let webContent = Self(maximumTokens: 256 * 1024)
+}
+
 /// Installs the browser host objects in a fresh realm per document.
 final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
@@ -13,7 +19,8 @@ final class ScriptBridge {
         let type: String
     }
 
-    let context = JSContext()
+    let context = JSContext(limits: .webContent)
+    lazy var modules = DocumentModuleLoader(context: context)
     let document: Node
     let authorSheets: DocumentStyleSheets
     let timers: DocumentTimers
@@ -49,7 +56,9 @@ final class ScriptBridge {
     )
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
-    var styleSheetObjects: [ObjectIdentifier: (source: String, object: JSObject)] = [:]
+    let ruleInterfaces: RuleInterfaces
+    var styleSheetObjects:
+        [ObjectIdentifier: (source: String, href: String?, originClean: Bool, object: JSObject)] = [:]
     let location: DocumentLocation
     let focus: DocumentFocus
     var viewportWidth: Double
@@ -75,6 +84,7 @@ final class ScriptBridge {
         self.viewportWidth = viewportWidth
         self.computedStyle = computedStyle
         location = DocumentLocation(url: url)
+        ruleInterfaces = RuleInterfaces(context)
         let host = JSObject()
         document.documentWindow = windowTarget
         objects[ObjectIdentifier(document)] = host
@@ -268,7 +278,7 @@ final class ScriptBridge {
         }
         object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
         guard !node.tag.hasPrefix("#") else { return .object(object) }
-        if node.tag == "style" {
+        if node.tag == "style" || node.tag == "link" {
             object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
             installStyleSheet(on: object, node: node)
         }

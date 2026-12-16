@@ -23,6 +23,7 @@ public struct Response: Sendable {
     public let mimeType: String?
     public let navigationContext: NavigationContext
     package fileprivate(set) var redirected = false
+    package fileprivate(set) var crossedOrigin = false
     package fileprivate(set) var isCORS = false
     package fileprivate(set) var headers: [String: [String]]
 
@@ -208,6 +209,7 @@ public actor BrowserSession {
         var current = url
         var cookieContext = initialContext
         var redirects = 0
+        var crossedOrigin = false
         var script = script
         while true {
             try Task.checkCancellation()
@@ -252,10 +254,12 @@ public actor BrowserSession {
             }
             guard let redirected = redirectURL(from: http, relativeTo: current) else {
                 response.redirected = redirects > 0
+                response.crossedOrigin = crossedOrigin
                 return response
             }
             redirects += 1
             guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
+            crossedOrigin = crossedOrigin || HTTPOrigin(current) != HTTPOrigin(redirected)
             current = redirected
         }
     }

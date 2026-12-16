@@ -15,6 +15,8 @@ extension Double {
 public struct LayoutResult {
     public var displayList: DisplayList
     public var frames: [ObjectIdentifier: CGRect]
+    /// Content rectangles available to embedded documents after replacement sizing.
+    public var embeddedViewports: [ObjectIdentifier: CGRect]
     public var contentHeight: Double
     public var links: [LinkRegion]
     public internal(set) var focusTargets: [FocusTarget] = []
@@ -29,10 +31,14 @@ public enum ScrollbarStyle: Sendable, Equatable {
 }
 
 public final class LayoutEngine {
+    package typealias EmbeddedContentProvider = (ObjectIdentifier, CGSize, Double, ScrollbarStyle) ->
+        DisplayList?
+
     private var engine: Engine
     private var root: Box
     private let interactionCandidates: [Node]
     private var userActionMatcher: UserActionMatcher
+    private let embeddedContentProvider: EmbeddedContentProvider?
     public var contentHeight: Double { root.frame.height }
     public convenience init(
         _ document: Node,
@@ -73,7 +79,8 @@ public final class LayoutEngine {
         images: [String: DecodedImage],
         fontSources: [LoadedFont],
         scale: Double,
-        scrollbarStyle: ScrollbarStyle
+        scrollbarStyle: ScrollbarStyle,
+        embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
         engine = Engine(
             viewport: viewport,
@@ -83,6 +90,7 @@ public final class LayoutEngine {
             scale: scale
         )
         engine.scrollbarStyle = scrollbarStyle
+        self.embeddedContentProvider = embeddedContentProvider
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
         root = engine.build(document)
@@ -108,8 +116,17 @@ public final class LayoutEngine {
         engine.layout(root, width: size.width, height: size.height)
         if recascade { userActionMatcher = engine.sheet.userActionMatcher(in: root.node) }
     }
-    public func paint(scroll: Double) -> LayoutResult {
-        engine.paint(root, scroll: scroll, scale: engine.scale, candidates: interactionCandidates)
+    /// A canvas height extends painting below the viewport, as in a capture of the whole
+    /// document. Layout, viewport units and fixed positioning keep using the viewport.
+    public func paint(scroll: Double, canvasHeight: Double? = nil) -> LayoutResult {
+        engine.paint(
+            root,
+            scroll: scroll,
+            canvasHeight: canvasHeight,
+            scale: engine.scale,
+            candidates: interactionCandidates,
+            embeddedContentProvider: embeddedContentProvider
+        )
     }
 
     /// Interaction changes can affect siblings and ancestors, generated content,
@@ -171,10 +188,13 @@ final class Box {
     var color: Color
     var image: DecodedImage?
     var select: SelectControl?
-    var isReplaced: Bool { image != nil || node.tag == "svg" }
+    var isReplaced: Bool { image != nil || node.tag == "svg" || node.tag == "iframe" }
+    var iframeViewportSize: CGSize? {
+        node.tag == "iframe" ? CGSize(width: 300, height: 150) : nil
+    }
     private let aspectRatio: CSSAspectRatio
     var naturalSize: CGSize? {
-        node.tag == "svg" ? SVGImage.intrinsicSize(node) : image?.naturalSize
+        return node.tag == "svg" ? SVGImage.intrinsicSize(node) : image?.naturalSize
     }
 
     /// Only a standalone author ratio can use the border box. Natural ratios
@@ -253,7 +273,14 @@ final class Box {
         guard self[axis].isEmpty, ["width", "height"].contains(axis),
             let hint = node[axis], ["img", "table", "td", "th", "svg", "iframe", "video"].contains(node.tag)
         else { return nil }
-        return DimensionHint(html: hint)?.resolved(against: basis, percentagesAreAuto: percentagesAreAuto)
+        guard
+            let size = DimensionHint(html: hint)?.resolved(
+                against: basis,
+                percentagesAreAuto: percentagesAreAuto
+            )
+        else { return nil }
+        guard node.tag == "iframe" else { return size }
+        return max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
     }
 
     init(
@@ -528,6 +555,8 @@ final class Engine {
             preferred = diameter
         } else if let size = box.naturalSize {
             preferred = size.width
+        } else if let iframeViewportSize = box.iframeViewportSize {
+            preferred = iframeViewportSize.width
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
         } else if box.display.contains("flex") {
@@ -588,7 +617,7 @@ final class Engine {
         if box.node.tag == "#text" {
             natural = inline([(box, nil)], in: box, y: 0, width: w)
         } else if box.isReplaced {
-            natural = h ?? 0
+            natural = h ?? box.iframeViewportSize?.height ?? 0
         } else if let diameter = box.radioDiameter {
             natural = diameter
         } else if box.display.contains("grid") {

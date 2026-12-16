@@ -71,7 +71,7 @@ private struct BackgroundLayer {
                 case "border-box", "padding-box", "content-box":
                     guard boxes.count < 2 else { return nil }
                     boxes.append(lower)
-                case _ where isBackgroundImage(lower):
+                case _ where normalizedBackgroundImage(token) != nil:
                     guard !sawImage else { return nil }
                     image = token
                     sawImage = true
@@ -105,16 +105,28 @@ private struct BackgroundLayer {
     }
 }
 
-private func isBackgroundImage(_ token: String) -> Bool {
-    if token == "none" { return true }
-    guard let start = token.firstIndex(of: "("), token.last == ")" else { return false }
-    switch token[..<start] {
-    case "url", "image", "image-set", "cross-fade", "element", "paint",
+func normalizedBackgroundImages(_ value: String) -> String? {
+    guard !value.hasSuffix(",") else { return nil }
+    var images: [String] = []
+    for layer in splitTopLevel(value, separator: ",") {
+        guard let image = normalizedBackgroundImage(layer) else { return nil }
+        images.append(image)
+    }
+    return images.isEmpty ? nil : images.joined(separator: ", ")
+}
+
+private func normalizedBackgroundImage(_ token: String) -> String? {
+    if token.lowercased() == "none" { return "none" }
+    guard let start = token.firstIndex(of: "(") else { return nil }
+    switch token[..<start].lowercased() {
+    case "url":
+        return cssSerializedURL(token)
+    case "image", "image-set", "-webkit-image-set", "cross-fade", "element", "paint",
         "linear-gradient", "radial-gradient", "conic-gradient",
         "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient":
-        return true
+        return token.last == ")" ? token : nil
     default:
-        return false
+        return nil
     }
 }
 

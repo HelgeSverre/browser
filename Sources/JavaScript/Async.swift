@@ -750,6 +750,34 @@ final class JSAsyncExecution {
                 case .failure(let error): completion(.failure(error))
                 }
             }
+        case .dynamicImport(let specifier, let options):
+            evaluate(specifier) { specifierResult in
+                switch specifierResult {
+                case .failure(let error): completion(.failure(error))
+                case .success(let specifier):
+                    guard let options else {
+                        completion(
+                            self.strictResult {
+                                try self.interpreter.dynamicImport(specifier, options: nil, in: self.scope)
+                            }
+                        )
+                        return
+                    }
+                    self.evaluate(options) { optionsResult in
+                        completion(
+                            optionsResult.flatMap { options in
+                                self.strictResult {
+                                    try self.interpreter.dynamicImport(
+                                        specifier,
+                                        options: options,
+                                        in: self.scope
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            }
         case .assignment(let target, let operation, let value):
             captureAssignmentReference(target, operation: operation) { reference in
                 switch reference {
@@ -1272,6 +1300,8 @@ final class JSAsyncExecution {
             .optionalMember(let a, let b):
             return containsAwait(a) || containsAwait(b)
         case .destructure(_, let value): return containsAwait(value)
+        case .dynamicImport(let specifier, let options):
+            return containsAwait(specifier) || options.map(containsAwait) == true
         case .call(let callee, let values), .new(let callee, let values),
             .optionalCall(let callee, let values):
             return containsAwait(callee) || values.contains(where: containsAwait)

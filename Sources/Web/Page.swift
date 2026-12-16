@@ -18,10 +18,12 @@ public final class Page {
     private var scripts: ScriptBridge?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
-    private let authorSheets: DocumentStyleSheets
+    let authorSheets: DocumentStyleSheets
     public var styles: String { authorSheets.current.text }
     private var parsedSheet: (source: String, sheet: StyleSheet)?
     package var viewportWidth: Double = 0
+    let inlineFrameContext: InlineFrameContext
+    var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
 
     private var styleSheet: StyleSheet {
         let source = styles
@@ -63,11 +65,27 @@ public final class Page {
         return diagnostics.map(\.summary).joined(separator: ", ")
     }
 
-    public init(
+    public convenience init(
         html: String,
         url: URL,
         scripting: Bool = true,
         navigationContext: NavigationContext = .sameSite
+    ) {
+        self.init(
+            html: html,
+            url: url,
+            scripting: scripting,
+            navigationContext: navigationContext,
+            inlineFrameContext: .root
+        )
+    }
+
+    init(
+        html: String,
+        url: URL,
+        scripting: Bool,
+        navigationContext: NavigationContext,
+        inlineFrameContext: InlineFrameContext
     ) {
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
         authorSheets = DocumentStyleSheets(document: document)
@@ -75,6 +93,7 @@ public final class Page {
         self.scriptingEnabled = scripting
         self.url = url
         self.navigationContext = navigationContext
+        self.inlineFrameContext = inlineFrameContext
         interaction.focus.isRendered = { [weak self] in self?.isRendered($0) == true }
     }
 
@@ -90,12 +109,13 @@ public final class Page {
         return style["display"] != "contents" && !["hidden", "collapse"].contains(style["visibility"])
     }
 
-    deinit { scripts?.close() }
+    deinit { close() }
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
         scripts?.close()
         scripts = nil
+        closeInlineFrames()
     }
 
     public func makeLayout(
@@ -103,6 +123,7 @@ public final class Page {
         scale: Double = 1,
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutEngine {
+        synchronizeInlineFrames()
         _ = viewportDidResize(to: viewport.width)
         return LayoutEngine(
             document,
@@ -111,7 +132,14 @@ public final class Page {
             images: images,
             fontSources: loadedFonts,
             scale: scale,
-            scrollbarStyle: scrollbarStyle
+            scrollbarStyle: scrollbarStyle,
+            embeddedContentProvider: { [weak self] id, size, scale, scrollbarStyle in
+                self?.inlineFrames[id]?.displayList(
+                    viewport: size,
+                    scale: scale,
+                    scrollbarStyle: scrollbarStyle
+                )
+            }
         )
     }
 
@@ -239,23 +267,32 @@ public final class Page {
             : nil
         scripts = bridge
         bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
-        var deferred: [(Node, ScriptPolicy)] = []
+        var deferred: [(DocumentScript, ScriptPolicy)] = []
         for node in elements {
             try Task.checkCancellation()
             switch node.tag {
             case "style":
                 authorSheets.activate(node)
             case "link":
-                var css: String?
+                var externalSheet: DocumentStyleSheets.Sheet?
                 if DocumentStyleSheets.isStyleSheet(node), let path = node["href"],
                     let response = fetched[path]
                 {
-                    css = try Self.rebaseStyleSheet(
+                    let source = try Self.rebaseStyleSheet(
                         String(decoding: response.data, as: UTF8.self),
                         at: response.url
                     )
+                    externalSheet = DocumentStyleSheets.Sheet(
+                        node: node,
+                        source: source,
+                        href: response.url,
+                        originClean: !response.crossedOrigin
+                            && (url.isFileURL
+                                ? response.url.isFileURL && response.url.host == url.host
+                                : HTTPOrigin(url).map { $0 == HTTPOrigin(response.url) } ?? false)
+                    )
                 }
-                authorSheets.activate(node, externalSource: css)
+                authorSheets.activate(node, externalSheet: externalSheet)
             case "meta" where node.parent?.tag == "head":
                 if node["http-equiv"]?.lowercased() == "content-security-policy",
                     let content = node["content"]
@@ -264,15 +301,16 @@ public final class Page {
                     bridge?.policy = policy
                 }
             case "script":
-                if let bridge, let kind = node.scriptKind {
-                    guard kind == .classic else {
-                        record(.unsupportedScript)
-                        continue
-                    }
-                    if node["src"] != nil, node["defer"] != nil, node["async"] == nil {
-                        deferred.append((node, policy))
+                if let bridge, let script = DocumentScript(node) {
+                    if script.deferred {
+                        deferred.append((script, policy))
                     } else {
-                        try await execute(node, using: bridge, policy: policy, resources: &resources)
+                        try await execute(
+                            script,
+                            using: bridge,
+                            policy: policy,
+                            resources: &resources
+                        )
                     }
                 }
             default: break
@@ -284,8 +322,13 @@ public final class Page {
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
         if let bridge {
-            for (node, policy) in deferred {
-                try await execute(node, using: bridge, policy: policy, resources: &resources)
+            for (script, policy) in deferred {
+                try await execute(
+                    script,
+                    using: bridge,
+                    policy: policy,
+                    resources: &resources
+                )
             }
         }
         try await runTask(using: bridge, session: session) {
@@ -395,14 +438,9 @@ public final class Page {
     }
 
     private func loadAssets(using resources: inout Resources) async throws {
-        let sheet = styleSheet
         let nodes = document.descendants
-        let inlineStyles = nodes.compactMap { $0["style"] }
-        let faces = sheet.referencedFontFaces(inlineStyles: inlineStyles)
-        var sources = Set(cssResourceURLs(in: styles).map(\.value))
-        sources.subtract(sheet.fontFaces.map(\.source))
-        sources.formUnion(nodes.compactMap(\.imageSource))
-        for text in inlineStyles { sources.formUnion(cssResourceURLs(in: text).map(\.value)) }
+        let (cssImages, faces) = styleSheet.referencedResources(in: nodes)
+        let sources = cssImages.union(nodes.compactMap(\.imageSource))
         let requested = sources.union(faces.map(\.source))
         let files = try await resources.fetch(requested)
         if files.count != requested.count { record(.resourceLoadFailure) }
@@ -422,18 +460,32 @@ public final class Page {
     }
 
     private func execute(
-        _ node: Node,
+        _ script: DocumentScript,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws {
+        if case .module(let credentials) = script.kind {
+            try await executeModule(
+                script,
+                credentials: credentials,
+                using: bridge,
+                policy: policy,
+                resources: &resources
+            )
+            return
+        }
         let source: String
-        if let path = node["src"] {
+        switch script.source {
+        case .external(let path):
+            guard !script.requiresIntegrityCheck else {
+                record(.scriptPolicyRejected)
+                return
+            }
             do {
-                let sameOriginOnly = node["crossorigin"] != nil || node["integrity"] != nil
-                let boundary = policy.externalScriptRequestPolicy(sameOriginOnly: sameOriginOnly)
-                source = try await resources.script(path, policy: boundary)
-            } catch BrowserSessionError.policyRejected {
+                let response = try await resources.script(path, kind: script.kind, policy: policy)
+                source = String(decoding: response.data, as: UTF8.self)
+            } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
                 record(.scriptPolicyRejected)
                 return
             } catch {
@@ -441,14 +493,67 @@ public final class Page {
                 record(.resourceLoadFailure)
                 return
             }
-        } else {
+        case .inline(let text):
             guard policy.allowsInlineScript else {
                 record(.scriptPolicyRejected)
                 return
             }
-            source = node.textContent
+            source = text
         }
-        try await runTask(using: bridge, session: resources.session) { try bridge.evaluate(source) }
+        try await runTask(using: bridge, session: resources.session) {
+            try bridge.evaluate(source)
+        }
+    }
+
+    private func executeModule(
+        _ script: DocumentScript,
+        credentials: ScriptCredentials,
+        using bridge: ScriptBridge,
+        policy: ScriptPolicy,
+        resources: inout Resources
+    ) async throws {
+        let moduleLoader = bridge.modules
+        guard !script.requiresIntegrityCheck else {
+            record(.scriptPolicyRejected)
+            return
+        }
+        do {
+            let entry: String
+            switch script.source {
+            case .external(let source):
+                entry = try await moduleLoader.prepareExternal(
+                    source,
+                    relativeTo: url,
+                    credentials: credentials,
+                    policy: policy,
+                    resources: &resources
+                )
+            case .inline(let source):
+                entry = try moduleLoader.prepareInline(source, at: url, policy: policy)
+                try await moduleLoader.prepareDependencies(
+                    of: entry,
+                    credentials: credentials,
+                    policy: policy,
+                    resources: &resources
+                )
+            }
+            try await runTask(using: bridge, session: resources.session) {
+                try moduleLoader.evaluate(entry)
+            }
+        } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
+            record(.scriptPolicyRejected)
+        } catch let diagnostic as JSSyntaxDiagnostic {
+            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure)
+        } catch JSError.syntax {
+            record(.scriptSyntaxFailure)
+        } catch JSError.budgetExceeded {
+            record(.scriptResourceLimit)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            record(.resourceLoadFailure)
+        }
     }
 
     private func runTask(
@@ -488,8 +593,12 @@ public final class Page {
         }
         do {
             try operation()
+        } catch let diagnostic as JSSyntaxDiagnostic {
+            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure)
         } catch JSError.syntax {
             record(.scriptSyntaxFailure)
+        } catch JSError.budgetExceeded {
+            record(.scriptResourceLimit)
         } catch {
             record(.scriptRuntimeFailure)
         }
@@ -550,16 +659,5 @@ public final class Page {
 extension BrowserSession {
     fileprivate func applyDocumentCookies(_ writes: [String], for url: URL) {
         for value in writes { setDocumentCookie(value, for: url) }
-    }
-}
-
-extension Node {
-    fileprivate enum ScriptKind { case classic, module }
-
-    fileprivate var scriptKind: ScriptKind? {
-        let type = self["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        if type == "module" { return .module }
-        guard type.isEmpty || ScriptPolicy.javaScriptTypes.contains(type) else { return nil }
-        return self["nomodule"] == nil ? .classic : nil
     }
 }

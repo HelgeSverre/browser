@@ -22,6 +22,13 @@ default:
 @dev *args: build
     open -n "$PWD/dist/Browser.app" --args "$@"
 
+# Save a full-page screenshot of a URL or file, with optional Snapshot options.
+[group('run')]
+@screenshot url *args:
+    mkdir -p agent/output
+    swift run -c release Snapshot "$1" agent/output/screenshot.png 1280 800 --full-page --scripts "${@:2}"
+    open "$PWD/agent/output/screenshot.png"
+
 # Run the test suite.
 [group('test')]
 @test *args:
@@ -47,3 +54,24 @@ reinstall: install
 [group('install')]
 @uninstall:
     swift Tools/Bundle.swift uninstall
+
+# Check the Developer ID identity and notary profile.
+[group('release')]
+@release-status:
+    security find-identity -v -p codesigning | grep 'Developer ID Application' || echo 'no Developer ID Application identity'
+    xcrun notarytool history --output-format json --keychain-profile "${APPLE_NOTARY_PROFILE:-$(plutil -extract notaryProfile raw -o - ~/.config/terminal/release.json)}" | head -c 200; echo
+
+# Build and sign with Developer ID, without notarization (dist/release).
+[group('release')]
+@package: bundle-release
+    Tools/release.sh --no-notarize
+
+# Build, sign, notarize and staple (dist/release).
+[group('release')]
+@release: bundle-release
+    Tools/release.sh
+
+[private]
+@bundle-release:
+    swift build -c release --product Browser
+    swift Tools/Bundle.swift release

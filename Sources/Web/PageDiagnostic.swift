@@ -5,6 +5,7 @@ import Foundation
 public enum PageDiagnostic: String, Sendable, Equatable, Hashable, CaseIterable {
     case unsupportedScript
     case scriptSyntaxFailure
+    case scriptResourceLimit
     case scriptRuntimeFailure
     case scriptPolicyRejected
     case navigationPolicyRejected
@@ -14,6 +15,7 @@ public enum PageDiagnostic: String, Sendable, Equatable, Hashable, CaseIterable 
         switch self {
         case .unsupportedScript: "Unsupported script"
         case .scriptSyntaxFailure: "Script syntax failure"
+        case .scriptResourceLimit: "Script resource limit reached"
         case .scriptRuntimeFailure: "Script runtime failure"
         case .scriptPolicyRejected: "Script blocked by policy"
         case .navigationPolicyRejected: "Navigation blocked by policy"

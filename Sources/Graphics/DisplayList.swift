@@ -19,6 +19,18 @@ public struct DisplayList {
         self.size = size
         self.commands = commands
     }
+
+    /// Paint a child coordinate space without letting it escape its viewport
+    /// or the caller's visible content area.
+    public mutating func append(_ child: DisplayList, at origin: CGPoint, clippedTo clip: CGRect) {
+        guard !child.commands.isEmpty, child.size.width > 0, child.size.height > 0 else { return }
+        let viewport = CGRect(origin: origin, size: child.size)
+        let visible = viewport.intersection(clip)
+        guard !visible.isEmpty, !visible.isNull else { return }
+        commands.append(.clip(visible, radii: .zero))
+        for command in child.commands { commands.append(command.offset(origin)) }
+        commands.append(.restore)
+    }
 }
 
 /// Apply each premultiplied sRGB transform in order, then composite at the group opacity.
@@ -106,6 +118,34 @@ extension DrawCommand {
             }
         }
         return result
+    }
+
+    package func offset(_ point: CGPoint) -> DrawCommand {
+        func move(_ rect: CGRect) -> CGRect { rect.offsetBy(dx: point.x, dy: point.y) }
+        switch self {
+        case .fill(let rect, let color, let radii): return .fill(move(rect), color, radii: radii)
+        case .stroke(let rect, let color, let width, let radii):
+            return .stroke(move(rect), color, width: width, radii: radii)
+        case .clip(let rect, let radii): return .clip(move(rect), radii: radii)
+        case .clipOut(let rect, let radii): return .clipOut(move(rect), radii: radii)
+        case .shadow(var shadow):
+            shadow.box = move(shadow.box)
+            return .shadow(shadow)
+        case .image(let image, let rect): return .image(image, move(rect))
+        case .tile(let image, let rect, let pattern): return .tile(image, move(rect), pattern: pattern)
+        case .gradient(let gradient, let rect): return .gradient(gradient, move(rect))
+        case .text(let text, let font, let color, let origin, let spacing):
+            return .text(
+                text,
+                font,
+                color,
+                origin: CGPoint(x: origin.x + point.x, y: origin.y + point.y),
+                spacing: spacing
+            )
+        case .group(let bounds, let effects, let commands):
+            return .group(bounds: move(bounds), effects: effects, commands: commands.map { $0.offset(point) })
+        case .restore: return .restore
+        }
     }
 }
 

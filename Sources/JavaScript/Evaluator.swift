@@ -47,6 +47,8 @@ extension JSInterpreter {
 
         switch statement {
         case .empty, .debugger, .function: break
+        case .moduleDefault(let expression):
+            scope.bindings["*default*"] = JSScope.Binding(value: try evaluate(expression, in: scope))
         case .classDeclaration(let node):
             guard let name = node.name else { break }
             scope.bindings[name] = JSScope.Binding(value: try evaluateClass(node, in: scope), lexical: true)
@@ -389,7 +391,7 @@ extension JSInterpreter {
         defer { expressionDepth -= 1 }
 
         switch expression {
-        case .literal, .identifier, .this, .class, .superMember, .superCall, .newTarget, .regExp:
+        case .literal, .identifier, .this, .class, .superMember, .superCall, .newTarget, .importMeta, .regExp:
             return try evaluateTerminal(expression, in: scope)
         case .privateMember, .optionalPrivateMember, .privateIn:
             return try evaluatePrivate(expression, in: scope)
@@ -401,6 +403,12 @@ extension JSInterpreter {
             return try evaluateControlExpression(expression, in: scope)
         case .function, .await, .unary:
             return try evaluateFunctionExpression(expression, in: scope)
+        case .dynamicImport(let specifier, let options):
+            return try dynamicImport(
+                try evaluate(specifier, in: scope),
+                options: try options.map { try evaluate($0, in: scope) },
+                in: scope
+            )
         case .assignment(let target, let operation, let value):
             return try evaluateAssignment(target, operation, value, in: scope)
         case .update(let target, let delta, let prefix):
@@ -422,6 +430,7 @@ extension JSInterpreter {
         case .literal(let value): return value
         case .identifier(let name): return try readIdentifier(name, in: scope)
         case .this: return try thisValue(in: scope)
+        case .importMeta: return try importMeta(in: scope)
         case .class(let node): return try evaluateClass(node, in: scope)
         case .superMember(let key):
             let reference = try superReference(key, in: scope)
@@ -506,6 +515,35 @@ extension JSInterpreter {
         case .unary(let operation, let operand): return try evaluateUnary(operation, operand, in: scope)
         default: preconditionFailure("expression classification changed")
         }
+    }
+
+    func dynamicImport(
+        _ specifier: JSValue,
+        options: JSValue?,
+        in scope: JSScope
+    ) throws -> JSValue {
+        let capability = newPromiseCapability()
+        do {
+            let requested = try toString(specifier)
+            if options != nil {
+                throw JSError.type("dynamic import options are not supported")
+            }
+            guard let handler = dynamicImportHandler else {
+                throw JSError.type("dynamic import is not supported by this host")
+            }
+            try resolvePromise(
+                capability.promise,
+                with: handler(
+                    JSDynamicImportRequest(specifier: requested, referrer: dynamicImportReferrer(in: scope))
+                )
+            )
+        } catch {
+            let reason =
+                catchValue(for: error)
+                ?? .object(makeError("TypeError", "dynamic import failed: \(error)"))
+            try rejectPromise(capability.promise, reason: reason)
+        }
+        return .object(capability.promise)
     }
 
     private func evaluateMemberExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {

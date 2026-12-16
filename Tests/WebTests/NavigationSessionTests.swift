@@ -120,6 +120,55 @@ struct NavigationSessionTests {
         #expect(page.diagnostics == (allowed ? [] : [.scriptPolicyRejected]))
     }
 
+    @Test func moduleEntriesAreDeferredAndUseTheirOwnSourceURL() async throws {
+        let origin = URL(string: "https://origin.example.test/path/document")!
+        let page = Page(
+            html: """
+                <script defer src="/allowed.js"></script>
+                <script type="module">
+                  var local = 3;
+                  let bare;
+                  try { import.meta.resolve('library') } catch (error) { bare = error instanceof TypeError }
+                  if (bare && this === undefined && Object.getPrototypeOf(import.meta) === null)
+                    document.title += '/' + document.readyState + '/' + import.meta.url;
+                </script>
+                <script type="module" src="/entry.js"></script>
+                <script type="module" src="../entry.js"></script>
+                <script>
+                  document.title = 'early';
+                  document.addEventListener('DOMContentLoaded', () => document.title += '/' + typeof local);
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession(configuration: configuration()))
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "external/interactive/\(origin.absoluteString)/https://assets.example.test/js/sibling.js/undefined"
+        )
+    }
+
+    @Test(arguments: [
+        "<script type=module>document.title = 'inline'</script>",
+        "<script type=module src='https://assets.example.test/allowed.js'></script>",
+        "<script type=module src='/plain.js'></script>",
+        "<script type=module src='https://blocked.example.test/site.js'></script>",
+        "<script type=module crossorigin=use-credentials src='/entry.js'></script>",
+    ])
+    func moduleEntriesRequireCORSAndJavaScriptMIMEAndRespectCSP(_ script: String) async throws {
+        let page = Page(
+            html: "<title>initial</title>" + script,
+            url: URL(string: "https://origin.example.test/")!
+        )
+        try await page.prepare(
+            session: BrowserSession(configuration: configuration()),
+            policyHeaders: ["script-src 'self' https://assets.example.test"]
+        )
+        #expect(page.title == "initial")
+        #expect(page.diagnostics == [.scriptPolicyRejected])
+    }
+
     @Test func invalidScriptTargetsAreRejected() async throws {
         let url = URL(string: "https://origin.example.test/blocked")!
         let page = try await Page.load(url, session: BrowserSession(configuration: configuration()))
@@ -321,6 +370,20 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
                 headers = ["Content-Type": "text/plain", "X-Content-Type-Options": "NoSniff"]
             }
             result = response(url, 200, headers, Data("document.title='authorized'".utf8))
+        case ("origin.example.test", "/entry.js"):
+            result = response(url, 302, ["Location": "https://assets.example.test/js/main.js"])
+        case ("assets.example.test", "/js/main.js"):
+            result = response(
+                url,
+                200,
+                [
+                    "Content-Type": "application/javascript; charset=UTF-8",
+                    "Access-Control-Allow-Origin": "*",
+                ],
+                Data("document.title += '/' + import.meta.resolve('./sibling.js')".utf8)
+            )
+        case ("origin.example.test", "/plain.js"):
+            result = response(url, 200, ["Content-Type": "text/plain"], Data("document.title='plain'".utf8))
         case ("origin.example.test", "/allowed.js"):
             result = response(
                 url,

@@ -23,6 +23,35 @@ describe("Date", () => {
     });
 });
 
+describe("Intl.DateTimeFormat", () => {
+    test("constructs formats with a selected zone and reports independent effective options", () => {
+        const options = { timeZone: "UTC" };
+        const called = Intl.DateTimeFormat("en-US", options);
+        const constructed = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Oslo" });
+        const selected = new Intl.DateTimeFormat(["zz-ZZ", "fr-FR"], { timeZone: "UTC" });
+        const first = called.resolvedOptions();
+        const second = called.resolvedOptions();
+        const epoch = 23 * 60 * 60 * 1000;
+
+        options.timeZone = "Europe/Oslo";
+        expect(called.constructor).toBe(Intl.DateTimeFormat);
+        expect(constructed.constructor).toBe(Intl.DateTimeFormat);
+        expect(selected.resolvedOptions().locale).toBe("fr-FR");
+        expect(first).not.toBe(second);
+        expect(first.locale).toBe("en-US");
+        expect(first.timeZone).toBe("UTC");
+        expect(first.year).toBe("numeric");
+        expect(first.month).toBe("numeric");
+        expect(first.day).toBe("numeric");
+        expect(called.format).toBe(called.format);
+        expect(called.format(epoch)).toBe(called.format(new Date(epoch)));
+        expect(called.format(epoch).length > 0).toBe(true);
+        expect(constructed.format(epoch)).not.toBe(called.format(epoch));
+        expect(() => new Intl.DateTimeFormat("en-US", { timeZone: "Invalid/Zone" })).toThrow(RangeError);
+        expect(() => new Intl.DateTimeFormat("en_US")).toThrow(RangeError);
+    });
+});
+
 describe("regular expressions", () => {
     test("captures, lookarounds, flags, and string pattern methods agree", () => {
         const date = /(?<year>\d{4})-(?<month>\d\d)/u.exec("on 2024-05-17");

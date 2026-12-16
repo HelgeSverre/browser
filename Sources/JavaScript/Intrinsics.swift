@@ -159,6 +159,8 @@ extension JSInterpreter {
         installFunction()
         installErrors()
         installArray()
+        installArrayBuffer()
+        installTypedViews()
         installString()
         installGlobals()
         installNumberAndBoolean()
@@ -169,6 +171,7 @@ extension JSInterpreter {
         installJSON()
         installKeyedCollections()
         installDate()
+        installIntl()
         installURIFunctions()
         installPromise()
         installRegExp()
@@ -644,6 +647,9 @@ extension JSInterpreter {
         case .arguments: return "[object Arguments]"
         case .date: return "[object Date]"
         case .regExp: return "[object RegExp]"
+        case .arrayBuffer: return "[object ArrayBuffer]"
+        case .typedArray: return "[object Uint8Array]"
+        case .dataView: return "[object DataView]"
         case .function, .ordinary, .symbol, .promise: return "[object Object]"
         }
     }

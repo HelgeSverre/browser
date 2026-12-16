@@ -172,6 +172,67 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(String(decoding: reloaded.data, as: UTF8.self), "lax=1")
     }
 
+    func testNavigationRedirectsRemainCrossSiteAfterASchemeChange() async throws {
+        let account = URL(string: "https://account.example.test/set")!
+        let start = URL(string: "https://account.example.test/start")!
+        let middle = URL(string: "http://account.example.test/middle")!
+        let finish = URL(string: "https://account.example.test/finish")!
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            switch url {
+            case account:
+                return response(
+                    url,
+                    200,
+                    [
+                        "Set-Cookie":
+                            "strict=1; Path=/; SameSite=Strict, lax=1; Path=/; SameSite=Lax, none=1; Path=/; SameSite=None; Secure"
+                    ]
+                )
+            case start:
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "strict=1; lax=1; none=1")
+                return response(url, 302, ["Location": middle.absoluteString])
+            case middle:
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "lax=1")
+                return response(
+                    url,
+                    302,
+                    [
+                        "Location": finish.absoluteString,
+                        "Set-Cookie":
+                            "strict-on-navigation=1; Path=/; SameSite=Strict, lax-on-navigation=1; Path=/; SameSite=Lax",
+                    ]
+                )
+            case finish:
+                return response(
+                    url,
+                    200,
+                    [:],
+                    Data((request.value(forHTTPHeaderField: "Cookie") ?? "").utf8)
+                )
+            default:
+                return response(url, 404, [:])
+            }
+        }
+
+        let session = BrowserSession(configuration: configuration())
+        _ = try await session.navigate(to: account)
+        let redirected = try await session.navigate(
+            to: start,
+            source: .initiatedBy(URL(string: "https://portal.example.test/document")!)
+        )
+        XCTAssertEqual(
+            String(decoding: redirected.data, as: UTF8.self),
+            "lax=1; none=1; lax-on-navigation=1"
+        )
+
+        let direct = try await session.navigate(to: finish)
+        XCTAssertEqual(
+            String(decoding: direct.data, as: UTF8.self),
+            "strict=1; lax=1; none=1; strict-on-navigation=1; lax-on-navigation=1"
+        )
+    }
+
     func testRedirectFragmentOverridesTheRequestedFragment() async throws {
         StubURLProtocol.handler = { request in
             let url = request.url!

@@ -40,6 +40,7 @@ final class DocumentFetches {
     private var pending: [Request] = []
     private var active: [Int: Task<Void, Never>] = [:]
     private var promises: [Int: JSHostPromise] = [:]
+    private var response: ScriptResponse?
     private var nextID = 0
     private var remainingBytes = 32 * 1_024 * 1_024
 
@@ -51,6 +52,10 @@ final class DocumentFetches {
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
         if hasPending { inbox.state.withLock { $0.wake = wake } }
+    }
+
+    func installResponse(in context: JSContext) {
+        response = ScriptResponse(in: context)
     }
 
     func enqueue(
@@ -94,9 +99,9 @@ final class DocumentFetches {
         }
         guard let reply, let promise = promises.removeValue(forKey: reply.id) else { return false }
         active.removeValue(forKey: reply.id)
-        if let response = reply.response, response.data.count <= remainingBytes {
-            remainingBytes -= response.data.count
-            try context.resolve(promise, with: response.scriptValue(in: context))
+        if let result = reply.response, result.data.count <= remainingBytes, let response {
+            remainingBytes -= result.data.count
+            try context.resolve(promise, with: response.value(for: result, in: context))
         } else {
             try context.reject(promise, typeError: "Failed to fetch")
         }

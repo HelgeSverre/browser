@@ -142,6 +142,13 @@
        {}
       ]
      ],
+     "custom-property-rule-ambiguity.html": [
+      "a8ac1de2c556ea178d5ddc410c8dc090f718bdae",
+      [
+       null,
+       {}
+      ]
+     ],
      "decimal-point-before-exponent.html": [
       "a2f45cc070b02dedcbe4257938b90202837b4882",
       [
@@ -198,6 +205,13 @@
        {}
       ]
      ],
+     "invalid-nested-rules.html": [
+      "a277305496eeaa1c429ab627697eb25de08bf035",
+      [
+       null,
+       {}
+      ]
+     ],
      "invalid-shape-block-balancing.html": [
       "409f8ac7fa38cb7e6fbf61ae4eccad83d9d0b893",
       [
@@ -242,6 +256,13 @@
      ],
      "urange-parsing.html": [
       "199118258c6e20c1ed97477345ba3c735f3ff2cb",
+      [
+       null,
+       {}
+      ]
+     ],
+     "url-whitespace-consumption.html": [
+      "2fd55873d9a34b5ec037c665ac44ba1b121da304",
       [
        null,
        {}

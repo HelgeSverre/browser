@@ -209,7 +209,13 @@ import Web
     @Test func editingStyleRulesKeepsLiveReferencesAndOriginalText() async throws {
         let page = Page(
             html: """
-                <style>aside { color: red } @media all { p { height: 37px } }</style><p></p>
+                <style>
+                  aside { color: red }
+                  @layer base, theme;
+                  @property --size { syntax: "*"; inherits: false; initial-value: 37px; }
+                  @layer theme { @media all { p { height: var(--size, 21px) } } }
+                  @layer base { p { height: 12px } }
+                </style><p></p>
                 <script>
                   const node = document.querySelector("style");
                   const source = node.textContent;
@@ -218,6 +224,7 @@ import Web
                   const rule = rules[0];
                   const declaration = rule.style;
                   const computed = getComputedStyle(document.querySelector("p"));
+                  const initialHeight = computed.height;
                   rule.selectorText = "p";
                   rule.selectorText = "[";
                   const start = computed.color;
@@ -233,7 +240,7 @@ import Web
                   let errors = [];
                   try { sheet.insertRule("p{}aside{}"); } catch (e) { errors.push(e instanceof DOMException, e.name); }
                   try { sheet.deleteRule(100); } catch (e) { errors.push(e.name, e.code); }
-                  document.title = [start, insertedColor, stable, end, computed.height,
+                  document.title = [start, insertedColor, stable, end, initialHeight, computed.height,
                     rule.cssText, source === node.textContent, errors.join(",")].join("|");
                 </script>
                 """,
@@ -242,12 +249,51 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(
-            page.title == "rgb(255, 0, 0)|rgb(0, 128, 0)|true|rgb(0, 0, 255)|37px|"
+            page.title == "rgb(255, 0, 0)|rgb(0, 128, 0)|true|rgb(0, 0, 255)|37px|37px|"
                 + "p { color: blue; width: 35px; }|true|true,SyntaxError,IndexSizeError,1"
         )
         let result = page.layout(viewport: CGSize(width: 320, height: 160))
         let paragraph = try #require(page.document.descendants.first { $0.tag == "p" })
         #expect(result.frames[ObjectIdentifier(paragraph)]?.size == CGSize(width: 35, height: 37))
+    }
+
+    @Test func nestedRulesKeepDeclarationOrderAndParentIdentity() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  .frame {
+                    height: 12px;
+                    > .item { width: 24px }
+                    height: 37px;
+                  }
+                  .item { width: 15px }
+                </style>
+                <div class="frame"><i class="item"></i></div><i class="item"></i>
+                <script>
+                  const sheet = document.styleSheets[0];
+                  const parent = sheet.cssRules[0];
+                  const list = parent.cssRules;
+                  const child = list[0], trailing = list[1];
+                  const widths = document.querySelectorAll('i');
+                  const item = getComputedStyle(widths[0]);
+                  const frame = getComputedStyle(document.querySelector('div'));
+                  const before = [item.width, getComputedStyle(widths[1]).width, frame.height];
+                  child.style.width = '30px';
+                  trailing.style.height = '41px';
+                  const index = parent.insertRule('& > .item { width: 62px }', 1);
+                  const temporary = list[index], inserted = item.width;
+                  parent.deleteRule(index);
+                  document.title = [...before, inserted, temporary.parentRule === null,
+                    item.width, frame.height, parent.style.height,
+                    child.selectorText, child.parentRule === parent, list === parent.cssRules,
+                    trailing instanceof CSSNestedDeclarations, trailing.parentStyleSheet === sheet].join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "24px|15px|37px|62px|true|30px|41px|12px|& > .item|true|true|true|true")
     }
 
     @Test func connectedStyleChangesUpdateTheCascadeAndRetainedSheetList() async throws {
@@ -484,7 +530,7 @@ import Web
     @Test func diagnosticsUseRedactedCategoriesAndAllowLaterScripts() async throws {
         let page = Page(
             html: """
-                <script type='module'>document.title='module'</script>
+                <script type='module'>import 'missing-module'; document.title='unreachable'</script>
                 <script>let malformed = ;</script>
                 <script>missingCall()</script>
                 <script type=" TEXT/JAVASCRIPT ">document.title='finished'</script>
@@ -493,7 +539,7 @@ import Web
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "finished")
-        #expect(page.diagnostics == [.unsupportedScript, .scriptSyntaxFailure, .scriptRuntimeFailure])
+        #expect(page.diagnostics == [.scriptSyntaxFailure, .scriptRuntimeFailure, .resourceLoadFailure])
         let summary = try #require(page.diagnosticSummary)
         #expect(!summary.contains("secret"))
         #expect(!summary.contains("token"))
@@ -654,7 +700,7 @@ import Web
             url: origin
         )
         try await page.prepare(session: session, now: { now })
-        #expect(page.diagnostics == [.scriptRuntimeFailure])
+        #expect(page.diagnostics == [.scriptResourceLimit])
         for _ in 0..<6 { _ = try await page.runDueTask(session: session) }
         #expect(page.title == "ticks......")
         #expect(page.nextTaskDeadline == now + .milliseconds(4))
@@ -939,5 +985,104 @@ import Web
         let second = try #require(page.layout(viewport: size, scroll: 190).links.first)
         #expect(first.href == "/path")
         #expect(first.rect.minY - second.rect.minY == 190)
+    }
+
+    @Test func inlineFramesPaintIsolatedSrcdocAtTheirContentViewport() async throws {
+        let page = Page(
+            html: """
+                <style>body { margin:0 } div { background:#ff0000 }</style>
+                <div style="width:10px;height:10px"></div>
+                <iframe src="https://ignored.example/frame" srcdoc="<style>body{margin:0}div{width:50vw;height:100vh;background:#0000ff}</style><div></div>"></iframe>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let result = page.layout(viewport: CGSize(width: 200, height: 100))
+        let fills = result.displayList.commands.compactMap { command -> (CGRect, Color)? in
+            guard case .fill(let rect, let color, _) = command else { return nil }
+            return (rect, color)
+        }
+
+        #expect(page.inlineFrameCount == 1)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            fills.contains {
+                $0.0 == CGRect(x: 2, y: 12, width: 98, height: 150) && $0.1 == Color(0, 0, 1, 1)
+            }
+        )
+        #expect(
+            fills.contains { $0.0 == CGRect(x: 0, y: 0, width: 10, height: 10) && $0.1 == Color(1, 0, 0, 1) }
+        )
+        #expect(
+            result.displayList.commands.contains {
+                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 12, width: 196, height: 88) }
+                return false
+            }
+        )
+        let scrolled = page.layout(viewport: CGSize(width: 200, height: 100), scroll: 20)
+        #expect(
+            scrolled.displayList.commands.contains {
+                if case .fill(let rect, let color, _) = $0 {
+                    return rect == CGRect(x: 2, y: -8, width: 98, height: 150) && color == Color(0, 0, 1, 1)
+                }
+                return false
+            }
+        )
+        #expect(
+            scrolled.displayList.commands.contains {
+                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 0, width: 196, height: 100) }
+                return false
+            }
+        )
+    }
+
+    @Test func inlineFramesResizeNestAndReleaseReplacedDocuments() async throws {
+        let nested = "<style>body{margin:0}div{width:100%;height:20px;background:#0000ff}</style><div></div>"
+        let child =
+            "<style>body{margin:0}section{width:50vw;height:10px;background:#ff0000}iframe{display:block;width:40px;height:20px;border:0}</style><section></section><iframe srcdoc='\(nested)'></iframe>"
+        let page = Page(
+            html:
+                "<style>body{margin:0}iframe{display:block;width:50%;height:50px;border:0}</style><iframe srcdoc=\"\(child)\"></iframe>",
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let iframe = try #require(page.document.descendants.first { $0.tag == "iframe" })
+        func fill(_ color: Color, in result: LayoutResult) -> CGRect? {
+            result.displayList.commands.compactMap { command -> CGRect? in
+                guard case .fill(let rect, let candidate, _) = command, candidate == color else {
+                    return nil
+                }
+                return rect
+            }.last
+        }
+
+        let narrow = page.layout(viewport: CGSize(width: 200, height: 100))
+        let wide = page.layout(viewport: CGSize(width: 300, height: 100))
+        #expect(fill(Color(1, 0, 0, 1), in: narrow)?.size == CGSize(width: 50, height: 10))
+        #expect(fill(Color(1, 0, 0, 1), in: wide)?.size == CGSize(width: 75, height: 10))
+        #expect(fill(Color(0, 0, 1, 1), in: wide)?.size == CGSize(width: 40, height: 20))
+        iframe.attributes["srcdoc"] =
+            "<style>body{margin:0}div{width:100%;height:20px;background:#00ff00}</style><div></div>"
+        #expect(
+            page.layout(viewport: CGSize(width: 200, height: 100)).displayList.commands.contains { command in
+                if case .fill(_, let color, _) = command { return color == Color(0, 1, 0, 1) }
+                return false
+            }
+        )
+        #expect(iframe.parent?.remove(iframe) == true)
+        _ = page.layout(viewport: CGSize(width: 200, height: 100))
+        #expect(page.inlineFrameCount == 0)
+    }
+
+    @Test func inlineFrameDocumentCountIsBounded() {
+        let html = String(repeating: "<iframe srcdoc=''></iframe>", count: 33)
+        let page = Page(
+            html: "<style>body{margin:0}iframe{display:block;width:1px;height:1px;border:0}</style>\(html)",
+            url: origin
+        )
+
+        _ = page.layout(viewport: CGSize(width: 80, height: 80))
+
+        #expect(page.inlineFrameCount == 32)
     }
 }
