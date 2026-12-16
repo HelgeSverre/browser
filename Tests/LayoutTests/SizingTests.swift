@@ -75,4 +75,82 @@ import Testing
             ]
         )
     }
+
+    @Test func iframeUsesReplacedFallbackAndContentBoxGeometry() throws {
+        let document = HTMLParser.parse(
+            """
+            <iframe></iframe>
+            <iframe width="120" height="40"></iframe>
+            <iframe width="120" height="40" style="width:50%;height:25px;padding:3px;border:4px solid"></iframe>
+            """
+        )
+        let frames = document.descendants.filter { $0.tag == "iframe" }
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 } iframe { display:block }",
+            viewport: CGSize(width: 500, height: 400)
+        )
+
+        #expect(
+            frames.compactMap { result.frames[ObjectIdentifier($0)]?.size } == [
+                CGSize(width: 304, height: 154), CGSize(width: 124, height: 44),
+                CGSize(width: 264, height: 39),
+            ]
+        )
+        #expect(
+            result.embeddedViewports[ObjectIdentifier(frames[0])]
+                == CGRect(x: 2, y: 2, width: 300, height: 150)
+        )
+    }
+
+    @Test(arguments: [500, 300])
+    func iframePercentageWidthResizesAgainstItsContainingBlock(viewportWidth: Int) throws {
+        let document = HTMLParser.parse(
+            "<iframe style='display:block;width:50%;height:25px;padding:3px;border:4px solid'></iframe>"
+        )
+        let iframe = try #require(document.descendants.first { $0.tag == "iframe" })
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 }",
+            viewport: CGSize(width: viewportWidth, height: 100)
+        )
+
+        #expect(
+            result.frames[ObjectIdentifier(iframe)]?.size == CGSize(width: viewportWidth / 2 + 14, height: 39)
+        )
+    }
+
+    @Test func iframeKeepsTheOtherFallbackDimensionWhenOneAttributeIsSpecified() throws {
+        let document = HTMLParser.parse("<iframe width='120'></iframe><iframe height='40'></iframe>")
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 } iframe { display:block }",
+            viewport: CGSize(width: 500, height: 200)
+        )
+
+        #expect(
+            document.descendants.filter { $0.tag == "iframe" }.compactMap {
+                result.frames[ObjectIdentifier($0)]?.size
+            } == [CGSize(width: 124, height: 154), CGSize(width: 304, height: 44)]
+        )
+    }
+
+    @Test func iframeIsAnAtomicInlineSibling() throws {
+        let document = HTMLParser.parse("A<iframe width='40' height='20'>fallback</iframe>B")
+        let iframe = try #require(document.descendants.first { $0.tag == "iframe" })
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 }",
+            viewport: CGSize(width: 200, height: 80)
+        )
+        let texts = result.displayList.commands.compactMap { command -> (String, CGPoint)? in
+            guard case .text(let text, _, _, let origin, _) = command else { return nil }
+            return (text, origin)
+        }
+        let frame = try #require(result.frames[ObjectIdentifier(iframe)])
+
+        #expect(frame.size == CGSize(width: 44, height: 24))
+        #expect(texts.map(\.0) == ["A", "B"])
+        #expect(try #require(texts.last?.1.x) >= frame.maxX)
+    }
 }

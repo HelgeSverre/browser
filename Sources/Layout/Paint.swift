@@ -64,6 +64,7 @@ extension Engine {
         var result = LayoutResult(
             displayList: DisplayList(size: canvas.size),
             frames: [:],
+            embeddedViewports: [:],
             contentHeight: root.frame.height,
             links: []
         )
@@ -152,6 +153,9 @@ extension Engine {
                 }
             }
             let content = box.contentBox(in: local)
+            if box.node.tag == "iframe", !box.isGenerated {
+                result.embeddedViewports[ObjectIdentifier(box.node)] = space.map(content)
+            }
             let origin = space.map(content).origin
             let clip = box.clipsContents || box.isReplaced && radii != .zero
             var contentClip = hitClip
