@@ -19,7 +19,7 @@ extension ScriptBridge {
         let declaration = JSObject()
         let properties = cssOMCommonProperties.union(computedStyle(node).keys)
         for property in properties {
-            declaration.defineAccessor(cssOMIdentifier(for: property)) { [weak self, weak node] in
+            declaration.defineAccessor(cssOMPropertyName(property)) { [weak self, weak node] in
                 guard let self, let node else { return .string("") }
                 return .string(cssOMValue(property, in: computedStyle(node)))
             }
@@ -36,7 +36,9 @@ extension ScriptBridge {
 
     private func cssOMValue(_ property: String, in style: [String: String]) -> String {
         let value = style[property] ?? cssOMInitialValues[property] ?? ""
-        guard property == "color" || property.hasSuffix("color") else { return value }
+        guard !property.hasPrefix("--"), property == "color" || property.hasSuffix("color") else {
+            return value
+        }
         if value.lowercased() == "currentcolor", property != "color" {
             return cssOMValue("color", in: style)
         }
@@ -44,32 +46,9 @@ extension ScriptBridge {
     }
 }
 
-private let cssOMCommonProperties: Set<String> = [
-    "background-color", "border-bottom-color", "border-left-color", "border-right-color", "border-top-color",
-    "color", "display", "font-family", "font-size", "font-style", "font-weight", "height", "line-height",
-    "margin-bottom", "margin-left", "margin-right", "margin-top", "opacity", "padding-bottom", "padding-left",
-    "padding-right", "padding-top", "position", "visibility", "width",
-]
-
 private let cssOMInitialValues = [
     "background-color": "transparent",
     "color": "black",
     "opacity": "1",
     "visibility": "visible",
 ]
-
-private func cssOMIdentifier(for property: String) -> String {
-    var result = ""
-    var uppercased = false
-    for scalar in property.unicodeScalars {
-        if scalar == "-" {
-            uppercased = true
-        } else if uppercased {
-            result.unicodeScalars.append(String(scalar).uppercased().unicodeScalars.first!)
-            uppercased = false
-        } else {
-            result.unicodeScalars.append(scalar)
-        }
-    }
-    return result
-}
