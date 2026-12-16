@@ -36,6 +36,7 @@ public final class LayoutEngine {
 
     private var engine: Engine
     private var root: Box
+    private var textIndex: RenderedText?
     private let interactionCandidates: [Node]
     private var userActionMatcher: UserActionMatcher
     private let embeddedContentProvider: EmbeddedContentProvider?
@@ -102,6 +103,7 @@ public final class LayoutEngine {
         let newStyle = scrollbarStyle ?? engine.scrollbarStyle
         let controlsChanged = newStyle != engine.scrollbarStyle
         guard size != engine.viewport || newScale != engine.scale || controlsChanged else { return }
+        textIndex = nil
         let fontsChanged = engine.fonts.resize(to: size.width)
         let mediaChanged = fontsChanged || engine.sheet.mediaChanges(at: size.width)
         let recascade = controlsChanged || newScale != engine.scale || mediaChanged
@@ -133,10 +135,23 @@ public final class LayoutEngine {
     /// or previously hidden elements. Keep the parsed sheet and loaded assets.
     package func updateUserActions(_ changes: UserActionState) -> Bool {
         guard userActionMatcher.matchesChanged(for: changes) else { return false }
+        textIndex = nil
         engine.clearMatches()
         root = engine.build(root.node)
         engine.layout(root, width: engine.viewport.width, height: engine.viewport.height)
         return true
+    }
+
+    /// Reuse the shaped text across edits and scrolls, until layout changes.
+    package func matches(for query: String) -> [TextMatch] {
+        guard !query.isEmpty else {
+            textIndex = nil
+            return []
+        }
+        if textIndex == nil {
+            textIndex = RenderedText(root: root, frames: paint(scroll: 0).frames, viewport: engine.viewport)
+        }
+        return textIndex?.matches(for: query) ?? []
     }
 
     public func scrollOffset(forFragment fragment: String) -> Double {
@@ -227,6 +242,7 @@ final class Box {
     var firstFlexBaseline: Double?
     var margin = Edges(), padding = Edges(), border = Edges()
     var lines: [DrawCommand] = []
+    var textSources: [TextSource] = []
     var interactionFragments: [(CGRect, Node)] = []
     /// Offset from the top border edge to the first baseline of this formatting context.
     var firstBaseline: Double? {
@@ -404,6 +420,7 @@ final class Engine {
         box.viewport = viewport
         box.frame = .zero
         box.lines.removeAll(keepingCapacity: true)
+        box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         for index in box.children.indices {
             box.children[index] = reflow(box.children[index], parent: box)
@@ -580,6 +597,7 @@ final class Engine {
     ) {
         prepare(box, width: width)
         box.lines.removeAll(keepingCapacity: true)
+        box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         let extra = box.extras
         let available = max(0, width - box.margin.horizontal)

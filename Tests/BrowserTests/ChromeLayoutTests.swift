@@ -10,14 +10,16 @@ struct ChromeLayoutTests {
     private func frames(
         _ position: ChromeLayout.Position,
         stripHeight: CGFloat = 40,
-        fullScreen: Bool = false
+        fullScreen: Bool = false,
+        showsFindBar: Bool = false
     ) -> ChromeLayout {
         ChromeLayout.frames(
             size: CGSize(width: 1280, height: 800),
             stripHeight: stripHeight,
             leadingInset: 74,
             position: position,
-            fullScreen: fullScreen
+            fullScreen: fullScreen,
+            showsFindBar: showsFindBar
         )
     }
 
@@ -30,6 +32,7 @@ struct ChromeLayoutTests {
     func thePageTakesWhatTheBarsLeave(position: ChromeLayout.Position, page: CGRect) {
         let layout = frames(position)
         #expect(layout.page == page)
+        #expect(layout.findBar == nil)
         #expect(layout.toolbar == CGRect(x: 0, y: 40, width: 1280, height: 44))
         #expect(layout.separator.maxY == page.minY)
         #expect(layout.topBar == (position == .top ? CGRect(x: 0, y: 84, width: 1280, height: 32) : nil))
@@ -37,6 +40,15 @@ struct ChromeLayoutTests {
             layout.bottomBar == (position == .bottom ? CGRect(x: 0, y: 766, width: 1280, height: 34) : nil)
         )
         #expect(layout.sidePanel == (position == .side ? CGRect(x: 0, y: 85, width: 236, height: 715) : nil))
+
+        let searching = frames(position, showsFindBar: true)
+        #expect(searching.findBar?.minY == layout.toolbar.maxY)
+        #expect(searching.findBar?.maxY == searching.topBar?.minY ?? searching.separator.minY)
+        #expect(searching.page.minY == page.minY + ChromeLayout.toolbarHeight)
+        #expect(searching.page.maxY == page.maxY)
+        #expect(searching.page.width == page.width)
+        #expect(searching.bottomBar == layout.bottomBar)
+        if let panel = searching.sidePanel { #expect(panel.minY == searching.page.minY) }
     }
 
     @Test func theStripFillsTheMeasuredTitleBarPastTheWindowButtons() {

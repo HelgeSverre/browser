@@ -11,6 +11,8 @@ struct FrameRequest: Sendable, Equatable {
     let scale: Double
     var scroll: Double
     var revision: UInt64 = 0
+    var search = PageSearch(query: "")
+    var revealSearch = false
 }
 
 struct Frame: Sendable {
@@ -25,6 +27,7 @@ struct Frame: Sendable {
     let focus: FocusChange?
     let height: Double
     let request: FrameRequest
+    let searchResults: PageSearch.Results
 }
 
 enum NavigationAction: Sendable, Equatable {
@@ -115,9 +118,13 @@ actor Content {
         try Task.checkCancellation()
         let range = ScrollRange(viewportHeight: request.size.height, contentHeight: layout.contentHeight)
         let desired = pendingFragment.map { layout.scrollOffset(forFragment: $0) } ?? request.scroll
-        let offset = range.clamped(desired)
+        let matches = request.search.results(in: layout)
+        let offset =
+            request.revealSearch
+            ? range.revealing(matches.current, from: desired) : range.clamped(desired)
         pendingFragment = nil
-        let result = layout.paint(scroll: offset)
+        var result = layout.paint(scroll: offset)
+        result.highlight(matches, scroll: offset)
         let image: CGImage?
         if let target {
             let gpu = try renderer ?? MetalRenderer(displaying: target)
@@ -129,6 +136,7 @@ actor Content {
         }
         var completed = request
         completed.scroll = offset
+        completed.revealSearch = false
         return Frame(
             image: image,
             links: result.links,
@@ -140,7 +148,8 @@ actor Content {
             hasScripts: page.hasScripts,
             focus: page.takeFocusChange(),
             height: result.contentHeight,
-            request: completed
+            request: completed,
+            searchResults: matches
         )
     }
 }
@@ -196,6 +205,10 @@ final class Viewport: NSView {
     private var hoveredTargetID: ObjectIdentifier?
     private var retargetedPointer = false
     private var hasPage = false
+    var search = PageSearch(query: "") {
+        didSet { if search != oldValue { requestFrame() } }
+    }
+    var onSearchResults: ((PageSearch.Results) -> Void)?
 
     init(frame: NSRect = .zero, session: BrowserSession = BrowserSession()) {
         content = Content(session: session)
@@ -571,7 +584,9 @@ final class Viewport: NSView {
             size: size,
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
-            revision: revision
+            revision: revision,
+            search: search,
+            revealSearch: !search.query.isEmpty && search != frameData?.request.search
         )
         if let active {
             pending = active == request ? nil : request
@@ -635,6 +650,7 @@ final class Viewport: NSView {
         CATransaction.commit()
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
         updatePointer(in: frame, previous: previous)
+        if frame.request.search == search { onSearchResults?(frame.searchResults) }
     }
 
     @objc private func scrollFromControl() {
