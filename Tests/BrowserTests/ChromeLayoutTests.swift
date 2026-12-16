@@ -49,11 +49,40 @@ struct ChromeLayoutTests {
         #expect(frames(.hidden, stripHeight: 38, fullScreen: true).strip.maxX == 1270)
     }
 
-    @Test func aSidePanelRequestGetsTheTopBarUntilThePanelExists() {
-        #expect(ChromeLayout.supported(.side) == .top)
-        for position in [ChromeLayout.Position.top, .bottom, .hidden] {
+    @Test func everyPositionTheProfileCanAskForHasAPlace() {
+        for position in [ChromeLayout.Position.top, .side, .bottom, .hidden] {
             #expect(ChromeLayout.supported(position) == position)
         }
+    }
+
+    @Test(
+        arguments: [
+            (236.0, 236.0), (300.5, 300.5), (180, 180), (179, 180), (0, 180), (-40, 180), (480, 480),
+            (481, 480), (.infinity, 236), (.nan, 236),
+        ] as [(Double, Double)]
+    )
+    func theStoredPanelWidthIsKeptInsideTheRangeTheWindowAllows(stored: Double, width: Double) {
+        #expect(ChromeLayout.panelWidth(for: stored) == CGFloat(width))
+    }
+
+    @Test func thePanelTakesItsWidthFromThePageAndNeverMoreThanHalfTheWindow() {
+        func frames(width: CGFloat, panel: CGFloat) -> ChromeLayout {
+            ChromeLayout.frames(
+                size: CGSize(width: width, height: 800),
+                stripHeight: 40,
+                leadingInset: 74,
+                position: .side,
+                panelWidth: panel,
+                fullScreen: false
+            )
+        }
+        let wide = frames(width: 1280, panel: 300)
+        #expect(wide.sidePanel == CGRect(x: 0, y: 85, width: 300, height: 715))
+        #expect(wide.page == CGRect(x: 300, y: 85, width: 980, height: 715))
+        // The narrowest window is 480 wide; a panel set wider than half of it gives way.
+        let narrow = frames(width: 480, panel: 300)
+        #expect(narrow.sidePanel?.width == 240)
+        #expect(narrow.page == CGRect(x: 240, y: 85, width: 240, height: 715))
     }
 }
 

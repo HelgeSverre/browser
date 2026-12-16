@@ -44,7 +44,17 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private var settingsObservation: Profile.Observation?
     /// Where the profile wants the bookmarks, limited to the places the window can show them.
     private(set) var bookmarksPosition: ChromeLayout.Position {
-        didSet { if bookmarksPosition != oldValue { placeBookmarks() } }
+        didSet {
+            guard bookmarksPosition != oldValue else { return }
+            if bookmarksPosition != .side { positionWithoutPanel = bookmarksPosition }
+            placeBookmarks()
+        }
+    }
+    /// Where the bookmarks were before the panel opened; closing the panel puts them back there.
+    private(set) var positionWithoutPanel = ChromeLayout.Position.top
+    /// How wide the profile wants the bookmarks panel, inside the range the window allows.
+    private(set) var panelWidth: CGFloat {
+        didSet { if panelWidth != oldValue { placeBookmarks() } }
     }
     /// The bookmarks bar, the star and the bookmark commands.
     private(set) lazy var bookmarks = BookmarkController(window: self, bookmarks: profile.bookmarks)
@@ -177,6 +187,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         self.session = session
         self.profile = profile
         bookmarksPosition = ChromeLayout.supported(profile.settings.value.bookmarksPosition)
+        if bookmarksPosition != .side { positionWithoutPanel = bookmarksPosition }
+        panelWidth = ChromeLayout.panelWidth(for: profile.settings.value.sidePanelWidth)
         let window = WindowChrome.makeWindow(size: NSSize(width: 1280, height: 900))
         super.init(window: window)
         window.delegate = self
@@ -186,6 +198,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         tabStripPreferences = TabStripPreferences(profile.settings.value)
         settingsObservation = profile.settings.observe { [weak self] _, settings in
             self?.bookmarksPosition = ChromeLayout.supported(settings.bookmarksPosition)
+            self?.panelWidth = ChromeLayout.panelWidth(for: settings.sidePanelWidth)
             self?.tabStripPreferences = TabStripPreferences(settings)
         }
     }
@@ -193,7 +206,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     required init?(coder: NSCoder) { nil }
 
     private func configureControls(in window: ChromeWindow) {
-        for button in [toolbar.back, toolbar.forward, toolbar.reload, tabStrip.newTab] {
+        for button in [
+            toolbar.back, toolbar.forward, toolbar.reload, toolbar.bookmarksPanel, tabStrip.newTab,
+        ] {
             button.target = self
         }
         address.onChange = { [weak self] text in self?.shown?.addressText = text }
@@ -217,7 +232,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         configureTabSearch()
         window.rightClickTarget = tabStrip
         let root = ThemeBridge.installRoot(in: window, accent: profile.settings.value.accent)
-        let chrome = ChromeView(strip: tabStrip, toolbar: toolbar, pages: pages, bookmarks: bookmarks.bar)
+        let chrome = ChromeView(
+            strip: tabStrip,
+            toolbar: toolbar,
+            pages: pages,
+            bookmarks: bookmarks.bar,
+            panel: bookmarks.panel
+        )
         self.chrome = chrome
         placeBookmarks()
         chrome.frame = root.bounds
@@ -227,11 +248,21 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         chrome.layoutSubtreeIfNeeded()
     }
 
-    /// Show the bookmarks bar where the setting says, and give the page what is left.
+    /// Show the bookmarks bar or panel where the setting says, and give the page what is left.
     private func placeBookmarks() {
         bookmarks.bar.edge = bookmarksPosition == .bottom ? .bottom : .top
+        if bookmarksPosition == .side { bookmarks.bar.folders.close() }
+        toolbar.bookmarksPanel.isOn = bookmarksPosition == .side
+        chrome?.panelWidth = panelWidth
         chrome?.position = bookmarksPosition
         chrome?.layoutSubtreeIfNeeded()
+    }
+
+    /// Open the bookmarks panel, or close it and put the bookmarks back where they were. The
+    /// change goes to the profile, so every window and the settings page follow it.
+    @objc func toggleBookmarksPanel(_ sender: Any?) {
+        let next = bookmarksPosition == .side ? positionWithoutPanel : .side
+        profile.settings.update { $0.bookmarksPosition = next }
     }
 
     // MARK: - Tabs
@@ -489,6 +520,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(moveTabFromMenu(_:)) { return tabs.count > 1 }
+        if item.action == #selector(toggleBookmarksPanel(_:)) {
+            item.state = bookmarksPosition == .side ? .on : .off
+        }
         return MenuCommands.isEnabled(item.action, in: self)
     }
 

@@ -116,7 +116,12 @@ final class ChromeView: NSView {
     private let pages: NSView
     /// The bookmarks bar. It is in the view only while `position` gives it a place.
     private let bookmarks: NSView?
+    /// The bookmarks panel beside the page. It is in the view only while `position` is `.side`.
+    private let panel: NSView?
     private let separator = Separator()
+    var panelWidth = ChromeLayout.panelWidth {
+        didSet { if panelWidth != oldValue { needsLayout = true } }
+    }
     var position = ChromeLayout.Position.hidden {
         didSet {
             placeBookmarks()
@@ -125,24 +130,32 @@ final class ChromeView: NSView {
     }
     private(set) var arrangement: ChromeLayout?
 
-    init(strip: NSView, toolbar: NSView, pages: NSView, bookmarks: NSView? = nil) {
+    init(strip: NSView, toolbar: NSView, pages: NSView, bookmarks: NSView? = nil, panel: NSView? = nil) {
         self.strip = strip
         self.toolbar = toolbar
         self.pages = pages
         self.bookmarks = bookmarks
+        self.panel = panel
         super.init(frame: .zero)
         wantsLayer = true
         // In reading order, which is also the order assistive technology meets them.
         for view in [strip, toolbar, separator, pages] { addSubview(view) }
     }
 
-    /// Keep the bar in reading order: before the page when it is above it, after it when below.
+    /// Keep the bar or the panel in reading order: before the page when it is above or beside it,
+    /// after it when below. Only one of the two is in the view.
     private func placeBookmarks() {
+        let position = ChromeLayout.supported(position)
+        if position == .side, let panel {
+            addSubview(panel, positioned: .below, relativeTo: pages)
+        } else {
+            panel?.removeFromSuperview()
+        }
         guard let bookmarks else { return }
-        switch ChromeLayout.supported(position) {
-        case .top, .side: addSubview(bookmarks, positioned: .below, relativeTo: pages)
+        switch position {
+        case .top: addSubview(bookmarks, positioned: .below, relativeTo: pages)
         case .bottom: addSubview(bookmarks, positioned: .above, relativeTo: pages)
-        case .hidden: bookmarks.removeFromSuperview()
+        case .side, .hidden: bookmarks.removeFromSuperview()
         }
     }
 
@@ -176,6 +189,7 @@ final class ChromeView: NSView {
             stripHeight: window.stripHeight,
             leadingInset: window.leadingInset,
             position: ChromeLayout.supported(position),
+            panelWidth: panelWidth,
             fullScreen: window.isFullScreen
         )
         arrangement = frames
@@ -184,6 +198,7 @@ final class ChromeView: NSView {
         separator.frame = frames.separator
         pages.frame = frames.page
         if let frame = frames.topBar ?? frames.bottomBar { bookmarks?.frame = frame }
+        if let frame = frames.sidePanel { panel?.frame = frame }
     }
 
     override func mouseDown(with event: NSEvent) {

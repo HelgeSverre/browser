@@ -3,6 +3,7 @@ import Interface
 import Profile
 import UniformTypeIdentifiers
 import Web
+import Workspace
 
 extension BrowserWindow {
     static let bookmarkCommands = [
@@ -15,6 +16,14 @@ extension BrowserWindow {
         ),
         MenuCommand(menu: .bookmarks, title: "New Folder…", action: #selector(newBookmarkFolder(_:))),
         MenuCommand(menu: .bookmarks, title: "Import Bookmarks…", action: #selector(importBookmarks(_:))),
+        .separator(in: .bookmarks),
+        MenuCommand(
+            menu: .bookmarks,
+            title: "Bookmarks Panel",
+            action: #selector(toggleBookmarksPanel(_:)),
+            key: "b",
+            modifiers: [.command, .shift]
+        ),
     ]
 
     /// Save the selected tab's page to the bar, or edit its bookmark when it has one.
@@ -54,8 +63,9 @@ final class BookmarksMenu: NSObject, NSMenuDelegate {
     }
 }
 
-/// One window's bookmark commands: the bar, the star, the menus, the edit panel and import. Every
-/// change goes to the stored tree, and the bar, the star and the menus follow the store.
+/// One window's bookmark commands: the bar, the side panel, the star, the menus, the edit panel
+/// and import. Every change goes to the stored tree, and the bar, the side panel, the star and
+/// the menus follow the store.
 @MainActor
 final class BookmarkController: NSObject, NSMenuItemValidation {
     /// Why an import added nothing.
@@ -69,6 +79,8 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
 
     let store: Store<BookmarkTree>
     let bar: BookmarksBar
+    /// The panel beside the page, which shows the same tree while the position is the side.
+    let panel: BookmarksPanel
     private weak var window: BrowserWindow?
     private var observation: Profile.Observation?
     /// The panel that edits a bookmark or names a new folder, while it is open.
@@ -126,6 +138,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         self.window = window
         self.store = store
         bar = BookmarksBar(bookmarks: store)
+        panel = BookmarksPanel(bookmarks: store)
         super.init()
         bar.onOpen = { [weak self] url, inNewTab in self?.open(url, inNewTab: inNewTab) }
         bar.onImport = { [weak self] in self?.importBookmarks() }
@@ -134,6 +147,15 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
             NSMenu.popUpContextMenu(menu(for: id), with: event, for: bar)
         }
         bar.menuForRow = { [weak self] id in self?.menu(for: id) }
+        bar.onOpenAll = { [weak self] folder in self?.openAll(in: folder) }
+        panel.onOpen = { [weak self] url, inNewTab in self?.open(url, inNewTab: inNewTab) }
+        panel.onImport = { [weak self] in self?.importBookmarks() }
+        panel.onNewFolder = { [weak self] target in self?.newFolder(in: target) }
+        panel.onDelete = { [weak self] id in self?.delete(id) }
+        panel.onContextMenu = { [weak self] id, event in
+            guard let self else { return }
+            NSMenu.popUpContextMenu(menu(for: id), with: event, for: panel)
+        }
         let star = window.address.star
         star.target = window
         star.action = #selector(BrowserWindow.bookmarkThisPage(_:))
@@ -148,6 +170,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         importing?.cancel()
         editor?.panel.dismiss()
         bar.close()
+        panel.close()
     }
 
     // MARK: The page's bookmark
@@ -195,11 +218,46 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         }
     }
 
+    /// Open every link a folder holds itself as tabs of this window, in one group named after the
+    /// folder, and select the first. Links of folders inside it stay closed. Returns nil, and opens
+    /// nothing, for a folder without links.
+    @discardableResult
+    func openAll(in folder: BookmarkID) -> GroupID? {
+        let tree = store.value
+        guard let window, let bookmark = tree.node(folder), bookmark.isFolder else { return nil }
+        let links = tree.children(of: folder).compactMap(\.url)
+        guard !links.isEmpty else { return nil }
+        bar.folders.close()
+        var opened: [BrowserTab] = []
+        for link in links {
+            let tab = window.openTab(beside: opened.last, selected: false, showing: nil)
+            tab.open(link)
+            opened.append(tab)
+        }
+        let group = window.groupTabs(opened.map(\.id), name: BookmarkLook.title(of: bookmark))
+        if let first = opened.first { window.select(first) }
+        return group
+    }
+
+    private func canOpenAll(in folder: BookmarkID) -> Bool {
+        store.value.children(of: folder).contains { $0.url != nil }
+    }
+
+    /// Where a panel about a bookmark opens from.
+    private typealias Anchor = (view: NSView, rect: NSRect?)
+
+    /// Where this window shows a bookmark: its item in the bar, or its row in the side panel.
+    private func anchor(for id: BookmarkID) -> Anchor? {
+        if let item = bar.item(for: id), item.window != nil { return (item, nil) }
+        if panel.window != nil, let row = panel.rowFrame(for: id) { return (panel.tree, row) }
+        return nil
+    }
+
     /// Open the panel that edits a link's title and address, or renames a folder.
     func edit(_ id: BookmarkID, from anchor: NSView? = nil) {
         guard let bookmark = store.value.node(id), id != store.value.bar, id != store.value.other
         else { return }
-        show(BookmarkEditor(.bookmark(bookmark)), from: anchor ?? bar.item(for: id))
+        show(BookmarkEditor(.bookmark(bookmark)), from: anchor.map { ($0, nil) } ?? self.anchor(for: id))
     }
 
     /// Open the panel that names a new folder. It goes inside `target` when that is a folder, after
@@ -216,10 +274,15 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
                 index = tree.children(of: holder).firstIndex { $0.id == target }.map { $0 + 1 }
             }
         }
-        show(BookmarkEditor(.newFolder(parent: parent, index: index)), from: bar.item(for: parent))
+        // In the side panel a folder that has no row of its own is named from the panel's button.
+        let fallback: Anchor? = panel.window == nil ? nil : (panel.addFolder, nil)
+        show(
+            BookmarkEditor(.newFolder(parent: parent, index: index)),
+            from: anchor(for: parent) ?? fallback
+        )
     }
 
-    private func show(_ editor: BookmarkEditor, from anchor: NSView?) {
+    private func show(_ editor: BookmarkEditor, from anchor: Anchor?) {
         guard let window else { return }
         bar.folders.close()
         self.editor?.panel.dismiss()
@@ -229,13 +292,15 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         }
         editor.onRemove = { [weak self] id in self?.delete(id) }
         self.editor = editor
-        // Without an item in the bar to open from, the panel opens under the address field.
-        let anchor = anchor.flatMap { $0.window == nil ? nil : $0 } ?? window.address.star
-        let isBarItem = anchor !== window.address.star
+        // Without an item or a row to open from, the panel opens under the address field.
+        let anchor = anchor.flatMap { $0.view.window == nil ? nil : $0 } ?? (window.address.star, nil)
+        let isStar = anchor.view === window.address.star
+        let isAboveBar = bar.edge == .bottom && anchor.view.isDescendant(of: bar)
         editor.show(
-            relativeTo: anchor,
-            edge: isBarItem && bar.edge == .bottom ? .above : .below,
-            alignment: isBarItem ? .start : .end
+            relativeTo: anchor.view,
+            rect: anchor.rect,
+            edge: isAboveBar ? .above : .below,
+            alignment: isStar ? .end : .start
         )
     }
 
@@ -266,6 +331,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
             }
             let folder = Bookmark(folder: title, added: now())
             try? store.update { try $0.add(folder, to: parent, at: index) }
+            panel.expand(parent)
         }
         return true
     }
@@ -316,7 +382,11 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
             return [item("New Folder…", #selector(newFolderFromMenu(_:)), id)]
         }
         if bookmark.isFolder {
-            items.append(item("Rename…", #selector(editFromMenu(_:)), id))
+            items += [
+                item("Open All in a Tab Group", #selector(openAllFromMenu(_:)), id),
+                .separator(),
+                item("Rename…", #selector(editFromMenu(_:)), id),
+            ]
         } else {
             items += [
                 item("Open", #selector(openFromMenu(_:)), id),
@@ -408,6 +478,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         switch item.action {
         case #selector(moveUpFromMenu(_:)): return canMove(id, by: -1)
         case #selector(moveDownFromMenu(_:)): return canMove(id, by: 1)
+        case #selector(openAllFromMenu(_:)): return canOpenAll(in: id)
         default: return store.value.node(id) != nil
         }
     }
@@ -423,6 +494,10 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
 
     @objc private func openInNewTabFromMenu(_ item: NSMenuItem) {
         if let url = url(of: item) { open(url, inNewTab: true) }
+    }
+
+    @objc private func openAllFromMenu(_ item: NSMenuItem) {
+        if let id = item.representedObject as? BookmarkID { openAll(in: id) }
     }
 
     @objc private func editFromMenu(_ item: NSMenuItem) {
@@ -547,7 +622,9 @@ final class BookmarkEditor {
 
     private let content: Content
     private weak var anchor: NSView?
-    private var placement: (edge: PopoverEdge, alignment: PopoverAlignment) = (.below, .start)
+    private var placement: (rect: NSRect?, edge: PopoverEdge, alignment: PopoverAlignment) = (
+        nil, .below, .start
+    )
 
     init(_ subject: Subject) {
         self.subject = subject
@@ -617,10 +694,12 @@ final class BookmarkEditor {
         }
     }
 
-    func show(relativeTo anchor: NSView, edge: PopoverEdge, alignment: PopoverAlignment) {
+    /// - Parameter rect: The part of the anchor to open from; nil means all of it.
+    func show(relativeTo anchor: NSView, rect: NSRect? = nil, edge: PopoverEdge, alignment: PopoverAlignment)
+    {
         self.anchor = anchor
-        placement = (edge, alignment)
-        panel.show(relativeTo: anchor, edge: edge, alignment: alignment)
+        placement = (rect, edge, alignment)
+        panel.show(relativeTo: anchor, rect: rect, edge: edge, alignment: alignment)
         title.editor.selectText(nil)
     }
 
@@ -628,7 +707,12 @@ final class BookmarkEditor {
     private func fit() {
         content.needsLayout = true
         guard panel.isShown, let anchor else { return }
-        panel.show(relativeTo: anchor, edge: placement.edge, alignment: placement.alignment)
+        panel.show(
+            relativeTo: anchor,
+            rect: placement.rect,
+            edge: placement.edge,
+            alignment: placement.alignment
+        )
     }
 
     /// Commit the fields and close. A refused commit keeps the panel open, with the field marked.

@@ -22,8 +22,7 @@ final class ToolbarView: NSView {
         forward.isEnabled = false
         downloads.isEnabled = false
         downloads.toolTip = "Downloads are not available yet"
-        // The bookmarks panel arrives with the bookmarks themselves.
-        bookmarksPanel.isEnabled = false
+        bookmarksPanel.action = #selector(BrowserWindow.toggleBookmarksPanel(_:))
         more.onPress = { [weak self] in self?.showMenu() }
         for view in ordered { addSubview(view) }
         setAccessibilityIdentifier("toolbar")

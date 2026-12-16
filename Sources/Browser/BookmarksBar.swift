@@ -323,6 +323,8 @@ final class BookmarksBar: NSView {
     var menuForRow: (BookmarkID) -> NSMenu? = { _ in nil } {
         didSet { folders.menuForRow = menuForRow }
     }
+    /// Open a folder's links as a tab group, from the last row of its list.
+    var onOpenAll: (BookmarkID) -> Void = { _ in }
 
     private let store: Store<BookmarkTree>
     private var observation: Profile.Observation?
@@ -357,6 +359,7 @@ final class BookmarksBar: NSView {
         empty.action.onPress = { [weak self] in self?.onImport() }
         folders.onOpen = { [weak self] url, inNewTab in self?.onOpen(url, inNewTab) }
         folders.onChange = { [weak self] in self?.showOpenFolder() }
+        folders.onOpenAll = { [weak self] folder in self?.onOpenAll(folder) }
         observation = store.observe { [weak self] _, _ in self?.reload() }
         reload()
     }
@@ -571,6 +574,8 @@ final class BookmarkFolderMenu {
     /// Called after the first list opens, changes or closes.
     var onChange: () -> Void = {}
     var menuForRow: (BookmarkID) -> NSMenu? = { _ in nil }
+    /// Called with the folder whose "Open all in a tab group" row was chosen.
+    var onOpenAll: (BookmarkID) -> Void = { _ in }
 
     private let store: Store<BookmarkTree>
     private(set) var source: Source?
@@ -641,18 +646,19 @@ final class BookmarkFolderMenu {
     }
 
     private func makeLevel(folder: Bookmark, tree: BookmarkTree) -> Level {
-        var rows = Self.rows(for: tree.children(of: folder.id))
+        let children = tree.children(of: folder.id)
+        var rows = Self.rows(for: children)
         if rows.isEmpty {
             rows.append(.row(ListRow(id: Self.emptyRow, title: "Empty", isEnabled: false)))
         }
         rows.append(.separator)
-        // Opening a folder as a group arrives with the side panel.
+        // The group takes the folder's own links, so a folder without one has nothing to open.
         rows.append(
             .row(
                 ListRow(
                     id: Self.openAllRow,
                     title: "Open all in a tab group",
-                    isEnabled: false,
+                    isEnabled: children.contains { $0.url != nil },
                     identifier: "bookmark-open-all"
                 )
             )
@@ -680,9 +686,13 @@ final class BookmarkFolderMenu {
             }
         }
         list.onActivate = { [weak self, weak level] id in
-            guard let self, let level, let id = id.base as? BookmarkID,
-                let bookmark = store.value.node(id)
-            else { return }
+            guard let self, let level else { return }
+            if id.base as? String == Self.openAllRow, let folder = level.folder {
+                close()
+                onOpenAll(folder)
+                return
+            }
+            guard let id = id.base as? BookmarkID, let bookmark = store.value.node(id) else { return }
             if let url = bookmark.url {
                 let inNewTab = BookmarkLook.opensNewTab(NSApp.currentEvent)
                 close()

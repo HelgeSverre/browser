@@ -367,14 +367,18 @@ extension ViewportTests {
     @Test func bookmarkCommandsUseActionsThatOnlyTheShellAnswersAndCommandDSavesThePage() {
         _ = NSApplication.shared
         for command in BrowserWindow.bookmarkCommands {
-            let action = command.action!
+            guard let action = command.action else { continue }
             #expect(MenuCommands.all.contains { $0.action == action && $0.menu == .bookmarks })
             #expect(BrowserWindow.instancesRespond(to: action), "\(action)")
             #expect(!NSWindow.instancesRespond(to: action), "\(action)")
             #expect(!NSTextView.instancesRespond(to: action), "\(action)")
         }
         let menu = MenuCommands.mainMenu().main.items.first { $0.title == "Bookmarks" }?.submenu
-        #expect(menu?.items.map(\.title) == ["Bookmark This Page", "New Folder…", "Import Bookmarks…"])
+        #expect(
+            menu?.items.map(\.title) == [
+                "Bookmark This Page", "New Folder…", "Import Bookmarks…", "", "Bookmarks Panel",
+            ]
+        )
         let save = menu?.items.first
         #expect(save?.keyEquivalent == "d" && save?.keyEquivalentModifierMask == .command)
         #expect(save?.action == #selector(BrowserWindow.bookmarkThisPage(_:)))
@@ -391,8 +395,8 @@ extension ViewportTests {
         // The tree is listed to open from, then again with each bookmark's commands.
         #expect(
             try menu().items.map(\.title) == [
-                "Bookmark This Page", "New Folder…", "Import Bookmarks…", "", "Alpha", "Beta", "Reading", "",
-                "Manage Bookmarks",
+                "Bookmark This Page", "New Folder…", "Import Bookmarks…", "", "Bookmarks Panel", "", "Alpha",
+                "Beta", "Reading", "", "Manage Bookmarks",
             ]
         )
         #expect(item(["Reading"], in: try menu())?.submenu?.items.map(\.title) == ["Gamma", "Delta", "Work"])
@@ -404,8 +408,8 @@ extension ViewportTests {
         )
         #expect(
             item(manage + ["Reading"], in: try menu())?.submenu?.items.map(\.title) == [
-                "Rename…", "Delete", "", "Move Up", "Move Down", "", "New Folder…", "", "Gamma", "Delta",
-                "Work",
+                "Open All in a Tab Group", "", "Rename…", "Delete", "", "Move Up", "Move Down", "",
+                "New Folder…", "", "Gamma", "Delta", "Work",
             ]
         )
 
@@ -418,14 +422,18 @@ extension ViewportTests {
         try browser.profile.bookmarks.update { try $0.add(extra, to: $0.bar, at: 0) }
         BookmarksMenu.shared.fill(kept, from: window.bookmarks)
         #expect(
-            kept.items.map(\.title).dropFirst(3) == [
+            kept.items.map(\.title).dropFirst(5) == [
                 "", "Zeta", "Alpha", "Beta", "Reading", "", "Manage Bookmarks",
             ]
         )
         browser.profile.bookmarks.update { $0.remove(extra.id) }
         // Without a browser window in front, only the menu's own commands remain.
         BookmarksMenu.shared.fill(kept, from: nil)
-        #expect(kept.items.map(\.title) == ["Bookmark This Page", "New Folder…", "Import Bookmarks…"])
+        #expect(
+            kept.items.map(\.title) == [
+                "Bookmark This Page", "New Folder…", "Import Bookmarks…", "", "Bookmarks Panel",
+            ]
+        )
 
         // Move Up and Move Down step among siblings and stop at the ends.
         #expect(item(manage + ["Alpha", "Move Up"], in: try menu()).map(isEnabled) == false)
@@ -535,7 +543,8 @@ extension ViewportTests {
         )
         #expect(
             bookmarks.menu(for: ids["Reading"]).items.map(\.title) == [
-                "Rename…", "Delete", "", "Move Up", "Move Down", "", "New Folder…",
+                "Open All in a Tab Group", "", "Rename…", "Delete", "", "Move Up", "Move Down", "",
+                "New Folder…",
             ]
         )
         #expect(bookmarks.menu(for: nil).items.map(\.title) == ["New Folder…", "Import Bookmarks…"])
@@ -716,9 +725,11 @@ extension ViewportTests {
         #expect(pages.frame == expected(.hidden).page)
         #expect(regions() == ["tab-strip", "toolbar", "page-container"])
 
-        // The side panel does not exist yet, so asking for it shows the bar above the page.
+        // The side panel takes the bar's place, and the bar comes back with the top position.
         browser.profile.settings.update { $0.bookmarksPosition = .side }
-        #expect(controller.bookmarksPosition == .top)
+        #expect(bar.superview == nil)
+        #expect(regions() == ["tab-strip", "toolbar", "bookmarks-panel", "page-container"])
+        browser.profile.settings.update { $0.bookmarksPosition = .top }
         #expect(bar.frame == expected(.top).topBar)
         #expect(pages.frame == expected(.top).page)
         #expect(regions() == ["tab-strip", "toolbar", "bookmarks-bar", "page-container"])
@@ -744,7 +755,7 @@ extension ViewportTests {
         #expect(first.panel.mode == .passive && first.panel.isShown)
         #expect(first.list.highlight == .hover)
         #expect(first.list.rows.map(\.title) == ["Gamma", "Delta", "Work", "Open all in a tab group"])
-        #expect(first.list.rows.map(\.isEnabled) == [true, true, true, false])
+        #expect(first.list.rows.map(\.isEnabled) == [true, true, true, true])
         #expect(first.list.rows.map(\.showsDisclosure) == [false, false, true, false])
         #expect(first.list.rows.map(\.leading)[2] == .icon(.folder))
         // The list is 248 wide with 28 point rows, and opens under the bar, level with the item.
@@ -1032,8 +1043,7 @@ extension ViewportTests {
             ]
         )
         let rows = children(of: list).compactMap { $0 as? NSAccessibilityProtocol }
-        #expect(rows.map { $0.isAccessibilityEnabled() } == [true, true, true, false])
-        #expect(!rows[3].accessibilityPerformPress())
+        #expect(rows.map { $0.isAccessibilityEnabled() } == [true, true, true, true])
         #expect(rows[2].accessibilityPerformPress())
         let nested = try #require(window.bookmarks.bar.folders.levels.last)
         #expect(nested.list.accessibilityIdentifier() == "bookmark-folder-list")

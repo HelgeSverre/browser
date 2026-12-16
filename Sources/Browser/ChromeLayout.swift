@@ -10,6 +10,8 @@ struct ChromeLayout: Equatable {
     static let topBarHeight: CGFloat = 32
     static let bottomBarHeight: CGFloat = 34
     static let panelWidth: CGFloat = 236
+    /// The narrowest and widest the bookmarks panel may be set.
+    static let panelWidthRange: ClosedRange<CGFloat> = 180...480
     static let separatorHeight: CGFloat = 1
     /// Space after the strip, and before it when the window has no traffic lights.
     static let edgeInset: CGFloat = 10
@@ -26,9 +28,13 @@ struct ChromeLayout: Equatable {
     var separator: CGRect
     var page: CGRect
 
-    /// The side panel does not exist yet, so a profile that asks for it gets the top bar.
-    static func supported(_ position: Position) -> Position {
-        position == .side ? .top : position
+    /// The position the window shows for the one the profile asks for. Every position has a place.
+    static func supported(_ position: Position) -> Position { position }
+
+    /// The panel's width for the one the profile stores, kept inside `panelWidthRange`.
+    static func panelWidth(for stored: Double) -> CGFloat {
+        guard stored.isFinite else { return panelWidth }
+        return min(max(CGFloat(stored), panelWidthRange.lowerBound), panelWidthRange.upperBound)
     }
 
     /// - Parameters:
