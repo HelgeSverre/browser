@@ -16,8 +16,13 @@ public struct ListRow {
     public var leading: Leading
     /// Quieter text after the title, cut off when the row is too narrow.
     public var detail: String?
-    /// Text at the end of the row, such as a shortcut or a kind.
+    /// Text at the end of the row, such as a kind or a value.
     public var trailing: String?
+    /// The keys that run the row's command, such as "⌘T". They are shown at the end of the row in
+    /// place of `trailing`, and read as the row's help.
+    public var shortcut: String?
+    /// How many steps the row's mark and title are set in from the others, as for a level of a tree.
+    public var indentation: Int
     public var check: Check
     /// Shows a mark at the end for a row that opens another list.
     public var showsDisclosure: Bool
@@ -29,9 +34,11 @@ public struct ListRow {
         leading: Leading = .none,
         detail: String? = nil,
         trailing: String? = nil,
+        shortcut: String? = nil,
         check: Check = .none,
         showsDisclosure: Bool = false,
         isEnabled: Bool = true,
+        indentation: Int = 0,
         identifier: String? = nil
     ) {
         self.id = id
@@ -40,6 +47,8 @@ public struct ListRow {
         self.leading = leading
         self.detail = detail
         self.trailing = trailing
+        self.shortcut = shortcut
+        self.indentation = indentation
         self.check = check
         self.showsDisclosure = showsDisclosure
         self.isEnabled = isEnabled
@@ -77,6 +86,10 @@ public enum ListPanelStyle {
     public static let check: CGFloat = 14
     public static let leading: CGFloat = 15
     public static let disclosure: CGFloat = 12
+    /// How far one step of a row's indentation sets its content in.
+    public static let indentation = Space.x12
+    /// Room a row's natural width keeps between its title and its shortcut, beyond the gap.
+    public static let shortcutSpacing = Space.x16
     public static let text = TextStyle.body
     public static let detailText = TextStyle.label
     /// A separator is one point high with this much room above and below it.
@@ -186,6 +199,9 @@ public final class ListPanel: InteractiveView {
     /// Called when a row is pressed, or activated from the keyboard.
     public var onActivate: ((AnyHashable) -> Void)?
     public var onHighlight: ((AnyHashable?) -> Void)?
+    /// Called for a right click or a control-click, with the enabled row under the pointer. While it
+    /// is nil such a click is left to AppKit.
+    public var onContextMenu: ((AnyHashable?, NSEvent) -> Void)?
 
     /// When set, the list takes keyboard focus and handles the arrows and Return itself.
     public var handlesKeys = false
@@ -480,6 +496,22 @@ public final class ListPanel: InteractiveView {
         if let row = row(at: point) { activate(row.id, byPointer: true) }
     }
 
+    /// Whether the list takes a click as the request for a context menu, which it then reports.
+    private func asksForContextMenu(_ event: NSEvent) -> Bool {
+        let isControlClick = event.type == .leftMouseDown && event.modifierFlags.contains(.control)
+        guard let onContextMenu, event.type == .rightMouseDown || isControlClick else { return false }
+        onContextMenu(row(at: convert(event.locationInWindow, from: nil))?.id, event)
+        return true
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        if !asksForContextMenu(event) { super.mouseDown(with: event) }
+    }
+
+    public override func rightMouseDown(with event: NSEvent) {
+        if !asksForContextMenu(event) { super.rightMouseDown(with: event) }
+    }
+
     public override var acceptsFirstResponder: Bool { handlesKeys }
 
     public override func keyDown(with event: NSEvent) {
@@ -568,12 +600,12 @@ public final class ListPanel: InteractiveView {
             setAccessibilityIdentifier(row.identifier)
             title.text = row.title
             detail.text = row.detail ?? ""
-            trailing.text = row.trailing ?? ""
+            trailing.text = endText ?? ""
             slot.leading = row.leading
             check.isHidden = row.check != .on
             slot.isHidden = !slot.isOccupied
             detail.isHidden = row.detail == nil
-            trailing.isHidden = row.trailing == nil
+            trailing.isHidden = endText == nil
             disclosure.isHidden = !row.showsDisclosure
             for label in [title, detail, trailing] {
                 label.takesPointer = false
@@ -587,17 +619,26 @@ public final class ListPanel: InteractiveView {
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+        /// The text shown at the end of the row.
+        private var endText: String? { row.shortcut ?? row.trailing }
+
+        /// How far the row's mark and title are set in, after the check all rows line up on.
+        private var indent: CGFloat {
+            CGFloat(max(0, row.indentation)) * ListPanelStyle.indentation
+        }
+
         /// Room after the title for the parts at the end of the row.
         private var endWidth: CGFloat {
             var width = ListPanelStyle.padding
             if row.showsDisclosure { width += ListPanelStyle.disclosure + layoutRule.density.gap }
-            if row.trailing != nil { width += trailing.textWidth + layoutRule.density.gap }
+            if endText != nil { width += trailing.textWidth + layoutRule.density.gap }
+            if row.shortcut != nil { width += ListPanelStyle.shortcutSpacing }
             return width
         }
 
         /// The width that shows every part of the row in full.
         var naturalWidth: CGFloat {
-            var width = layoutRule.textX + title.textWidth + endWidth
+            var width = indent + layoutRule.textX + title.textWidth + endWidth
             if row.detail != nil { width += layoutRule.density.gap + detail.textWidth }
             return width
         }
@@ -613,6 +654,7 @@ public final class ListPanel: InteractiveView {
                 check.frame = centered(ListPanelStyle.check)
                 x += ListPanelStyle.check + gap
             }
+            x += indent
             if layoutRule.leading {
                 slot.frame = centered(ListPanelStyle.leading)
                 x += ListPanelStyle.leading + gap
@@ -627,7 +669,7 @@ public final class ListPanel: InteractiveView {
                 )
                 end = disclosure.frame.minX - gap
             }
-            if row.trailing != nil {
+            if endText != nil {
                 let width = min(trailing.textWidth, max(0, end - x))
                 trailing.place(textX: end - width, width: width, parentHeight: bounds.height)
                 end -= width + gap
@@ -653,6 +695,8 @@ public final class ListPanel: InteractiveView {
 
         override func isAccessibilityElement() -> Bool { true }
         override func accessibilityRole() -> NSAccessibility.Role? { isMenuItem ? .menuItem : .button }
+        // The row is one element. A label's cell would otherwise be met below it as text of its own.
+        override func accessibilityChildren() -> [Any]? { [] }
         override func isAccessibilityEnabled() -> Bool { row.isEnabled }
         /// The highlighted row is the selected one; a check is the row's value.
         override func isAccessibilitySelected() -> Bool { isHighlighted }
@@ -668,6 +712,8 @@ public final class ListPanel: InteractiveView {
         override func accessibilityLabel() -> String? {
             [row.title, row.detail, row.trailing].compactMap { $0 }.joined(separator: ", ")
         }
+
+        override func accessibilityHelp() -> String? { row.shortcut ?? super.accessibilityHelp() }
 
         override func accessibilityPerformPress() -> Bool {
             guard row.isEnabled else { return false }
