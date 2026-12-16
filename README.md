@@ -12,6 +12,7 @@ Use macOS 15 or later and Xcode. Swift 6.4.3 is the preferred toolchain. The pac
 | --- | --- |
 | `just dev` | Launch an empty window with the address field focused |
 | `just dev https://helgesver.re/` | Launch and navigate to the supplied URL |
+| `just screenshot https://example.com/` | Save a full-page screenshot in `agent/output/screenshot.png` and open it |
 | `just test` | Run the local tests, optionally passing SwiftPM test arguments |
 | `just acid` | Render Acid1 and Acid2 offline and open a side-by-side comparison in Preview |
 | `just build` | Build `dist/Browser.app` |
@@ -87,6 +88,6 @@ swift Tools/Acceptance.swift
 
 Whole-site captures, screenshots and assets stay outside Git. With the local inputs in `agent/output/sites/`, run `swift Tools/Acceptance.swift --sites` to check the pinned references. Use `ACCEPTANCE_FIXTURES` for another capture directory. The [release procedure](agent/release.md) describes the input format and strict tag gate.
 
-For a single page, run `swift run Snapshot input.html output.png 1280 900`. Add `--compare reference.png diff.png` for a zero-tolerance RGBA comparison. Any changed pixel returns status 3. Use `--scale 2` for Retina, `--metal` for GPU rendering, `--trace` for geometry and `--scripts` for trusted scripts. Use `--diagnostics` for fixed error categories without page titles, font names or raw traces. In development builds, hover over the address field for the same summary.
+For a single page, run `swift run Snapshot input.html output.png 1280 900`. Add `--compare reference.png diff.png` for a zero-tolerance RGBA comparison. Any changed pixel returns status 3. Add `--full-page` to capture the whole document below the viewport. Layout keeps the given viewport size. Use `--scale 2` for Retina, `--metal` for GPU rendering, `--trace` for geometry and `--scripts` for trusted scripts. Use `--diagnostics` for fixed error categories without page titles, font names or raw traces. In development builds, hover over the address field for the same summary.
 
 See the [research](agent/research) and [engineering notes](agent/README.md).

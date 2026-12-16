@@ -22,6 +22,13 @@ default:
 @dev *args: build
     open -n "$PWD/dist/Browser.app" --args "$@"
 
+# Save a full-page screenshot of a URL or file, with optional Snapshot options.
+[group('run')]
+@screenshot url *args:
+    mkdir -p agent/output
+    swift run -c release Snapshot "$1" agent/output/screenshot.png 1280 800 --full-page --scripts "${@:2}"
+    open "$PWD/agent/output/screenshot.png"
+
 # Run the test suite.
 [group('test')]
 @test *args:

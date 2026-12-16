@@ -36,7 +36,7 @@ enum Snapshot {
             ceil(Double(width) * scale) * ceil(Double(height) * scale) <= Double(RenderLimits.maximumPixels)
         else {
             print(
-                "Snapshot <file-or-url> <output.png> <width> <height> [--scale factor] [--classic-scrollbars] [--metal] [--scripts] [--diagnostics] [--trace] [--compare reference.png diff.png]"
+                "Snapshot <file-or-url> <output.png> <width> <height> [--scale factor] [--full-page] [--classic-scrollbars] [--metal] [--scripts] [--diagnostics] [--trace] [--compare reference.png diff.png]"
             )
             exit(2)
         }
@@ -50,11 +50,21 @@ enum Snapshot {
         )
         let diagnostics = options.contains("--diagnostics")
         if diagnostics, let summary = page.diagnosticSummary { print(summary) }
-        let result = page.layout(
-            viewport: CGSize(width: width, height: height),
-            scale: scale,
-            scrollbarStyle: options.contains("--classic-scrollbars") ? .classic : .overlay
-        )
+        let viewport = CGSize(width: width, height: height)
+        let scrollbarStyle: ScrollbarStyle = options.contains("--classic-scrollbars") ? .classic : .overlay
+        let result: LayoutResult
+        if options.contains("--full-page") {
+            let layout = page.makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
+            let content = max(viewport.height, layout.contentHeight.rounded(.up))
+            let canvasHeight = min(content, maximumCanvasHeight(width: width, scale: scale))
+            if canvasHeight < content {
+                let note = "Captured the first \(Int(canvasHeight)) of \(Int(content)) page pixels\n"
+                FileHandle.standardError.write(Data(note.utf8))
+            }
+            result = layout.paint(scroll: 0, canvasHeight: canvasHeight)
+        } else {
+            result = page.layout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
+        }
         if !diagnostics {
             print(
                 "\(page.title) · \(result.frames.count) boxes · \(result.displayList.commands.count) commands · \(page.images.count) images · \(page.fonts.keys.sorted()) · height \(result.contentHeight)"
@@ -82,4 +92,9 @@ enum Snapshot {
         }
     }
 
+    /// The tallest canvas the renderers accept at this width and backing scale.
+    static func maximumCanvasHeight(width: Int, scale: Double) -> Double {
+        let rows = RenderLimits.maximumPixels / Int((Double(width) * scale).rounded(.up))
+        return (min(RenderLimits.maximumDimension, Double(rows)) / scale).rounded(.down)
+    }
 }
