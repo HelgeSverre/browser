@@ -16,17 +16,9 @@ extension Engine {
         func flushInlineRun() {
             guard !inlineRun.isEmpty else { return }
             let top = y + adjoining.value
-            let span = context.span(at: top, lineHeight: box.lineHeight)
-            let beforeCommand = box.lines.count
-            let beforeLink = box.interactionFragments.count
-            let lineHeight = inline(inlineRun, in: box, y: top, width: span.width)
-            shiftInlineOutput(
-                box,
-                commandsFrom: beforeCommand,
-                linksFrom: beforeLink,
-                by: span.left
-            )
-            shiftAtomicInlineFrames(inlineRun, by: span.left)
+            let lineHeight = inline(
+                inlineRun, in: box, y: top, width: width,
+                floats: !context.records.isEmpty && context.bottom > top ? context : nil)
             if lineHeight > 0 {
                 hasInFlowBox = true
                 y = top + lineHeight
@@ -117,7 +109,7 @@ extension Engine {
     }
 }
 
-private extension Engine {
+extension Engine {
     struct FloatRecord {
         let side: FloatSide
         let marginBox: CGRect
@@ -137,14 +129,19 @@ private extension Engine {
         let width: Double
         var records: [FloatRecord] = []
 
-        var bottom: Double { records.map { Double($0.marginBox.maxY) }.max() ?? 0 }
+        private(set) var bottom = 0.0
 
         func span(at y: Double, lineHeight: Double) -> FloatSpan {
             let probe = CGRect(x: 0, y: y, width: width, height: max(1 / 64, lineHeight))
-            let active = records.filter { $0.marginBox.intersects(probe) }
-            let left = active.filter { $0.side == .left }.map { Double($0.marginBox.maxX) }.max() ?? 0
-            let right = active.filter { $0.side == .right }.map { Double($0.marginBox.minX) }.min() ?? width
-            return FloatSpan(left: min(width, max(0, left)), right: min(width, max(0, right)))
+            var left = 0.0
+            var right = width
+            for record in records where record.marginBox.intersects(probe) {
+                switch record.side {
+                case .left: left = max(left, record.marginBox.maxX)
+                case .right: right = min(right, record.marginBox.minX)
+                }
+            }
+            return FloatSpan(left: min(width, left), right: max(0, right))
         }
 
         func cleared(_ y: Double, by clear: ClearMode) -> Double {
@@ -163,9 +160,14 @@ private extension Engine {
                 .min()
         }
 
-        mutating func add(_ record: FloatRecord) { records.append(record) }
+        mutating func add(_ record: FloatRecord) {
+            records.append(record)
+            bottom = max(bottom, record.marginBox.maxY)
+        }
     }
+}
 
+private extension Engine {
     func placeFloat(_ child: Box, in context: inout FloatContext, at initialY: Double, height: Double?) {
         guard let side = floatSide(of: child) else { return }
         let margin = preparedMargin(of: child, available: context.width)
@@ -254,23 +256,6 @@ private extension Engine {
         case "right", "inline-end": return .right
         case "both": return .both
         default: return .none
-        }
-    }
-
-    func shiftInlineOutput(_ box: Box, commandsFrom commandIndex: Int, linksFrom linkIndex: Int, by x: Double) {
-        guard x != 0 else { return }
-        for index in commandIndex..<box.lines.count {
-            box.lines[index] = box.lines[index].offset(CGPoint(x: x, y: 0))
-        }
-        for index in linkIndex..<box.interactionFragments.count {
-            box.interactionFragments[index].0 = box.interactionFragments[index].0.offsetBy(dx: x, dy: 0)
-        }
-    }
-
-    func shiftAtomicInlineFrames(_ run: [Box], by x: Double) {
-        guard x != 0 else { return }
-        for box in run where box.display.hasPrefix("inline") && box.node.tag != "#text" {
-            box.frame.origin.x += x
         }
     }
 }

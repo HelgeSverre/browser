@@ -59,6 +59,24 @@ struct FloatLayoutTests {
         #expect(content.minY == floated.minY)
     }
 
+    @Test("inline lines regain the full width after a float", arguments: [("left", 40), ("right", 40), ("left", 89)])
+    func inlineLinesFollowFloatEdges(side: String, width: Int) throws {
+        let sample = fixture([("float", "float:\(side);width:\(width)px;height:20px")],
+                             containerStyle: "width:100px;font:10px/10px Menlo")
+        sample.container.append(Node(tag: "#text", data: "aaa bbb ccc ddd eee fff ggg hhh"))
+        let result = render(sample)
+        let start = frame(sample.container, result).minX
+        var origins: [String: CGPoint] = [:]
+        for case .text(let text, _, _, let point, _) in result.displayList.commands { origins[text] = point }
+        let first = try #require(origins["aaa"])
+        let later = try #require(origins["eee"])
+        let fits = width == 40
+        #expect(first.x == start + (fits && side == "left" ? 40 : 0))
+        #expect(later.x == start)
+        #expect(later.y == origins["hhh"]?.y)
+        #expect(later.y == first.y + (fits ? 20 : 10))
+    }
+
     @Test("a preceding block end margin positions a negative-margin float without shifting a cleared sibling")
     func precedingMarginAndNegativeFloatMargin() {
         let fixture = fixture([

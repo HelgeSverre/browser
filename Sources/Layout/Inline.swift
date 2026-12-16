@@ -36,8 +36,11 @@ extension Engine {
     /// Lay out an inline formatting context. `y` is the first line's block
     /// coordinate within the containing box's content area.
     @discardableResult
-    func inline(_ children: [Box], in container: Box, y: Double, width: Double) -> Double {
-        var output = InlineLineAccumulator(engine: self, container: container, y: y, width: max(0, width))
+    func inline(
+        _ children: [Box], in container: Box, y: Double, width: Double, floats: FloatContext? = nil
+    ) -> Double {
+        var output = InlineLineAccumulator(
+            engine: self, container: container, y: y, width: max(0, width), floats: floats)
         var collapsingSpace = true
 
         func addText(_ text: String, from box: Box, context: InlineContext?) {
@@ -252,7 +255,9 @@ private struct InlineLineAccumulator {
     let engine: Engine
     let container: Box
     var cursor: Double
-    let width: Double
+    private let floats: Engine.FloatContext?
+    private var left = 0.0
+    private var width: Double
     let prefersEvenEnding: Bool
     var items: [InlineItem] = []
     private var pending: [InlineLine] = []
@@ -261,13 +266,22 @@ private struct InlineLineAccumulator {
     /// rescanning and reshaping every preceding run when adding a word.
     var used = 0.0
 
-    init(engine: Engine, container: Box, y: Double, width: Double) {
+    init(engine: Engine, container: Box, y: Double, width: Double, floats: Engine.FloatContext?) {
         self.engine = engine
         self.container = container
         self.cursor = y
         self.width = width
-        prefersEvenEnding = ["pretty", "avoid-short-last-line"].contains(container["text-wrap-style"].lowercased())
+        self.floats = floats
+        prefersEvenEnding = floats == nil && ["pretty", "avoid-short-last-line"].contains(container["text-wrap-style"].lowercased())
             && engine.whitespaceMode(of: container).wraps
+        updateSpan()
+    }
+
+    private mutating func updateSpan() {
+        guard let floats else { return }
+        let span = floats.span(at: cursor, lineHeight: container.lineHeight)
+        left = span.left
+        width = span.width
     }
 
     mutating func add(_ item: InlineItem) {
@@ -317,6 +331,14 @@ private struct InlineLineAccumulator {
                 flush(.soft)
             }
         }
+        // An unbreakable first item that cannot fit next to a float
+        // starts on the next available line below a float edge.
+        if let floats, items.isEmpty {
+            while itemWidth > width, width < floats.width, let bottom = floats.nextBottom(after: cursor) {
+                cursor = bottom
+                updateSpan()
+            }
+        }
         append(item, width: itemWidth)
     }
 
@@ -337,6 +359,7 @@ private struct InlineLineAccumulator {
             pending.removeAll(keepingCapacity: true)
         } else if reason == .forced || !items.isEmpty {
             paintCurrentLine()
+            if reason != .end { updateSpan() }
         }
         if reason == .end { transition(to: []) }
     }
@@ -397,7 +420,7 @@ private struct InlineLineAccumulator {
 
     private mutating func paintCurrentLine() {
         let (positions, height) = alignLine()
-        var x = alignedX(for: used)
+        var x = left + alignedX(for: used)
         for (item, position) in zip(items, positions) {
             let box = item.box
             switch item {
