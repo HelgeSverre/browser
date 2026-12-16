@@ -15,7 +15,7 @@ struct ShellTests {
         #expect(shell.errors.isEmpty)
     }
 
-    @Test("Inspecting values handles cycles without running getters")
+    @Test("Inspecting values handles cycles without running getters or traps")
     func inspect() {
         let shell = Session()
         #expect(
@@ -24,11 +24,17 @@ struct ShellTests {
                 """
                 const data = { values: [1, "two", -0], get hidden() { throw new Error("getter ran") } };
                 data.self = data;
+                data.wrapped = new Proxy({ item: 7 }, { ownKeys() { throw new Error("trap ran"); } });
+                const pair = Proxy.revocable({}, {});
+                pair.revoke();
+                data.revoked = pair.proxy;
                 data
                 """) == 0)
         #expect(shell.output.contains(#"[1, "two", -0]"#))
         #expect(shell.output.contains("[Getter]"))
         #expect(shell.output.contains("[Circular]"))
+        #expect(shell.output.contains(#"Proxy { target: {"item": 7}"#))
+        #expect(shell.output.contains("Proxy { <revoked> }"))
         #expect(shell.errors.isEmpty)
     }
 

@@ -39,6 +39,7 @@ struct Test262Runner {
         "regexp-named-groups", "regexp-lookbehind", "regexp-dotall", "regexp-match-indices",
         "regexp-duplicate-named-groups", "regexp-modifiers", "regexp-v-flag", "String.prototype.matchAll",
         "String.prototype.replaceAll",
+        "Proxy", "proxy-missing-checks", "Reflect.setPrototypeOf",
         "change-array-by-copy", "Object.hasOwn", "array-find-from-last", "Object.fromEntries",
         "__getter__", "__setter__", "Array.prototype.flat", "Array.prototype.flatMap", "array-grouping",
         "Array.prototype.at", "Array.prototype.values", "stable-array-sort", "Reflect.set",

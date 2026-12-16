@@ -10,28 +10,16 @@ built-ins/Array/prototype/every/15.4.4.16-7-c-ii-2.js	sloppy	limit
 built-ins/Array/prototype/every/15.4.4.16-7-c-ii-2.js	strict	limit
 built-ins/Array/prototype/filter/15.4.4.20-9-c-ii-1.js	sloppy	limit
 built-ins/Array/prototype/filter/15.4.4.20-9-c-ii-1.js	strict	limit
-built-ins/Array/prototype/flat/proxy-access-count.js	sloppy	exception: ReferenceError
-built-ins/Array/prototype/flat/proxy-access-count.js	strict	exception: ReferenceError
-built-ins/Array/prototype/flatMap/proxy-access-count.js	sloppy	exception: ReferenceError
-built-ins/Array/prototype/flatMap/proxy-access-count.js	strict	exception: ReferenceError
 built-ins/Array/prototype/forEach/15.4.4.18-7-c-ii-1.js	sloppy	limit
 built-ins/Array/prototype/forEach/15.4.4.18-7-c-ii-1.js	strict	limit
 built-ins/Array/prototype/lastIndexOf/15.4.4.15-9-1.js	sloppy	limit
 built-ins/Array/prototype/lastIndexOf/15.4.4.15-9-1.js	strict	limit
 built-ins/Array/prototype/map/15.4.4.19-8-c-ii-1.js	sloppy	limit
 built-ins/Array/prototype/map/15.4.4.19-8-c-ii-1.js	strict	limit
-built-ins/Array/prototype/reverse/length-exceeding-integer-limit-with-proxy.js	sloppy	exception: ReferenceError
-built-ins/Array/prototype/reverse/length-exceeding-integer-limit-with-proxy.js	strict	exception: ReferenceError
-built-ins/Array/prototype/slice/length-exceeding-integer-limit-proxied-array.js	sloppy	exception: ReferenceError
-built-ins/Array/prototype/slice/length-exceeding-integer-limit-proxied-array.js	strict	exception: ReferenceError
 built-ins/Array/prototype/some/15.4.4.17-7-c-ii-2.js	sloppy	limit
 built-ins/Array/prototype/some/15.4.4.17-7-c-ii-2.js	strict	limit
-built-ins/Array/prototype/splice/create-species-length-exceeding-integer-limit.js	sloppy	exception: ReferenceError
-built-ins/Array/prototype/splice/create-species-length-exceeding-integer-limit.js	strict	exception: ReferenceError
 built-ins/Array/prototype/toSorted/comparefn-not-a-function.js	sloppy	unsupported-syntax
 built-ins/Array/prototype/toSorted/comparefn-not-a-function.js	strict	unsupported-syntax
-built-ins/Error/cause_abrupt.js	sloppy	exception: ReferenceError
-built-ins/Error/cause_abrupt.js	strict	exception: ReferenceError
 built-ins/Function/prototype/toString/built-in-function-object.js	sloppy	limit
 built-ins/Function/prototype/toString/built-in-function-object.js	strict	limit
 built-ins/Function/prototype/toString/generator-function-declaration.js	sloppy	unsupported-syntax
@@ -50,14 +38,6 @@ built-ins/Function/prototype/toString/private-static-method-class-expression.js	
 built-ins/Function/prototype/toString/private-static-method-class-expression.js	strict	assertion
 built-ins/Function/prototype/toString/private-static-method-class-statement.js	sloppy	assertion
 built-ins/Function/prototype/toString/private-static-method-class-statement.js	strict	assertion
-built-ins/Object/freeze/throws-when-false.js	sloppy	exception: ReferenceError
-built-ins/Object/freeze/throws-when-false.js	strict	exception: ReferenceError
-built-ins/Object/keys/proxy-keys.js	sloppy	exception: ReferenceError
-built-ins/Object/keys/proxy-keys.js	strict	exception: ReferenceError
-built-ins/Object/preventExtensions/throws-when-false.js	sloppy	exception: ReferenceError
-built-ins/Object/preventExtensions/throws-when-false.js	strict	exception: ReferenceError
-built-ins/Object/prototype/__proto__/set-cycle-shadowed.js	sloppy	exception: ReferenceError
-built-ins/Object/prototype/__proto__/set-cycle-shadowed.js	strict	exception: ReferenceError
 built-ins/Object/seal/seal-arraybuffer.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-arraybuffer.js	strict	exception: ReferenceError
 built-ins/Object/seal/seal-asyncarrowfunction.js	sloppy	syntax-error
@@ -84,8 +64,6 @@ built-ins/Object/seal/seal-int32array.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-int32array.js	strict	exception: ReferenceError
 built-ins/Object/seal/seal-int8array.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-int8array.js	strict	exception: ReferenceError
-built-ins/Object/seal/seal-proxy.js	sloppy	exception: ReferenceError
-built-ins/Object/seal/seal-proxy.js	strict	exception: ReferenceError
 built-ins/Object/seal/seal-uint16array.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-uint16array.js	strict	exception: ReferenceError
 built-ins/Object/seal/seal-uint32array.js	sloppy	exception: ReferenceError
@@ -94,10 +72,6 @@ built-ins/Object/seal/seal-uint8array.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-uint8array.js	strict	exception: ReferenceError
 built-ins/Object/seal/seal-uint8clampedarray.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-uint8clampedarray.js	strict	exception: ReferenceError
-built-ins/Object/seal/throws-when-false.js	sloppy	exception: ReferenceError
-built-ins/Object/seal/throws-when-false.js	strict	exception: ReferenceError
-built-ins/Object/values/order-after-define-property.js	sloppy	exception: ReferenceError
-built-ins/Object/values/order-after-define-property.js	strict	exception: ReferenceError
 built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js	sloppy	limit
 built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js	strict	limit
 built-ins/RegExp/CharacterClassEscapes/character-class-non-digit-class-escape-positive-cases.js	sloppy	limit
@@ -172,8 +146,6 @@ built-ins/String/prototype/split/cstm-split-on-bigint-primitive.js	sloppy	unsupp
 built-ins/String/prototype/split/cstm-split-on-bigint-primitive.js	strict	unsupported-syntax
 built-ins/StringIteratorPrototype/next/next-iteration-surrogate-pairs.js	sloppy	assertion
 built-ins/StringIteratorPrototype/next/next-iteration-surrogate-pairs.js	strict	assertion
-built-ins/Symbol/prototype/description/this-val-non-symbol.js	sloppy	assertion
-built-ins/Symbol/prototype/description/this-val-non-symbol.js	strict	assertion
 built-ins/Symbol/species/builtin-getter-name.js	sloppy	exception: TypeError
 built-ins/Symbol/species/builtin-getter-name.js	strict	exception: TypeError
 built-ins/decodeURI/S15.1.3.1_A1.10_T1.js	sloppy	limit
@@ -270,6 +242,7 @@ language/computed-property-names/class/static/generator-prototype.js	sloppy	unsu
 language/computed-property-names/class/static/generator-prototype.js	strict	unsupported-syntax
 language/computed-property-names/object/method/generator.js	sloppy	unsupported-syntax
 language/computed-property-names/object/method/generator.js	strict	unsupported-syntax
+language/destructuring/binding/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js	sloppy	assertion
 language/destructuring/binding/syntax/destructuring-array-parameters-function-arguments-length.js	sloppy	unsupported-syntax
 language/destructuring/binding/syntax/destructuring-array-parameters-function-arguments-length.js	strict	unsupported-syntax
 language/destructuring/binding/syntax/destructuring-object-parameters-function-arguments-length.js	sloppy	unsupported-syntax
@@ -468,8 +441,6 @@ language/expressions/class/elements/after-same-line-static-method-rs-static-gene
 language/expressions/class/elements/after-same-line-static-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
 language/expressions/class/elements/after-same-line-static-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
 language/expressions/class/elements/after-same-line-static-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
-language/expressions/class/elements/fields-multiple-definitions-static-private-methods-proxy.js	sloppy	exception: ReferenceError
-language/expressions/class/elements/fields-multiple-definitions-static-private-methods-proxy.js	strict	exception: ReferenceError
 language/expressions/class/elements/multiple-definitions-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
 language/expressions/class/elements/multiple-definitions-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
 language/expressions/class/elements/multiple-definitions-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
@@ -490,8 +461,6 @@ language/expressions/class/elements/private-async-generator-method-name.js	slopp
 language/expressions/class/elements/private-async-generator-method-name.js	strict	unsupported-syntax
 language/expressions/class/elements/private-async-method-name.js	sloppy	unsupported-syntax
 language/expressions/class/elements/private-async-method-name.js	strict	unsupported-syntax
-language/expressions/class/elements/private-fields-proxy-default-handler-throws.js	sloppy	exception: ReferenceError
-language/expressions/class/elements/private-fields-proxy-default-handler-throws.js	strict	exception: ReferenceError
 language/expressions/class/elements/private-generator-method-name.js	sloppy	unsupported-syntax
 language/expressions/class/elements/private-generator-method-name.js	strict	unsupported-syntax
 language/expressions/class/elements/private-static-async-generator-method-name.js	sloppy	unsupported-syntax
@@ -508,10 +477,6 @@ language/expressions/class/elements/same-line-method-rs-static-generator-method-
 language/expressions/class/elements/same-line-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
 language/expressions/class/elements/same-line-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
 language/expressions/class/elements/same-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
-language/expressions/class/elements/static-private-fields-proxy-default-handler-throws.js	sloppy	exception: ReferenceError
-language/expressions/class/elements/static-private-fields-proxy-default-handler-throws.js	strict	exception: ReferenceError
-language/expressions/class/elements/static-private-methods-proxy-default-handler-throws.js	sloppy	exception: ReferenceError
-language/expressions/class/elements/static-private-methods-proxy-default-handler-throws.js	strict	exception: ReferenceError
 language/expressions/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
 language/expressions/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
 language/expressions/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
@@ -714,8 +679,6 @@ language/statements/class/elements/private-static-async-method-name.js	sloppy	un
 language/statements/class/elements/private-static-async-method-name.js	strict	unsupported-syntax
 language/statements/class/elements/private-static-generator-method-name.js	sloppy	unsupported-syntax
 language/statements/class/elements/private-static-generator-method-name.js	strict	unsupported-syntax
-language/statements/class/elements/public-class-field-initialization-is-visible-to-proxy.js	sloppy	assertion
-language/statements/class/elements/public-class-field-initialization-is-visible-to-proxy.js	strict	assertion
 language/statements/class/elements/regular-definitions-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
 language/statements/class/elements/regular-definitions-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
 language/statements/class/elements/regular-definitions-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
@@ -724,8 +687,6 @@ language/statements/class/elements/same-line-method-rs-static-generator-method-p
 language/statements/class/elements/same-line-method-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
 language/statements/class/elements/same-line-method-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
 language/statements/class/elements/same-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
-language/statements/class/elements/static-private-fields-proxy-default-handler-throws.js	sloppy	exception: ReferenceError
-language/statements/class/elements/static-private-fields-proxy-default-handler-throws.js	strict	exception: ReferenceError
 language/statements/class/elements/syntax/valid/grammar-field-named-set-followed-by-generator-asi.js	sloppy	syntax-error
 language/statements/class/elements/syntax/valid/grammar-field-named-set-followed-by-generator-asi.js	strict	syntax-error
 language/statements/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
@@ -758,14 +719,10 @@ language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-sub
 language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	strict	unsupported-syntax
 language/statements/class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js	sloppy	unsupported-syntax
 language/statements/class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js	strict	unsupported-syntax
-language/statements/class/subclass/builtin-objects/Proxy/no-prototype-throws.js	sloppy	assertion
-language/statements/class/subclass/builtin-objects/Proxy/no-prototype-throws.js	strict	assertion
 language/statements/class/subclass/builtins.js	sloppy	exception: ReferenceError
 language/statements/class/subclass/builtins.js	strict	exception: ReferenceError
 language/statements/class/syntax/class-declaration-computed-method-generator-definition.js	sloppy	unsupported-syntax
 language/statements/class/syntax/class-declaration-computed-method-generator-definition.js	strict	unsupported-syntax
-language/statements/for-of/iterator-next-result-type.js	sloppy	exception: ReferenceError
-language/statements/for-of/iterator-next-result-type.js	strict	exception: ReferenceError
 language/statements/for/head-init-async-of.js	sloppy	unsupported-syntax
 language/statements/for/head-init-async-of.js	strict	unsupported-syntax
 language/statements/function/S13.2.1_A1_T1.js	sloppy	limit

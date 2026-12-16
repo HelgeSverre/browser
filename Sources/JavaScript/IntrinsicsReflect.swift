@@ -39,7 +39,7 @@ extension JSInterpreter {
         method(reflect, "deleteProperty", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "deleteProperty")
             return .boolean(
-                interpreter.deleteProperty(object, try interpreter.toPropertyKey(arguments.at(1))))
+                try interpreter.deleteProperty(object, try interpreter.toPropertyKey(arguments.at(1))))
         }
         method(reflect, "get", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "get")
@@ -50,24 +50,27 @@ extension JSInterpreter {
         method(reflect, "getOwnPropertyDescriptor", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "getOwnPropertyDescriptor")
             let key = try interpreter.toPropertyKey(arguments.at(1))
-            return object.ownProperty(key).map(interpreter.fromPropertyDescriptor) ?? .undefined
+            return try interpreter.getOwnProperty(object, key).map(interpreter.fromPropertyDescriptor)
+                ?? .undefined
         }
         method(reflect, "getPrototypeOf", 1) { interpreter, _, arguments, _ in
-            interpreter.prototype(of: try target(arguments, "getPrototypeOf")).map(JSValue.object) ?? .null
+            try interpreter.getPrototypeOf(try target(arguments, "getPrototypeOf")).map(JSValue.object)
+                ?? .null
         }
         method(reflect, "has", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "has")
-            return .boolean(interpreter.hasProperty(object, try interpreter.toPropertyKey(arguments.at(1))))
+            return .boolean(
+                try interpreter.hasProperty(object, try interpreter.toPropertyKey(arguments.at(1))))
         }
-        method(reflect, "isExtensible", 1) { _, _, arguments, _ in
-            .boolean(try target(arguments, "isExtensible").extensible)
+        method(reflect, "isExtensible", 1) { interpreter, _, arguments, _ in
+            .boolean(try interpreter.isExtensible(try target(arguments, "isExtensible")))
         }
         method(reflect, "ownKeys", 1) { interpreter, _, arguments, _ in
-            .object(interpreter.makeArray(try target(arguments, "ownKeys").allOwnKeys().map(\.value)))
+            let keys = try interpreter.ownPropertyKeys(try target(arguments, "ownKeys"))
+            return .object(interpreter.makeArray(keys.map(\.value)))
         }
-        method(reflect, "preventExtensions", 1) { _, _, arguments, _ in
-            try target(arguments, "preventExtensions").extensible = false
-            return .boolean(true)
+        method(reflect, "preventExtensions", 1) { interpreter, _, arguments, _ in
+            .boolean(try interpreter.preventExtensions(try target(arguments, "preventExtensions")))
         }
         method(reflect, "set", 3) { interpreter, _, arguments, _ in
             let object = try target(arguments, "set")

@@ -338,7 +338,8 @@ final class JSInterpreter {
             do {
                 try run(job)
             } catch {
-                let publicError = hostError(for: error) as? JSError
+                let publicError =
+                    hostError(for: error) as? JSError
                     ?? JSError.host(String(describing: error))
                 uncaughtErrors.append(publicError)
                 // A budget breach cannot safely resume the interrupted job. Keep every later job for
@@ -375,6 +376,7 @@ final class JSInterpreter {
     func get(_ object: JSObject, _ key: JSPropertyKey, receiver: JSValue) throws -> JSValue {
         var current: JSObject? = object
         while let holder = current {
+            if let proxy = holder.proxy { return try get(proxy: proxy, key, receiver: receiver) }
             if let property = holder.ownProperty(key) {
                 switch property.slot {
                 case .data(let value): return value
@@ -413,13 +415,14 @@ final class JSInterpreter {
         }
     }
 
-    func hasProperty(_ object: JSObject, _ key: String) -> Bool {
-        hasProperty(object, JSPropertyKey.string(key))
+    func hasProperty(_ object: JSObject, _ key: String) throws -> Bool {
+        try hasProperty(object, JSPropertyKey.string(key))
     }
 
-    func hasProperty(_ object: JSObject, _ key: JSPropertyKey) -> Bool {
+    func hasProperty(_ object: JSObject, _ key: JSPropertyKey) throws -> Bool {
         var current: JSObject? = object
         while let holder = current {
+            if let proxy = holder.proxy { return try hasProperty(proxy: proxy, key) }
             if holder.ownProperty(key) != nil { return true }
             current = prototype(of: holder)
         }
@@ -434,6 +437,7 @@ final class JSInterpreter {
     func set(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
         var current: JSObject? = object
         search: while let holder = current {
+            if let proxy = holder.proxy { return try set(proxy: proxy, key, value, receiver: receiver) }
             if let property = holder.ownProperty(key) {
                 switch property.slot {
                 case .accessor(_, let setter):
@@ -452,7 +456,7 @@ final class JSInterpreter {
             current = prototype(of: holder)
         }
         guard case .object(let target) = receiver else { return false }
-        if let existing = target.ownProperty(key) {
+        if let existing = try getOwnProperty(target, key) {
             guard case .data = existing.slot, existing.writable else { return false }
             return try defineOwnProperty(target, key, JSPropertyDescriptor(value: value))
         }
@@ -474,11 +478,12 @@ final class JSInterpreter {
         if !accepted, strict { throw JSError.type("cannot assign to read-only property '\(key)'") }
     }
 
-    func deleteProperty(_ object: JSObject, _ key: String) -> Bool {
-        deleteProperty(object, JSPropertyKey.string(key))
+    func deleteProperty(_ object: JSObject, _ key: String) throws -> Bool {
+        try deleteProperty(object, JSPropertyKey.string(key))
     }
 
-    func deleteProperty(_ object: JSObject, _ key: JSPropertyKey) -> Bool {
+    func deleteProperty(_ object: JSObject, _ key: JSPropertyKey) throws -> Bool {
+        if let proxy = object.proxy { return try deleteProperty(proxy: proxy, key) }
         guard let property = object.ownProperty(key) else { return true }
         guard property.configurable else { return false }
         object.removeOwn(key)
@@ -495,6 +500,7 @@ final class JSInterpreter {
     func defineOwnProperty(_ object: JSObject, _ key: JSPropertyKey, _ descriptor: JSPropertyDescriptor)
         throws -> Bool
     {
+        if let proxy = object.proxy { return try defineOwnProperty(proxy: proxy, key, descriptor) }
         if object.kind == .array, case .string(let name) = key {
             if name == "length" { return try defineArrayLength(object, descriptor) }
             if let index = JSObject.arrayIndex(name), index >= object.arrayLength, !object.lengthWritable {
@@ -725,6 +731,7 @@ final class JSInterpreter {
         case .user(let node, _): return node.kind != .normal || (!node.isArrow && !node.isMethod)
         case .builtin(_, let constructs): return constructs
         case .bound(let target, _, _): return isConstructor(target)
+        case .proxy(let constructs): return constructs
         case .native, .host: return true
         case nil: return false
         }
@@ -815,10 +822,11 @@ final class JSInterpreter {
         guard case .object(let expected) = try get(constructor, "prototype") else {
             throw JSError.type("the 'prototype' of the right-hand side of 'instanceof' is not an object")
         }
-        var current = prototype(of: object)
+        var current = try getPrototypeOf(object)
         while let candidate = current {
+            try step()
             if candidate === expected { return true }
-            current = prototype(of: candidate)
+            current = try getPrototypeOf(candidate)
         }
         return false
     }
@@ -885,7 +893,7 @@ final class JSInterpreter {
             guard case .object(let object) = right else {
                 throw JSError.type("the right-hand side of 'in' is not an object")
             }
-            return .boolean(hasProperty(object, try toPropertyKey(left)))
+            return .boolean(try hasProperty(object, try toPropertyKey(left)))
         default: throw JSError.syntax("unsupported binary operator '\(operation)'")
         }
     }
@@ -895,6 +903,9 @@ final class JSInterpreter {
     func call(_ function: JSValue, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
         guard case .object(let object) = function, let callable = object.callable else {
             throw JSError.type("value is not a function")
+        }
+        if case .proxy = callable, let proxy = object.proxy {
+            return try call(proxy: proxy, this: this, arguments)
         }
         if case .user(let node, let closure) = callable {
             guard node.kind == .normal else {
@@ -911,19 +922,18 @@ final class JSInterpreter {
         case .native(let body):
             do {
                 return realm.adopt(try body(arguments))
-            } catch let error as JSError { throw error }
-            catch let error as JSThrow { throw error }
-            catch let exception as JSHostException {
+            } catch let error as JSError { throw error } catch let error as JSThrow { throw error } catch let
+                exception as JSHostException
+            {
                 let error = makeError("Error", exception.message)
                 error.defineOwn("name", .hidden(.string(exception.name)))
                 throw JSThrow(value: .object(error))
-            }
-            catch { throw JSError.host(String(describing: error)) }
+            } catch { throw JSError.host(String(describing: error)) }
         case .host(let name): return realm.adopt(try callHost(name, arguments: arguments))
         case .builtin(let body, _): return try body(self, this, arguments, nil)
         case .bound(let target, let boundThis, let boundArguments):
             return try call(.object(target), this: boundThis, boundArguments + arguments)
-        case .user: return .undefined
+        case .user, .proxy: return .undefined
         }
     }
 
@@ -940,6 +950,9 @@ final class JSInterpreter {
         -> JSValue
     {
         let target = newTarget ?? constructor
+        if case .proxy(true) = constructor.callable, let proxy = constructor.proxy {
+            return try construct(proxy: proxy, arguments, newTarget: target)
+        }
         switch constructor.callable {
         case .user(let node, let closure) where JSInterpreter.isConstructor(constructor):
             if node.kind == .derivedConstructor {
@@ -967,9 +980,7 @@ final class JSInterpreter {
                 }
                 return this
             }
-            var prototype = objectPrototype
-            if case .object(let declared) = try get(target, "prototype") { prototype = declared }
-            let object = makeObject(prototype: prototype)
+            let object = makeObject(prototype: try self.prototype(forNew: target, default: objectPrototype))
             try initializeInstance(object, of: constructor)
             let (result, _) = try runUser(
                 node, closure: closure, function: constructor, this: .object(object), arguments,
@@ -994,10 +1005,17 @@ final class JSInterpreter {
 
     /// The prototype for an object created by an intrinsic constructor.
     func prototype(forNew newTarget: JSObject?, default fallback: JSObject) throws -> JSObject {
-        guard let newTarget, case .object(let prototype) = try get(newTarget, "prototype") else {
-            return fallback
+        guard let newTarget else { return fallback }
+        if case .object(let prototype) = try get(newTarget, "prototype") { return prototype }
+        try requireRealm(of: newTarget)
+        return fallback
+    }
+
+    /// `GetFunctionRealm` fails for a revoked proxy, which has no realm to take a default from.
+    func requireRealm(of function: JSObject) throws {
+        if let proxy = function.proxy, proxy.target == nil {
+            throw JSError.type("cannot construct with a revoked proxy")
         }
-        return prototype
     }
 
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
@@ -1216,7 +1234,9 @@ final class JSInterpreter {
         var current: JSScope? = scope
         while let candidate = current {
             if let object = candidate.object {
-                if hasProperty(object, name), try !isUnscopable(name, in: candidate, object) { return candidate }
+                if try hasProperty(object, name), try !isUnscopable(name, in: candidate, object) {
+                    return candidate
+                }
             } else if candidate.bindings[name] != nil {
                 return candidate
             }
@@ -1235,8 +1255,12 @@ final class JSInterpreter {
 
     func readBinding(_ name: String, in holder: JSScope) throws -> JSValue {
         if let object = holder.object {
-            // An unscopables getter can delete the property after HasBinding.
-            if strict, !hasProperty(object, name) { throw JSError.reference("'\(name)' is not defined") }
+            // An unscopables getter can delete the property after HasBinding. A `with` target is
+            // asked again, which a proxy observes.
+            if holder.isWith || strict, try !hasProperty(object, name) {
+                guard !strict else { throw JSError.reference("'\(name)' is not defined") }
+                return .undefined
+            }
             return try get(object, name)
         }
         guard let binding = holder.bindings[name] else { return .undefined }
@@ -1262,7 +1286,9 @@ final class JSInterpreter {
         }
         if let object = holder.object {
             // In strict code the binding must still exist when the assignment happens.
-            if strict, !hasProperty(object, name) { throw JSError.reference("'\(name)' is not defined") }
+            if holder.isWith || strict, try !hasProperty(object, name), strict {
+                throw JSError.reference("'\(name)' is not defined")
+            }
             let accepted = try set(object, name, value, receiver: .object(object))
             if !accepted, strict { throw JSError.type("cannot assign to read-only property '\(name)'") }
             return
