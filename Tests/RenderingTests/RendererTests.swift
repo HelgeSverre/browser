@@ -451,6 +451,23 @@ final class RendererTests: XCTestCase {
     XCTAssertEqual(try checkedByteCount(width: 100, height: 10), 4_000)
   }
 
+  func testMetalQuantizesEachOpacityGroupBeforeCompositing() throws {
+    try requireMetal()
+    let pixelBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+    let list = DisplayList(size: pixelBounds.size, commands: [
+      .fill(pixelBounds, color(0.2, 0.4, 0.7), radius: 0),
+      .opacityGroup(
+        bounds: pixelBounds, value: 0.37,
+        commands: [.fill(pixelBounds, color(0.8, 0.1, 0.3), radius: 0)]),
+      .opacityGroup(
+        bounds: pixelBounds, value: 0.61,
+        commands: [.fill(pixelBounds, color(0.1, 0.9, 0.4), radius: 0)]),
+    ])
+    let software = try SoftwareRenderer.render(list)
+    XCTAssertEqual(pixel(software, x: 0, y: 0), [58, 170, 117, 255])
+    XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(software))
+  }
+
   private func requireMetal() throws {
     try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "This macOS host has no Metal device.")
   }

@@ -426,8 +426,16 @@ public final class MetalRenderer {
             return patternColor(local, pattern, uniforms, stops, source) * coverage;
         }
         float4 sampled = kind == kindImageTexture ? source.sample(linearSampler, input.local) : source.sample(nearestSampler, input.local);
-        float opacity = kind == \(RenderKind.opacityTexture.rawValue) ? uniforms.color.a : 1.0;
-        return sampled * coverage * opacity;
+        if (kind == \(RenderKind.opacityTexture.rawValue)) {
+            // Transparency layers are first quantized to 8-bit premultiplied
+            // channels before they are merged with their destination.
+            float alpha = round(sampled.a * uniforms.color.a * 255.0) / 255.0;
+            float3 rgb = sampled.a > 0.0
+                ? round(sampled.rgb * (alpha / sampled.a) * 255.0) / 255.0
+                : float3(0.0);
+            return float4(rgb, alpha) * coverage;
+        }
+        return sampled * coverage;
     }
 
     fragment float4 itemFragment(
@@ -441,13 +449,19 @@ public final class MetalRenderer {
     ) {
         float4 src = itemColor(input, uniforms, stops, source);
       #if PROGRAMMABLE_BLENDING
-        if (int(uniforms.style.z) == \(RenderKind.maskTexture.rawValue) ||
-            int(uniforms.style.z) == \(RenderKind.opacityTexture.rawValue)) {
+        if (int(uniforms.style.z) == \(RenderKind.maskTexture.rawValue)) {
             uint4 fg = uint4(round(src * 255.0));
             uint4 bg = uint4(round(destination * 255.0));
             return float4(fg + ((bg * (256u - fg.a)) >> 8u)) / 255.0;
         }
-        return src + destination * (1.0 - src.a);
+        if (int(uniforms.style.z) == \(RenderKind.opacityTexture.rawValue)) {
+            uint4 fg = uint4(round(src * 255.0));
+            uint4 bg = uint4(round(destination * 255.0));
+            return float4(fg + ((bg * (255u - fg.a) + 127u) / 255u)) / 255.0;
+        }
+        // Quantize half-way channel values consistently before the UNorm
+        // render target applies its device-specific tie-breaking rule.
+        return round((src + destination * (1.0 - src.a)) * 255.0) / 255.0;
       #else
         return src;
       #endif
