@@ -48,12 +48,6 @@ struct DocumentScript {
     }
 }
 
-extension DocumentModuleLoader {
-    func moduleMetadata(base: URL) -> JSObject {
-        context.moduleMetadata(base: base)
-    }
-}
-
 extension JSContext {
     func moduleMetadata(base: URL) -> JSObject {
         let metadata = JSObject(prototype: nil)

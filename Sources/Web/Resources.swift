@@ -60,25 +60,28 @@ struct Resources: Sendable {
 
     /// Modules arrive with absolute request URLs, resolved from their referrer.
     /// The document module map performs identity reuse before this request is made.
-    mutating func module(
-        _ url: URL,
-        credentials: ScriptCredentials,
-        policy: ScriptPolicy
-    ) async throws -> Response {
-        try await loadScript(url, kind: .module(credentials), policy: policy)
+    mutating func module(_ request: ModuleMap.Request, policy: ScriptPolicy) async throws -> Response {
+        let parent = request.referrer
+        return try await loadScript(
+            request.url,
+            kind: .module(parent.credentials),
+            policy: policy,
+            referrer: ScriptReferrer(parent.base, policy: parent.policy)
+        )
     }
 
     private mutating func loadScript(
         _ url: URL,
         kind: ScriptKind,
-        policy: ScriptPolicy
+        policy: ScriptPolicy,
+        referrer: ScriptReferrer? = nil
     ) async throws -> Response {
         let boundary = policy.externalScriptRequestPolicy(for: kind)
         guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
         let credentials: ScriptCredentials? = if case .module(let mode) = kind { mode } else { nil }
         guard remainingRequests > 0, remainingBytes > 0 else { throw URLError(.dataLengthExceedsMaximum) }
         remainingRequests -= 1
-        let response = try await load(url, policy: boundary, credentials: credentials)
+        let response = try await load(url, policy: boundary, credentials: credentials, referrer: referrer)
         remainingBytes -= response.data.count
         guard remainingBytes >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
         return response
@@ -87,14 +90,16 @@ struct Resources: Sendable {
     private func load(
         _ url: URL,
         policy: ResourceRequestPolicy? = nil,
-        credentials: ScriptCredentials? = nil
+        credentials: ScriptCredentials? = nil,
+        referrer: ScriptReferrer? = nil
     ) async throws -> Response {
         let response: Response
         if let credentials, !base.isFileURL {
-            response = try await session.fetchForScript(
+            response = try await session.fetchScriptResource(
                 url,
                 from: base,
                 credentials: credentials,
+                referrer: referrer,
                 requestPolicy: policy
             )
         } else {

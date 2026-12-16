@@ -25,9 +25,13 @@ struct ResourceLoadingTests {
         try await page.prepare(session: session)
 
         #expect(page.title == "child/shared")
+        #expect(
+            ModuleLoadingProtocol.referrer(of: "/rewritten/child.js")
+                == "https://modules.example.test/rewritten/main.js"
+        )
         #expect(page.diagnostics.isEmpty)
         #expect(
-            ModuleLoadingProtocol.requests.withLock { $0 }
+            ModuleLoadingProtocol.paths
                 == ["/entry.js", "/rewritten/main.js", "/rewritten/child.js", "/shared.js"]
         )
     }
@@ -84,9 +88,13 @@ struct ResourceLoadingTests {
         try await drainImports(on: page, session: session)
 
         #expect(page.title == "key=value")
+        #expect(
+            ModuleLoadingProtocol.referrer(of: "/dir/cookie.js")
+                == "https://modules.example.test/dir/script.js"
+        )
         #expect(page.diagnostics.isEmpty)
         #expect(
-            ModuleLoadingProtocol.requests.withLock { $0 }
+            ModuleLoadingProtocol.paths
                 == ["/redirect.js", "/dir/script.js", "/dir/cookie.js"]
         )
     }
@@ -115,7 +123,9 @@ struct ResourceLoadingTests {
 
         #expect(page.title == "shared")
         #expect(page.diagnostics.isEmpty)
-        #expect(ModuleLoadingProtocol.requests.withLock { $0 } == ["/shared.js", "/middle.js", "/leaf.js"])
+        #expect(ModuleLoadingProtocol.paths == ["/shared.js", "/middle.js", "/leaf.js"])
+        #expect(ModuleLoadingProtocol.referrer(of: "/middle.js") == "https://modules.example.test/document")
+        #expect(ModuleLoadingProtocol.referrer(of: "/leaf.js") == nil)
     }
 
     @Test("Deferred imports inherit credentials from the referring module even with identical base URLs")
@@ -136,7 +146,7 @@ struct ResourceLoadingTests {
 
         #expect(page.title == "TypeError")
         #expect(page.diagnostics.isEmpty)
-        #expect(ModuleLoadingProtocol.requests.withLock { $0 } == ["/wildcard.js"])
+        #expect(ModuleLoadingProtocol.paths == ["/wildcard.js"])
     }
 
     @Test(arguments: [
@@ -169,7 +179,7 @@ struct ResourceLoadingTests {
 
         #expect(page.title == "sync\(name)again")
         #expect(page.diagnostics.isEmpty)
-        #expect(ModuleLoadingProtocol.requests.withLock { $0 } == expectedRequests)
+        #expect(ModuleLoadingProtocol.paths == expectedRequests)
     }
 
     @Test("Closing the document cancels a dynamic import without blocking a timer")
@@ -210,7 +220,7 @@ struct ResourceLoadingTests {
 
         #expect(page.title == "later")
         #expect(page.diagnostics == [.resourceLoadFailure])
-        #expect(ModuleLoadingProtocol.requests.withLock { $0 } == ["/fails.js", "/missing.js"])
+        #expect(ModuleLoadingProtocol.paths == ["/fails.js", "/missing.js"])
     }
 
     @Test("Cancelling a module graph cancels its pending request")
@@ -355,7 +365,12 @@ private final class ResourceSelectionProtocol: URLProtocol, @unchecked Sendable 
 }
 
 private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
-    static let requests = Mutex<[String]>([])
+    private static let requests = Mutex<[URLRequest]>([])
+    static var paths: [String] { requests.withLock { $0.compactMap { $0.url?.path } } }
+
+    static func referrer(of path: String) -> String? {
+        requests.withLock { $0.first { $0.url?.path == path }?.value(forHTTPHeaderField: "Referer") }
+    }
 
     static func reset() { requests.withLock { $0.removeAll() } }
 
@@ -368,7 +383,7 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        Self.requests.withLock { $0.append(url.path) }
+        Self.requests.withLock { $0.append(request) }
         let result: (status: Int, headers: [String: String], source: String) =
             switch url.path {
             case "/entry.js": (302, ["Location": "/rewritten/main.js"], "")
@@ -390,7 +405,11 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
                 (200, ["Content-Type": "text/javascript"], "setTimeout(() => import('./cookie.js'), 0)")
             case "/dir/cookie.js":
                 (200, ["Content-Type": "text/javascript"], "document.title = document.cookie")
-            case "/middle.js": (200, ["Content-Type": "text/javascript"], "export { leaf } from './leaf.js'")
+            case "/middle.js":
+                (
+                    200, ["Content-Type": "text/javascript", "Referrer-Policy": "no-referrer"],
+                    "export { leaf } from './leaf.js'"
+                )
             case "/leaf.js":
                 (
                     200, ["Content-Type": "text/javascript"],

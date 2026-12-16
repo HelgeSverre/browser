@@ -193,24 +193,23 @@ public actor BrowserSession {
         credentials: ScriptCredentials = .sameOrigin,
         requestPolicy: ResourceRequestPolicy? = nil
     ) async throws -> Response {
-        try await request(
+        try await fetchScriptResource(
             url,
-            site: documentURL,
-            initialContext: .sameSite,
-            kind: .subresource,
-            requestPolicy: requestPolicy,
-            script: ScriptRequest(documentURL: documentURL, credentials: credentials)
+            from: documentURL,
+            credentials: credentials,
+            referrer: nil,
+            requestPolicy: requestPolicy
         )
     }
 
     /// Classic imports are opaque to the caller. They still use Fetch's
     /// same-origin credentials mode and redirect tainting.
-    package func fetchWorkerScript(
+    package func fetchScriptResource(
         _ url: URL,
         from owner: URL,
         credentials: ScriptCredentials,
-        referrer: ScriptReferrer,
-        requestPolicy: ResourceRequestPolicy,
+        referrer: ScriptReferrer?,
+        requestPolicy: ResourceRequestPolicy?,
         opaqueImport: Bool = false
     ) async throws -> Response {
         try await request(

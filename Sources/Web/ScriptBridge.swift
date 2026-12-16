@@ -15,7 +15,9 @@ final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
 
     let context = JSContext(limits: .webContent)
-    lazy var modules = DocumentModuleLoader(context: context)
+    lazy var modules = DocumentModuleLoader(context: context) { [weak self] in
+        self?.policy.referrerPolicy ?? .noReferrer
+    }
     let document: Node
     let authorSheets: DocumentStyleSheets
     let timers: DocumentTimers

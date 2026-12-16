@@ -53,7 +53,7 @@ struct WorkerRequest: Sendable {
             )
             guard boundary.allows(response) else { throw BrowserSessionError.policyRejected }
         } else {
-            response = try await session.fetchWorkerScript(
+            response = try await session.fetchScriptResource(
                 url,
                 from: owner,
                 credentials: options.credentials,
@@ -217,7 +217,7 @@ struct WorkerScript: Sendable {
     private func fetch(_ url: URL, from parent: URL, referrerPolicy: ReferrerPolicy) throws -> Response {
         let kind: ScriptKind = options.module ? .module(options.credentials) : .classic(sameOriginOnly: false)
         let response = try imports.load {
-            try await session.fetchWorkerScript(
+            try await session.fetchScriptResource(
                 url,
                 from: base,
                 credentials: options.credentials,
