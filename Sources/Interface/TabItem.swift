@@ -1,0 +1,257 @@
+import AppKit
+
+public struct TabItemState: Hashable, Sendable {
+    public var isSelected: Bool
+    public var interaction: InteractionOverride
+    /// Whether the pointer is over the close mark.
+    public var closeHovered: Bool
+
+    public init(isSelected: Bool = false, interaction: InteractionOverride = [], closeHovered: Bool = false) {
+        self.isSelected = isSelected
+        self.interaction = interaction
+        self.closeHovered = closeHovered
+    }
+}
+
+public struct TabItemAppearance: Hashable, Sendable {
+    public let fill, ink: RGBA
+    /// A one-point ring inside the edge.
+    public let outline: RGBA?
+    /// The close mark shows on the selected item and under the pointer.
+    public let showsClose: Bool
+    public let closeFill: RGBA
+}
+
+public enum TabItemStyle {
+    public static let height = Height.row
+    public static let maxWidth: CGFloat = 184
+    public static let pinnedWidth: CGFloat = 34
+    public static let radius = Radius.tab
+    public static let leadingPadding = Space.x8
+    public static let trailingPadding = Space.x6
+    /// Between the leading mark, the title and the audio mark.
+    public static let gap = Space.x8
+    /// Between the title area and the close mark.
+    public static let closeGap = Space.x4
+    public static let leading: CGFloat = 16
+    public static let audio: CGFloat = 14
+    public static let close = Height.mini
+    public static let closeIcon: CGFloat = 12
+    public static let text = TextStyle.compact
+
+    public static func resolve(_ state: TabItemState, _ theme: Theme) -> TabItemAppearance {
+        let palette = theme.palette
+        let hovered = !state.interaction.isDisjoint(with: [.hovered, .pressed])
+        if state.isSelected {
+            return TabItemAppearance(
+                fill: palette.surface,
+                ink: palette.text,
+                outline: palette.border,
+                showsClose: true,
+                closeFill: state.closeHovered ? palette.hover : .clear
+            )
+        }
+        if hovered {
+            return TabItemAppearance(
+                fill: palette.hover,
+                ink: palette.text,
+                outline: nil,
+                showsClose: true,
+                closeFill: state.closeHovered ? palette.border : .clear
+            )
+        }
+        return TabItemAppearance(
+            fill: .clear,
+            ink: palette.text2,
+            outline: nil,
+            showsClose: false,
+            closeFill: .clear
+        )
+    }
+}
+
+/// One item of a strip: a leading mark, a title, and a close mark while selected or under the pointer.
+public final class TabItem: InteractiveView {
+    public var title: String {
+        didSet { update() }
+    }
+
+    public var leading: Leading {
+        didSet { update() }
+    }
+
+    public var isSelected = false {
+        didSet { needsDisplay = true }
+    }
+
+    /// A pinned item shows only its leading mark and cannot be closed from the item.
+    public var isPinned = false {
+        didSet { update() }
+    }
+
+    /// Shows a spinner in place of the leading mark.
+    public var isLoading = false {
+        didSet { update() }
+    }
+
+    /// Shows the audio mark after the title.
+    public var isAudible = false {
+        didSet { update() }
+    }
+
+    public var onSelect: (() -> Void)?
+    public var onClose: (() -> Void)?
+
+    private let label = Label(style: TabItemStyle.text)
+    private let slot = LeadingSlot(side: TabItemStyle.leading, tile: .regular)
+    private let audio = IconView(.audio, side: TabItemStyle.audio)
+    private let closeBacking = NSView()
+    private let closeGlyph = IconView(.close, side: TabItemStyle.closeIcon)
+    private var closeHovered = false {
+        didSet { if closeHovered != oldValue { needsDisplay = true } }
+    }
+
+    public init(_ title: String, leading: Leading = .none) {
+        self.title = title
+        self.leading = leading
+        super.init(frame: .zero)
+        label.takesPointer = false
+        label.setAccessibilityElement(false)
+        closeBacking.wantsLayer = true
+        closeBacking.layer?.cornerRadius = Radius.mini
+        closeBacking.addSubview(closeGlyph)
+        for view in [slot, label, audio, closeBacking] { addSubview(view) }
+        update()
+    }
+
+    public var state: TabItemState {
+        TabItemState(isSelected: isSelected, interaction: interaction, closeHovered: closeHovered)
+    }
+
+    private func update() {
+        label.text = title
+        slot.leading = leading
+        slot.isLoading = isLoading
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    private var closeRect: NSRect {
+        NSRect(
+            x: bounds.width - TabItemStyle.trailingPadding - TabItemStyle.close,
+            y: ((bounds.height - TabItemStyle.close) / 2).rounded(),
+            width: TabItemStyle.close,
+            height: TabItemStyle.close
+        )
+    }
+
+    /// The natural width: the whole title up to the widest an item may be. Room for the close mark is
+    /// always kept, so the title does not move when the mark appears.
+    public override var intrinsicContentSize: NSSize {
+        if isPinned { return NSSize(width: TabItemStyle.pinnedWidth, height: TabItemStyle.height) }
+        var width = TabItemStyle.leadingPadding + label.textWidth
+        if slot.isOccupied { width += TabItemStyle.leading + TabItemStyle.gap }
+        if isAudible { width += TabItemStyle.gap + TabItemStyle.audio }
+        width += TabItemStyle.closeGap + TabItemStyle.close + TabItemStyle.trailingPadding
+        return NSSize(width: min(width, TabItemStyle.maxWidth), height: TabItemStyle.height)
+    }
+
+    public override func layout() {
+        super.layout()
+        let slotY = ((bounds.height - slot.side) / 2).rounded()
+        slot.isHidden = !slot.isOccupied
+        label.isHidden = isPinned
+        audio.isHidden = isPinned || !isAudible
+        if isPinned {
+            slot.frame = NSRect(
+                x: ((bounds.width - slot.side) / 2).rounded(),
+                y: slotY,
+                width: slot.side,
+                height: slot.side
+            )
+            closeBacking.frame = .zero
+            return
+        }
+        slot.frame = NSRect(x: TabItemStyle.leadingPadding, y: slotY, width: slot.side, height: slot.side)
+        closeBacking.frame = closeRect
+        closeGlyph.frame = closeBacking.bounds
+        var textX = TabItemStyle.leadingPadding
+        if slot.isOccupied { textX += TabItemStyle.leading + TabItemStyle.gap }
+        var textEnd = closeRect.minX - TabItemStyle.closeGap
+        if isAudible {
+            let audioX = max(
+                textX,
+                min(textX + label.textWidth + TabItemStyle.gap, textEnd - TabItemStyle.audio)
+            )
+            audio.frame = NSRect(
+                x: audioX,
+                y: ((bounds.height - TabItemStyle.audio) / 2).rounded(),
+                width: TabItemStyle.audio,
+                height: TabItemStyle.audio
+            )
+            textEnd = audioX - TabItemStyle.gap
+        }
+        label.place(textX: textX, width: textEnd - textX, parentHeight: bounds.height)
+    }
+
+    public override func refresh() { apply(TabItemStyle.resolve(state, interfaceTheme)) }
+
+    public func apply(_ appearance: TabItemAppearance) {
+        layer?.backgroundColor = appearance.fill.cgColor
+        layer?.cornerRadius = TabItemStyle.radius
+        layer?.borderWidth = appearance.outline == nil ? 0 : 1
+        layer?.borderColor = appearance.outline?.cgColor
+        label.ink = appearance.ink
+        slot.ink = appearance.ink
+        audio.ink = appearance.ink
+        closeGlyph.ink = appearance.ink
+        closeBacking.isHidden = isPinned || !appearance.showsClose
+        closeBacking.layer?.backgroundColor = appearance.closeFill.cgColor
+    }
+
+    // MARK: Pointer
+
+    override var trackingOptions: NSTrackingArea.Options { [.mouseMoved] }
+
+    private func isOverClose(_ event: NSEvent) -> Bool {
+        !closeBacking.isHidden && closeRect.contains(convert(event.locationInWindow, from: nil))
+    }
+
+    public override func mouseMoved(with event: NSEvent) { closeHovered = isOverClose(event) }
+
+    public override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        closeHovered = false
+    }
+
+    override func pressed(at point: NSPoint) {
+        if !closeBacking.isHidden, closeRect.contains(point) {
+            onClose?()
+        } else {
+            onSelect?()
+        }
+    }
+
+    // MARK: Accessibility
+
+    public override func accessibilityRole() -> NSAccessibility.Role? { .radioButton }
+    public override func accessibilitySubrole() -> NSAccessibility.Subrole? { .tabButtonSubrole }
+    public override func accessibilityLabel() -> String? { title }
+    public override func accessibilityValue() -> Any? { isSelected ? 1 : 0 }
+
+    public override func accessibilityPerformPress() -> Bool {
+        onSelect?()
+        return true
+    }
+
+    public override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard !isPinned, onClose != nil else { return nil }
+        return [
+            NSAccessibilityCustomAction(name: "Close") { [weak self] in
+                self?.onClose?()
+                return true
+            }
+        ]
+    }
+}

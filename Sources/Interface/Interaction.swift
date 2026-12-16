@@ -1,0 +1,309 @@
+import AppKit
+
+/// The pointer and keyboard condition of a component. Setting one on a component replaces its live
+/// condition, so a gallery or a test can show any state without a pointer.
+public struct InteractionOverride: OptionSet, Hashable, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+
+    public static let hovered = InteractionOverride(rawValue: 1 << 0)
+    public static let pressed = InteractionOverride(rawValue: 1 << 1)
+    public static let focused = InteractionOverride(rawValue: 1 << 2)
+    public static let disabled = InteractionOverride(rawValue: 1 << 3)
+}
+
+/// Width of the glow drawn outside a focused control.
+let focusGlowWidth: CGFloat = 3
+
+/// The ring of a focus glow. It takes no pointer events and is not an accessibility element.
+final class GlowView: NSView {
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// A layer-backed view whose look is set by `refresh()`, which AppKit calls through `updateLayer()`.
+public class KitView: NSView, ThemeFollowing {
+    public override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    public override var wantsUpdateLayer: Bool { true }
+    public override func updateLayer() { refresh() }
+
+    /// Resolves the style for the current state and theme and applies it. Tests may call it directly.
+    public func refresh() {}
+
+    func themeDidChange() { needsDisplay = true }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    public override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        needsDisplay = true
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
+
+    public override var fittingSize: NSSize { intrinsicContentSize }
+}
+
+/// A `KitView` that follows the pointer and can be pressed.
+public class InteractiveView: KitView {
+    /// Replaces the live pointer state when set.
+    public var interactionOverride: InteractionOverride? {
+        didSet { needsDisplay = true }
+    }
+
+    /// The state read from pointer events.
+    public internal(set) var liveInteraction: InteractionOverride = [] {
+        didSet { if liveInteraction != oldValue { needsDisplay = true } }
+    }
+
+    /// The state the style is resolved for.
+    public var interaction: InteractionOverride { interactionOverride ?? liveInteraction }
+
+    private var tracking: NSTrackingArea?
+
+    /// Extra tracking options a subclass needs, such as `.mouseMoved`.
+    var trackingOptions: NSTrackingArea.Options { [] }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let base: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect]
+        let area = NSTrackingArea(rect: .zero, options: base.union(trackingOptions), owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    public override func mouseEntered(with event: NSEvent) { liveInteraction.insert(.hovered) }
+    public override func mouseExited(with event: NSEvent) { liveInteraction.remove(.hovered) }
+
+    public override func mouseDown(with event: NSEvent) { liveInteraction.insert(.pressed) }
+
+    public override func mouseDragged(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            liveInteraction.insert(.pressed)
+        } else {
+            liveInteraction.remove(.pressed)
+        }
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        guard liveInteraction.contains(.pressed) else { return }
+        liveInteraction.remove(.pressed)
+        pressed(at: convert(event.locationInWindow, from: nil))
+    }
+
+    /// Called when a press ends inside the view.
+    func pressed(at point: NSPoint) {}
+
+    public override func isAccessibilityElement() -> Bool { true }
+}
+
+/// An `NSControl` with no cell. It inherits target-action, enabling and the key loop; the kit draws
+/// the title, image, focus glow and pressed state.
+public class KitControl: NSControl, ThemeFollowing {
+    /// Replaces the live pointer, focus and enabled state when set.
+    public var interactionOverride: InteractionOverride? {
+        didSet { needsDisplay = true }
+    }
+
+    /// The state read from pointer and focus events.
+    public internal(set) var liveInteraction: InteractionOverride = [] {
+        didSet { if liveInteraction != oldValue { needsDisplay = true } }
+    }
+
+    /// The state the style is resolved for.
+    public var interaction: InteractionOverride {
+        if let interactionOverride { return interactionOverride }
+        return isEnabled ? liveInteraction : liveInteraction.union(.disabled)
+    }
+
+    /// Called on a press, before the target receives the action.
+    public var onPress: (() -> Void)?
+
+    // A control without a cell has nowhere to keep these, so they are stored here.
+    private weak var storedTarget: AnyObject?
+    private var storedAction: Selector?
+    private var storedEnabled = true
+    private var tracking: NSTrackingArea?
+    private var glow: GlowView?
+
+    public override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        focusRingType = .none
+    }
+
+    // A control clips by default and ignores the setter, which would cut off the focus glow.
+    public override var clipsToBounds: Bool {
+        get { false }
+        set {}
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    public override var target: AnyObject? {
+        get { storedTarget }
+        set { storedTarget = newValue }
+    }
+
+    public override var action: Selector? {
+        get { storedAction }
+        set { storedAction = newValue }
+    }
+
+    public override var isEnabled: Bool {
+        get { storedEnabled }
+        set {
+            storedEnabled = newValue
+            if !newValue { liveInteraction.remove(.pressed) }
+            needsDisplay = true
+        }
+    }
+
+    public override var wantsUpdateLayer: Bool { true }
+    public override func updateLayer() { refresh() }
+
+    /// Resolves the style for the current state and theme and applies it. Tests may call it directly.
+    public func refresh() {}
+
+    func themeDidChange() { needsDisplay = true }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    public override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        needsDisplay = true
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
+
+    public override var fittingSize: NSSize { intrinsicContentSize }
+
+    /// Runs the press: the closure, then the target's action.
+    public func performPress() {
+        guard isEnabled else { return }
+        onPress?()
+        if let action { NSApplication.shared.sendAction(action, to: target, from: self) }
+    }
+
+    /// Shows or hides the glow outside the control's edge. The glow is a view of its own, because
+    /// AppKit owns the sublayers of a view that has subviews.
+    func setGlow(_ color: RGBA?, cornerRadius: CGFloat) {
+        guard let color else {
+            glow?.isHidden = true
+            return
+        }
+        let ring = glow ?? GlowView()
+        if glow == nil {
+            addSubview(ring, positioned: .below, relativeTo: nil)
+            glow = ring
+        }
+        ring.isHidden = false
+        ring.frame = bounds.insetBy(dx: -focusGlowWidth, dy: -focusGlowWidth)
+        ring.layer?.cornerRadius = cornerRadius + focusGlowWidth
+        ring.layer?.borderWidth = focusGlowWidth
+        ring.layer?.borderColor = color.cgColor
+    }
+
+    // MARK: Pointer and keys
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    public override func mouseEntered(with event: NSEvent) { liveInteraction.insert(.hovered) }
+    public override func mouseExited(with event: NSEvent) { liveInteraction.remove(.hovered) }
+
+    public override func mouseDown(with event: NSEvent) {
+        if isEnabled { liveInteraction.insert(.pressed) }
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard isEnabled else { return }
+        if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            liveInteraction.insert(.pressed)
+        } else {
+            liveInteraction.remove(.pressed)
+        }
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        guard liveInteraction.contains(.pressed) else { return }
+        liveInteraction.remove(.pressed)
+        performPress()
+    }
+
+    // Like a system button, a kit control takes keyboard focus only with full keyboard access, so a
+    // click never takes focus away from the content.
+    public override var acceptsFirstResponder: Bool {
+        isEnabled && NSApplication.shared.isFullKeyboardAccessEnabled
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        liveInteraction.insert(.focused)
+        return true
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        liveInteraction.remove(.focused)
+        return true
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == " " || event.charactersIgnoringModifiers == "\r" {
+            performPress()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+
+    // MARK: Accessibility
+
+    public override func isAccessibilityElement() -> Bool { true }
+    public override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    public override func isAccessibilityEnabled() -> Bool { isEnabled }
+
+    public override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        performPress()
+        return true
+    }
+}

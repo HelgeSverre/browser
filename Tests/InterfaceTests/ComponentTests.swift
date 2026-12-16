@@ -1,0 +1,345 @@
+import AppKit
+import Testing
+
+@testable import Interface
+
+/// The kit's controls, so that one test can cover each of them.
+enum Control: String, CaseIterable, Sendable {
+    case button, iconButton, tabItem, pill, itemButton, spinner
+
+    @MainActor func make() -> NSView {
+        switch self {
+        case .button: Button("Save changes", kind: .primary)
+        case .iconButton: IconButton(.reload, label: "Reload")
+        case .tabItem: TabItem("Reading list", leading: .letter("Reading list", .teal))
+        case .pill: Pill("Work", hue: .orange, count: 4)
+        case .itemButton: ItemButton("Docs", leading: .icon(.folder))
+        case .spinner: Spinner()
+        }
+    }
+
+    var role: NSAccessibility.Role {
+        switch self {
+        case .button, .iconButton, .pill, .itemButton: .button
+        case .tabItem: .radioButton
+        case .spinner: .progressIndicator
+        }
+    }
+
+    var height: CGFloat {
+        switch self {
+        case .button: 32
+        case .iconButton: 30
+        case .tabItem: 28
+        case .pill: 22
+        case .itemButton: 24
+        case .spinner: 12
+        }
+    }
+}
+
+@MainActor
+@Suite("Components")
+struct ComponentTests {
+    @Test(arguments: Control.allCases)
+    func reportsARoleAndALabel(control: Control) {
+        let view = control.make()
+        #expect(view.isAccessibilityElement())
+        #expect(view.accessibilityRole() == control.role)
+        #expect(view.accessibilityLabel()?.isEmpty == false)
+    }
+
+    @Test(arguments: Control.allCases)
+    func fitsItsDesignHeight(control: Control) {
+        let size = control.make().fittingSize
+        #expect(size.height == control.height)
+        #expect(size.width >= control.height || control == .spinner)
+    }
+
+    @Test func fittingSizesFollowTheContent() {
+        #expect(Button.Size.allCases.map { Button("Go", size: $0).fittingSize.height } == [32, 28, 24])
+        #expect(
+            IconButton.Size.allCases.map { IconButton(.plus, label: "Add", size: $0).fittingSize.width } == [
+                30, 28, 24, 22, 18,
+            ]
+        )
+        #expect(
+            LetterTile.Size.allCases.map { LetterTile("a", hue: .blue, size: $0).fittingSize.width } == [
+                14, 15, 16, 32,
+            ]
+        )
+
+        // A button is its text plus the padding of its size.
+        let button = Button("Save changes")
+        let text = ceil(
+            NSAttributedString(string: "Save changes", attributes: [.font: TextStyle.bodyStrong.font]).size()
+                .width
+        )
+        #expect(button.fittingSize.width == text + 28)
+        #expect(Button("Save changes and close").fittingSize.width > button.fittingSize.width)
+
+        // A tab item grows with its title up to the widest it may be, and a pinned one is fixed.
+        let short = TabItem("Mail", leading: .letter("Mail", .purple))
+        let long = TabItem(String(repeating: "A long title ", count: 8), leading: .letter("A", .blue))
+        #expect(short.fittingSize.width < long.fittingSize.width)
+        #expect(long.fittingSize == NSSize(width: 184, height: 28))
+        short.isPinned = true
+        #expect(short.fittingSize == NSSize(width: 34, height: 28))
+
+        // An item without a leading mark is narrower by the mark and its gap.
+        let plain = ItemButton("Docs")
+        let marked = ItemButton("Docs", leading: .icon(.folder))
+        #expect(marked.fittingSize.width - plain.fittingSize.width == 20)
+
+        // A count is part of the chip.
+        #expect(
+            Pill("Work", hue: .green, count: 12).fittingSize.width
+                > Pill("Work", hue: .green).fittingSize.width
+        )
+    }
+
+    @Test func applySetsLayerPropertiesWithoutADisplayPass() throws {
+        let theme = Theme.resolve(scheme: .light, accent: .blue)
+        let root = ThemeRoot()
+        root.appearance = Scheme.light.appearance
+
+        let button = Button("Import", kind: .secondary)
+        root.addSubview(button)
+        button.refresh()
+        var layer = try #require(button.layer)
+        #expect(layer.backgroundColor == theme.palette.surface.cgColor)
+        #expect(layer.borderColor == theme.palette.border.cgColor)
+        #expect(layer.borderWidth == 1)
+        #expect(layer.cornerRadius == 8)
+        button.apply(ButtonAppearance(fill: RGBA(0x123456), ink: RGBA(0xABCDEF), outline: nil, glow: nil))
+        #expect(layer.backgroundColor == RGBA(0x123456).cgColor)
+        #expect(layer.borderWidth == 0)
+        let label = try #require(button.subviews.compactMap { $0 as? Label }.first)
+        #expect(label.ink == RGBA(0xABCDEF))
+
+        let tab = TabItem("Notes", leading: .letter("Notes", .green))
+        tab.isSelected = true
+        root.addSubview(tab)
+        tab.refresh()
+        layer = try #require(tab.layer)
+        #expect(layer.backgroundColor == theme.palette.surface.cgColor)
+        #expect(layer.borderColor == theme.palette.border.cgColor)
+        #expect(layer.cornerRadius == 7)
+
+        let pill = Pill("Work", hue: .orange)
+        root.addSubview(pill)
+        pill.refresh()
+        #expect(pill.layer?.backgroundColor == theme.hue(.orange).tint.cgColor)
+        #expect(pill.layer?.cornerRadius == 6)
+
+        let line = GroupLine(hue: .orange)
+        root.addSubview(line)
+        line.refresh()
+        #expect(line.layer?.backgroundColor == theme.hue(.orange).line.cgColor)
+
+        let tile = LetterTile("docs", hue: .teal, size: .large)
+        root.addSubview(tile)
+        tile.refresh()
+        #expect(tile.layer?.backgroundColor == RGBA(0x0F7480).cgColor)
+        #expect(tile.layer?.cornerRadius == 9)
+        #expect(tile.subviews.compactMap { $0 as? Label }.first?.text == "D")
+    }
+
+    @Test func overrideReplacesTheLiveState() {
+        let button = Button("Go")
+        #expect(button.state.interaction == [])
+        button.isEnabled = false
+        #expect(button.state.interaction == .disabled)
+        button.interactionOverride = [.hovered, .focused]
+        #expect(button.state.interaction == [.hovered, .focused])
+        button.interactionOverride = nil
+        button.isEnabled = true
+        button.liveInteraction = .hovered
+        #expect(button.state.interaction == .hovered)
+
+        let tab = TabItem("Notes")
+        tab.isSelected = true
+        tab.interactionOverride = .hovered
+        #expect(tab.state == TabItemState(isSelected: true, interaction: .hovered))
+        let item = ItemButton("Docs")
+        item.isOpen = true
+        #expect(item.state == ItemButtonState(isOpen: true))
+        let tool = IconButton(.sidebar, label: "Side panel")
+        tool.isOn = true
+        #expect(tool.state == IconButtonState(isOn: true))
+        #expect(Pill("Work", hue: .pink, variant: .solid).state == PillState(hue: .pink, variant: .solid))
+    }
+
+    @Test func aPressRunsTheClosureAndTheAction() {
+        final class Receiver: NSObject {
+            var count = 0
+            @objc func act(_ sender: Any?) { count += 1 }
+        }
+        let receiver = Receiver()
+        var presses = 0
+        for control: KitControl in [Button("Go"), IconButton(.reload, label: "Reload"), ItemButton("Docs")] {
+            control.target = receiver
+            control.action = #selector(Receiver.act)
+            control.onPress = { presses += 1 }
+            #expect(control.target === receiver)
+            #expect(control.action == #selector(Receiver.act))
+            #expect(control.accessibilityPerformPress())
+            control.performPress()
+            control.isEnabled = false
+            #expect(!control.isEnabled)
+            #expect(!control.isAccessibilityEnabled())
+            #expect(!control.accessibilityPerformPress())
+            control.performPress()
+        }
+        #expect(presses == 6)
+        #expect(receiver.count == 6)
+    }
+
+    @Test func tabItemRoutesPressesToSelectAndClose() {
+        let tab = TabItem("Notes", leading: .letter("Notes", .green))
+        tab.frame = NSRect(x: 0, y: 0, width: 168, height: 28)
+        var selected = 0
+        var closed = 0
+        tab.onSelect = { selected += 1 }
+        tab.onClose = { closed += 1 }
+        tab.interactionOverride = []
+        tab.layoutSubtreeIfNeeded()
+        tab.refresh()
+
+        // At rest the close mark is hidden, so its place selects.
+        let closePoint = NSPoint(x: 168 - 6 - 9, y: 14)
+        tab.pressed(at: closePoint)
+        #expect((selected, closed) == (1, 0))
+
+        tab.isSelected = true
+        tab.refresh()
+        tab.pressed(at: closePoint)
+        tab.pressed(at: NSPoint(x: 60, y: 14))
+        #expect((selected, closed) == (2, 1))
+
+        #expect(tab.accessibilityPerformPress())
+        #expect(selected == 3)
+        #expect(tab.accessibilityValue() as? Int == 1)
+        #expect(tab.accessibilitySubrole() == .tabButtonSubrole)
+        #expect(tab.accessibilityCustomActions()?.map(\.name) == ["Close"])
+
+        // A pinned item has no close mark and offers no close action.
+        tab.isPinned = true
+        tab.layoutSubtreeIfNeeded()
+        tab.refresh()
+        tab.pressed(at: closePoint)
+        #expect((selected, closed) == (4, 1))
+        #expect(tab.accessibilityCustomActions() == nil)
+    }
+
+    @Test func tabItemKeepsItsPartsInsideItsBounds() throws {
+        let tab = TabItem(
+            "A long title that cannot fit in the room it is given",
+            leading: .letter("A", .blue)
+        )
+        tab.isAudible = true
+        tab.isSelected = true
+        tab.frame = NSRect(x: 0, y: 0, width: 140, height: 28)
+        tab.layoutSubtreeIfNeeded()
+        tab.refresh()
+        let label = try #require(tab.subviews.compactMap { $0 as? Label }.first)
+        let audio = try #require(tab.subviews.compactMap { $0 as? IconView }.first)
+        // Padding 8, a 16 point mark and a gap of 8 come before the title.
+        #expect(label.frame.minX + Label.inset == 32)
+        #expect(label.frame.maxX - Label.inset <= audio.frame.minX - 8)
+        // The close mark is 18 wide, 6 from the end, with a gap of 4 before it.
+        let closeStart: CGFloat = 140 - 6 - 18
+        #expect(audio.frame.maxX == closeStart - 4)
+        for view in tab.subviews where !view.isHidden {
+            #expect(tab.bounds.contains(view.frame), "\(type(of: view)) \(view.frame)")
+        }
+    }
+
+    @Test func pillPressAndLabel() {
+        let pill = Pill("Reading", hue: .green, count: 4)
+        var presses = 0
+        pill.onPress = { presses += 1 }
+        pill.pressed(at: .zero)
+        #expect(pill.accessibilityPerformPress())
+        #expect(presses == 2)
+        #expect(pill.accessibilityLabel() == "Reading, 4")
+        pill.count = nil
+        #expect(pill.accessibilityLabel() == "Reading")
+    }
+
+    @Test func decorationsStayOutOfTheAccessibilityTree() {
+        let views: [NSView] = [
+            IconView(.star), LetterTile("a", hue: .blue), Separator(), GroupLine(hue: .blue),
+        ]
+        for view in views {
+            #expect(!view.isAccessibilityElement())
+            #expect(view.hitTest(NSPoint(x: 1, y: 1)) == nil)
+        }
+    }
+
+    @Test func themeRootDeliversAccentAndScheme() {
+        let root = ThemeRoot(accent: .green)
+        root.appearance = Scheme.dark.appearance
+        let inner = NSView()
+        let button = Button("Go", kind: .primary)
+        inner.addSubview(button)
+        root.addSubview(inner)
+        #expect(root.theme == Theme.resolve(scheme: .dark, accent: .green))
+        #expect(button.interfaceTheme == root.theme)
+
+        // A subtree with its own appearance keeps the accent and changes scheme.
+        inner.appearance = Scheme.light.appearance
+        #expect(button.interfaceTheme == Theme.resolve(scheme: .light, accent: .green))
+
+        // A view outside any root uses the design's accent.
+        #expect(Button("Go").interfaceTheme.accent == .blue)
+
+        var seen: [Theme] = []
+        let observation = root.observe { seen.append($0) }
+        button.refresh()
+        #expect(button.layer?.backgroundColor == RGBA(0x1F7A46).cgColor)
+        root.accent = .pink
+        #expect(seen == [Theme.resolve(scheme: .dark, accent: .pink)])
+        button.refresh()
+        #expect(button.layer?.backgroundColor == RGBA(0xB93A7A).cgColor)
+        root.accent = .pink
+        #expect(seen.count == 1)
+
+        observation.cancel()
+        root.accent = .teal
+        #expect(seen.count == 1)
+    }
+
+    @Test func themeRootAdoptsAnotherViewsTheme() {
+        // A panel's root copies the theme of the view it was opened from.
+        let source = ThemeRoot(accent: .orange)
+        source.appearance = Scheme.dark.appearance
+        let panel = ThemeRoot()
+        panel.appearance = Scheme.light.appearance
+        let label = Label("Open", tone: .accent)
+        panel.addSubview(label)
+        panel.adopt(source.theme)
+        #expect(panel.theme == source.theme)
+        #expect(label.interfaceTheme == source.theme)
+        #expect(
+            label.attributedStringValue.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+                == RGBA(0xF2A65A).nsColor
+        )
+    }
+
+    @Test func labelMeasuresAndStylesItsText() {
+        let label = Label("Grid layout draft", style: .compact)
+        let font = label.attributedStringValue.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        #expect(font?.pointSize == 12.5)
+        #expect(label.fittingSize.width == label.textWidth + 2 * Label.inset)
+        #expect(label.fittingSize.width >= ceil(label.cell?.cellSize.width ?? .infinity))
+        #expect(!label.isEditable && !label.isSelectable && !label.drawsBackground && !label.isBezeled)
+        label.text = "Grid"
+        #expect(label.stringValue == "Grid")
+        #expect(label.fittingSize.width < 60)
+        // Only the title is tracked; other styles keep the font's own kerning.
+        let title = Label("Start", style: .title)
+        #expect(title.attributedStringValue.attribute(.kern, at: 0, effectiveRange: nil) as? CGFloat == -0.28)
+        #expect(label.attributedStringValue.attribute(.kern, at: 0, effectiveRange: nil) == nil)
+    }
+}
