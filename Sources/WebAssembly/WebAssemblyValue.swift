@@ -28,44 +28,123 @@ public final class WebAssemblyExternalReference: Equatable {
 }
 
 public final class WebAssemblyGlobalInstance {
-    public let type: WebAssemblyGlobalType
-    public private(set) var value: WebAssemblyValue
+    private final class Cell {
+        weak var owner: WebAssemblyInstance?
+        var value: WebAssemblyValue
 
-    public init(_ value: WebAssemblyValue, mutable: Bool = false) {
-        self.value = value
+        init(value: WebAssemblyValue, owner: WebAssemblyInstance?) {
+            self.owner = owner
+            self.value = owner.map { value.forStorage(in: $0) } ?? value
+        }
+    }
+
+    public let type: WebAssemblyGlobalType
+    public var value: WebAssemblyValue { cell.value.resolved }
+    private let cell: Cell
+    private let retainedOwner: WebAssemblyInstance?
+
+    public convenience init(_ value: WebAssemblyValue, mutable: Bool = false) {
+        self.init(value, mutable: mutable, owner: nil)
+    }
+
+    init(_ value: WebAssemblyValue, mutable: Bool, owner: WebAssemblyInstance?) {
         type = .init(value: value.type, isMutable: mutable)
+        cell = Cell(value: value, owner: owner)
+        retainedOwner = nil
+    }
+
+    private init(exporting global: WebAssemblyGlobalInstance) {
+        type = global.type
+        cell = global.cell
+        retainedOwner = cell.owner
+    }
+
+    var exported: WebAssemblyGlobalInstance {
+        cell.owner == nil || retainedOwner != nil ? self : WebAssemblyGlobalInstance(exporting: self)
     }
 
     public func set(_ value: WebAssemblyValue) throws {
         guard type.isMutable, value.type == type.value else { throw WebAssemblyTrap.typeMismatch }
-        self.value = value
+        cell.value = cell.owner.map { value.forStorage(in: $0) } ?? value
     }
 }
 
 public final class WebAssemblyFunction: Equatable {
     public typealias Callback = ([WebAssemblyValue]) throws -> [WebAssemblyValue]
     public let type: WebAssemblyFunctionType
-    let callback: Callback
+    enum Body {
+        case host(Callback)
+        case guest(WebAssemblyInstance, Int)
+        case stored(StoredFunction)
+    }
+    let body: Body
 
     public init(type: WebAssemblyFunctionType, callback: @escaping Callback) {
         self.type = type
-        self.callback = callback
+        body = .host(callback)
+    }
+
+    init(instance: WebAssemblyInstance, index: Int) {
+        let declarations = instance.module.declarations
+        type = declarations.functionTypes[Int(declarations.definedFunctionTypeIndices[index])]
+        body = .guest(instance, index)
+    }
+
+    init(storing function: WebAssemblyFunction, instance: WebAssemblyInstance, index: Int) {
+        type = function.type
+        body = .stored(.init(instance: instance, index: index))
     }
 
     public func call(_ arguments: [WebAssemblyValue] = []) throws -> [WebAssemblyValue] {
-        guard arguments.lazy.map(\.type).elementsEqual(type.parameters) else {
-            throw WebAssemblyTrap.typeMismatch
+        switch body {
+        case .host(let callback):
+            guard arguments.lazy.map(\.type).elementsEqual(type.parameters) else {
+                throw WebAssemblyTrap.typeMismatch
+            }
+            let results = try callback(arguments)
+            guard results.lazy.map(\.type).elementsEqual(type.results) else {
+                throw WebAssemblyTrap.typeMismatch
+            }
+            return results
+        case .guest(let instance, _):
+            return try instance.invoke(self, arguments: arguments)
+        case .stored:
+            throw WebAssemblyTrap.uninitializedElement
         }
-        let results = try callback(arguments)
-        guard results.lazy.map(\.type).elementsEqual(type.results) else {
-            throw WebAssemblyTrap.typeMismatch
-        }
-        return results
     }
 
-    public static func == (lhs: WebAssemblyFunction, rhs: WebAssemblyFunction) -> Bool { lhs === rhs }
+    public static func == (lhs: WebAssemblyFunction, rhs: WebAssemblyFunction) -> Bool {
+        if case .guest(let a, let i) = lhs.body, case .guest(let b, let j) = rhs.body {
+            return a === b && i == j
+        }
+        return lhs === rhs
+    }
 }
 
+/// Private slots must not retain their own instance through a function reference.
+/// Materialize a strong reference when the value leaves the slot.
+struct StoredFunction {
+    weak var instance: WebAssemblyInstance?
+    let index: Int
+}
+
+extension WebAssemblyValue {
+    func forStorage(in storage: AnyObject?) -> WebAssemblyValue {
+        if case .function(let function?) = self, case .guest(let instance, let index) = function.body,
+            storage === instance
+        {
+            return .function(.init(storing: function, instance: instance, index: index))
+        }
+        return self
+    }
+
+    var resolved: WebAssemblyValue {
+        if case .function(let function?) = self, case .stored(let stored) = function.body {
+            return .function(stored.instance.map { .init(instance: $0, index: stored.index) })
+        }
+        return self
+    }
+}
 extension Array where Element == WebAssemblyValue {
     mutating func popI32() throws -> Int32 {
         guard case .i32(let value) = popLast() else { throw WebAssemblyTrap.typeMismatch }
