@@ -11,6 +11,11 @@ final class AddressField: NSView, NSTextFieldDelegate {
     var onCommit: () -> Void = {}
     /// Tab or Shift-Tab pressed in the field. Return true when the page took the keyboard.
     var onLeave: (KeyboardNavigation.FocusDirection) -> Bool = { _ in false }
+    /// Escape pressed with no suggestions open: the owner puts back the address of the page shown.
+    var onRevert: () -> Void = {}
+
+    /// The suggestions shown under the field while the user types.
+    let suggestions = AddressSuggestions()
 
     let star = IconButton(.star, label: "Bookmark This Page", size: .field)
     private let field = NSTextField()
@@ -18,8 +23,16 @@ final class AddressField: NSView, NSTextFieldDelegate {
     private let icon = IconView(.search, side: 15)
     private let glow = NSView()
     private let box = NSView()
+    /// What the user typed or the owner set. The field shows a highlighted suggestion's address
+    /// in its place without changing it.
+    private var typed = ""
     private(set) var isFocused = false {
-        didSet { if isFocused != oldValue { needsDisplay = true } }
+        didSet {
+            guard isFocused != oldValue else { return }
+            needsDisplay = true
+            if !isFocused { suggestions.close() }
+            render()
+        }
     }
 
     init() {
@@ -49,6 +62,7 @@ final class AddressField: NSView, NSTextFieldDelegate {
         field.cell?.setAccessibilityIdentifier("address-field")
         field.cell?.setAccessibilityLabel("Address")
         star.setAccessibilityIdentifier("bookmark-star")
+        suggestions.onChange = { [weak self] in self?.suggestionsChanged() }
     }
 
     override func isAccessibilityElement() -> Bool { true }
@@ -66,9 +80,35 @@ final class AddressField: NSView, NSTextFieldDelegate {
     override var wantsUpdateLayer: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Self.height) }
 
+    /// The address or the user's draft of one. Setting it is not typing: it closes the suggestions.
     var text: String {
-        get { field.stringValue }
-        set { if field.stringValue != newValue { field.stringValue = newValue } }
+        get { typed }
+        set {
+            guard newValue != typed else { return }
+            typed = newValue
+            suggestions.close()
+            render()
+        }
+    }
+
+    /// The text in the field as drawn.
+    var displayedText: String { field.stringValue }
+
+    /// Bring the field's text in line with the draft and the highlighted suggestion.
+    private func render() {
+        let shown = isFocused ? suggestions.preview ?? typed : typed
+        guard field.stringValue != shown else { return }
+        field.stringValue = shown
+        // A suggestion's address is not selected, so typing adds to it.
+        if let editor = field.currentEditor() {
+            editor.selectedRange = NSRange(location: (shown as NSString).length, length: 0)
+        }
+    }
+
+    private func suggestionsChanged() {
+        render()
+        // Assistive technology follows the list while the keyboard stays in the field.
+        field.cell?.setAccessibilitySharedFocusElements(suggestions.isOpen ? [suggestions.list] : nil)
     }
 
     var isEditing: Bool { field.currentEditor() != nil }
@@ -148,18 +188,31 @@ final class AddressField: NSView, NSTextFieldDelegate {
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        onChange(field.stringValue)
+        typed = field.stringValue
+        onChange(typed)
+        suggestions.update(for: typed, under: self)
     }
 
+    /// The arrows, Return and Escape go to the open suggestions first.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if suggestions.handle(selector) { return true }
         switch selector {
-        case #selector(NSResponder.insertTab(_:)): onLeave(.forward)
-        case #selector(NSResponder.insertBacktab(_:)): onLeave(.backward)
-        default: false
+        case #selector(NSResponder.insertTab(_:)): return onLeave(.forward)
+        case #selector(NSResponder.insertBacktab(_:)): return onLeave(.backward)
+        case #selector(NSResponder.cancelOperation(_:)):
+            onRevert()
+            field.currentEditor()?.selectAll(nil)
+            return true
+        default: return false
         }
     }
 
-    @objc private func commit() { onCommit() }
+    @objc private func commit() {
+        // A value set without typing, as assistive technology does, reports no change.
+        if suggestions.preview == nil, field.currentEditor() != nil { typed = field.stringValue }
+        suggestions.close()
+        onCommit()
+    }
 }
 
 /// The border and the glow of a focused field use the accent, which the window's theme root announces.

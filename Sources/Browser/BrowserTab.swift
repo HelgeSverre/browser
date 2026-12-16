@@ -196,6 +196,11 @@ final class BrowserTab: Hashable {
         request(.page)
     }
 
+    /// Drop the draft in the address field for the address of the page shown.
+    func revertAddress() {
+        addressText = current.map(Self.addressText(for:)) ?? ""
+    }
+
     /// What the address field shows for a committed address. The start page shows an empty field.
     private static func addressText(for url: URL) -> String {
         InternalPage(url: url) == .start ? "" : url.absoluteString

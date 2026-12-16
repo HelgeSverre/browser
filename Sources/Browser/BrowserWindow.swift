@@ -219,6 +219,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             shown.go()
         }
         address.onLeave = { [weak self] direction in self?.moveFocusIntoPage(direction) ?? false }
+        connectSuggestions(among: { [weak self] in self?.browser?.windows ?? [] }, profile: profile)
         tabStrip.onSelect = { [weak self] id in self?.update { $0.select(id) } }
         tabStrip.onClose = { [weak self] id in
             if let tab = self?.tabs[id] { self?.close(tab) }
