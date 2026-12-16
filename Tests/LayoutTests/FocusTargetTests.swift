@@ -218,6 +218,33 @@ struct FocusTargetTests {
         #expect(fills.last == laterOnTop)
     }
 
+    @Test("Inline content paints above a float, which covers in-flow block backgrounds")
+    func floatStacking() throws {
+        let document = parse("<div><span></span></div><section></section><aside></aside>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                div, span, section, aside { height:8px }
+                span { display:inline-block; vertical-align:top; width:8px; background:red }
+                section { float:left; width:16px; margin-top:-8px; background:lime }
+                aside { margin-top:-8px; background:blue }
+                """,
+            viewport: CGSize(width: 24, height: 20)
+        )
+        for (x, tag, channel) in [(4, "span", 0), (12, "section", 1), (20, "aside", 2)] {
+            let point = CGPoint(x: x, y: 4)
+            let top = result.hitRegions.last { $0.rect.contains(point) }
+            let target = try #require(document.descendants.first { $0.tag == tag })
+            #expect(top?.nodeID == ObjectIdentifier(target))
+            let fills = result.displayList.commands.compactMap { command -> Float? in
+                guard case .fill(let rect, let color, _) = command, rect.contains(point) else { return nil }
+                return color[channel]
+            }
+            #expect(fills.last == 1)
+        }
+    }
+
     @Test func hitRegionsRespectPointerEventsInertnessVisibilityAndClipping() throws {
         let document = parse(
             """

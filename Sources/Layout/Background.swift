@@ -3,6 +3,11 @@ import Foundation
 import Graphics
 import simd
 
+extension Color {
+    /// Gradient stops carry premultiplied sRGB, unlike solid CSS fills.
+    var premultiplied: Color { self * SIMD4(w, w, w, 1) }
+}
+
 extension Box {
     var backgroundColor: Color? {
         let value = self["background-color"]
@@ -189,9 +194,9 @@ extension Gradient {
         for part in parts {
             let tokens = splitWhitespace(part)
             guard let name = tokens.first,
-                var color = name.lowercased() == "currentcolor" ? box.color : parseColor(name)
+                let straight = name.lowercased() == "currentcolor" ? box.color : parseColor(name)
             else { return nil }
-            color *= SIMD4(color.w, color.w, color.w, 1)
+            let color = straight.premultiplied
             let positions = tokens.dropFirst().compactMap { box.lengths.resolve($0, basis: extent) }
             if positions.isEmpty { raw.append((nil, color)) }
             for position in positions { raw.append((position, color)) }
