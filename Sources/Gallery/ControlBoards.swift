@@ -200,20 +200,44 @@ extension Board {
         let right = Canvas.margin + column + 24
         let top = canvas.cursor
 
-        func row(_ title: String, _ shortcut: String? = nil, opens: Bool = false) -> ListItem {
-            .row(ListRow(id: title, title: title, trailing: shortcut, showsDisclosure: opens))
+        func item(
+            _ title: String,
+            _ shortcut: String? = nil,
+            value: String? = nil,
+            checked: Bool = false,
+            enabled: Bool = true,
+            opens: [MenuElement]? = nil
+        ) -> MenuElement {
+            .item(
+                MenuItem(
+                    id: title,
+                    title: title,
+                    trailing: value,
+                    shortcut: shortcut,
+                    isChecked: checked,
+                    isEnabled: enabled,
+                    submenu: opens
+                )
+            )
         }
 
-        canvas.heading("Window menu", x: Canvas.margin, y: top)
-        let window = ListPanel(
+        // The menu of the highlighted item is open beside it, as the pointer or the Right arrow
+        // opens it: a checked item, a disabled one and a menu of its own.
+        let bookmarks = [
+            item("Bookmark this page", "⌘D"), item("Show bookmarks bar", checked: true),
+            item("Show side panel", "⇧⌘B"), .separator,
+            item("Other bookmarks", opens: []), item("Import bookmarks", enabled: false),
+        ]
+        canvas.heading("Window menu, with the menu of an item open", x: Canvas.margin, y: top)
+        let window = MenuView(
             [
-                row("New tab", "⌘T"), row("New window", "⌘N"), row("New tab group", "⌥⌘G"), .separator,
-                row("Bookmarks", opens: true), row("History", "⌘Y"), row("Downloads", "⌥⌘L"), .separator,
-                row("Find in page", "⌘F"), row("Zoom", "100%", opens: true), .separator,
-                row("Settings", "⌘,"),
+                item("New tab", "⌘T"), item("New window", "⌘N"), item("New tab group", "⌥⌘G"), .separator,
+                item("Bookmarks", opens: bookmarks), item("History", "⌘Y"), item("Downloads", "⌥⌘L"),
+                .separator,
+                item("Find in page", "⌘F"), item("Zoom", value: "100%", opens: []), .separator,
+                item("Settings", "⌘,"),
             ],
-            label: "Window menu",
-            semantics: .menu
+            label: "Window menu"
         )
         window.highlightedID = "Bookmarks"
         let windowSurface = canvas.surface(window, x: Canvas.margin, y: top + 24, width: column)
@@ -221,30 +245,57 @@ extension Board {
             $0.palette.raised
         }
         // The highlighted row is the fifth: three rows and a separator come before it.
+        let highlighted: CGFloat = 6 + 3 * 28 + 9
         canvas.probe(
             "menu.highlight",
             windowSurface,
-            at: NSPoint(x: 10, y: 6 + 3 * 28 + 9 + 14),
+            at: NSPoint(x: 10, y: highlighted + 14),
             measuresSize: false
         ) { $0.palette.accent }
         canvas.probe("menu.ring", windowSurface, at: NSPoint(x: 0, y: 40), measuresSize: false) {
             $0.palette.outline
         }
+        // An item at rest is the surface: the first row, clear of its title.
+        canvas.probe("menu.item.rest", windowSurface, at: NSPoint(x: 10, y: 6 + 14), measuresSize: false) {
+            $0.palette.raised
+        }
 
-        canvas.heading("Tab context menu", x: right, y: top)
-        let tab = ListPanel(
-            [
-                row("Reload tab", "⌘R"), row("Duplicate tab"), row("Pin tab"),
-                row("Add to group", opens: true), row("Move to new window"), .separator,
-                row("Close tab", "⌘W"),
-                .row(ListRow(id: "others", title: "Close other tabs", isEnabled: false)),
-            ],
-            label: "Tab menu",
-            semantics: .menu
+        // The open menu's first item is level with the item it belongs to.
+        let submenu = MenuView(bookmarks, label: "Bookmarks")
+        let submenuSurface = canvas.surface(
+            submenu,
+            x: windowSurface.frame.maxX + MenuStyle.submenuGap,
+            y: windowSurface.frame.minY + highlighted - 6
         )
-        let tabSurface = canvas.surface(tab, x: right, y: top + 24, width: column)
+        canvas.probe("menu.submenu.surface", submenuSurface, at: NSPoint(x: 3, y: 20), measuresSize: false) {
+            $0.palette.raised
+        }
+        canvas.probe("menu.submenu.ring", submenuSurface, at: NSPoint(x: 0, y: 40), measuresSize: false) {
+            $0.palette.outline
+        }
+        // The last row is disabled: it has no fill of its own. Three rows, a separator and a row
+        // come before it.
+        let disabled: CGFloat = 6 + 3 * 28 + 9 + 28
+        canvas.probe(
+            "menu.item.disabled",
+            submenuSurface,
+            at: NSPoint(x: 10, y: disabled + 14),
+            measuresSize: false
+        ) { $0.palette.raised }
 
-        var y = tabSurface.frame.maxY + 20
+        let second = max(windowSurface.frame.maxY, submenuSurface.frame.maxY) + 20
+        canvas.heading("Tab context menu", x: Canvas.margin, y: second)
+        let tab = MenuView(
+            [
+                item("Reload tab", "⌘R"), item("Duplicate tab"), item("Pin tab"),
+                item("Add to group", opens: []), item("Move to new window"), .separator,
+                item("Close tab", "⌘W"), item("Close other tabs", enabled: false),
+            ],
+            label: "Tab menu"
+        )
+        let tabSurface = canvas.surface(tab, x: Canvas.margin, y: second + 24, width: column)
+
+        var y = second
         canvas.heading("Dropdown, open", x: right, y: y)
         y += 24
         let positions = ["Top", "Side panel", "Bottom", "Hidden"]
@@ -265,7 +316,7 @@ extension Board {
             $0.palette.accent
         }
 
-        canvas.advance(to: max(windowSurface.frame.maxY, optionSurface.frame.maxY) + 24)
+        canvas.advance(to: max(tabSurface.frame.maxY, optionSurface.frame.maxY) + 24)
 
         canvas.section("Address field, focused, with suggestions")
         let chrome = FieldChrome(radius: Radius.field)
