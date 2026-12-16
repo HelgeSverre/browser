@@ -195,6 +195,39 @@ struct TabDropTests {
         #expect(moved.groups.map(\.id) == [single, folded])
     }
 
+    @Test func aDraggedTabOrGroupStaysOnItsOwnSideOfTheEndOfThePinnedTabs() throws {
+        // Two pinned tabs, a group of one and a loose tab.
+        var strip = strip(4)
+        for id in ids.prefix(2) { strip.pin(id) }
+        let group = strip.group([ids[2]], name: "Group", color: .blue)
+        // A pinned tab has a place at either end of the pinned tabs, which are 34 wide and 2
+        // apart, and none in a group or past them.
+        let pinned = slots(of: 0, in: strip)
+        #expect(pinned.map(\.move) == [.tab(ids[0], to: 0, joining: nil), .tab(ids[0], to: 1, joining: nil)])
+        #expect(pinned.map(\.frame.minX) == [0, 36])
+        #expect(landing(of: 0, at: 5000, in: strip) == Landing(index: 1))
+        // The loose tab can go before the group, into it or after it, all past the pinned tabs'
+        // 70 and a run gap. Held far before them, it stays right after them.
+        let loose = slots(of: 3, in: strip)
+        #expect(
+            loose.map(\.move) == [
+                .tab(ids[3], to: 2, joining: nil),
+                .tab(ids[3], to: 2, joining: group),
+                .tab(ids[3], to: 3, joining: group),
+                .tab(ids[3], to: 3, joining: nil),
+            ]
+        )
+        #expect(loose.map(\.frame.minX) == [78, 132, 318, 324])
+        #expect(landing(of: 3, at: -50, in: strip) == Landing(index: 2))
+        // A dragged group has no place among the pinned tabs either.
+        #expect(
+            TabDrop.slots(forGroup: group, in: strip, arranged: arranged).map(\.move) == [
+                .group(group, before: ids[3]),
+                .group(group, before: nil),
+            ]
+        )
+    }
+
     @Test func aDraggedChipTakesItsGroupToTheNearestPlaceBetweenRuns() throws {
         // A loose tab, a group of two, a loose tab and a group of one.
         var strip = strip(5)

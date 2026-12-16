@@ -37,7 +37,7 @@ extension BrowserWindow {
             action: #selector(newTabGroup(_:)),
             key: "g",
             modifiers: [.command, .option],
-            isEnabled: { $0.selectedTab != nil }
+            isEnabled: { window in window.strip.selected.map { !window.strip.isPinned($0) } ?? false }
         )
     ]
 
@@ -74,19 +74,20 @@ extension BrowserWindow {
             ?? colors[strip.groups.count % colors.count]
     }
 
-    /// Puts tabs in a new group where the first of them is. Returns nil when none is in this window.
+    /// Puts tabs in a new group where the first of them is. Pinned tabs stay out of it. Returns nil
+    /// when none is an unpinned tab of this window.
     @discardableResult
     func groupTabs(_ ids: [TabID], name: String = newGroupName, color: GroupColor? = nil) -> GroupID? {
-        guard ids.contains(where: { tabs[$0] != nil }) else { return nil }
+        guard ids.contains(where: { tabs[$0] != nil && !strip.isPinned($0) }) else { return nil }
         let color = color ?? nextGroupColor
         var group: GroupID?
         update { group = $0.group(ids, name: name, color: color) }
         return group
     }
 
-    /// Moves a tab to the end of a group.
+    /// Moves a tab to the end of a group. A pinned tab joins no group.
     func addTab(_ id: TabID, to group: GroupID) {
-        guard strip.groups.contains(where: { $0.id == group }) else { return }
+        guard strip.groups.contains(where: { $0.id == group }), !strip.isPinned(id) else { return }
         update { $0.move(id, to: $0.tabs.count, joining: group) }
     }
 
@@ -177,11 +178,20 @@ extension BrowserWindow {
     /// Adds what a tab's menu offers about groups: a new group, the other groups to join, and
     /// leaving its own. While labels are hidden an open group has no chip to click, so its tabs'
     /// menus carry the group's own menu as well.
+    ///
+    /// A pinned tab can join no group, so its menu shows the items to join one without an action,
+    /// which leaves them disabled.
     func addGroupItems(to menu: NSMenu, for tab: TabID) {
         guard let entry = strip.tabs.first(where: { $0.id == tab }) else { return }
         menu.addItem(.separator())
-        menu.addItem(item("Add to New Group", #selector(addToNewGroupFromMenu(_:)), Choice(tab: tab)))
+        let new = item("Add to New Group", #selector(addToNewGroupFromMenu(_:)), Choice(tab: tab))
+        menu.addItem(new)
         let others = strip.groups.filter { $0.id != entry.group }
+        guard !entry.isPinned else {
+            new.action = nil
+            if !others.isEmpty { menu.addItem(withTitle: "Add to Group", action: nil, keyEquivalent: "") }
+            return
+        }
         if !others.isEmpty {
             let join = menu.addItem(withTitle: "Add to Group", action: nil, keyEquivalent: "")
             let submenu = NSMenu(title: "Add to Group")

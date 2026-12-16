@@ -473,7 +473,7 @@ extension ViewportTests {
         let menu = window.tabMenu(for: first.id)
         #expect(
             menu.items.map(\.title) == [
-                "New Tab", "", "Reload Tab", "Duplicate Tab", "", "Add to New Group",
+                "New Tab", "", "Reload Tab", "Duplicate Tab", "Pin Tab", "", "Add to New Group",
                 "Move Tab to New Window", "", "Close Tab", "Close Other Tabs",
             ]
         )

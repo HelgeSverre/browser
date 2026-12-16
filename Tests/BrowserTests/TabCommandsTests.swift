@@ -177,10 +177,12 @@ extension ViewportTests {
     }
 
     @Test(arguments: [false, true])
-    func closeOtherTabsKeepsOneTabAndOnlyTheGroupItIsIn(fromTabMenu: Bool) throws {
+    func closeOtherTabsKeepsOneTabThePinnedOnesAndOnlyTheGroupItIsIn(fromTabMenu: Bool) throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
         let (window, tabs) = try openWindow(withTabs: 6, in: browser)
+        let pinned = tabs[0]
+        #expect(window.run(.pin, on: pinned))
         let kept = try #require(window.groupTabs([tabs[1].id, tabs[2].id], name: "Reading", color: .blue))
         let hidden = try #require(window.groupTabs([tabs[3].id, tabs[4].id], name: "Later", color: .green))
         #expect(window.toggleGroup(hidden))
@@ -193,25 +195,118 @@ extension ViewportTests {
         } else {
             #expect(choose(try item("Close Other Tabs", inMenuOf: keep, in: window), in: window))
         }
-        // The tabs of the collapsed group close with the rest, and the groups left empty go.
-        #expect(window.strip.tabs.map(\.id) == [keep.id])
+        // The tabs of the collapsed group close with the rest, and the groups left empty go. The
+        // pinned tab stays.
+        #expect(window.strip.tabs.map(\.id) == [pinned.id, keep.id])
         #expect(window.strip.groups.map(\.id) == [kept])
         #expect(window.strip.groups.first?.isCollapsed == false)
         #expect(window.strip.selected == keep.id)
-        #expect(browser.tabs == [keep])
+        #expect(browser.tabs == [pinned, keep])
         #expect(browser.windows.count == 1)
-        #expect(tabs.filter { $0 !== keep }.allSatisfy { $0.host == nil && $0.viewport.superview == nil })
+        #expect(
+            tabs.filter { $0 !== keep && $0 !== pinned }.allSatisfy {
+                $0.host == nil && $0.viewport.superview == nil
+            }
+        )
         #expect(!window.content(of: keep).isHidden)
-        #expect(window.tabStrip.tabIDs == [keep.id])
+        #expect(window.tabStrip.tabIDs == [pinned.id, keep.id])
         #expect(window.tabStrip.chip(for: hidden) == nil)
         #expect(window.tabStrip.chip(for: kept) != nil)
 
-        // With one tab left there is nothing else to close, from either menu.
+        // With only a pinned tab besides there is nothing else to close, from either menu. The
+        // pinned tab's own menu can still close the kept tab, which is not pinned.
         #expect(!window.validateMenuItem(try item("Close Other Tabs", inMenuOf: keep, in: window)))
         #expect(!window.validateMenuItem(try tabMenuItem("Close Other Tabs")))
         window.closeOtherTabs(nil)
-        #expect(browser.tabs == [keep])
+        #expect(browser.tabs == [pinned, keep])
+        #expect(window.validateMenuItem(try item("Close Other Tabs", inMenuOf: pinned, in: window)))
         #expect(window.window?.isVisible == true)
+    }
+
+    @Test func pinTabMovesATabToThePinnedTabsAndUnpinTabPutsItRightAfterThem() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tabs) = try openWindow(withTabs: 4, in: browser)
+        let ids = tabs.map(\.id)
+        tabs[3].show(.settings(.tabs))
+        let later = try #require(window.groupTabs([ids[1]], name: "Later", color: .green))
+        let reading = try #require(window.groupTabs([ids[2], ids[3]], name: "Reading", color: .blue))
+        let strip = window.tabStrip
+
+        // A tab's menu pins that tab: it leaves its group for the end of the pinned tabs, where it
+        // is drawn as its mark alone, and the selection stays where it was.
+        #expect(choose(try item("Pin Tab", inMenuOf: tabs[3], in: window), in: window))
+        #expect(window.strip.tabs.map(\.id) == [ids[3], ids[0], ids[1], ids[2]])
+        #expect(window.strip.runs.first == .pinned([ids[3]]))
+        #expect(window.strip.groups.map(\.id) == [later, reading])
+        #expect(window.strip.selected == ids[0])
+        let mark = try #require(strip.frame(of: ids[3]))
+        #expect(mark.minX == 0 && mark.width == 34)
+        #expect(strip.frame(of: ids[0])?.minX == mark.maxX + 8)
+        #expect(strip.item(for: ids[3])?.isPinned == true)
+
+        // The tab's Pin action pins another after it, and the group it leaves empty goes.
+        let pin = strip.item(for: ids[2])?.accessibilityCustomActions()?.first { $0.name == "Pin" }
+        #expect(try #require(pin).handler?() == true)
+        #expect(window.strip.tabs.map(\.id) == [ids[3], ids[2], ids[0], ids[1]])
+        #expect(window.strip.groups.map(\.id) == [later])
+        #expect(strip.frame(of: ids[2])?.minX == mark.maxX + 2)
+
+        // Automation meets the pinned tabs first, under their titles and told they are pinned,
+        // and each offers Unpin where the others offer Pin.
+        let elements = children(of: strip)
+        #expect(
+            elements.map { seen($0).identifier } == [
+                "tab-1", "tab-2", "tab-3", "tab-group-1", "new-tab", "tab-search",
+            ]
+        )
+        #expect(seen(elements[0]) == Seen(identifier: "tab-1", role: .radioButton, label: "Settings"))
+        #expect(elements.prefix(3).map { ($0 as? NSView)?.accessibilityHelp() } == ["Pinned", "Pinned", nil])
+        #expect(
+            (elements[0] as? NSView)?.accessibilityCustomActions()?.map(\.name) == [
+                "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Unpin", "Close Others",
+            ]
+        )
+
+        // A pinned tab's menu offers Unpin Tab, and shows the group items disabled.
+        let menu = window.tabMenu(for: ids[2])
+        #expect(
+            menu.items.map(\.title) == [
+                "New Tab", "", "Reload Tab", "Duplicate Tab", "Unpin Tab", "", "Add to New Group",
+                "Add to Group", "Move Tab to New Window", "", "Close Tab", "Close Other Tabs",
+            ]
+        )
+        menu.update()
+        #expect(
+            menu.items.filter { !$0.isSeparatorItem && !$0.isEnabled }.map(\.title) == [
+                "Add to New Group", "Add to Group",
+            ]
+        )
+        #expect(window.tabMenu(for: ids[0]).item(withTitle: "Add to Group")?.submenu != nil)
+
+        // The Tab menu names what it will do to the selected tab. A pinned tab joins no group.
+        let command = try tabMenuItem("Pin Tab")
+        #expect(window.validateMenuItem(command) && command.title == "Pin Tab")
+        #expect(window.validateMenuItem(try tabMenuItem("New Tab Group")))
+        window.select(tabs[3])
+        #expect(window.validateMenuItem(command) && command.title == "Unpin Tab")
+        #expect(!window.validateMenuItem(try tabMenuItem("New Tab Group")))
+        #expect(window.groupTabs([ids[3]]) == nil)
+
+        // Unpinning puts the tab first after the pinned tabs, outside every group.
+        #expect(choose(command, in: window))
+        #expect(window.strip.tabs.map(\.id) == [ids[2], ids[3], ids[0], ids[1]])
+        #expect(window.strip.runs.first == .pinned([ids[2]]))
+        #expect(window.strip.tabs.map(\.group) == [nil, nil, nil, later])
+        #expect(strip.frame(of: ids[3])?.width ?? 0 > 34)
+        #expect(strip.item(for: ids[3])?.accessibilityHelp() == nil)
+        #expect(strip.item(for: ids[3])?.accessibilityCustomActions()?.contains { $0.name == "Pin" } == true)
+        #expect(window.validateMenuItem(command) && command.title == "Pin Tab")
+
+        // Close Tab still closes a pinned tab.
+        #expect(choose(try item("Close Tab", inMenuOf: tabs[2], in: window), in: window))
+        #expect(window.strip.tabs.map(\.id) == [ids[3], ids[0], ids[1]])
+        #expect(window.strip.runs.first == .loose([ids[3], ids[0]]))
     }
 
     @Test func aTabsMenuFollowsTheKitAndTheTabMenuCarriesTheSameCommands() throws {
@@ -224,12 +319,13 @@ extension ViewportTests {
         let menu = window.tabMenu(for: tabs[0].id)
         #expect(
             menu.items.map(\.title) == [
-                "New Tab", "", "Reload Tab", "Duplicate Tab", "", "Add to New Group", "Add to Group",
-                "Remove from Group", "Move Tab to New Window", "", "Close Tab", "Close Other Tabs",
+                "New Tab", "", "Reload Tab", "Duplicate Tab", "Pin Tab", "", "Add to New Group",
+                "Add to Group", "Remove from Group", "Move Tab to New Window", "", "Close Tab",
+                "Close Other Tabs",
             ]
         )
-        #expect(menu.items.indices.filter { menu.items[$0].isSeparatorItem } == [1, 4, 9])
-        for title in ["Reload Tab", "Duplicate Tab", "Close Other Tabs"] {
+        #expect(menu.items.indices.filter { menu.items[$0].isSeparatorItem } == [1, 5, 10])
+        for title in ["Reload Tab", "Duplicate Tab", "Pin Tab", "Close Other Tabs"] {
             let item = try #require(menu.item(withTitle: title))
             #expect(item.target === window)
             #expect(item.representedObject as? BrowserTab === tabs[0])
@@ -241,8 +337,12 @@ extension ViewportTests {
         // keeps Command-R.
         let main = MenuCommands.mainMenu().main
         let tab = try #require(main.item(withTitle: "Tab")?.submenu)
-        #expect(tab.items.prefix(4).map(\.title) == ["Reload Tab", "Duplicate Tab", "Close Other Tabs", ""])
-        #expect(tab.items.prefix(3).allSatisfy { $0.keyEquivalent.isEmpty })
+        #expect(
+            tab.items.prefix(5).map(\.title) == [
+                "Reload Tab", "Duplicate Tab", "Pin Tab", "Close Other Tabs", "",
+            ]
+        )
+        #expect(tab.items.prefix(4).allSatisfy { $0.keyEquivalent.isEmpty })
         #expect(main.item(withTitle: "Go")?.submenu?.item(withTitle: "Reload")?.keyEquivalent == "r")
         for command in BrowserWindow.tabCommands {
             guard let action = command.action else { continue }
@@ -285,7 +385,7 @@ extension ViewportTests {
             let actions = (element as? NSView)?.accessibilityCustomActions() ?? []
             #expect(
                 actions.map(\.name) == [
-                    "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Close Others",
+                    "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Pin", "Close Others",
                 ]
             )
             return try #require(actions.first { $0.name == name })
