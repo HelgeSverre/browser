@@ -97,7 +97,11 @@ private final class LinkedSheetProtocol: URLProtocol, @unchecked Sendable {
             response = httpResponse(url, status: 200)
             data = Data("p { color: red }".utf8)
         case ("origin.example.test", "/same-redirect.css"):
-            response = httpResponse(url, status: 302, headers: ["Location": "/same-final.css"])
+            response = httpResponse(
+                url,
+                status: 302,
+                headers: ["Location": "/same-final.css", "Content-Type": "text/plain"]
+            )
             data = Data()
         case ("origin.example.test", "/same-final.css"):
             response = httpResponse(url, status: 200)
