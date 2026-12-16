@@ -33,6 +33,40 @@ public struct TabStrip: Codable, Sendable, Equatable {
     /// An empty strip.
     public init() {}
 
+    /// Decodes a saved strip and repairs it, because a stale or hand-edited file can break the
+    /// invariants that the synthesized decoder would accept as they are.
+    ///
+    /// Repairs, in order: a repeated tab or group keeps its first entry; a tab naming an unknown
+    /// group, or a group member after that group's first run, becomes loose; groups without members
+    /// are dropped and the rest ordered by first member; a missing or unknown selection falls on the
+    /// first visible tab; a group hiding the selected tab expands.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        var seenTabs = Set<TabID>()
+        tabs = try container.decode([TabEntry].self, forKey: .tabs).filter { seenTabs.insert($0.id).inserted }
+        var seenGroups = Set<GroupID>()
+        groups = try (container.decodeIfPresent([TabGroup].self, forKey: .groups) ?? [])
+            .filter { seenGroups.insert($0.id).inserted }
+        var finished = Set<GroupID>()
+        var previous: GroupID?
+        for index in tabs.indices {
+            var group = tabs[index].group
+            if let id = group, !seenGroups.contains(id) || finished.contains(id) { group = nil }
+            if let previous, previous != group { finished.insert(previous) }
+            tabs[index].group = group
+            previous = group
+        }
+        let saved = try container.decodeIfPresent(TabID.self, forKey: .selected)
+        selected =
+            saved.flatMap { seenTabs.contains($0) ? $0 : nil }
+            ?? (tabs.first { !isHidden($0) } ?? tabs.first)?.id
+        settle()
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case tabs, groups, selected
+    }
+
     /// The strip split into what it draws: consecutive loose tabs, and each group with its members.
     public var runs: [Run] {
         var runs: [Run] = []

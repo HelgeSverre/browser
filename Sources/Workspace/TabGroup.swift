@@ -27,4 +27,18 @@ public struct TabGroup: Identifiable, Codable, Sendable, Equatable {
         self.color = color
         self.isCollapsed = isCollapsed
     }
+
+    /// Decodes leniently: a missing name or state takes its default and an unknown colour reads as
+    /// blue, so one odd field in a saved session does not discard the whole window.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(GroupID.self, forKey: .id)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        color = (try? container.decodeIfPresent(GroupColor.self, forKey: .color)) ?? .blue
+        isCollapsed = try container.decodeIfPresent(Bool.self, forKey: .isCollapsed) ?? false
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, color, isCollapsed
+    }
 }
