@@ -46,19 +46,40 @@ actor Content {
         self.session = session
     }
 
+    struct Navigation: Sendable {
+        let url: URL
+        let title: String
+        let diagnostics: String?
+        let icon: CGImage?
+        let audio: AudioUpdates
+
+        init(_ page: Page) {
+            url = page.url
+            title = page.title
+            diagnostics = page.diagnosticSummary
+            icon = page.icon
+            audio = AudioUpdates(page: page)
+        }
+    }
+
+    func toggleAudioMute(for document: ObjectIdentifier) {
+        guard let page, ObjectIdentifier(page.document) == document else { return }
+        page.toggleAudioMute()
+    }
+
     func navigate(
         to url: URL,
         action: NavigationAction = .direct,
         viewportWidth: Double = 0,
         progress: @escaping Page.ProgressHandler = { _ in }
-    ) async throws -> (url: URL, title: String, diagnostics: String?, icon: CGImage?) {
+    ) async throws -> Navigation {
         if action != .userReload, action != .scriptReload, let page,
             page.url.fragment != nil || url.fragment != nil,
             page.url.hasSameDocumentURL(as: url)
         {
             pendingFragment = url.fragment
             page.updateFragment(to: url)
-            return (url, page.title, page.diagnosticSummary, page.icon)
+            return Navigation(page)
         }
         let source: NavigationSource =
             switch action {
@@ -79,7 +100,7 @@ actor Content {
         page = loaded
         layout = nil
         pendingFragment = loaded.url.fragment
-        return (loaded.url, loaded.title, loaded.diagnosticSummary, loaded.icon)
+        return Navigation(loaded)
     }
 
     func close() {

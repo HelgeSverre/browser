@@ -11,9 +11,11 @@ final class TabStripView: NSView {
         var isLoading = false
         var progress: Double?
         var icon: NSImage?
+        var audio: TabAudio = .silent
     }
 
     var onSelect: (TabID) -> Void = { _ in }
+    var onToggleMute: (TabID) -> Void = { _ in }
     var onClose: (TabID) -> Void = { _ in }
     /// A right click or a control-click, on a tab or on empty space.
     var onContextMenu: (TabID?, NSEvent) -> Void = { _, _ in }
@@ -169,8 +171,10 @@ final class TabStripView: NSView {
             if items[id] == nil {
                 items[id] = item
                 tabArea.addSubview(item)
-                // The pointer goes through the strip; these serve assistive technology and automation.
+                // Selection and close gestures go through the strip. The audio button
+                // handles its own presses so a background tab can be muted in place.
                 item.onSelect = { [weak self] in self?.onSelect(id) }
+                item.onToggleMute = { [weak self] in self?.onToggleMute(id) }
                 item.onClose = { [weak self] in self?.onClose(id) }
                 item.moreActions = moreActions(for: id, closes: item.isPinned)
             }
@@ -178,6 +182,8 @@ final class TabStripView: NSView {
             item.leading = content[id]?.icon.map(Leading.image) ?? .letter(title, Self.hue(for: title))
             item.isLoading = content[id]?.isLoading ?? false
             item.progress = content[id]?.progress
+            item.isAudible = content[id]?.audio == .playing
+            item.isMuted = content[id]?.audio == .muted
             item.isSelected = id == selected
             item.isWindowActive = isWindowActive
             item.setAccessibilityParent(self)
@@ -384,6 +390,7 @@ final class TabStripView: NSView {
         guard let hit = super.hitTest(point) else { return nil }
         var view: NSView? = hit
         while let current = view, current !== self {
+            if current is IconButton { return hit }
             if current is TabItem || current is Pill { return self }
             view = current.superview
         }
