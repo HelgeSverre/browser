@@ -17,11 +17,15 @@ public struct PromptHistory: Equatable, Sendable {
     /// Whether the user has stepped back from what they were typing.
     public var isBrowsing: Bool { cursor != nil }
 
+    fileprivate mutating func discardDraft() {
+        cursor = nil
+        draft = ""
+    }
+
     /// Adds an entry as the newest and ends any stepping. Blank text, and text equal to the newest
     /// entry, adds nothing.
     public mutating func record(_ text: String) {
-        cursor = nil
-        draft = ""
+        discardDraft()
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text != entries.last else {
             return
         }
@@ -481,8 +485,15 @@ public final class PromptField: KitView, NSTextFieldDelegate {
         onSubmit?(entered)
     }
 
-    private func show(_ entry: String, in textView: NSTextView) {
+    /// Forget unsent text, including the draft saved while browsing submitted entries.
+    public func discardDraft() {
+        history.discardDraft()
+        show("", in: editor.currentEditor() as? NSTextView)
+    }
+
+    private func show(_ entry: String, in textView: NSTextView?) {
         text = entry
+        guard let textView else { return }
         // The field editor holds its own copy of the text while the field is being edited.
         if textView.string != entry { textView.string = entry }
         textView.setSelectedRange(NSRange(location: (entry as NSString).length, length: 0))

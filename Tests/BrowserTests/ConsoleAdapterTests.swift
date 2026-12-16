@@ -102,15 +102,19 @@ extension ViewportTests {
         }
 
         // A fragment is a place in the same document: the feed, its rows and the listener stay.
+        let prompt = page.view.prompt
+        prompt.text = "basket"
         await page.open("https://example.org/console#part")
         #expect(page.tab.current?.fragment == "part")
         #expect(page.model.subscription == subscription && changes == 0)
+        #expect(prompt.text == "basket" && prompt.isEnabled)
         #expect(page.entries.map(\.text) == ["ready", "slow", "Uncaught TypeError: broken"])
 
         // Another document has a console of its own, and the one before is no longer listened to.
         await page.open("https://example.org/console-next")
         await subscription.value
         #expect(page.model.subscription != subscription)
+        #expect(prompt.text.isEmpty && prompt.isEnabled)
         await page.shows(1)
         #expect(page.entries.map(\.text) == ["next"] && page.entries.map(\.kind) == [.info])
         #expect(page.entries.map(\.trailing) == ["console-next:1"])
@@ -124,10 +128,15 @@ extension ViewportTests {
 
         // Loading the same address again is a new document as well.
         let next = try #require(page.model.subscription)
+        prompt.history.record("1 + 2")
+        let previousEntry = prompt.history.previous(from: "document.title")
+        prompt.text = try #require(previousEntry)
         page.tab.reload()
         await page.tab.loading?.value
         await next.value
         #expect(page.model.subscription != next)
+        // Down must not recover a draft from the old document.
+        #expect(prompt.history.next() == nil && prompt.history.entries == ["1 + 2"])
 
         // A page the shell draws has no console, and a closed tab has none either.
         page.tab.show(.settings(.appearance))
@@ -138,6 +147,28 @@ extension ViewportTests {
         let tab = page.tab
         tab.close()
         #expect(tab.console == nil)
+    }
+
+    @Test func aFailedNavigationLeavesTheDraftForTheNextReturn() async throws {
+        let page = try await consolePage()
+        defer { for tab in page.browser.tabs { tab.close() } }
+        let prompt = page.view.prompt
+        let subscription = try #require(page.model.subscription)
+        prompt.text = "basket.count + 1"
+        page.tab.open(URL(string: "https://example.org/unreachable")!)
+        // Return before yielding to the load, while the visible document is suspended.
+        prompt.submit()
+        #expect(prompt.history.entries.isEmpty)
+        #expect(page.model.pending.isEmpty)
+        await page.tab.loading?.value
+        #expect(page.model.subscription == subscription)
+        try #require(prompt.text == "basket.count + 1")
+
+        prompt.submit()
+        for task in page.model.pending.values { await task.value }
+        await page.shows(5)
+        #expect(page.entries.suffix(2).map(\.text) == ["basket.count + 1", "3"])
+        #expect(prompt.history.entries == ["basket.count + 1"] && prompt.text.isEmpty)
     }
 
     @Test func thePromptRunsCodeInTheDocumentAndItsRowsComeFromTheFeed() async throws {
