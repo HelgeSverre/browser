@@ -293,6 +293,13 @@
       "page": "devtools",
       "expand": "fill",
       "radius": 10
+    },
+    "LinkStatus.dc.html": {
+      "h": 560,
+      "title": "Link address while hovering",
+      "w": 1280,
+      "x": 5600,
+      "y": 2600
     }
   },
   "createdOnFiles": {
@@ -425,7 +432,8 @@
     "NetworkEmpty.dc.html",
     "NetworkHeaders.dc.html",
     "NetworkResponse.dc.html",
-    "NetworkTiming.dc.html"
+    "NetworkTiming.dc.html",
+    "LinkStatus.dc.html"
   ],
   "pages": [
     {
