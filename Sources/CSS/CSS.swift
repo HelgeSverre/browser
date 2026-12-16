@@ -397,6 +397,15 @@ public struct StyleSheet: Sendable {
         for declaration in deferred {
             let name = declaration.name
             let inherited = inheritedProperties.contains(name) ? parent[name] : nil
+            if name == "image-rendering" {
+                let resolved = resolver.resolve(name).flatMap { CSSPropertyValue.normalized($0, for: name) }
+                switch resolved {
+                case "initial": result[name] = nil
+                case "inherit", "unset", nil: result[name] = inherited
+                default: result[name] = resolved
+                }
+                continue
+            }
             guard let shorthand = declaration.pendingShorthand else {
                 result[name] = resolver.resolve(name) ?? inherited
                 continue
@@ -535,6 +544,7 @@ private let inheritedProperties: Set<String> = [
     "text-transform", "visibility", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
     "word-spacing", "word-break", "overflow-wrap",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
+    "image-rendering",
 ]
 
 struct Declaration: Sendable {
@@ -1090,7 +1100,7 @@ private struct CSSParser {
                     || CSSPropertyValue.cssWideKeywords.contains(keyword) || keyword.contains("var(")
             else { return [] }
             return [declaration("user-select", value)]
-        case "float":
+        case "float", "image-rendering":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return [] }
             return [declaration(name, value)]
         case "filter", "aspect-ratio":

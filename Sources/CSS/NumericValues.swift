@@ -128,6 +128,13 @@ enum CSSPropertyValue {
         case "clip-path":
             if input.lowercased() == "none" { return "none" }
             return CSSInsetClipPath(input) == nil ? nil : input
+        case "image-rendering":
+            let keyword = cssUnescapeIdentifier(input)?.lowercased()
+            let supported = [
+                "auto", "smooth", "high-quality", "pixelated", "crisp-edges", "optimizespeed",
+                "optimizequality",
+            ]
+            return keyword.flatMap { supported.contains($0) ? $0 : nil }
         case "background-image":
             return normalizedBackgroundImages(input)
         case "transform":
