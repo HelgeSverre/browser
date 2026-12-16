@@ -104,6 +104,7 @@ extension ScriptBridge {
         let object = JSObject()
         eventObjects.setObject(object, forKey: event)
         object.defineAccessor("type", getter: { .string(event.type) })
+        installMessageEventProperties(on: object, for: event)
         if let mouse = event.mouse {
             object.defineAccessor("button", getter: { .number(Double(mouse.button)) })
             object.defineAccessor("buttons", getter: { .number(Double(mouse.buttons)) })
