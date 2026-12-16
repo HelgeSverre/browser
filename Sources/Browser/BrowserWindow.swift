@@ -592,6 +592,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             }
         }
         if change == .title || change == .load || change == .audio { refreshStrip() }
+        if change == .load { developer.network.updateRecording(for: tab) }
         if change == .page { showContent(of: tab) }
         if change == .title || change == .history { browser?.windowSession.record(self) }
         if tab === shown, change == .history { dismissFindBar() }
