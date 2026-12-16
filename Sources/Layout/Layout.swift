@@ -321,7 +321,10 @@ final class Box {
         switch lengths.evaluate(line, basis: fontSize) {
         case .number(let factor) where factor >= 0 && factor * fontSize <= 33_554_431:
             // A unitless multiplier is inherited and applied to each element's own font.
-            lineHeight = (factor * fontSize).layoutUnit(scale: engine.scale)
+            // The line box consumes the font size as a layout distance, independent of
+            // CoreText's fractional point size used for shaping.
+            let layoutFontSize = fontSize.layoutUnit(.toNearestOrAwayFromZero)
+            lineHeight = (factor * layoutFontSize).layoutUnit(scale: engine.scale)
         case .length(let pixels) where (0...33_554_431).contains(pixels):
             lineHeight = pixels.layoutUnit(.toNearestOrAwayFromZero, scale: engine.scale)
             computed["line-height"] = "\(lineHeight)px"

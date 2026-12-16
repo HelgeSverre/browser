@@ -185,6 +185,18 @@ struct InlineTests {
         #expect(run.origin.y * 2 == ascent + floor((40 - ascent - descent) / 2))
     }
 
+    @Test func fractionalFontSizeRoundsBeforeUnitlessLineHeight() throws {
+        func spacing(_ size: String) throws -> Double {
+            let line = render("A<br>B", style: "font:500 \(size)/1 Menlo")
+            let first = try #require(line.runs.first)
+            let second = try #require(line.runs.last)
+            #expect(abs(CTFontGetSize(first.font) - Double(size.dropLast(2))!) < 0.000_001)
+            return second.origin.y - first.origin.y
+        }
+        #expect(try spacing("9.28px") == 9.28125)
+        #expect(try spacing("9.29px") == 9.296875)
+    }
+
     @Test func calculatedNumberLineHeightRemainsAMultiplierWhenInherited() throws {
         let document = HTMLParser.parse("<body>A<br><span style='font-size:24px'>B<br>C</span></body>")
         let result = LayoutEngine.render(
