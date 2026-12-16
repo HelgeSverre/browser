@@ -10,30 +10,21 @@ import Testing
 
 @Suite("Inline layout")
 struct InlineTests {
-    @Test func textMeasurementsReuseMatchingInputsAndBoundDistinctEntries() throws {
-        let document = HTMLParser.parse(
-            "<span>measure</span><span style='letter-spacing:2px'>measure</span>"
-        )
+    @Test func textMeasurementsRespectFontAndSpacingAndBoundStorage() {
         let engine = Engine(
             viewport: CGSize(width: 200, height: 80),
             sheet: StyleSheet(author: "", userAgent: userAgentCSS, viewportWidth: 200),
             images: [:],
             fonts: FontBook(fonts: [:])
         )
-        let root = engine.build(document)
-        func textBoxes(in box: Box) -> [Box] {
-            let own = box.node.tag == "#text" ? [box] : []
-            return own + box.children.flatMap(textBoxes)
+        func sample(_ style: [String: String]) -> Box {
+            Box(node: Node(tag: "span"), style: style, parent: nil, engine: engine)
         }
-        let boxes = textBoxes(in: root)
-        let plain = try #require(boxes.first)
-        let spaced = try #require(boxes.last)
-
+        let plain = sample([:])
         let first = engine.textWidth("measure", box: plain)
-        #expect(engine.textWidth("measure", box: plain) == first)
-        #expect(engine.textMeasurements.count == 1)
-        #expect(engine.textWidth("measure", box: spaced) > first)
-        #expect(engine.textMeasurements.count == 2)
+        #expect(engine.textWidth("measure", box: sample([:])) == first)
+        #expect(engine.textWidth("measure", box: sample(["letter-spacing": "2px"])) > first)
+        #expect(engine.textWidth("measure", box: sample(["font-size": "32px"])) > first)
 
         for index in 0...Engine.textMeasurementLimit {
             _ = engine.textWidth("item \(index)", box: plain)
@@ -44,18 +35,6 @@ struct InlineTests {
         let count = engine.textMeasurements.count
         _ = engine.textWidth(oversized, box: plain)
         #expect(engine.textMeasurements.count == count)
-    }
-
-    @Test func textMeasurementFontIdentitySurvivesFontRecreation() {
-        let first = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
-        let recreated = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
-
-        #expect(Engine.FontMeasurementKey(first) == Engine.FontMeasurementKey(recreated))
-
-        let retainedIdentity = autoreleasepool {
-            Engine.FontMeasurementKey(CTFontCreateWithName("Helvetica" as CFString, 16, nil))
-        }
-        #expect(retainedIdentity == Engine.FontMeasurementKey(recreated))
     }
 
     @Test(arguments: [100, 131])

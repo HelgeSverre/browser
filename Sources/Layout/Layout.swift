@@ -332,49 +332,9 @@ extension Array where Element == DrawCommand {
 }
 
 final class Engine {
-    struct FontMeasurementKey: Hashable {
-        private struct Matrix: Hashable {
-            let a: Double
-            let b: Double
-            let c: Double
-            let d: Double
-            let tx: Double
-            let ty: Double
-
-            init(_ value: CGAffineTransform) {
-                a = value.a
-                b = value.b
-                c = value.c
-                d = value.d
-                tx = value.tx
-                ty = value.ty
-            }
-        }
-
-        private let descriptor: CTFontDescriptor
-        private let size: Double
-        private let matrix: Matrix
-
-        init(_ font: CTFont) {
-            descriptor = CTFontCopyFontDescriptor(font)
-            size = CTFontGetSize(font)
-            matrix = Matrix(CTFontGetMatrix(font))
-        }
-
-        static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.size == rhs.size && lhs.matrix == rhs.matrix && CFEqual(lhs.descriptor, rhs.descriptor)
-        }
-
-        func hash(into hasher: inout Hasher) {
-            hasher.combine(size)
-            hasher.combine(matrix)
-            hasher.combine(CFHash(descriptor))
-        }
-    }
-
     struct TextMeasurementKey: Hashable {
         let text: String
-        let font: FontMeasurementKey
+        let font: CTFont
         let spacing: TextSpacing
     }
 

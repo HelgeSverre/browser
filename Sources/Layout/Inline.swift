@@ -34,7 +34,7 @@ extension Engine {
         let shouldCache = text.utf8.count <= Self.textMeasurementStringLimit
         let key =
             shouldCache
-            ? TextMeasurementKey(text: text, font: FontMeasurementKey(box.font), spacing: box.spacing)
+            ? TextMeasurementKey(text: text, font: box.font, spacing: box.spacing)
             : nil
         if let key, let width = textMeasurements[key] { return width }
         let attributed = attributedText(text, font: box.font, spacing: box.spacing)
