@@ -20,7 +20,7 @@ package struct FontFaceRule: Sendable {
             case "src":
                 if let url = cssResourceURLs(in: value).first { source = url.value }
             case "unicode-range":
-                if let ranges = Self.ranges(value) { unicodeRange = ranges }
+                if let parsed = Self.parseUnicodeRanges(value) { unicodeRange = parsed.ranges }
             case "font-weight":
                 let tokens = splitWhitespace(value.lowercased())
                 let weights = tokens.compactMap { token -> Double? in
@@ -52,35 +52,98 @@ package struct FontFaceRule: Sendable {
         self.media = media
     }
 
-    /// CSS Fonts §4.5. A trailing wildcard fills a hex digit, so U+4?? spans
-    /// U+0400 through U+04FF. A malformed component invalidates the descriptor.
-    private static func ranges(_ text: String) -> RangeSet<UInt32>? {
-        func scalar(_ digits: Substring) -> UInt32? {
-            guard (1...6).contains(digits.utf8.count), digits.allSatisfy(\.isHexDigit),
-                let value = UInt32(digits, radix: 16), value <= 0x10ffff
+    /// CSS Fonts range syntax has its own token grammar. Comments can appear
+    /// between its component tokens, while ordinary ASCII CSS whitespace cannot.
+    /// Keep parsing and serialization together so descriptors and CSSOM expose
+    /// the same canonical text.
+    package static func serializedUnicodeRange(_ source: String) -> String? {
+        parseUnicodeRanges(source)?.serialized
+    }
+
+    private struct UnicodeRanges {
+        let values: [ClosedRange<UInt32>]
+
+        var ranges: RangeSet<UInt32> {
+            RangeSet(values.map { $0.lowerBound..<$0.upperBound + 1 })
+        }
+
+        var serialized: String {
+            values.map { range in
+                let lower = Self.hex(range.lowerBound)
+                let upper = Self.hex(range.upperBound)
+                return lower == upper ? "U+\(lower)" : "U+\(lower)-\(upper)"
+            }.joined(separator: ", ")
+        }
+
+        private static func hex(_ scalar: UInt32) -> String {
+            String(scalar, radix: 16, uppercase: true)
+        }
+    }
+
+    private static func parseUnicodeRanges(_ source: String) -> UnicodeRanges? {
+        guard let uncommented = removingComments(from: source) else { return nil }
+        var values: [ClosedRange<UInt32>] = []
+        for rawComponent in uncommented.split(separator: ",", omittingEmptySubsequences: false) {
+            let component = rawComponent.trimmingCharacters(in: .cssWhitespace)
+            guard
+                !component.isEmpty,
+                !component.unicodeScalars.contains(where: CharacterSet.cssWhitespace.contains),
+                component.count >= 3, component.prefix(2).lowercased() == "u+"
             else { return nil }
-            return value
+            let body = component.dropFirst(2)
+            guard let range = parseUnicodeRangeBody(body) else { return nil }
+            values.append(range)
         }
-        var ranges: [Range<UInt32>] = []
-        for component in text.split(separator: ",", omittingEmptySubsequences: false) {
-            let token = component.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard token.prefix(2).lowercased() == "u+" else { return nil }
-            let range = token.dropFirst(2)
-            if let wildcard = range.firstIndex(of: "?") {
-                guard range.utf8.count <= 6, range[wildcard...].allSatisfy({ $0 == "?" }),
-                    let lower = scalar(range.replacingOccurrences(of: "?", with: "0")[...]),
-                    let upper = scalar(range.replacingOccurrences(of: "?", with: "f")[...])
-                else { return nil }
-                ranges.append(lower..<(upper + 1))
-            } else {
-                let ends = range.split(separator: "-", omittingEmptySubsequences: false)
-                guard (1...2).contains(ends.count), let lower = scalar(ends[0]),
-                    let upper = scalar(ends[ends.count - 1]), lower <= upper
-                else { return nil }
-                ranges.append(lower..<(upper + 1))
+        return UnicodeRanges(values: values)
+    }
+
+    private static func parseUnicodeRangeBody(_ body: Substring) -> ClosedRange<UInt32>? {
+        if body.contains("?") {
+            guard !body.contains("-"), (1...6).contains(body.count),
+                let firstWildcard = body.firstIndex(of: "?"),
+                body[firstWildcard...].allSatisfy({ $0 == "?" })
+            else { return nil }
+            let lowerDigits = body.replacingOccurrences(of: "?", with: "0")
+            let upperDigits = body.replacingOccurrences(of: "?", with: "F")
+            guard
+                let lower = unicodeScalar(lowerDigits),
+                let upper = unicodeScalar(upperDigits)
+            else { return nil }
+            return lower...upper
+        }
+
+        let endpoints = body.split(separator: "-", omittingEmptySubsequences: false)
+        guard
+            (1...2).contains(endpoints.count),
+            let lower = unicodeScalar(String(endpoints[0])),
+            let upper = unicodeScalar(String(endpoints[endpoints.count - 1])), lower <= upper
+        else { return nil }
+        return lower...upper
+    }
+
+    private static func unicodeScalar(_ digits: String) -> UInt32? {
+        guard (1...6).contains(digits.utf8.count), digits.allSatisfy(\.isHexDigit),
+            let scalar = UInt32(digits, radix: 16), scalar <= 0x10_FFFF
+        else { return nil }
+        return scalar
+    }
+
+    /// CSS comments behave as whitespace tokens. In this micro-syntax their
+    /// positions are already token boundaries, so remove them without adding a
+    /// literal whitespace character that would make a valid range invalid.
+    private static func removingComments(from source: String) -> String? {
+        var output = ""
+        var index = source.startIndex
+        while index < source.endIndex {
+            guard source[index...].hasPrefix("/*") else {
+                output.append(source[index])
+                index = source.index(after: index)
+                continue
             }
+            guard let end = source[index...].range(of: "*/")?.upperBound else { return nil }
+            index = end
         }
-        return RangeSet(ranges)
+        return output
     }
 }
 

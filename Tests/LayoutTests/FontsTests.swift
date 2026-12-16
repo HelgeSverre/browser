@@ -19,6 +19,25 @@ struct FontsTests {
         )
     }
 
+    @Test("Unicode range descriptors normalize token boundaries and scalar ranges")
+    func serializesUnicodeRanges() throws {
+        #expect(FontFaceRule.serializedUnicodeRange("u+0041, U+4?") == "U+41, U+40-4F")
+        #expect(FontFaceRule.serializedUnicodeRange("u/**/+/**/a/**/?") == "U+A0-AF")
+        #expect(FontFaceRule.serializedUnicodeRange("u+1e-20") == "U+1E-20")
+        #expect(FontFaceRule.serializedUnicodeRange("U+10FFFF") == "U+10FFFF")
+        #expect(FontFaceRule.serializedUnicodeRange("u+110000") == nil)
+        #expect(FontFaceRule.serializedUnicodeRange("u +41") == nil)
+
+        let face = try #require(
+            StyleSheet(
+                "@font-face { font-family: Example; src: url(example.woff2); unicode-range: U+0041-0042 }",
+                viewportWidth: 320
+            ).fontFaces.first
+        )
+        #expect(face.unicodeRange?.contains(0x41) == true)
+        #expect(face.unicodeRange?.contains(0x43) == false)
+    }
+
     @Test("generic monospace resolves to a usable font")
     func resolvesGeneric() {
         let font = FontBook(fonts: [:]).font(family: "monospace", size: 17, weight: 400, italic: false)
