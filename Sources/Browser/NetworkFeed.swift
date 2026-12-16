@@ -33,6 +33,7 @@ struct NetworkRequest: Identifiable, Equatable, Sendable {
         var mediaType: String?
         /// Whether `data` is only the start of what came back.
         var truncated = false
+        var charset: String?
     }
 
     /// When the newest document reached each point, since it began to load.
@@ -108,7 +109,12 @@ extension NetworkFeed {
             clear: { log.clear() },
             body: { id in
                 log.body(for: id).map {
-                    NetworkRequest.Body(data: $0.data, mediaType: $0.mediaType, truncated: $0.truncated)
+                    NetworkRequest.Body(
+                        data: $0.data,
+                        mediaType: $0.mediaType,
+                        truncated: $0.truncated,
+                        charset: $0.charset
+                    )
                 }
             },
             recording: Option(get: { log.isRecording }, set: { log.isRecording = $0 }),

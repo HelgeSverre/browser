@@ -1,5 +1,6 @@
 import Foundation
 import Interface
+import Networking
 import Testing
 
 @testable import Browser
@@ -375,6 +376,58 @@ struct NetworkFormatTests {
         #expect(NetworkDetail.phases(for: instant).map(\.start) == [0, 0])
     }
 
+    @Test func recordedTextUsesTheSelectedResponseCharset() throws {
+        let log = NetworkLog()
+        let feed = NetworkFeed(log)
+        feed.recording.set(true)
+        let source = NetworkLog.Source(log.navigate(), kind: .fetch)
+        let url = try #require(URL(string: "https://example.test/text"))
+        let bytes = Data([0x63, 0x61, 0x66, 0xE9, 0x20, 0x80])
+        source.begin(url, method: "POST").finish(
+            Response(
+                data: bytes,
+                url: url,
+                status: 200,
+                mimeType: nil,
+                headers: ["Content-Type": [#"text/plain; charset="ISO-8859-1""#]]
+            )
+        )
+        let request = try #require(feed.snapshot().first)
+        let headers = NetworkDetail.headerGroups(for: request)
+        #expect(headers.first?.items.contains(KeyValueItem("Method", "POST")) == true)
+        let body = try #require(feed.body(request.id))
+        #expect(body.data == bytes)
+        let response = NetworkDetail.response(for: request, body: body)
+        #expect(response.raw == [CodeLine("café €")])
+        #expect(response.size == "6 bytes")
+    }
+
+    @Test(
+        arguments: [
+            (Data("ø".utf8), nil, "ø"),
+            (Data("ø".utf8), "unknown", "ø"),
+            (Data([0x80, 0x81, 0xE9]), "latin1", "€\u{81}é"),
+            (Data([0xEF, 0xBB, 0xBF, 0xC3, 0xA9]), "windows-1252", "é"),
+            (Data([0xFE, 0xFF, 0x00, 0xE9]), "utf-16le", "é"),
+            (Data([0xFF, 0xFE, 0xE9, 0x00, 0x41]), "utf-8", "é\u{FFFD}"),
+            (Data([0x00, 0xE9]), "utf-16be", "é"),
+            (Data([0x3D, 0xD8, 0x00]), "utf-16", "\u{FFFD}"),
+        ] as [(Data, String?, String)]
+    )
+    func textUsesTheByteOrderMarkThenTheCharsetThenUTF8(data: Data, charset: String?, expected: String) {
+        let body = NetworkRequest.Body(data: data, mediaType: "text/plain", charset: charset)
+        #expect(NetworkDetail.response(for: request(), body: body).raw == [CodeLine(expected)])
+    }
+
+    @Test func responseLimitsBytesBeforeDecoding() {
+        let cap = NetworkDetail.largestBody
+        let data = Data(repeating: 0xE9, count: cap + 1)
+        let body = NetworkRequest.Body(data: data, mediaType: "text/plain", charset: "windows-1252")
+        let response = NetworkDetail.response(for: request(), body: body)
+        #expect(response.truncated)
+        #expect(response.raw?.first?.text.count == cap)
+    }
+
     @Test func aBodyIsShownAsTextSetOutAsJSONOrDescribedInWords() {
         typealias Body = NetworkRequest.Body
         func text(_ lines: [CodeLine]?) -> String? { lines?.map(\.text).joined(separator: "\n") }
@@ -389,6 +442,16 @@ struct NetworkFormatTests {
         #expect(text(found.raw) == #"{"error":"not_found","count":2}"#)
         #expect(text(found.formatted) == "{\n  \"error\": \"not_found\",\n  \"count\": 2\n}")
         #expect(found.note == nil)
+        let encoded = NetworkDetail.response(
+            for: request(),
+            body: Body(
+                data: Data([0x5B, 0x22, 0xE9, 0x22, 0x5D]),
+                mediaType: "application/json",
+                charset: "latin1"
+            )
+        )
+        #expect(text(encoded.raw) == #"["é"]"#)
+        #expect(text(encoded.formatted) == "[\n  \"é\"\n]")
         // JSON by its type that does not read as JSON, and text of another type, are shown as they came.
         let broken = NetworkDetail.response(
             for: request(),
@@ -417,7 +480,7 @@ struct NetworkFormatTests {
         }
         let binary = NetworkDetail.response(
             for: image,
-            body: Body(data: Data([0x89, 0x50, 0, 1]), mediaType: "image/png")
+            body: Body(data: Data([0x89, 0x50, 0, 1]), mediaType: "image/png", charset: "latin1")
         )
         #expect(binary.raw == nil && binary.note == "Image, 61.0 kB. Binary data is not shown.")
         #expect(binary.size == "4 bytes")

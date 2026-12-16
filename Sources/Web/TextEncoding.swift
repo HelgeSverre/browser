@@ -1,6 +1,75 @@
 import Foundation
 import JavaScript
 
+/// Decoding for captured response text. The JavaScript TextDecoder shares the
+/// encoding labels, but its streaming implementation supports only UTF-8.
+package enum WebTextEncoding {
+    case utf8, utf16LE, utf16BE, windows1252
+
+    init?(label: String) {
+        let whitespace = CharacterSet(charactersIn: "\t\n\u{C}\r ")
+        switch label.trimmingCharacters(in: whitespace).lowercased() {
+        case "utf-8", "utf8", "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "x-unicode20utf8":
+            self = .utf8
+        case "utf-16be", "unicodefffe":
+            self = .utf16BE
+        case "utf-16le", "utf-16", "csunicode", "iso-10646-ucs-2", "ucs-2", "unicode", "unicodefeff":
+            self = .utf16LE
+        case "windows-1252", "ansi_x3.4-1968", "ascii", "cp1252", "cp819", "csisolatin1", "ibm819",
+            "iso-8859-1", "iso-ir-100", "iso8859-1", "iso88591", "iso_8859-1", "iso_8859-1:1987",
+            "l1", "latin1", "us-ascii", "x-cp1252":
+            self = .windows1252
+        default: return nil
+        }
+    }
+
+    /// A leading byte order mark overrides the supplied label. Incomplete
+    /// sequences at the end of a captured prefix use replacement characters.
+    package static func decode(_ bytes: Data, charset: String?) -> String {
+        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
+            return String(decoding: bytes.dropFirst(3), as: UTF8.self)
+        }
+        if bytes.starts(with: [0xFF, 0xFE]) { return utf16LE.decode(bytes.dropFirst(2)) }
+        if bytes.starts(with: [0xFE, 0xFF]) { return utf16BE.decode(bytes.dropFirst(2)) }
+        return (charset.flatMap(Self.init(label:)) ?? .utf8).decode(bytes)
+    }
+
+    private func decode(_ bytes: Data) -> String {
+        switch self {
+        case .utf8:
+            return String(decoding: bytes, as: UTF8.self)
+        case .utf16LE, .utf16BE:
+            var units: [UInt16] = []
+            units.reserveCapacity((bytes.count + 1) / 2)
+            var iterator = bytes.makeIterator()
+            while let first = iterator.next() {
+                guard let second = iterator.next() else {
+                    // A partial surrogate pair is one incomplete sequence.
+                    if !UTF16.isLeadSurrogate(units.last ?? 0) { units.append(0xFFFD) }
+                    break
+                }
+                let unit = UInt16(first) | UInt16(second) << 8
+                units.append(self == .utf16LE ? unit : unit.byteSwapped)
+            }
+            return String(decoding: units, as: UTF16.self)
+        case .windows1252:
+            // Only 0x80...0x9F differ from Latin-1. Preserve the control
+            // bytes for which Foundation's Windows-1252 decoder fails.
+            let replacements: [Unicode.Scalar] = [
+                "€", "\u{81}", "‚", "ƒ", "„", "…", "†", "‡", "ˆ", "‰", "Š", "‹", "Œ", "\u{8D}", "Ž", "\u{8F}",
+                "\u{90}", "‘", "’", "“", "”", "•", "–", "—", "˜", "™", "š", "›", "œ", "\u{9D}", "ž", "Ÿ",
+            ]
+            var text = String.UnicodeScalarView()
+            for byte in bytes {
+                text.append(
+                    (0x80...0x9F).contains(byte) ? replacements[Int(byte) - 0x80] : Unicode.Scalar(byte)
+                )
+            }
+            return String(text)
+        }
+    }
+}
+
 /// Installs the Encoding Standard's UTF-8 codecs in one JavaScript realm.
 /// A document or worker owns one installer for the lifetime of its realm.
 final class TextEncodingInstaller {
@@ -89,7 +158,9 @@ final class TextEncodingInstaller {
                 in: context,
                 defaultingTo: "utf-8"
             )
-            guard Self.isUTF8(label) else { throw JSError.range("The encoding label is not supported") }
+            guard WebTextEncoding(label: label) == .utf8 else {
+                throw JSError.range("The encoding label is not supported")
+            }
             let options = Self.argument(at: 1, in: arguments)
             let fatal = try Self.option("fatal", in: options, context: context)
             let ignoreBOM = try Self.option("ignoreBOM", in: options, context: context)
@@ -162,15 +233,6 @@ final class TextEncodingInstaller {
     private static func option(_ name: String, in value: JSValue, context: JSContext) throws -> Bool {
         if case .undefined = value { return false }
         return try context.property(name, of: value).isTruthy
-    }
-
-    private static func isUTF8(_ label: String) -> Bool {
-        let whitespace = CharacterSet(charactersIn: "\t\n\u{C}\r ")
-        switch label.trimmingCharacters(in: whitespace).lowercased() {
-        case "utf-8", "utf8", "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "x-unicode20utf8":
-            return true
-        default: return false
-        }
     }
 
     private static func encodeInto(_ input: String, capacity: Int) -> (read: Int, bytes: [UInt8]) {

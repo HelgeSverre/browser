@@ -24,8 +24,13 @@ struct DocumentNetwork: Sendable {
             initiator: position.flatMap { URL(string: $0.address) } ?? url,
             line: position?.line,
             policy: policy
-        ) { [weak console] address, status in
-            console?.recordNetworkFailure(method: "GET", address: address, status: status, position: position)
+        ) { [weak console] method, address, status in
+            console?.recordNetworkFailure(
+                method: method,
+                address: address,
+                status: status,
+                position: position
+            )
         }
     }
 }
