@@ -18,7 +18,13 @@ final class AddressField: NSView, NSTextFieldDelegate {
     /// The suggestions shown under the field while the user types.
     let suggestions = AddressSuggestions()
 
-    let star = IconButton(.star, label: "Bookmark This Page", size: .field)
+    let star = IconButton(
+        .star,
+        label: "Bookmark This Page",
+        size: .field,
+        help: "Bookmark This Page",
+        shortcut: "⌘D"
+    )
     /// Off shows only the site of a web address while the field is without the keyboard.
     var showsFullAddress = true {
         didSet { if showsFullAddress != oldValue { render() } }

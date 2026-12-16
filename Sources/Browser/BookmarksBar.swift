@@ -91,7 +91,7 @@ final class BookmarkBarItem: NSView {
         button = ItemButton(title, leading: leading)
         super.init(frame: .zero)
         button.onPress = { [weak self] in self?.onPress() }
-        if case .link(let url) = kind { button.toolTip = "\(title)\n\(url.absoluteString)" }
+        if case .link(let url) = kind { button.help = "\(title)\n\(url.absoluteString)" }
         addSubview(button)
     }
 

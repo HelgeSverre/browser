@@ -794,7 +794,7 @@ final class FavoriteTile: StartControl {
         square.addSubview(letter)
         addSubview(square)
         addSubview(label)
-        toolTip = "\(title)\n\(favorite.url.absoluteString)"
+        help = "\(title)\n\(favorite.url.absoluteString)"
     }
 
     override func layout() {

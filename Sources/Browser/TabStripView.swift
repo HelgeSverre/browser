@@ -78,8 +78,14 @@ final class TabStripView: NSView {
     private var drag: Drag?
     /// True while the pieces settle after a drop, so they slide to their places.
     private var isSettling = false
-    let newTab = IconButton(.plus, label: "New Tab", size: .strip)
-    let search = IconButton(.chevronDown, label: "Search Tabs", size: .strip)
+    let newTab = IconButton(.plus, label: "New Tab", size: .strip, help: "New Tab", shortcut: "⌘T")
+    let search = IconButton(
+        .chevronDown,
+        label: "Search Tabs",
+        size: .strip,
+        help: "Search Tabs",
+        shortcut: "⇧⌘A"
+    )
     private let tabArea = TabArea()
     private var items: [TabID: TabItem] = [:]
     private var chips: [GroupID: Pill] = [:]

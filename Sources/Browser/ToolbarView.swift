@@ -5,13 +5,18 @@ import Interface
 /// Presses on its empty space reach the chrome view, which drags the window.
 @MainActor
 final class ToolbarView: NSView {
-    let back = IconButton(.back, label: "Back")
-    let forward = IconButton(.forward, label: "Forward")
-    let reload = IconButton(.reload, label: "Reload")
+    let back = IconButton(.back, label: "Back", help: "Back", shortcut: "⌘[")
+    let forward = IconButton(.forward, label: "Forward", help: "Forward", shortcut: "⌘]")
+    let reload = IconButton(.reload, label: "Reload", help: "Reload", shortcut: "⌘R")
     let address = AddressField()
     let downloads = IconButton(.download, label: "Downloads")
-    let bookmarksPanel = IconButton(.sidebar, label: "Bookmarks Panel")
-    let more = IconButton(.more, label: "Menu")
+    let bookmarksPanel = IconButton(
+        .sidebar,
+        label: "Bookmarks Panel",
+        help: "Bookmarks Panel",
+        shortcut: "⇧⌘B"
+    )
+    let more = IconButton(.more, label: "Menu", help: "Menu")
 
     init() {
         super.init(frame: .zero)
@@ -21,7 +26,7 @@ final class ToolbarView: NSView {
         back.isEnabled = false
         forward.isEnabled = false
         downloads.isEnabled = false
-        downloads.toolTip = "Downloads are not available yet"
+        downloads.help = "Downloads are not available yet"
         bookmarksPanel.action = #selector(BrowserWindow.toggleBookmarksPanel(_:))
         more.onPress = { [weak self] in self?.showMenu() }
         for view in ordered { addSubview(view) }
