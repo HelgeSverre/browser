@@ -430,15 +430,30 @@ extension ViewportTests {
             #expect(state() == ["side", "side", "on"])
         }
 
-        // The command is Shift-Command-B, checked while the panel is open.
+        // The command is Option-Command-B, checked while the panel is open.
         let menu = try #require(MenuCommands.mainMenu().main.items.first { $0.title == "Bookmarks" }?.submenu)
         let item = try #require(menu.items.first { $0.title == "Bookmarks Panel" })
         #expect(item.action == #selector(BrowserWindow.toggleBookmarksPanel(_:)))
-        #expect(item.keyEquivalent == "b" && item.keyEquivalentModifierMask == [.command, .shift])
+        #expect(item.keyEquivalent == "b" && item.keyEquivalentModifierMask == [.command, .option])
         #expect(window.validateMenuItem(item) && item.state == .on)
         window.toggleBookmarksPanel(item)
         #expect(window.validateMenuItem(item) && item.state == .off)
         #expect(state() == ["top", "top", "off"])
+
+        // Shift-Command-B hides the bookmarks from wherever they show and puts them back there.
+        let show = try #require(menu.items.first { $0.title == "Show Bookmarks Bar" })
+        #expect(show.action == #selector(BrowserWindow.toggleBookmarksBar(_:)))
+        #expect(show.keyEquivalent == "b" && show.keyEquivalentModifierMask == [.command, .shift])
+        for position in [Settings.BookmarksPosition.top, .bottom, .side] {
+            settings.update { $0.bookmarksPosition = position }
+            #expect(window.validateMenuItem(show) && show.state == .on)
+            window.toggleBookmarksBar(show)
+            #expect(settings.value.bookmarksPosition == .hidden)
+            #expect(window.validateMenuItem(show) && show.state == .off)
+            window.toggleBookmarksBar(show)
+            #expect(settings.value.bookmarksPosition == position)
+        }
+        settings.update { $0.bookmarksPosition = .top }
 
         // A window opened while the panel shows has no earlier position, so it returns to the top.
         settings.update { $0.bookmarksPosition = .bottom }

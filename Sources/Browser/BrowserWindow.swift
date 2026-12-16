@@ -47,11 +47,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         didSet {
             guard bookmarksPosition != oldValue else { return }
             if bookmarksPosition != .side { positionWithoutPanel = bookmarksPosition }
+            if bookmarksPosition != .hidden { positionWhenShown = bookmarksPosition }
             placeBookmarks()
         }
     }
     /// Where the bookmarks were before the panel opened; closing the panel puts them back there.
     private(set) var positionWithoutPanel = ChromeLayout.Position.top
+    /// Where the bookmarks last showed; showing them again after hiding puts them back there.
+    private(set) var positionWhenShown = ChromeLayout.Position.top
     /// How wide the profile wants the bookmarks panel, inside the range the window allows.
     private(set) var panelWidth: CGFloat {
         didSet { if panelWidth != oldValue { placeBookmarks() } }
@@ -188,6 +191,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         self.profile = profile
         bookmarksPosition = ChromeLayout.supported(profile.settings.value.bookmarksPosition)
         if bookmarksPosition != .side { positionWithoutPanel = bookmarksPosition }
+        if bookmarksPosition != .hidden { positionWhenShown = bookmarksPosition }
         panelWidth = ChromeLayout.panelWidth(for: profile.settings.value.sidePanelWidth)
         let window = WindowChrome.makeWindow(size: NSSize(width: 1280, height: 900))
         super.init(window: window)
@@ -272,6 +276,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// change goes to the profile, so every window and the settings page follow it.
     @objc func toggleBookmarksPanel(_ sender: Any?) {
         let next = bookmarksPosition == .side ? positionWithoutPanel : .side
+        profile.settings.update { $0.bookmarksPosition = next }
+    }
+
+    /// Hide the bookmarks wherever they show, or show them again where they last were.
+    @objc func toggleBookmarksBar(_ sender: Any?) {
+        let next = bookmarksPosition == .hidden ? positionWhenShown : .hidden
         profile.settings.update { $0.bookmarksPosition = next }
     }
 
@@ -583,6 +593,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if let enabled = validateTabCommand(item) { return enabled }
         if item.action == #selector(toggleBookmarksPanel(_:)) {
             item.state = bookmarksPosition == .side ? .on : .off
+        }
+        if item.action == #selector(toggleBookmarksBar(_:)) {
+            item.state = bookmarksPosition == .hidden ? .off : .on
         }
         return MenuCommands.isEnabled(item.action, in: self)
     }

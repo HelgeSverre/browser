@@ -14,7 +14,7 @@ final class ToolbarView: NSView {
         .sidebar,
         label: "Bookmarks Panel",
         help: "Bookmarks Panel",
-        shortcut: "⇧⌘B"
+        shortcut: "⌥⌘B"
     )
     let more = IconButton(.more, label: "Menu", help: "Menu")
 

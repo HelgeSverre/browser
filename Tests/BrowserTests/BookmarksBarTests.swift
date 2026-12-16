@@ -526,7 +526,8 @@ extension ViewportTests {
         let menu = MenuCommands.mainMenu().main.items.first { $0.title == "Bookmarks" }?.submenu
         #expect(
             menu?.items.map(\.title) == [
-                "Bookmark This Page", "New Folder…", "Import Bookmarks…", "", "Bookmarks Panel", "",
+                "Bookmark This Page", "New Folder…", "Import Bookmarks…", "", "Show Bookmarks Bar",
+                "Bookmarks Panel", "",
                 "Pin to Favorites", "Unpin from Favorites",
             ]
         )
@@ -546,7 +547,8 @@ extension ViewportTests {
         // The tree is listed to open from, then again with each bookmark's commands.
         #expect(
             try menu().items.map(\.title) == [
-                "Bookmark This Page", "New Folder…", "Import Bookmarks…", "", "Bookmarks Panel", "",
+                "Bookmark This Page", "New Folder…", "Import Bookmarks…", "", "Show Bookmarks Bar",
+                "Bookmarks Panel", "",
                 "Pin to Favorites", "Unpin from Favorites",
                 "", "Alpha", "Beta", "Reading", "", "Manage Bookmarks",
             ]
@@ -574,7 +576,7 @@ extension ViewportTests {
         try browser.profile.bookmarks.update { try $0.add(extra, to: $0.bar, at: 0) }
         BookmarksMenu.shared.fill(kept, from: window.bookmarks)
         #expect(
-            kept.items.map(\.title).dropFirst(8) == [
+            kept.items.map(\.title).dropFirst(9) == [
                 "", "Zeta", "Alpha", "Beta", "Reading", "", "Manage Bookmarks",
             ]
         )
@@ -583,7 +585,8 @@ extension ViewportTests {
         BookmarksMenu.shared.fill(kept, from: nil)
         #expect(
             kept.items.map(\.title) == [
-                "Bookmark This Page", "New Folder…", "Import Bookmarks…", "", "Bookmarks Panel", "",
+                "Bookmark This Page", "New Folder…", "Import Bookmarks…", "", "Show Bookmarks Bar",
+                "Bookmarks Panel", "",
                 "Pin to Favorites", "Unpin from Favorites",
             ]
         )

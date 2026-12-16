@@ -19,10 +19,17 @@ extension BrowserWindow {
         .separator(in: .bookmarks),
         MenuCommand(
             menu: .bookmarks,
+            title: "Show Bookmarks Bar",
+            action: #selector(toggleBookmarksBar(_:)),
+            key: "b",
+            modifiers: [.command, .shift]
+        ),
+        MenuCommand(
+            menu: .bookmarks,
             title: "Bookmarks Panel",
             action: #selector(toggleBookmarksPanel(_:)),
             key: "b",
-            modifiers: [.command, .shift]
+            modifiers: [.command, .option]
         ),
     ]
 
