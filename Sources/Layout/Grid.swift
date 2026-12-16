@@ -160,6 +160,8 @@ extension Engine {
     fileprivate struct GridPlacement {
         var columns: Range<Int>
         var rows: Range<Int>
+
+        var transposed: GridPlacement { GridPlacement(columns: rows, rows: columns) }
     }
 
     fileprivate struct GridAxisPlacement {
@@ -436,10 +438,28 @@ extension Engine {
         areas: [String: GridPlacement],
         flow: String
     ) -> [GridPlacement] {
-        var used: Set<GridCell> = []
-        var cursor = (row: 0, column: 0)
-        let columnFlow = flow.contains("column")
         let dense = flow.contains("dense")
+        // The column algorithm is the row algorithm with the axes exchanged.
+        if flow.contains("column") {
+            return placeGridRows(
+                items,
+                columns: &rows,
+                rows: &columns,
+                areas: areas.mapValues(\.transposed),
+                dense: dense
+            ).map(\.transposed)
+        }
+        return placeGridRows(items, columns: &columns, rows: &rows, areas: areas, dense: dense)
+    }
+
+    private func placeGridRows(
+        _ items: [Box],
+        columns: inout GridTrackList,
+        rows: inout GridTrackList,
+        areas: [String: GridPlacement],
+        dense: Bool
+    ) -> [GridPlacement] {
+        var used: Set<GridCell> = []
         let candidates = items.enumerated().map { index, item in
             let area = areas[item["grid-area"]]
             let column = columns.placements[index]
@@ -470,115 +490,61 @@ extension Engine {
             }
         }
 
-        // In the major flow direction, items fixed to the minor axis are placed
-        // before items automatic in both axes. Sparse packing advances only
-        // among items handled by this step; dense packing always starts at zero.
-        if columnFlow {
-            var nextRowByColumn: [Int: Int] = [:]
-            for index in candidates.indices {
-                let candidate = candidates[index]
-                guard result[index] == nil, let columnRange = candidate.columns else { continue }
-                let start = gridFindRow(
-                    used: used,
-                    columns: columnRange,
-                    rowSpan: candidate.rowSpan,
-                    startRow: dense ? 0 : nextRowByColumn[columnRange.lowerBound] ?? 0
-                )
-                let placement = GridPlacement(
-                    columns: columnRange,
-                    rows: start..<(start + candidate.rowSpan)
-                )
-                occupy(placement, at: index)
-                if !dense {
-                    for column in placement.columns {
-                        nextRowByColumn[column] = max(nextRowByColumn[column] ?? 0, placement.rows.upperBound)
-                    }
-                }
-            }
-        } else {
-            var nextColumnByRow: [Int: Int] = [:]
-            for index in candidates.indices {
-                let candidate = candidates[index]
-                guard result[index] == nil, let rowRange = candidate.rows else { continue }
-                let start = gridFind(
-                    used: used,
-                    rows: rowRange,
-                    columnSpan: candidate.columnSpan,
-                    startColumn: dense ? 0 : nextColumnByRow[rowRange.lowerBound] ?? 0
-                )
-                let placement = GridPlacement(
-                    columns: start..<(start + candidate.columnSpan),
-                    rows: rowRange
-                )
-                occupy(placement, at: index)
-                if !dense {
-                    for row in placement.rows {
-                        nextColumnByRow[row] = max(nextColumnByRow[row] ?? 0, placement.columns.upperBound)
-                    }
-                }
+        // Place row-locked items before starting the general cursor. In
+        // sparse mode each row remembers the last column filled in this phase.
+        var nextColumnByRow: [Int: Int] = [:]
+        for index in candidates.indices {
+            let item = candidates[index]
+            guard result[index] == nil, let lockedRows = item.rows else { continue }
+            let start = gridFind(
+                used: used,
+                rows: lockedRows,
+                columnSpan: item.columnSpan,
+                startColumn: dense ? 0 : lockedRows.compactMap { nextColumnByRow[$0] }.max() ?? 0
+            )
+            let placement = GridPlacement(columns: start..<(start + item.columnSpan), rows: lockedRows)
+            occupy(placement, at: index)
+            if !dense {
+                for row in lockedRows { nextColumnByRow[row] = placement.columns.upperBound }
             }
         }
 
-        for index in candidates.indices {
-            guard result[index] == nil else { continue }
-            let candidate = candidates[index]
-            var placement: GridPlacement
-            var cursorTracksPlacement = true
-            if columnFlow, let rowRange = candidate.rows {
-                var column = dense ? 0 : cursor.column
-                if !dense, rowRange.lowerBound < cursor.row { column += 1 }
-                let start = gridFind(
+        // The implicit grid must accommodate every definite column and the
+        // largest automatic span, even if that item is last in source order.
+        for item in candidates {
+            columns.extend(to: item.columns?.upperBound ?? item.columnSpan)
+        }
+
+        var cursor = (row: 0, column: 0)
+        return candidates.indices.map { index in
+            if let placed = result[index] { return placed }
+            if dense { cursor = (0, 0) }
+            let item = candidates[index]
+            let placement: GridPlacement
+            if let lockedColumns = item.columns {
+                if lockedColumns.lowerBound < cursor.column { cursor.row += 1 }
+                let row = gridFindRow(
                     used: used,
-                    rows: rowRange,
-                    columnSpan: candidate.columnSpan,
-                    startColumn: column
+                    columns: lockedColumns,
+                    rowSpan: item.rowSpan,
+                    startRow: cursor.row
                 )
-                placement = GridPlacement(
-                    columns: start..<(start + candidate.columnSpan),
-                    rows: rowRange
-                )
-                cursor = (rowRange.lowerBound, start)
-                cursorTracksPlacement = false
-            } else if !columnFlow, let columnRange = candidate.columns {
-                var row = dense ? 0 : cursor.row
-                if !dense, columnRange.lowerBound < cursor.column { row += 1 }
-                let start = gridFindRow(
-                    used: used,
-                    columns: columnRange,
-                    rowSpan: candidate.rowSpan,
-                    startRow: row
-                )
-                placement = GridPlacement(columns: columnRange, rows: start..<(start + candidate.rowSpan))
-                cursor = (start, columnRange.lowerBound)
-                cursorTracksPlacement = false
-            } else if columnFlow {
-                placement = gridAutoColumnPlacement(
-                    used: used,
-                    rowCount: rows.tracks.count,
-                    columnSpan: candidate.columnSpan,
-                    rowSpan: candidate.rowSpan,
-                    startRow: dense ? 0 : cursor.row,
-                    startColumn: dense ? 0 : cursor.column
-                )
+                placement = GridPlacement(columns: lockedColumns, rows: row..<(row + item.rowSpan))
+                cursor = (row, lockedColumns.lowerBound)
             } else {
                 placement = gridAutoRowPlacement(
                     used: used,
                     columnCount: columns.tracks.count,
-                    columnSpan: candidate.columnSpan,
-                    rowSpan: candidate.rowSpan,
-                    startRow: dense ? 0 : cursor.row,
-                    startColumn: dense ? 0 : cursor.column
+                    columnSpan: item.columnSpan,
+                    rowSpan: item.rowSpan,
+                    startRow: cursor.row,
+                    startColumn: cursor.column
                 )
-            }
-
-            occupy(placement, at: index)
-            if cursorTracksPlacement, columnFlow {
-                cursor = (placement.rows.upperBound, placement.columns.lowerBound)
-            } else if cursorTracksPlacement {
                 cursor = (placement.rows.lowerBound, placement.columns.upperBound)
             }
+            occupy(placement, at: index)
+            return placement
         }
-        return result.map { $0! }
     }
 
     fileprivate func gridLinePosition(_ value: String, explicitTrackCount: Int) -> Int? {
@@ -640,41 +606,6 @@ extension Engine {
         return GridPlacement(
             columns: 0..<horizontalSpan,
             rows: lastRow..<(lastRow + verticalSpan)
-        )
-    }
-
-    fileprivate func gridAutoColumnPlacement(
-        used: Set<GridCell>,
-        rowCount: Int,
-        columnSpan: Int,
-        rowSpan: Int,
-        startRow: Int,
-        startColumn: Int
-    ) -> GridPlacement {
-        let rows = min(Self.gridTrackLimit, max(1, max(rowCount, rowSpan)))
-        let verticalSpan = min(rows, max(1, rowSpan))
-        let horizontalSpan = min(Self.gridTrackLimit, max(1, columnSpan))
-        let lastRow = rows - verticalSpan
-        let lastColumn = Self.gridTrackLimit - horizontalSpan
-        var row = min(lastRow, max(0, startRow))
-        var column = min(lastColumn, max(0, startColumn))
-
-        while column <= lastColumn {
-            while row <= lastRow {
-                let placement = GridPlacement(
-                    columns: column..<(column + horizontalSpan),
-                    rows: row..<(row + verticalSpan)
-                )
-                if !gridIntersects(used, placement) { return placement }
-                row += 1
-            }
-            column += 1
-            row = 0
-        }
-
-        return GridPlacement(
-            columns: lastColumn..<(lastColumn + horizontalSpan),
-            rows: 0..<verticalSpan
         )
     }
 
