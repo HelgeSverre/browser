@@ -2,25 +2,32 @@ import Foundation
 import JavaScript
 import Networking
 
-extension ScriptBridge {
-    func installFetch() {
-        fetches.installResponse(in: context)
-        window.defineHostFunction("fetch") { [weak self] arguments in
-            guard let self else { return .undefined }
+extension ScriptFetches {
+    func install(
+        in context: JSContext,
+        referrerPolicy: ReferrerPolicy? = nil,
+        settings: @escaping () -> (URL, ScriptPolicy)
+    ) {
+        installResponse(in: context)
+        context.globalObject.defineHostFunction("fetch") { [weak self, weak context] arguments in
+            guard let self, let context else { return .undefined }
             let promise = try context.makePromise()
             do {
                 guard let input = arguments.first else { throw JSError.type("Missing request URL") }
                 let address = try context.string(input)
-                let document = location.url
+                let (client, policy) = settings()
                 guard address.utf8.count <= 65_536,
-                    let url = URL(string: address, relativeTo: document)?.absoluteURL,
+                    let url = URL(string: address, relativeTo: client)?.absoluteURL,
                     url.isWebAddress
                 else { throw JSError.type("Invalid request URL") }
                 let options = try FetchOptions(arguments.dropFirst().first, in: context)
-                try fetches.enqueue(
+                try enqueue(
                     promise,
                     url: url,
-                    document: document,
+                    client: client,
+                    referrer: (options.referrerPolicy ?? referrerPolicy).map {
+                        ScriptReferrer(client, policy: $0)
+                    },
                     credentials: options.credentials,
                     policy: policy.connectionPolicy(sameOriginOnly: options.sameOriginOnly)
                 )
@@ -37,6 +44,7 @@ extension ScriptBridge {
 private struct FetchOptions {
     var credentials: ScriptCredentials = .sameOrigin
     var sameOriginOnly = false
+    var referrerPolicy: ReferrerPolicy?
 
     init(_ options: JSValue?, in context: JSContext) throws {
         switch options {
@@ -55,7 +63,12 @@ private struct FetchOptions {
             default: throw JSError.type("GET request cannot have a body")
             }
             let mode = try string("mode", default: "cors")
+            let referrer = try string("referrer", default: "about:client")
+            let policyName = try string("referrerPolicy", default: "")
+            let policy = ReferrerPolicy(rawValue: policyName)
             guard
+                referrer.isEmpty || referrer == "about:client",
+                policyName.isEmpty || policy != nil,
                 let credentials = try ScriptCredentials(
                     rawValue: string("credentials", default: "same-origin")
                 ),
@@ -68,6 +81,7 @@ private struct FetchOptions {
                 throw JSError.type("Unsupported fetch options")
             }
             self.credentials = credentials
+            referrerPolicy = referrer.isEmpty ? .noReferrer : policy
             sameOriginOnly = mode == "same-origin"
         default:
             throw JSError.type("Invalid request options")
