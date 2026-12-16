@@ -15,7 +15,22 @@ extension JSParser {
         var entries: [(JSImportName, String)] = []
         if case .identifier = current.kind {
             entries.append((.named("default"), try bindingIdentifier()))
-            _ = consume(",")
+            if !consume(",") {
+                try expectContextual("from")
+                let specifier = try moduleSpecifier()
+                try consumeSemicolon()
+                for (name, local) in entries {
+                    try declareLexical(local, isConstant: true)
+                    topModuleImports(
+                        JSImportEntry(specifier: specifier, importedName: name, localName: local)
+                    )
+                }
+                topModuleRequests(specifier)
+                return .empty
+            }
+            guard isPunctuator("*") || isPunctuator("{") else {
+                throw JSSyntaxFailure("expected named or namespace import")
+            }
         }
         if consume("*") {
             try expectContextual("as")
@@ -27,6 +42,8 @@ extension JSParser {
                 entries.append((.named(imported), local))
                 if !isPunctuator("}") { try expect(",") }
             }
+        } else {
+            throw JSSyntaxFailure("expected import clause")
         }
         try expectContextual("from")
         let specifier = try moduleSpecifier()
