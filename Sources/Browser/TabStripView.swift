@@ -85,6 +85,8 @@ final class TabStripView: NSView {
                 // The pointer goes through the strip; these serve assistive technology and automation.
                 item.onSelect = { [weak self] in self?.onSelect(id) }
                 item.onClose = { [weak self] in self?.onClose(id) }
+                // The tab speaks for its tile and title; they are not elements of their own.
+                item.setAccessibilityChildren([])
             }
             item.title = title
             item.leading = .letter(title, Self.hue(for: title))
@@ -103,6 +105,7 @@ final class TabStripView: NSView {
             let chip = chips[group.id] ?? Pill(group.name, hue: hue)
             let line = lines[group.id] ?? GroupLine(hue: hue)
             if chips[group.id] == nil {
+                chip.setAccessibilityChildren([])
                 chips[group.id] = chip
                 lines[group.id] = line
                 tabArea.addSubview(line)

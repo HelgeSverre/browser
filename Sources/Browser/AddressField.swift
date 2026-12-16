@@ -44,13 +44,10 @@ final class AddressField: NSView, NSTextFieldDelegate {
         star.isEnabled = false
         for view in [icon, field, star] { addSubview(view) }
         setAccessibilityIdentifier("address-bar")
-        // Assistive technology reads a text field through its cell.
-        for element in [field as NSAccessibilityProtocol, field.cell as NSAccessibilityProtocol?].compactMap(
-            \.self
-        ) {
-            element.setAccessibilityIdentifier("address-field")
-            element.setAccessibilityLabel("Address")
-        }
+        // Assistive technology reads a text field through its cell. Naming the control as well
+        // would list the field twice.
+        field.cell?.setAccessibilityIdentifier("address-field")
+        field.cell?.setAccessibilityLabel("Address")
         star.setAccessibilityIdentifier("bookmark-star")
     }
 
@@ -58,7 +55,9 @@ final class AddressField: NSView, NSTextFieldDelegate {
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
     override func accessibilityLabel() -> String? { "Address bar" }
     override func isAccessibilityEnabled() -> Bool { true }
-    override func accessibilityChildren() -> [Any]? { [field, star] }
+    override func accessibilityChildren() -> [Any]? {
+        NSAccessibility.unignoredChildren(from: [field, star])
+    }
 
     required init?(coder: NSCoder) { nil }
 

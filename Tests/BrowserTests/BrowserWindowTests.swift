@@ -349,6 +349,9 @@ extension ViewportTests {
             ]
         )
         let tabItems = stripItems.prefix(2).compactMap { $0 as? NSAccessibilityProtocol }
+        // A tab speaks for its tile and title, and the field is listed once, as its text field.
+        #expect(stripItems.prefix(2).allSatisfy { children(of: $0).isEmpty })
+        #expect(window.address.keyView.accessibilityIdentifier().isEmpty)
         #expect(tabItems.map { $0.accessibilitySubrole() } == [.tabButtonSubrole, .tabButtonSubrole])
         #expect(tabItems.map { $0.accessibilityValue() as? Int } == [0, 1])
         #expect((strip as? NSAccessibilityProtocol)?.accessibilityValue() as? String == "New Tab")
