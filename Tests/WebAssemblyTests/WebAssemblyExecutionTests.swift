@@ -1,0 +1,226 @@
+import Testing
+import WebAssembly
+
+@Suite("WebAssembly execution")
+struct WebAssemblyExecutionTests {
+    @Test("a typed host function checks arguments before entry and results before return")
+    func hostTypes() throws {
+        var called = false
+        let type = WebAssemblyFunctionType(parameters: [.i64], results: [.i32])
+        let function = WebAssemblyFunction(type: type) { values in
+            called = true
+            return values
+        }
+        #expect(throws: WebAssemblyTrap.typeMismatch) { try function.call([.i32(4)]) }
+        #expect(!called)
+        #expect(throws: WebAssemblyTrap.typeMismatch) { try function.call([.i64(4)]) }
+        #expect(called)
+    }
+
+    @Test("start initializes mutable state once and nested calls retain the caller's operands")
+    func instantiate() throws {
+        let binary = try module([
+            (1, [2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 0, 0]),
+            (2, [1, 1, 101, 1, 104, 0, 0]),  // e.h
+            (3, [3, 0, 0, 1]),
+            (6, [1, 0x7f, 1, 0x41, 1, 0x0b]),
+            (7, [2, 1, 102, 0, 1, 1, 103, 3, 0]),  // function f, global g
+            (8, [3]),
+            (
+                10,
+                code([
+                    [0, 0x20, 0, 0x23, 0, 0x10, 2, 0x24, 0, 0x10, 2, 0x0b],
+                    [0, 0x20, 0, 0x10, 0, 0x0f, 0, 0x0b],
+                    [0, 0x23, 0, 0x10, 0, 0x24, 0, 0x0b],
+                ])
+            ),
+        ])
+        let type = WebAssemblyFunctionType(parameters: [.i32], results: [.i32])
+        let double = WebAssemblyFunction(type: type) { arguments in
+            guard case .i32(let value) = arguments.first else { throw WebAssemblyTrap.typeMismatch }
+            return [.i32(value &* 2)]
+        }
+        func instantiate() throws -> WebAssemblyInstance {
+            try WebAssemblyInstance(
+                module: binary,
+                imports: { item in
+                    item.module == "e" && item.name == "h" ? .function(double) : nil
+                }
+            )
+        }
+        let first = try instantiate()
+        guard case .global(let state) = first.export("g") else {
+            Issue.record("Missing exported global")
+            return
+        }
+        #expect(state.value == .i32(2))
+        #expect(try first.call("f", arguments: [.i32(7)]) == [.i32(14)])
+        #expect(try first.call("f", arguments: [.i32(-5)]) == [.i32(-10)])
+        #expect(state.value == .i32(8))
+        guard case .global(let other) = try instantiate().export("g") else {
+            Issue.record("Missing second exported global")
+            return
+        }
+        #expect(other.value == .i32(2))
+
+        #expect(throws: WebAssemblyLinkError.missingImport(module: "e", name: "h")) {
+            try WebAssemblyInstance(module: binary)
+        }
+        let invalid = WebAssemblyFunction(type: .init(parameters: [], results: [])) { _ in [] }
+        #expect(throws: WebAssemblyLinkError.incompatibleImport(module: "e", name: "h")) {
+            try WebAssemblyInstance(module: binary, imports: { _ in .function(invalid) })
+        }
+        let trap = WebAssemblyFunction(type: type) { _ in throw WebAssemblyTrap.unreachable }
+        #expect(throws: WebAssemblyTrap.unreachable) {
+            try WebAssemblyInstance(module: binary, imports: { _ in .function(trap) })
+        }
+    }
+
+    @Test("a branch table exits a block or the function with just the target results")
+    func branches() throws {
+        let binary = try function(
+            signature: [0x60, 1, 0x7f, 2, 0x7f, 0x7e],
+            body: [
+                0, 0x41, 12, 0x02, 0, 0x42, 5, 0x20, 0, 0x0e, 1, 0, 1, 0x0b,
+                0x1a, 0x42, 6, 0x0b,
+            ]
+        )
+        let instance = try WebAssemblyInstance(module: binary)
+        #expect(try instance.call("f", arguments: [.i32(0)]) == [.i32(12), .i64(6)])
+        #expect(try instance.call("f", arguments: [.i32(-1)]) == [.i32(12), .i64(5)])
+    }
+
+    @Test("loop branches restart with their parameters and both if arms produce results")
+    func loop() throws {
+        let binary = try function(
+            signature: [0x60, 1, 0x7f, 1, 0x7f],
+            body: [
+                1, 1, 0x7f, 0x20, 0, 0x03, 0, 0x21, 1, 0x41, 0, 0x20, 1, 0x0d, 0,
+                0x1a, 0x20, 0, 0x04, 0x7f, 0x41, 5, 5, 0x41, 7, 0x0b, 0x0b, 0x0b,
+            ]
+        )
+        let instance = try WebAssemblyInstance(module: binary)
+        #expect(try instance.call("f", arguments: [.i32(3)]) == [.i32(5)])
+        #expect(try instance.call("f", arguments: [.i32(0)]) == [.i32(7)])
+    }
+
+    @Test("the implicit else arm keeps block parameters and a taken unreachable traps")
+    func implicitElse() throws {
+        let binary = try function(
+            signature: [0x60, 1, 0x7f, 1, 0x7f],
+            body: [
+                1, 1, 0x7f, 0x41, 5, 0x22, 1, 0x20, 0, 0x04, 0, 0, 0x0b,
+                0x41, 6, 0x20, 1, 0x1b, 0x0b,
+            ]
+        )
+        let instance = try WebAssemblyInstance(module: binary)
+        #expect(throws: WebAssemblyTrap.unreachable) { try instance.call("f", arguments: [.i32(-1)]) }
+        #expect(try instance.call("f", arguments: [.i32(0)]) == [.i32(5)])
+    }
+
+    @Test("recursion, operand growth and endless loops exhaust independent budgets")
+    func executionLimits() throws {
+        let recursive = try function(body: [0, 0x10, 0, 0x0b])
+        let deep = try WebAssemblyInstance(module: recursive, limits: .init(maximumCallDepth: 20_000))
+        #expect(throws: WebAssemblyTrap.callDepthExceeded) { try deep.call("f") }
+        let locals = try function(body: [1, 10, 0x7f, 0x0b])
+        let limited = try WebAssemblyInstance(module: locals, limits: .init(maximumStackValues: 9))
+        #expect(throws: WebAssemblyTrap.stackOverflow) { try limited.call("f") }
+        let infinite = try function(body: [0, 0x03, 0x40, 0x0c, 0, 0x0b, 0x0b])
+        let short = try WebAssemblyInstance(module: infinite, limits: .init(fuel: 8))
+        #expect(throws: WebAssemblyTrap.fuelExhausted) { try short.call("f") }
+        var polls = 0
+        let cancellable = try WebAssemblyInstance(
+            module: infinite,
+            isCancelled: {
+                polls += 1
+                return polls > 12
+            }
+        )
+        #expect(throws: WebAssemblyTrap.cancelled) { try cancellable.call("f") }
+    }
+
+    @Test("a global keeps an exported function callable until its last owner releases it")
+    func referenceLifetime() throws {
+        let binary = try module([
+            (1, [1, 0x60, 0, 1, 0x7f]),
+            (3, [1, 0]),
+            (6, [1, 0x70, 1, 0xd2, 0, 0x0b]),
+            (7, [1, 1, 103, 3, 0]),
+            (10, code([[0, 0x23, 0, 0xd1, 0x0b]])),
+        ])
+        weak var observed: WebAssemblyInstance?
+        func getGlobal() throws -> WebAssemblyGlobalInstance {
+            let instance = try WebAssemblyInstance(module: binary)
+            observed = instance
+            guard case .global(let global) = instance.export("g") else {
+                throw WebAssemblyTrap.typeMismatch
+            }
+            return global
+        }
+        func checkReference() throws {
+            let global = try getGlobal()
+            guard case .function(let function?) = global.value else {
+                Issue.record("Missing function in exported global")
+                return
+            }
+            #expect(try function.call() == [.i32(0)])
+            try global.set(.function(nil))
+            #expect(try function.call() == [.i32(1)])
+            try global.set(.function(function))
+        }
+        try checkReference()
+        #expect(observed == nil)
+    }
+
+    @Test("guest imports switch to the callee's globals while sharing the caller's call limit")
+    func guestImports() throws {
+        let reader = try module([
+            (1, [1, 0x60, 0, 1, 0x7f]),
+            (2, [1, 1, 101, 1, 103, 3, 0x7f, 1]),
+            (3, [1, 0]),
+            (7, [1, 1, 102, 0, 0]),
+            (10, code([[0, 0x23, 0, 0x0b]])),
+        ])
+        let shared = WebAssemblyGlobalInstance(.i32(9), mutable: true)
+        let provider = try WebAssemblyInstance(module: reader, imports: { _ in .global(shared) })
+        let caller = try module([
+            (1, [1, 0x60, 0, 1, 0x7f]),
+            (2, [1, 1, 101, 1, 102, 0, 0]),
+            (3, [1, 0]),
+            (7, [1, 1, 102, 0, 1]),
+            (10, code([[0, 0x10, 0, 0x0b]])),
+        ])
+        func consumer(depth: Int) throws -> WebAssemblyInstance {
+            try WebAssemblyInstance(
+                module: caller,
+                limits: .init(maximumCallDepth: depth),
+                imports: { provider.export($0.name) }
+            )
+        }
+        let instance = try consumer(depth: 2)
+        #expect(try instance.call("f") == [.i32(9)])
+        try shared.set(.i32(-2))
+        #expect(try instance.call("f") == [.i32(-2)])
+        #expect(throws: WebAssemblyTrap.callDepthExceeded) { try consumer(depth: 1).call("f") }
+        #expect(throws: WebAssemblyLinkError.incompatibleImport(module: "e", name: "g")) {
+            try WebAssemblyInstance(module: reader, imports: { _ in .global(.init(.i32(0))) })
+        }
+    }
+
+    private func function(signature: [UInt8] = [0x60, 0, 0], body: [UInt8]) throws
+        -> WebAssemblyValidatedModule
+    {
+        try module([(1, [1] + signature), (3, [1, 0]), (7, [1, 1, 102, 0, 0]), (10, code([body]))])
+    }
+
+    private func code(_ bodies: [[UInt8]]) -> [UInt8] {
+        [UInt8(bodies.count)] + bodies.flatMap { [UInt8($0.count)] + $0 }
+    }
+
+    private func module(_ sections: [(UInt8, [UInt8])]) throws -> WebAssemblyValidatedModule {
+        var bytes: [UInt8] = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
+        for (id, payload) in sections { bytes += [id, UInt8(payload.count)] + payload }
+        return try WebAssemblyModule(bytes: bytes).validate()
+    }
+}
