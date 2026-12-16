@@ -801,6 +801,62 @@ final class JSAsyncExecution {
                     )
                 }
             }
+        case .optionalMember(let object, let key):
+            evaluate(object) { objectResult in
+                switch objectResult {
+                case .failure(let error): completion(.failure(error))
+                case .success(let base):
+                    guard !JSInterpreter.isNullish(base) else {
+                        completion(.failure(JSOptionalChainExit()))
+                        return
+                    }
+                    self.evaluate(key) { keyResult in
+                        completion(
+                            keyResult.flatMap { key in
+                                Result {
+                                    try self.interpreter.getValue(
+                                        base,
+                                        self.interpreter.propertyKey(key, of: base)
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        case .optionalChain(let chain):
+            evaluate(chain) { result in
+                if case .failure(let error) = result, error is JSOptionalChainExit {
+                    completion(.success(.undefined))
+                } else {
+                    completion(result)
+                }
+            }
+        case .optionalCall(let callee, let arguments):
+            evaluateCallee(callee) { target in
+                switch target {
+                case .failure(let error): completion(.failure(error))
+                case .success(let target):
+                    guard !JSInterpreter.isNullish(target.0) else {
+                        completion(.failure(JSOptionalChainExit()))
+                        return
+                    }
+                    self.evaluateArguments(arguments) { result in
+                        switch result {
+                        case .failure(let error): completion(.failure(error))
+                        case .success(let values):
+                            completion(
+                                self.strictResult {
+                                    guard JSInterpreter.isCallable(target.0) else {
+                                        throw JSError.type("value is not a function")
+                                    }
+                                    return try self.interpreter.call(target.0, this: target.1, values)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         case .array(let elements):
             evaluateArray(elements, completion: completion)
         case .template(let strings, let expressions):
@@ -899,6 +955,37 @@ final class JSAsyncExecution {
                             )
                         }
                     }
+                }
+            }
+        case .optionalMember(let object, let key):
+            evaluate(object) { objectResult in
+                switch objectResult {
+                case .failure(let error): completion(.failure(error))
+                case .success(let receiver):
+                    guard !JSInterpreter.isNullish(receiver) else {
+                        completion(.failure(JSOptionalChainExit()))
+                        return
+                    }
+                    self.evaluate(key) { keyResult in
+                        switch keyResult {
+                        case .failure(let error): completion(.failure(error))
+                        case .success(let key):
+                            completion(
+                                self.strictResult {
+                                    let property = try self.interpreter.propertyKey(key, of: receiver)
+                                    return (try self.interpreter.getValue(receiver, property), receiver)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        case .optionalChain(let chain):
+            evaluateCallee(chain) { result in
+                if case .failure(let error) = result, error is JSOptionalChainExit {
+                    completion(.success((.undefined, .undefined)))
+                } else {
+                    completion(result)
                 }
             }
         default:

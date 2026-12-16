@@ -9,7 +9,7 @@ enum JSCompletion {
 }
 
 /// Raised inside an optional chain when its base is `undefined` or `null`.
-private struct JSOptionalChainExit: Error {}
+struct JSOptionalChainExit: Error {}
 
 private enum JSLoopStep {
     case proceed
