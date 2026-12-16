@@ -152,11 +152,10 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
 
     // MARK: The page's bookmark
 
-    /// The address of the selected tab when it shows a web page. Pages the shell draws itself have
-    /// no bookmark.
+    /// The address of the selected tab when it shows a web page. The pages the shell draws itself
+    /// have other addresses, so they have no bookmark.
     private var pageURL: URL? {
-        guard let tab = window?.selectedTab, tab.page == nil, let url = tab.current, url.isWebAddress
-        else { return nil }
+        guard let url = window?.selectedTab?.current, url.isWebAddress else { return nil }
         return url
     }
 
@@ -419,7 +418,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
 
     @objc private func openFromMenu(_ item: NSMenuItem) {
         guard let url = url(of: item) else { return }
-        open(url, inNewTab: NSApp.currentEvent?.modifierFlags.contains(.command) == true)
+        open(url, inNewTab: BookmarkLook.opensNewTab(NSApp.currentEvent))
     }
 
     @objc private func openInNewTabFromMenu(_ item: NSMenuItem) {

@@ -53,6 +53,29 @@ struct BookmarksBarLayoutTests {
         #expect(BookmarkLook.title(of: Bookmark(title: "Notes", url: first)) == "Notes")
         #expect(BookmarkLook.leading(of: Bookmark(folder: "Work")) == .icon(.folder))
     }
+
+    @Test func aLinkChosenWithCommandHeldOpensInANewTab() throws {
+        let cases: [(NSEvent.ModifierFlags, Bool)] = [
+            (.command, true), ([.command, .shift], true), (.shift, false), ([], false),
+        ]
+        for (modifiers, newTab) in cases {
+            let event = try #require(
+                NSEvent.mouseEvent(
+                    with: .leftMouseUp,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: 0,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 0
+                )
+            )
+            #expect(BookmarkLook.opensNewTab(event) == newTab)
+        }
+        #expect(!BookmarkLook.opensNewTab(nil))
+    }
 }
 
 /// What automation sees of one element.
@@ -390,6 +413,24 @@ extension ViewportTests {
                 "Work",
             ]
         )
+
+        // An open menu is filled again only when the tree changed, and then shows the new tree.
+        let kept = try menu()
+        let before = kept.items
+        BookmarksMenu.shared.fill(kept, from: window.bookmarks)
+        #expect(kept.items == before)
+        let extra = try link("Zeta", "/tab")
+        try browser.profile.bookmarks.update { try $0.add(extra, to: $0.bar, at: 0) }
+        BookmarksMenu.shared.fill(kept, from: window.bookmarks)
+        #expect(
+            kept.items.map(\.title).dropFirst(3) == [
+                "", "Zeta", "Alpha", "Beta", "Reading", "", "Manage Bookmarks",
+            ]
+        )
+        browser.profile.bookmarks.update { $0.remove(extra.id) }
+        // Without a browser window in front, only the menu's own commands remain.
+        BookmarksMenu.shared.fill(kept, from: nil)
+        #expect(kept.items.map(\.title) == ["Bookmark This Page", "New Folder…", "Import Bookmarks…"])
 
         // Move Up and Move Down step among siblings and stop at the ends.
         #expect(item(manage + ["Alpha", "Move Up"], in: try menu()).map(isEnabled) == false)
@@ -872,6 +913,31 @@ extension ViewportTests {
         window.bookmarks.chooseImportFile = { _, done in done(nil) }
         window.importBookmarks(nil)
         #expect(browser.profile.bookmarks.value == again)
+    }
+
+    @Test func anImportThatOnlyFillsTheBarLeavesNoEmptyFolderBehind() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let file = try temporaryFile(
+            """
+            <DL><p>
+                <DT><H3 PERSONAL_TOOLBAR_FOLDER="true">Toolbar</H3>
+                <DL><p>
+                    <DT><A HREF="https://example.org/one">One</A>
+                </DL><p>
+            </DL><p>
+            """
+        )
+        defer { try? FileManager.default.removeItem(at: file) }
+        window.bookmarks.chooseImportFile = { _, done in done(file) }
+        window.importBookmarks(nil)
+        await window.bookmarks.importing?.value
+        let tree = browser.profile.bookmarks.value
+        #expect(tree.children(of: tree.bar).map(\.title) == ["One"])
+        #expect(tree.children(of: tree.other).isEmpty)
+        #expect(window.bookmarks.bar.other.isHidden)
     }
 
     @Test func anImportThatCannotBeUsedShowsOneAlertAndLeavesTheTreeAlone() async throws {

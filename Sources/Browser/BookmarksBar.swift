@@ -21,6 +21,11 @@ enum BookmarkLook {
         return hues[Int(hash % UInt32(hues.count))]
     }
 
+    /// A link chosen with Command held opens in a new tab.
+    static func opensNewTab(_ event: NSEvent?) -> Bool {
+        event?.modifierFlags.contains(.command) == true
+    }
+
     static func leading(of bookmark: Bookmark) -> Leading {
         guard let url = bookmark.url else { return .icon(.folder) }
         return .letter(title(of: bookmark), hue(for: url))
@@ -403,7 +408,7 @@ final class BookmarksBar: NSView {
     private func press(_ bookmark: Bookmark, _ view: BookmarkBarItem) {
         if let url = bookmark.url {
             folders.close()
-            onOpen(url, NSApp.currentEvent?.modifierFlags.contains(.command) == true)
+            onOpen(url, BookmarkLook.opensNewTab(NSApp.currentEvent))
         } else {
             toggle(.folder(bookmark.id), from: view, alignment: .start)
         }
@@ -679,7 +684,7 @@ final class BookmarkFolderMenu {
                 let bookmark = store.value.node(id)
             else { return }
             if let url = bookmark.url {
-                let inNewTab = NSApp.currentEvent?.modifierFlags.contains(.command) == true
+                let inNewTab = BookmarkLook.opensNewTab(NSApp.currentEvent)
                 close()
                 onOpen(url, inNewTab)
             } else {
