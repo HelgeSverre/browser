@@ -148,18 +148,8 @@ struct ConsoleMessage: Identifiable, Equatable, Sendable {
 }
 
 /// The console of one document, as the shell reads it. A tab has a new feed for each document and
-/// none for a page the shell draws itself.
-///
-/// ADAPTER POINT (#346, #349, #350): the engine's console is not on this branch. When it is, the
-/// one place to connect it is an initializer beside this type that takes the page's `PageConsole`
-/// and the viewport's `Content` actor, and binds:
-/// - `snapshot` to `PageConsole.snapshot`, copying each `Entry` to a `ConsoleMessage`;
-/// - `updates` and `clear` to `PageConsole.updates()` and `PageConsole.clear()`;
-/// - `evaluate` to `Page.evaluateConsole(_:in:session:)`, whose `Page.TaskUpdate` goes to the tab
-///   as any other task update does;
-/// - `expand` to `Page.expandConsole(_:)`, with `Handle` wrapping `PageConsole.Handle`;
-/// - `complete` to `Page.completeConsole(_:in:)`.
-/// `BrowserTab` then sets `console` where it is marked, from the page its content has loaded.
+/// none for a page the shell draws itself. `ConsoleFeed+Page.swift` makes one from the engine's
+/// console.
 struct ConsoleFeed: Sendable {
     /// The entries kept, oldest first.
     var snapshot: @Sendable () -> [ConsoleMessage]
