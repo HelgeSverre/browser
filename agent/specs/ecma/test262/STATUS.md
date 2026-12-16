@@ -784,7 +784,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| unsupported-syntax | 444 |
+| unsupported-syntax | 442 |
 | limit | 110 |
 | assertion | 45 |
 | exception: ReferenceError | 42 |
