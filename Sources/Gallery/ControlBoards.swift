@@ -11,19 +11,22 @@ extension Canvas {
         place(Label(text, style: .labelStrong, tone: .tertiary), x: x - 2, y: y)
     }
 
-    /// Places a list on a raised surface as a popover shows it, and returns the surface.
+    /// Places a list on a raised surface as a popover shows it, and returns the surface. A list
+    /// given less `height` than it needs scrolls.
     @discardableResult
     func surface(
         _ content: NSView,
         kind: PanelSurface.Kind = .menu,
         x: CGFloat,
         y: CGFloat,
-        width: CGFloat? = nil
+        width: CGFloat? = nil,
+        height: CGFloat? = nil
     ) -> PanelSurface {
         let surface = PanelSurface(kind, content: content)
         let size = surface.fittingSize
-        surface.setFrameSize(NSSize(width: width ?? size.width, height: size.height))
+        surface.setFrameSize(NSSize(width: width ?? size.width, height: height ?? size.height))
         place(surface, x: x, y: y)
+        surface.layoutSubtreeIfNeeded()
         return surface
     }
 }
@@ -157,6 +160,37 @@ extension Board {
         )
         canvas.probe("tooltip", tip, at: NSPoint(x: 4, y: 4), measuresSize: false) { $0.palette.raised }
         canvas.space(tip.frame.height + 28)
+
+        canvas.section("Buttons with tooltips: rest the pointer on one in the gallery window")
+        let back = IconButton(.back, label: "Back", shortcut: "⌘[")
+        let forward = IconButton(.forward, label: "Forward", shortcut: "⌘]")
+        let reload = IconButton(.reload, label: "Reload", shortcut: "⌘R")
+        reload.interactionOverride = .hovered
+        let downloads = IconButton(.download, label: "Downloads", help: "Downloads are not available yet")
+        downloads.isEnabled = false
+        let importer = Button("Import bookmarks", size: .medium)
+        importer.help = "From a file another browser saved"
+        canvas.row([back, forward, reload, downloads, importer], gap: 4, below: 0)
+        // The hovered button with its tooltip where the kit opens it: centred under it, six below.
+        let shown = canvas.surface(
+            TooltipView(reload.label, shortcut: reload.shortcut),
+            kind: .tooltip,
+            x: Canvas.margin,
+            y: canvas.cursor
+        )
+        shown.setFrameOrigin(
+            NSPoint(
+                x: (reload.frame.midX - shown.frame.width / 2).rounded(),
+                y: reload.frame.maxY + TooltipStyle.gap
+            )
+        )
+        canvas.probe("tooltip.button", shown, at: NSPoint(x: 4, y: 4), measuresSize: false) {
+            $0.palette.raised
+        }
+        canvas.probe("tooltip.hovered", reload, at: NSPoint(x: 3.5, y: 15), measuresSize: false) {
+            $0.palette.hover
+        }
+        canvas.space(TooltipStyle.gap + shown.frame.height + 28)
     }
 
     /// Menus, a dropdown's list, address suggestions and a folder's list on their raised surfaces.
@@ -315,6 +349,77 @@ extension Board {
             $0.palette.hover
         }
         canvas.space(folderSurface.frame.height + 36)
+
+        canvas.section("Long lists: 60 rows in 300 points scroll inside their surface")
+        let longTop = canvas.cursor
+        let height: CGFloat = 300
+        canvas.heading("A folder, scrolled with the wheel", x: Canvas.margin, y: longTop)
+        canvas.heading("Options, the highlight moved down by keys", x: right, y: longTop)
+        let groups = ["Reading", "Work", "Notes", "Drafts", "Recipes", "Travel"]
+        let pages: [ListItem] = (0..<60).map { (index: Int) -> ListItem in
+            let title = "\(groups[index % groups.count]) \(index / groups.count + 1)"
+            return .row(ListRow(id: index, title: title, leading: .letter(title, Hue.allCases[index % 6])))
+        }
+        let longFolder = ListPanel(pages, label: "A long folder", highlight: .hover, semantics: .menu)
+        let longFolderSurface = canvas.surface(
+            longFolder,
+            x: Canvas.margin,
+            y: longTop + 24,
+            width: column,
+            height: height
+        )
+        longFolder.scrollOffset = 600
+        // The pointer rests on a row the wheel brought into view.
+        longFolder.highlightedID = 25
+        let choices: [ListItem] = (0..<60).map { (index: Int) -> ListItem in
+            .row(ListRow(id: index, title: "Option \(index + 1)", check: index == 0 ? .on : .off))
+        }
+        let longOptions = ListPanel(choices, label: "A long list of options")
+        let optionsSurface = canvas.surface(
+            longOptions,
+            x: right,
+            y: longTop + 24,
+            width: column,
+            height: height
+        )
+        for _ in 0...44 { longOptions.moveHighlight(by: 1) }
+
+        /// The middle of a row, down from the top of its surface.
+        func middle(of row: Int, in list: ListPanel) -> CGFloat {
+            height - (list.frame(ofRow: row)?.midY ?? 0)
+        }
+        canvas.probe(
+            "long.hover",
+            longFolderSurface,
+            at: NSPoint(x: 10, y: middle(of: 25, in: longFolder)),
+            measuresSize: false
+        ) { $0.palette.hover }
+        canvas.probe(
+            "long.option",
+            optionsSurface,
+            at: NSPoint(x: 10, y: middle(of: 44, in: longOptions)),
+            measuresSize: false
+        ) { $0.palette.accent }
+        // The thumb is three wide, two in from the trailing edge, along a track inset like the rows.
+        let inset = ListPanelStyle.inset
+        if let thumb = ListScrolling.thumb(
+            offset: longFolder.scrollOffset,
+            content: longFolder.fittingSize.height,
+            viewport: height,
+            track: height - 2 * inset,
+            minimumLength: ListPanelStyle.indicatorMinimumLength
+        ) {
+            canvas.probe(
+                "long.indicator",
+                longFolderSurface,
+                at: NSPoint(
+                    x: column - ListPanelStyle.indicatorMargin - 2,
+                    y: inset + thumb.top + thumb.length / 2
+                ),
+                measuresSize: false
+            ) { ListPanelStyle.indicator($0) }
+        }
+        canvas.space(24 + height + 36)
     }
 
     /// The rows of a settings page: section headings, cards, rows and the controls they carry.
