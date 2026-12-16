@@ -120,14 +120,14 @@ public final class Page {
         close()
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
+        let scripting = scripting && elements.contains { $0.tag == "script" && $0.scriptKind != nil }
         let sheets = Set(elements.compactMap { node in
             node.tag == "link" && Self.isStyleSheet(node) ? node["href"] : nil
         })
         let fetched = try await resources.fetch(sheets)
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(documentURL: url, headerValues: policyHeaders)
-        let needsRealm = scripting && scriptingEnabled && elements.contains { $0.tag == "script" && $0.scriptKind != nil }
-        let bridge = needsRealm ? ScriptBridge(document: document, url: url) : nil
+        let bridge = scripting && scriptingEnabled ? ScriptBridge(document: document, url: url) : nil
         scripts = bridge
         bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
         var deferred: [(Node, ScriptPolicy)] = []
