@@ -37,6 +37,11 @@ struct WebAssemblyDeclarationTests {
                 .init(name: "local", descriptor: .function(index: 1)),
             ]
         )
+
+        // Names compare by Unicode scalar sequence, without normalization.
+        let exports: [UInt8] = [2, 2, 0xc3, 0xa9, 0, 0, 3, 0x65, 0xcc, 0x81, 0, 0]
+        let distinct = try WebAssemblyModule(bytes: preamble + section(7, exports)).decodeDeclarations()
+        #expect(distinct.exports.map { Array($0.name.utf8) } == [[0xc3, 0xa9], [0x65, 0xcc, 0x81]])
     }
 
     @Test(
