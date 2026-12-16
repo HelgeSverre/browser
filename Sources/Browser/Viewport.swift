@@ -73,7 +73,11 @@ actor Content {
         pendingFragment = nil
     }
 
-    var nextTaskDeadline: ContinuousClock.Instant? { page?.nextTaskDeadline }
+    func observeTasks(_ wake: AsyncStream<Void>.Continuation)
+        -> (deadline: ContinuousClock.Instant?, fetching: Bool)
+    {
+        page?.observeTasks(wake) ?? (nil, false)
+    }
 
     func nextTask(activation: LinkActivation? = nil) async throws -> Page.TaskUpdate? {
         try Task.checkCancellation()
@@ -150,7 +154,7 @@ final class Viewport: NSView {
     private(set) var frameData: Frame?
     private(set) var drawing: Task<Void, Never>?
     private(set) var pageTasks: Task<Void, Never>?
-    private var alarm: Task<Void, Never>?
+    private var wake: AsyncStream<Void>.Continuation?
     private var activations: [(input: LinkActivation, disposition: LinkDisposition?)] = []
     private var revision: UInt64 = 0
     private var pending: FrameRequest?
@@ -209,33 +213,27 @@ final class Viewport: NSView {
     func pausePageTasks() {
         pressedLink = nil
         activations.removeAll()
-        alarm?.cancel()
-        alarm = nil
+        wake?.finish()
+        wake = nil
         pageTasks?.cancel()
         pageTasks = nil
     }
 
     func resumePageTasks() {
         guard hasPage, pageTasks == nil else { return }
+        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        self.wake = wake
         pageTasks = Task { [weak self, content] in
-            defer { if !Task.isCancelled { self?.pageTasks = nil } }
+            defer {
+                wake.finish()
+                if !Task.isCancelled {
+                    self?.wake = nil
+                    self?.pageTasks = nil
+                }
+            }
+            var iterator = signals.makeAsyncIterator()
             do {
-                while !Task.isCancelled, let self {
-                    if activations.isEmpty {
-                        let deadline = await content.nextTaskDeadline
-                        guard !Task.isCancelled else { return }
-                        if !activations.isEmpty { continue }
-                        guard let deadline else { return }
-                        if deadline > .now {
-                            // Input interrupts the sleep, never a script task that is
-                            // committing its cookies or returning layout changes.
-                            let wait = Task<Void, Never> { try? await Task.sleep(until: deadline, clock: .continuous) }
-                            alarm = wait
-                            await wait.value
-                            guard !Task.isCancelled else { return }
-                            alarm = nil
-                        }
-                    }
+                while let self, await self.waitForTask(&iterator, wake: wake) {
                     let activation = activations.isEmpty ? nil : activations.removeFirst()
                     let update = try await content.nextTask(activation: activation?.input)
                     guard !Task.isCancelled else { return }
@@ -253,6 +251,29 @@ final class Viewport: NSView {
                 if !Task.isCancelled { self?.onError(error) }
             }
         }
+    }
+
+    /// Wait on input, network delivery or the earliest timer. A coalesced
+    /// signal means recheck the queues, so no wake is lost between actors.
+    private func waitForTask(
+        _ signals: inout AsyncStream<Void>.Iterator, wake: AsyncStream<Void>.Continuation
+    ) async -> Bool {
+        while !Task.isCancelled, activations.isEmpty {
+            let (deadline, fetching) = await content.observeTasks(wake)
+            if Task.isCancelled || !activations.isEmpty { break }
+            if let deadline, deadline <= .now { return true }
+            guard deadline != nil || fetching else { return false }
+            let alarm = deadline.map { time in
+                Task {
+                    try await Task.sleep(until: time, clock: .continuous)
+                    wake.yield()
+                }
+            }
+            let signal: Void? = await signals.next(isolation: #isolation)
+            alarm?.cancel()
+            if signal == nil { return false }
+        }
+        return !Task.isCancelled
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -344,7 +365,7 @@ final class Viewport: NSView {
         input.mouse.ctrlKey = flags.contains(.control)
         input.mouse.altKey = flags.contains(.option)
         activations.append((input, disposition))
-        alarm?.cancel()
+        wake?.yield()
         resumePageTasks()
     }
 

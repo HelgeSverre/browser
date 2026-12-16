@@ -24,7 +24,7 @@ public struct Response: Sendable {
     public let navigationContext: NavigationContext
     package fileprivate(set) var redirected = false
     package fileprivate(set) var isCORS = false
-    fileprivate var headers: [String: [String]]
+    package fileprivate(set) var headers: [String: [String]]
 
     public init(
         data: Data, url: URL, status: Int, mimeType: String?, headers: [String: [String]] = [:],
@@ -79,9 +79,9 @@ public enum BrowserSessionError: Error, Sendable, Equatable {
 }
 
 /// Controls whether a script-initiated read may send and receive cookies.
-public enum ScriptCredentials: Sendable, Equatable {
+public enum ScriptCredentials: String, Sendable {
     case omit
-    case sameOrigin
+    case sameOrigin = "same-origin"
     case include
 }
 

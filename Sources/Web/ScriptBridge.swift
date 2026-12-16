@@ -11,6 +11,8 @@ final class ScriptBridge {
     let context = JSContext()
     let document: Node
     let timers: DocumentTimers
+    let fetches = DocumentFetches()
+    var policy: ScriptPolicy
     private enum JobContinuation {
         case ready
         case deferred(ContinuousClock.Instant)
@@ -31,7 +33,8 @@ final class ScriptBridge {
     var cookies: CookieView?
     var writes: [String] = []
 
-    init(document: Node, url: URL, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+    init(document: Node, url: URL, policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+        self.policy = policy
         timers = DocumentTimers(now: now)
         self.document = document
         location = DocumentLocation(url: url)
@@ -48,6 +51,7 @@ final class ScriptBridge {
         installNodeOperations(on: host, node: document)
         installListeners(on: window, target: windowTarget)
         installTimers()
+        installFetch()
         defineMethod("queueMicrotask", on: window) { [weak self] arguments in
             guard let self else { return .undefined }
             let callback = try context.callback(from: arguments.first ?? .undefined)
@@ -98,10 +102,12 @@ final class ScriptBridge {
     func evaluate(_ source: String) throws { try context.evaluate(source) }
 
     var nextTaskDeadline: ContinuousClock.Instant? {
+        var deadline = timers.nextDeadline
+        if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         switch continuation {
-        case .none: timers.nextDeadline
-        case .ready: timers.now()
-        case .deferred(let deadline): min(timers.nextDeadline ?? deadline, deadline)
+        case .none: return deadline
+        case .ready: return timers.now()
+        case .deferred(let time): return min(deadline ?? time, time)
         }
     }
 
@@ -113,7 +119,9 @@ final class ScriptBridge {
         // The host performs a checkpoint after each task. An immediate continuation
         // takes that turn before a timer, while a sustained chain lets timers run.
         if case .ready = continuation { return }
-        try timers.runNext(in: context, window: window)
+        if try !fetches.deliver(before: timers.nextDeadline, in: context) {
+            try timers.runNext(in: context, window: window)
+        }
     }
 
     /// Native callbacks may finish with an empty script stack even while
@@ -144,6 +152,7 @@ final class ScriptBridge {
         if document.documentWindow === windowTarget { document.documentWindow = nil }
         continuation = nil
         timers.cancelAll()
+        fetches.cancelAll()
         context.invalidate()
         eventObjects.removeAllObjects()
         objects.removeAll()

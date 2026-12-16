@@ -11,7 +11,7 @@ package enum DocumentNavigation: Sendable, Equatable {
 /// the script finishes, without exposing the network or window history.
 final class DocumentLocation {
 
-    private var url: URL
+    private(set) var url: URL
     private var pending: DocumentNavigation?
     private(set) var rejected = false
 

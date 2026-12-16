@@ -164,6 +164,18 @@ public final class JSContext {
         return try interpreter.toInt32(value)
     }
 
+    /// Use ordinary property access and conversion for host dictionaries,
+    /// including inherited properties and JavaScript getters.
+    package func property(_ key: String, of value: JSValue) throws -> JSValue {
+        try requireLive()
+        return try interpreter.getValue(value, key)
+    }
+
+    package func string(_ value: JSValue) throws -> String {
+        try requireLive()
+        return try interpreter.toString(value)
+    }
+
     /// Converts a callable value from this realm into a stable host callback.
     public func callback(from value: JSValue) throws -> JSCallback {
         try requireLive()
@@ -226,16 +238,21 @@ public final class JSContext {
         try perform {
             let capability = try requireHostPromise(promise)
             interpreter.realm.adopt(value)
-            _ = try interpreter.call(.object(capability.resolve), this: .undefined, [value])
+            _ = try interpreter.invoke(capability.resolve, this: .undefined, [value])
         }
     }
 
     /// Rejects a host Promise with a JavaScript TypeError.
     package func reject(_ promise: JSHostPromise, typeError message: String) throws {
+        try reject(promise, because: JSError.type(message))
+    }
+
+    /// Preserve script exceptions raised by conversions or property access.
+    package func reject(_ promise: JSHostPromise, because error: any Error) throws {
         try perform {
             let capability = try requireHostPromise(promise)
-            let reason = JSValue.object(interpreter.makeError("TypeError", message))
-            _ = try interpreter.call(.object(capability.reject), this: .undefined, [reason])
+            guard let reason = interpreter.catchValue(for: error) else { throw error }
+            _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
         }
     }
 
@@ -246,10 +263,10 @@ public final class JSContext {
             let capability = try requireHostPromise(promise)
             do {
                 let value = try interpreter.parseJSON(text)
-                _ = try interpreter.call(.object(capability.resolve), this: .undefined, [value])
+                _ = try interpreter.invoke(capability.resolve, this: .undefined, [value])
             } catch {
                 guard let reason = interpreter.catchValue(for: error) else { throw error }
-                _ = try interpreter.call(.object(capability.reject), this: .undefined, [reason])
+                _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
             }
         }
     }

@@ -1,7 +1,7 @@
 import Foundation
 import Networking
 
-/// Enforced CSP decisions for classic script elements.
+/// Enforced CSP decisions for classic script elements and script-initiated connections.
 ///
 /// This focused policy supports `script-src-elem`, `script-src` and
 /// `default-src`. Every serialized policy must allow a script. It deliberately
@@ -9,20 +9,37 @@ import Networking
 /// not yet validate element nonces or script digests.
 struct ScriptPolicy: Sendable {
     private let documentURL: URL
-    private var sourceLists: [SourceList]
+    private var sourceLists: [SourceList] = []
+    private var connectionLists: [SourceList] = []
     private let embedderPolicy: String?
 
     init(documentURL: URL, headerValues: [String], embedderPolicy: String? = nil) {
         self.documentURL = documentURL
         self.embedderPolicy = embedderPolicy?.split(separator: ";", maxSplits: 1).first?
             .trimmingCharacters(in: .whitespaces)
-        sourceLists = headerValues
-            .flatMap(splitPolicies)
-            .compactMap(SourceList.init(serialized:))
+        for policy in headerValues.flatMap(splitPolicies) { enforce(meta: policy) }
     }
 
     mutating func enforce(meta value: String) {
-        if let list = SourceList(serialized: value) { sourceLists.append(list) }
+        var directives: [String: [String]] = [:]
+        for segment in value.split(separator: ";") {
+            let fields = segment.split(whereSeparator: { $0.isWhitespace })
+            guard let name = fields.first?.lowercased(), directives[name] == nil else { continue }
+            directives[name] = fields.dropFirst().map(String.init)
+        }
+        if let scripts = directives["script-src-elem"] ?? directives["script-src"] ?? directives["default-src"] {
+            sourceLists.append(SourceList(tokens: scripts))
+        }
+        if let connections = directives["connect-src"] ?? directives["default-src"] {
+            connectionLists.append(SourceList(tokens: connections))
+        }
+    }
+
+    func connectionPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {
+        ResourceRequestPolicy { url in
+            (!sameOriginOnly || matchesOrigin(url, documentURL)) &&
+                connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+        }
     }
 
     var allowsInlineScript: Bool {
@@ -90,24 +107,6 @@ struct ScriptPolicy: Sendable {
 
 private struct SourceList: Sendable {
     let tokens: [String]
-
-    init?(serialized: String) {
-        var directives: [String: [String]] = [:]
-        for segment in serialized.split(separator: ";", omittingEmptySubsequences: false) {
-            let fields = segment.split(whereSeparator: { $0.isWhitespace })
-            guard let name = fields.first?.lowercased(), !directives.keys.contains(name) else { continue }
-            directives[name] = fields.dropFirst().map(String.init)
-        }
-        if let elements = directives["script-src-elem"] {
-            tokens = elements
-        } else if let scripts = directives["script-src"] {
-            tokens = scripts
-        } else if let fallback = directives["default-src"] {
-            tokens = fallback
-        } else {
-            return nil
-        }
-    }
 
     var allowsInline: Bool {
         guard !requiresUnsupportedAuthorization else { return false }

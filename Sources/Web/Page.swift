@@ -129,7 +129,8 @@ public final class Page {
         let fetched = try await resources.fetch(sheets)
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(documentURL: url, headerValues: policyHeaders, embedderPolicy: embedderPolicy)
-        let bridge = scripting && scriptingEnabled ? ScriptBridge(document: document, url: url, now: now) : nil
+        let bridge = scripting && scriptingEnabled
+            ? ScriptBridge(document: document, url: url, policy: policy, now: now) : nil
         scripts = bridge
         bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
         var deferred: [(Node, ScriptPolicy)] = []
@@ -155,6 +156,7 @@ public final class Page {
                     let content = node["content"]
                 {
                     policy.enforce(meta: content)
+                    bridge?.policy = policy
                 }
             case "script":
                 if let bridge, let kind = node.scriptKind {
@@ -212,11 +214,23 @@ public final class Page {
     /// Static documents can follow a link directly. Keep the realm in the
     /// input path while pending work could still install a new listener.
     package var activationDocumentID: ObjectIdentifier? {
-        guard let scripts, !scripts.listeners.isEmpty || scripts.nextTaskDeadline != nil else { return nil }
+        guard let scripts,
+              !scripts.listeners.isEmpty || scripts.fetches.hasPending || scripts.nextTaskDeadline != nil
+        else { return nil }
         return ObjectIdentifier(document)
     }
 
     package var nextTaskDeadline: ContinuousClock.Instant? { scripts?.nextTaskDeadline }
+
+    /// Register before reading deadlines so even a reply racing with sleep
+    /// either appears in the snapshot or wakes the waiting event loop.
+    package func observeTasks(_ wake: AsyncStream<Void>.Continuation)
+        -> (deadline: ContinuousClock.Instant?, fetching: Bool)
+    {
+        guard let scripts else { return (nil, false) }
+        scripts.fetches.observe(wake)
+        return (scripts.nextTaskDeadline, scripts.fetches.hasPending)
+    }
 
     /// User input and timers share the cookie view and microtask checkpoint.
     /// Recheck the realm after suspensions that can replace the document.
@@ -248,8 +262,7 @@ public final class Page {
         let update = TaskUpdate(
             needsLayout: bridge.needsLayout, title: bridge.titleChanged ? title : nil,
             navigation: bridge.location.takeRequest(), link: link)
-        if !writes.isEmpty { await session.applyDocumentCookies(writes, for: url) }
-        try Task.checkCancellation()
+        try await commit(writes, using: bridge, session: session)
         return scripts === bridge ? update : nil
     }
 
@@ -322,7 +335,17 @@ public final class Page {
         let cookies = await session.cookieView(for: url)
         try Task.checkCancellation()
         let writes = performTask(using: bridge, cookies: cookies, operation)
+        try await commit(writes, using: bridge, session: session)
+    }
+
+    private func commit(
+        _ writes: [String], using bridge: ScriptBridge, session: BrowserSession,
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws {
         if !writes.isEmpty { await session.applyDocumentCookies(writes, for: url) }
+        try Task.checkCancellation()
+        guard scripts === bridge else { return }
+        bridge.fetches.startPending(session: session, now: bridge.timers.now)
     }
 
     private func performTask(

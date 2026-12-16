@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Networking
+import Synchronization
 import Testing
 
 @testable import Browser
@@ -87,6 +88,67 @@ struct ViewportTests {
         #expect(tab.window?.title == "Updated")
         let link = try #require(tab.viewport.frameData?.links.first)
         #expect(link.rect.minY == 140)
+    }
+
+    @Test func fetchReceivesCookiesAndConsumesBodiesOnlyOnce() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        tab.address.stringValue = "https://example.test/fetch"
+        tab.go()
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        await tab.viewport.drawing?.value
+        #expect(tab.window?.title == "404:sent=1:TypeError:SyntaxError:received=1")
+        #expect(tab.viewport.frameData?.links.first?.rect.minY == 52)
+    }
+
+    @Test(arguments: ["cors", "connect", "fallback", "method", "mode"])
+    func fetchRejectsDisallowedRequestsWithoutExposingBodies(reason: String) async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        tab.address.stringValue = "https://example.test/rejected?\(reason)"
+        tab.go()
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        #expect(tab.window?.title == "TypeError")
+    }
+
+    @Test(arguments: [false, true])
+    func aPendingReadAllowsTimersAndInputAndEndsOnReplacement(replace: Bool) async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer {
+            tab.close()
+            TabPages.finishRead()
+        }
+        func waitFor(_ condition: () -> Bool) async throws {
+            let timeout = ContinuousClock.now.advanced(by: .seconds(3))
+            while !condition(), ContinuousClock.now < timeout { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(condition())
+        }
+
+        tab.address.stringValue = "https://example.test/pending"
+        tab.go()
+        await tab.loading?.value
+        let viewport = tab.viewport
+        await viewport.drawing?.value
+        try await waitFor { TabPages.readPending && tab.window?.title == "timer" }
+        let link = try #require(viewport.frameData?.links.first)
+        try click(viewport, at: link.rect)
+        try await waitFor { tab.window?.title == "clicked" }
+        if replace {
+            tab.address.stringValue = "https://example.test/start"
+            tab.go()
+            await tab.loading?.value
+            try await waitFor { !TabPages.readPending }
+            #expect(tab.window?.title == "First")
+        } else {
+            TabPages.finishRead()
+            await viewport.pageTasks?.value
+            #expect(tab.window?.title == "clicked:received")
+        }
     }
 
     private func click(_ viewport: Viewport, at down: CGRect, releasingAt up: CGRect? = nil,
@@ -304,12 +366,25 @@ struct ViewportTests {
 }
 
 private final class TabPages: URLProtocol, @unchecked Sendable {
+    private static let held = Mutex<(@Sendable () -> Void)?>(nil)
+    static var readPending: Bool { held.withLock { $0 != nil } }
+    static func finishRead() {
+        let loading = held.withLock { value in
+            defer { value = nil }
+            return value
+        }
+        loading?()
+    }
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let url = request.url, let client else { return }
-        let first = url.path == "/start"
+        guard let url = request.url else { return }
+        if url.path == "/slow" {
+            Self.held.withLock { $0 = { [self] in respond(body: "received") } }
+            return
+        }
         let cookie = request.value(forHTTPHeaderField: "Cookie") ?? "missing"
         let body: String = switch url.path {
         case "/start":
@@ -344,6 +419,65 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
               });
             </script>
             """
+        case "/pending":
+            """
+            <a href="/next">Next</a>
+            <script>
+              document.addEventListener("click", event => {
+                event.preventDefault();
+                document.title = "clicked";
+              });
+              setTimeout(() => { document.title = "timer"; }, 0);
+              fetch("/slow").then(r => r.text()).then(value => { document.title += ":" + value; });
+            </script>
+            """
+        case "/fetch":
+            """
+            <style>body { margin:0 } .updated { height:52px }</style>
+            <div id="gap"></div><a href="/next">Next</a>
+            <script>
+              document.cookie = 'sent=1; Path=/';
+              let result = '';
+              fetch('/answer#hidden').then(response => {
+                if (response.ok || response.url !== location.origin + '/answer' ||
+                    response.headers.get('set-cookie') !== null || response.headers.get('X-Detail') !== 'shown')
+                  throw new Error();
+                result = response.status + ':';
+                return response.text().then(value => {
+                  result += value + ':';
+                  if (response.bodyUsed) return response.json();
+                });
+              }).catch(error => {
+                result += error.name + ':';
+                return fetch('/invalid').then(response => response.json());
+              }).catch(error => {
+                result += error.name + ':';
+                return window.fetch('data', {credentials:'omit'}).then(response => response.json());
+              }).then(data => {
+                document.getElementById('gap').className = data.style;
+                document.title = result + document.cookie.split('; ')[1];
+              });
+            </script>
+            """
+        case "/answer": cookie
+        case "/invalid": "{"
+        case "/data":
+            #"""
+            {"style":"updated"}
+            """#
+        case "/rejected":
+            """
+            <script>
+              const url = location.search === '?cors' || location.search === '?mode'
+                ? 'https://elsewhere.test/private' : '/private';
+              const options = location.search === '?method' ? {method:'POST'}
+                : location.search === '?mode' ? {mode:'same-origin'} : {};
+              fetch(url, options).then(response => { document.title = 'read'; },
+                error => { document.title = error.name; });
+            </script>
+            """
+        case "/private":
+            "unshared"
         case "/timer":
             """
             <title>Initial</title>
@@ -359,13 +493,35 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
         default:
             "<title>\(cookie)</title>"
         }
+        respond(body: body)
+    }
+
+    private func respond(body: String) {
+        guard let url = request.url, let client else { return }
         var headers = ["Content-Type": "text/html"]
-        if first { headers["Set-Cookie"] = "session=shared; Path=/" }
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!
+        if url.path == "/start" { headers["Set-Cookie"] = "session=shared; Path=/" }
+        switch url.path {
+        case "/answer":
+            headers["Set-Cookie"] = "received=1; Path=/"
+            headers["X-Detail"] = "shown"
+        case "/data":
+            #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+        case "/rejected" where url.query == "connect":
+            headers["Content-Security-Policy"] = "script-src 'unsafe-inline'; connect-src 'none'"
+        case "/rejected" where url.query == "fallback":
+            headers["Content-Security-Policy"] = "script-src 'unsafe-inline'; default-src 'none'"
+        case "/private":
+            #expect(url.host == "elsewhere.test" && request.value(forHTTPHeaderField: "Origin") == "https://example.test")
+        default: break
+        }
+        let response = HTTPURLResponse(
+            url: url, statusCode: url.path == "/answer" ? 404 : 200, httpVersion: nil, headerFields: headers)!
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client.urlProtocol(self, didLoad: Data(body.utf8))
         client.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        if request.url?.path == "/slow" { Self.held.withLock { $0 = nil } }
+    }
 }
