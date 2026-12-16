@@ -41,6 +41,25 @@ describe("integer typed arrays", () => {
         expect(bytes[1]).toBe(8);
     });
 
+    test("fill converts once before the bounds and writes only inside the view", () => {
+        const bytes = new Uint8ClampedArray([1, 2, 3, 4, 5, 6]);
+        const view = bytes.subarray(1, 5);
+        const order = [];
+        function arg(name, n) { return { valueOf() { order.push(name); return n; } }; }
+        expect(view.fill(arg("value", 8.5), arg("start", -3.9), arg("end", -1))).toBe(view);
+        expect(order).toEqual(["value", "start", "end"]);
+        view.fill(255, 2, 1);
+        view.fill(0, Infinity);
+        expect(Array.from(bytes)).toEqual([1, 2, 8, 8, 5, 6]);
+        expect(() => view.fill.call({}, 1)).toThrow(TypeError);
+        expect(() => new Uint8Array(0).fill(Symbol())).toThrow(TypeError);
+
+        const words = new Uint32Array(4);
+        const signed = new Int32Array(words.buffer, 4, 2);
+        signed.fill(-2.9);
+        expect(Array.from(words)).toEqual([0, 4294967294, 4294967294, 0]);
+    });
+
     test("slice copies an element range onto its own buffer", () => {
         const source = new Uint8Array([1, 2, 3, 4, 5, 6]);
         const copy = source.slice(1.75, -1);

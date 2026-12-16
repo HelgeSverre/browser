@@ -214,7 +214,13 @@ struct JavaScriptTests {
             "const detached = new ArrayBuffer(2); const detachedTyped = new Uint8Array(detached); const detachedData = new DataView(detached); detached"
         )
         try context.evaluate("const iterator = detachedTyped.values()")
-        try context.interpreter.detachArrayBuffer(backing)
+        context.setHostFunction("detach") { [unowned context] _ in
+            try context.detachArrayBuffer(backing)
+            return .number(0)
+        }
+        #expect(throws: JSError.self) {
+            try context.evaluate("detachedTyped.fill({ valueOf: detach }, 1, 0)")
+        }
         #expect(
             try context.evaluate("detachedTyped[0] === undefined && detachedTyped.length === 0").description
                 == "true"

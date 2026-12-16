@@ -127,6 +127,23 @@ final class JSArrayBuffer {
         }
     }
 
+    /// Repeat the first encoded element in place, doubling the filled prefix on each copy.
+    func repeatPrefix(of range: Range<Int>, length: Int) throws {
+        try withBytes { bytes in
+            guard range.lowerBound >= 0, range.upperBound <= bytes.count, length > 0, length <= range.count
+            else { throw JSError.range("ArrayBuffer range is out of bounds") }
+            bytes.withUnsafeMutableBufferPointer { buffer in
+                let start = buffer.baseAddress!.advanced(by: range.lowerBound)
+                var filled = length
+                while filled < range.count {
+                    let count = min(filled, range.count - filled)
+                    start.advanced(by: filled).update(from: start, count: count)
+                    filled += count
+                }
+            }
+        }
+    }
+
     func detach() { storage = nil }
 }
 
