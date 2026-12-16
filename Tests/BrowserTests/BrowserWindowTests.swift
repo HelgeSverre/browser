@@ -188,6 +188,68 @@ extension ViewportTests {
         #expect(window.window?.firstResponder === second.viewport)
     }
 
+    enum AddressFocusDuringLoad: CaseIterable {
+        case unchanged, editing, editingBeforeSwitch
+    }
+
+    @Test(arguments: AddressFocusDuringLoad.allCases)
+    func aFinishedLoadRespectsAddressEditingThatStartedAfterCommit(
+        _ focus: AddressFocusDuringLoad
+    ) async throws {
+        let browser = makeBrowser()
+        defer {
+            for tab in browser.tabs { tab.close() }
+            TabPages.finishRead()
+        }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let field = try #require(window.address.keyView as? NSTextField)
+        let destination = "https://example.test/slow"
+        let draft = "https://elsewhere.test/dr"
+        #expect(tab.page == .start)
+
+        window.openLocation(nil)
+        window.address.text = destination
+        window.address.onCommit()
+        let timeout = ContinuousClock.now.advanced(by: .seconds(3))
+        while !TabPages.readPending, ContinuousClock.now < timeout {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(TabPages.readPending)
+        #expect(tab.page == .start)
+        #expect(tab.load == .loading)
+
+        if focus != .unchanged {
+            window.openLocation(nil)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            editor.insertText(draft, replacementRange: editor.selectedRange())
+            #expect(tab.addressText == draft)
+        }
+        let otherTab = focus == .editingBeforeSwitch ? window.openTab(beside: tab) : nil
+        let otherResponder = window.window?.firstResponder
+        TabPages.finishRead()
+        await settle(tab)
+        #expect(tab.current?.absoluteString == destination)
+        #expect(tab.page == nil)
+        if let otherTab {
+            #expect(window.selectedTab === otherTab)
+            #expect(window.window?.firstResponder === otherResponder)
+            window.select(tab)
+        }
+
+        if focus == .unchanged {
+            #expect(window.window?.firstResponder === tab.viewport)
+            #expect(window.address.text == destination)
+        } else {
+            #expect(window.address.text == draft)
+            #expect(window.address.displayedText == draft)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            #expect(window.window?.firstResponder === editor)
+            editor.insertText("aft", replacementRange: NSRange(location: draft.utf16.count, length: 0))
+            #expect(tab.addressText == draft + "aft")
+        }
+    }
+
     @Test func closingATabKeepsTheWindowUntilItsLastTabCloses() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }

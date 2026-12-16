@@ -251,7 +251,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         ] {
             button.target = self
         }
-        address.onChange = { [weak self] text in self?.shown?.addressText = text }
+        address.onFocus = { [weak self] in self?.shown?.recordAddressInteraction() }
+        address.onChange = { [weak self] text in
+            guard let tab = self?.shown else { return }
+            tab.recordAddressInteraction()
+            tab.addressText = text
+        }
         address.onCommit = { [weak self] in
             guard let self, let shown else { return }
             // A value set without typing, as assistive technology does, reports no change.
@@ -674,7 +679,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if tabs.count > 1, let shown { browser?.moveToNewWindow(shown) }
     }
     @objc func openLocation(_ sender: Any?) {
-        shown?.focus = .address
+        shown?.recordAddressInteraction()
         address.selectAll()
     }
     @objc private func closeTabFromMenu(_ item: NSMenuItem) {

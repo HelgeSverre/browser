@@ -57,6 +57,7 @@ final class BrowserTab: Hashable {
     /// The host records the user's own focus moves here without being told back.
     /// The tab's requests go through `request(_:)`.
     var focus = Focus.address
+    private var addressInteraction: UInt64 = 0
     /// The page the shell draws in place of a document. Nil while the tab shows the web.
     private(set) var page: InternalPage? {
         didSet { if page != oldValue { host?.tab(self, changed: .page) } }
@@ -130,6 +131,12 @@ final class BrowserTab: Hashable {
     private func request(_ focus: Focus) {
         self.focus = focus
         host?.tab(self, changed: .focus)
+    }
+
+    /// An address focus request or edit can supersede the focus transfer from a pending load.
+    func recordAddressInteraction() {
+        focus = .address
+        addressInteraction &+= 1
     }
 
     private func apply(_ update: Page.TaskUpdate) {
@@ -263,6 +270,7 @@ final class BrowserTab: Hashable {
         load = .loading
         title = "Loading…"
         addressText = url.absoluteString
+        let startingAddressInteraction = addressInteraction
         let width = viewport.bounds.width
         loading = Task { [weak self, content = viewport.content] in
             do {
@@ -272,8 +280,9 @@ final class BrowserTab: Hashable {
                 // ADAPTER POINT (#346): a fresh document has a console of its own, which is read here.
                 console = nil
                 if self.page != nil {
+                    let shouldFocusPage = addressInteraction == startingAddressInteraction
                     self.page = nil
-                    request(.page)
+                    if shouldFocusPage { request(.page) }
                 }
                 host?.tab(self, changed: .history)
                 load = .idle
