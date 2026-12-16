@@ -22,11 +22,14 @@ struct NavigationSessionTests {
         ("http://[::1]:8080", "[::1]", "8080"),
     ])
     func canonicalLocation(_ address: String, _ hostname: String, _ port: String) async throws {
-        let page = Page(html: """
-            <script>
-              document.title = [location.origin, location.host, location.hostname, location.port].join('|');
-            </script>
-            """, url: URL(string: address)!)
+        let page = Page(
+            html: """
+                <script>
+                  document.title = [location.origin, location.host, location.hostname, location.port].join('|');
+                </script>
+                """,
+            url: URL(string: address)!
+        )
         try await page.prepare(session: BrowserSession())
         let host = hostname + (port.isEmpty ? "" : ":" + port)
         #expect(page.title == "\(page.url.scheme!)://\(host)|\(host)|\(hostname)|\(port)")
@@ -68,7 +71,9 @@ struct NavigationSessionTests {
         #expect(typed.title == "strict=1")
 
         let page = try await Page.load(
-            URL(string: "https://source.example.test/script-cross-site")!, session: session)
+            URL(string: "https://source.example.test/script-cross-site")!,
+            session: session
+        )
         #expect(page.url == destination)
         #expect(page.title.isEmpty)
     }
@@ -84,7 +89,9 @@ struct NavigationSessionTests {
     @Test func contentPolicyCanAuthorizeAnExternalClassicScript() async throws {
         let session = BrowserSession(configuration: configuration())
         let page = try await Page.load(
-            URL(string: "https://origin.example.test/authorized-script")!, session: session)
+            URL(string: "https://origin.example.test/authorized-script")!,
+            session: session
+        )
         #expect(page.title == "authorized")
         #expect(page.diagnostics.isEmpty)
     }
@@ -98,11 +105,17 @@ struct NavigationSessionTests {
         ("origin.example.test/raw.js", "", "", false),
     ])
     func scriptResponsesRespectResourceAndTypeRestrictions(
-        _ address: String, _ attributes: String, _ embedderPolicy: String, _ allowed: Bool
+        _ address: String,
+        _ attributes: String,
+        _ embedderPolicy: String,
+        _ allowed: Bool
     ) async throws {
         let html = "<title>initial</title><script src='https://\(address)' \(attributes)></script>"
         let page = Page(html: html, url: URL(string: "https://origin.example.test/")!)
-        try await page.prepare(session: BrowserSession(configuration: configuration()), embedderPolicy: embedderPolicy)
+        try await page.prepare(
+            session: BrowserSession(configuration: configuration()),
+            embedderPolicy: embedderPolicy
+        )
         #expect(page.title == (allowed ? "authorized" : "initial"))
         #expect(page.diagnostics == (allowed ? [] : [.scriptPolicyRejected]))
     }
@@ -125,16 +138,29 @@ struct NavigationSessionTests {
     @Test func redirectedPageKeepsTheSessionAndFinalURL() async throws {
         let session = BrowserSession(configuration: configuration())
         let first = try await Page.load(
-            URL(string: "https://origin.example.test/start#saved")!, session: session, scripting: false)
+            URL(string: "https://origin.example.test/start#saved")!,
+            session: session,
+            scripting: false
+        )
         let second = try await Page.load(
-            URL(string: "https://destination.example.test/again")!, session: session, scripting: false)
+            URL(string: "https://destination.example.test/again")!,
+            session: session,
+            scripting: false
+        )
         let protected = URL(string: "https://destination.example.test/again")!
         await session.setDocumentCookie("strict=1; Path=/; SameSite=Strict", for: protected)
         let direct = try await Page.load(protected, session: session, scripting: false)
         let redirected = try await Page.load(
-            URL(string: "https://origin.unrelated.test/cross-reload")!, session: session, scripting: false)
+            URL(string: "https://origin.unrelated.test/cross-reload")!,
+            session: session,
+            scripting: false
+        )
         let reloaded = try await Page.load(
-            redirected.url, source: .userReload(redirected.navigationContext), session: session, scripting: false)
+            redirected.url,
+            source: .userReload(redirected.navigationContext),
+            session: session,
+            scripting: false
+        )
 
         #expect(first.url.absoluteString == "https://destination.example.test/next#saved")
         #expect(first.title == "Reached")
@@ -148,7 +174,10 @@ struct NavigationSessionTests {
     @Test func locationFragmentReplacesTheOriginalFragment() async throws {
         let session = BrowserSession(configuration: configuration())
         let page = try await Page.load(
-            URL(string: "https://origin.example.test/rewrite#old")!, session: session, scripting: false)
+            URL(string: "https://origin.example.test/rewrite#old")!,
+            session: session,
+            scripting: false
+        )
 
         #expect(page.url.absoluteString == "https://destination.example.test/next#new")
     }
@@ -156,30 +185,33 @@ struct NavigationSessionTests {
     @Test func lifecycleEventsShareARealmAndKeepTheWindowLoadTarget() async throws {
         let session = BrowserSession(configuration: configuration())
         let origin = URL(string: "https://origin.example.test/")!
-        let page = Page(html: """
-            <title></title><script defer src="/allowed.js"></script>
-            <script>
-              document.title = 'inline';
-              let trace = document.readyState;
-              let saved;
-              function ready(event) {
-                saved = event;
-                if (this === document && event.target === document)
-                  trace += '/' + document.readyState + '/' + document.title;
-              }
-              document.addEventListener('DOMContentLoaded', ready);
-              document.addEventListener('DOMContentLoaded', ready);
-              window.addEventListener('DOMContentLoaded', function(event) {
-                if (event === saved && event.currentTarget === window) trace += '/bubble';
-              });
-              addEventListener('load', function(event) {
-                if (this === window && event.target === document && saved.currentTarget === null) {
-                  document.title = trace + '/' + document.readyState;
-                  document.cookie = 'loaded=yes';
-                }
-              });
-            </script>
-            """, url: origin)
+        let page = Page(
+            html: """
+                <title></title><script defer src="/allowed.js"></script>
+                <script>
+                  document.title = 'inline';
+                  let trace = document.readyState;
+                  let saved;
+                  function ready(event) {
+                    saved = event;
+                    if (this === document && event.target === document)
+                      trace += '/' + document.readyState + '/' + document.title;
+                  }
+                  document.addEventListener('DOMContentLoaded', ready);
+                  document.addEventListener('DOMContentLoaded', ready);
+                  window.addEventListener('DOMContentLoaded', function(event) {
+                    if (event === saved && event.currentTarget === window) trace += '/bubble';
+                  });
+                  addEventListener('load', function(event) {
+                    if (this === window && event.target === document && saved.currentTarget === null) {
+                      document.title = trace + '/' + document.readyState;
+                      document.cookie = 'loaded=yes';
+                    }
+                  });
+                </script>
+                """,
+            url: origin
+        )
         try await page.prepare(session: session)
         #expect(page.title == "loading/interactive/external/bubble/complete")
         #expect(await session.documentCookie(for: origin) == "loaded=yes")
@@ -225,26 +257,31 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
                 document.cookie = "opened=yes; Path=/";
                 \(command);
                 </script>
-                """)
+                """
+            )
         case ("origin.example.test", "/article"):
             result = page(
                 """
                 <title>Start</title><script>
                 document.title = location.origin + location.pathname + location.search + location.hash;
                 </script>
-                """)
+                """
+            )
         case ("origin.example.test", "/hash"):
             result = page(
                 """
                 <title>Start</title><div style="height:80px"></div>
                 <div id="second" style="height:120px"></div>
                 <script>location.hash = 'second'; document.title = location.hash;</script>
-                """)
+                """
+            )
         case ("origin.example.test", "/reload"):
             if request.value(forHTTPHeaderField: "Cookie") == "seen=1" {
                 result = page("<title>Reloaded</title>")
             } else {
-                result = page("<script>document.cookie = 'seen=1; SameSite=Strict'; location.reload();</script>")
+                result = page(
+                    "<script>document.cookie = 'seen=1; SameSite=Strict'; location.reload();</script>"
+                )
             }
         case ("origin.example.test", "/policy"):
             let html = """
@@ -252,16 +289,31 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
                 <script>document.title = 'inline'</script><script src="/moved.js"></script>
                 """
             result = response(
-                url, 200, ["Content-Security-Policy": "default-src 'none'; script-src-elem 'self'"],
-                Data(html.utf8))
+                url,
+                200,
+                ["Content-Security-Policy": "default-src 'none'; script-src-elem 'self'"],
+                Data(html.utf8)
+            )
         case ("origin.example.test", "/authorized-script"):
             result = response(
-                url, 200,
-                ["Content-Security-Policy": "default-src 'none'; script-src-elem https://assets.example.test"],
-                Data("<title>initial</title><script src='https://assets.example.test/allowed.js'></script>".utf8))
+                url,
+                200,
+                [
+                    "Content-Security-Policy":
+                        "default-src 'none'; script-src-elem https://assets.example.test"
+                ],
+                Data(
+                    "<title>initial</title><script src='https://assets.example.test/allowed.js'></script>"
+                        .utf8
+                )
+            )
         case ("assets.example.test", "/restricted-hop"):
             result = response(
-                url, 302, ["Location": "/allowed.js", "Cross-Origin-Resource-Policy": "same-origin"], Data())
+                url,
+                302,
+                ["Location": "/allowed.js", "Cross-Origin-Resource-Policy": "same-origin"],
+                Data()
+            )
         case (_, "/site.js"), ("assets.example.test", "/allowed.js"), ("origin.example.test", "/raw.js"):
             var headers = ["Content-Type": "text/javascript"]
             if url.path == "/site.js" { headers["Cross-Origin-Resource-Policy"] = "same-site" }
@@ -270,7 +322,12 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             }
             result = response(url, 200, headers, Data("document.title='authorized'".utf8))
         case ("origin.example.test", "/allowed.js"):
-            result = response(url, 200, ["Content-Type": "text/javascript"], Data("document.title='external'".utf8))
+            result = response(
+                url,
+                200,
+                ["Content-Type": "text/javascript"],
+                Data("document.title='external'".utf8)
+            )
         case ("origin.example.test", "/moved.js"):
             result = response(url, 302, ["Location": "https://destination.example.test/other.js"])
         case ("destination.example.test", "/other.js"):
@@ -287,8 +344,11 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             result = response(url, 302, ["Location": "https://destination.example.test/next#new"])
         case ("destination.example.test", "/next"):
             result = response(
-                url, 200, ["Set-Cookie": "visit=accepted; Path=/; HttpOnly; SameSite=Lax"],
-                Data("<title>Reached</title>".utf8))
+                url,
+                200,
+                ["Set-Cookie": "visit=accepted; Path=/; HttpOnly; SameSite=Lax"],
+                Data("<title>Reached</title>".utf8)
+            )
         case ("destination.example.test", "/again"), ("target.other.test", "/strict"):
             let title = request.value(forHTTPHeaderField: "Cookie") ?? ""
             result = response(url, 200, [:], Data("<title>\(title)</title>".utf8))
@@ -304,7 +364,10 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
 }
 
 private func response(
-    _ url: URL, _ status: Int, _ headers: [String: String], _ data: Data = Data()
+    _ url: URL,
+    _ status: Int,
+    _ headers: [String: String],
+    _ data: Data = Data()
 ) -> (HTTPURLResponse, Data) {
     (HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!, data)
 }

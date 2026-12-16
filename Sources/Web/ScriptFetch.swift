@@ -12,12 +12,17 @@ extension ScriptBridge {
                 let address = try context.string(input)
                 let document = location.url
                 guard address.utf8.count <= 65_536,
-                      let url = URL(string: address, relativeTo: document)?.absoluteURL,
-                      url.isWebAddress else { throw JSError.type("Invalid request URL") }
+                    let url = URL(string: address, relativeTo: document)?.absoluteURL,
+                    url.isWebAddress
+                else { throw JSError.type("Invalid request URL") }
                 let options = try FetchOptions(arguments.dropFirst().first, in: context)
                 try fetches.enqueue(
-                    promise, url: url, document: document, credentials: options.credentials,
-                    policy: policy.connectionPolicy(sameOriginOnly: options.sameOriginOnly))
+                    promise,
+                    url: url,
+                    document: document,
+                    credentials: options.credentials,
+                    policy: policy.connectionPolicy(sameOriginOnly: options.sameOriginOnly)
+                )
             } catch {
                 try context.reject(promise, because: error)
             }
@@ -49,12 +54,16 @@ private struct FetchOptions {
             default: throw JSError.type("GET request cannot have a body")
             }
             let mode = try string("mode", default: "cors")
-            guard let credentials = try ScriptCredentials(rawValue: string("credentials", default: "same-origin")),
-                  mode == "cors" || mode == "same-origin",
-                  try string("method", default: "GET").uppercased() == "GET",
-                  try string("redirect", default: "follow") == "follow",
-                  try string("integrity", default: "").isEmpty,
-                  try field("headers") == nil, try field("signal") == nil else {
+            guard
+                let credentials = try ScriptCredentials(
+                    rawValue: string("credentials", default: "same-origin")
+                ),
+                mode == "cors" || mode == "same-origin",
+                try string("method", default: "GET").uppercased() == "GET",
+                try string("redirect", default: "follow") == "follow",
+                try string("integrity", default: "").isEmpty,
+                try field("headers") == nil, try field("signal") == nil
+            else {
                 throw JSError.type("Unsupported fetch options")
             }
             self.credentials = credentials
@@ -80,7 +89,9 @@ extension Response {
         let fields = JSObject()
         for name in ["get", "has"] {
             fields.defineHostFunction(name) { [weak context, headers] arguments in
-                guard let input = arguments.first, let context else { throw JSError.type("Missing header name") }
+                guard let input = arguments.first, let context else {
+                    throw JSError.type("Missing header name")
+                }
                 let key = try context.string(input).lowercased()
                 let values = headers[key]
                 if name == "has" { return .boolean(values != nil) }

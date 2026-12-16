@@ -1,8 +1,9 @@
 import CoreGraphics
-@testable import CSS
 import DOM
 import Graphics
 import Testing
+
+@testable import CSS
 @testable import Layout
 
 struct FlexTests {
@@ -12,7 +13,11 @@ struct FlexTests {
             container: "display:flex; width:300px",
             items: ["flex-grow:1; flex-basis:0px", "flex-grow:2; flex-basis:0px"]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
         #expect(width(of: fixture.items[0], in: result) == 100)
         #expect(width(of: fixture.items[1], in: result) == 200)
     }
@@ -23,7 +28,11 @@ struct FlexTests {
             container: "display:flex; width:300px",
             items: ["flex:1", "flex:2"]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
         #expect(width(of: fixture.items[0], in: result) == 100)
         #expect(width(of: fixture.items[1], in: result) == 200)
     }
@@ -34,7 +43,11 @@ struct FlexTests {
             container: "display:flex; width:150px",
             items: ["flex-basis:100px; flex-shrink:1", "flex-basis:100px; flex-shrink:1"]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
         #expect(width(of: fixture.items[0], in: result) == 75)
         #expect(width(of: fixture.items[1], in: result) == 75)
     }
@@ -45,7 +58,11 @@ struct FlexTests {
             container: "display:flex; width:300px",
             items: ["flex-grow:1; flex-basis:0px; max-width:50px", "flex-grow:1; flex-basis:0px"]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
         #expect(width(of: fixture.items[0], in: result) == 50)
         #expect(width(of: fixture.items[1], in: result) == 250)
     }
@@ -56,7 +73,11 @@ struct FlexTests {
             container: "display:flex; width:300px; column-gap:20px",
             items: ["flex-grow:1; flex-basis:0px", "flex-grow:1; flex-basis:0px"]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
         let left = frame(of: fixture.items[0], in: result)
         let right = frame(of: fixture.items[1], in: result)
         #expect(left.width == 140)
@@ -68,9 +89,16 @@ struct FlexTests {
     func wrap() {
         let fixture = flexFixture(
             container: "display:flex; width:150px; flex-wrap:wrap; row-gap:10px",
-            items: ["flex-basis:70px; height:20px", "flex-basis:70px; height:20px", "flex-basis:70px; height:20px"]
+            items: [
+                "flex-basis:70px; height:20px", "flex-basis:70px; height:20px",
+                "flex-basis:70px; height:20px",
+            ]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
         let first = frame(of: fixture.items[0], in: result)
         let second = frame(of: fixture.items[1], in: result)
         let third = frame(of: fixture.items[2], in: result)
@@ -82,9 +110,16 @@ struct FlexTests {
     func justifyContent() {
         let fixture = flexFixture(
             container: "display:flex; width:200px; justify-content:space-between",
-            items: ["flex-basis:20px; height:10px", "flex-basis:20px; height:10px", "flex-basis:20px; height:10px"]
+            items: [
+                "flex-basis:20px; height:10px", "flex-basis:20px; height:10px",
+                "flex-basis:20px; height:10px",
+            ]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
         let first = frame(of: fixture.items[0], in: result)
         let second = frame(of: fixture.items[1], in: result)
         let third = frame(of: fixture.items[2], in: result)
@@ -98,7 +133,11 @@ struct FlexTests {
             container: "display:flex; flex-direction:column; width:100px; height:180px",
             items: ["flex-grow:1; flex-basis:0px", "flex-grow:2; flex-basis:0px"]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 300))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 300)
+        )
         let first = frame(of: fixture.items[0], in: result)
         let second = frame(of: fixture.items[1], in: result)
         #expect(first.height == 60)
@@ -112,8 +151,15 @@ struct FlexTests {
             container: "display:flex; width:200px; height:100px; align-items:center",
             items: ["flex-basis:20px; width:20px; height:20px"]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
-        #expect(StyleSheet(fixture.css, viewportWidth: 500).style(for: fixture.container)["align-items"] == "center")
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
+        #expect(
+            StyleSheet(fixture.css, viewportWidth: 500).style(for: fixture.container)["align-items"]
+                == "center"
+        )
         let container = frame(of: fixture.container, in: result)
         let item = frame(of: fixture.items[0], in: result)
         #expect(item.minY - container.minY == 40)
@@ -130,7 +176,11 @@ struct FlexTests {
             ],
             contents: ["small", "large", nil]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
         let smallBaseline = try #require(textOrigin("small", in: result))
         let largeBaseline = try #require(textOrigin("large", in: result))
         let empty = frame(of: fixture.items[2], in: result)
@@ -144,7 +194,11 @@ struct FlexTests {
             container: "display:flex; width:100px; height:100px; flex-wrap:wrap; align-content:space-between",
             items: ["flex-basis:100px; height:20px", "flex-basis:100px; height:20px"]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
         let first = frame(of: fixture.items[0], in: result)
         let second = frame(of: fixture.items[1], in: result)
         #expect(second.minY - first.minY == 80)
@@ -156,7 +210,11 @@ struct FlexTests {
             container: "display:inline-flex",
             items: ["width:30px; height:10px; flex:none", "width:20px; height:10px; flex:none"]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
         let container = frame(of: fixture.container, in: result)
         let first = frame(of: fixture.items[0], in: result)
         let second = frame(of: fixture.items[1], in: result)
@@ -172,7 +230,11 @@ struct FlexTests {
             container: "display:flex; width:100px",
             items: ["order:2; flex-basis:20px", "order:1; flex-basis:20px"]
         )
-        let result = LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
+        let result = LayoutEngine.render(
+            fixture.document,
+            css: fixture.css,
+            viewport: CGSize(width: 500, height: 200)
+        )
         #expect(frame(of: fixture.items[1], in: result).minX < frame(of: fixture.items[0], in: result).minX)
     }
 
@@ -211,7 +273,7 @@ struct FlexTests {
 
     private func textOrigin(_ text: String, in result: LayoutResult) -> Double? {
         for command in result.displayList.commands {
-            if case let .text(value, _, _, origin, _) = command, value == text { return Double(origin.y) }
+            if case .text(let value, _, _, let origin, _) = command, value == text { return Double(origin.y) }
         }
         return nil
     }

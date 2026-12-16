@@ -22,7 +22,9 @@ struct InlineTests {
         let first = try #require(line.runs.first)
         let next = try #require(line.runs.last)
         let text = NSAttributedString(
-            string: "Wide", attributes: [.init(kCTFontAttributeName as String): first.font])
+            string: "Wide",
+            attributes: [.init(kCTFontAttributeName as String): first.font]
+        )
         let width = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil)
         #expect(abs(next.origin.x - first.origin.x - width) < 0.01)
         let spaced = render("<span>Wide</span><span>next</span>", style: "letter-spacing:1px")
@@ -36,9 +38,11 @@ struct InlineTests {
         let result = LayoutEngine.render(
             document,
             css: "body { margin:0; font:18.4px/24px Menlo; letter-spacing:-.27px }",
-            viewport: CGSize(width: 300, height: 40), scale: scale)
+            viewport: CGSize(width: 300, height: 40),
+            scale: scale
+        )
         let runs = result.displayList.commands.compactMap { command -> Run? in
-            guard case let .text(text, font, _, origin, spacing) = command else { return nil }
+            guard case .text(let text, let font, _, let origin, let spacing) = command else { return nil }
             return (text, font, origin, spacing)
         }
         #expect(runs.map(\.text) == ["AZ", "CDEMXYZ"])
@@ -50,7 +54,8 @@ struct InlineTests {
                 attributes: [
                     .init(kCTFontAttributeName as String): run.font,
                     .init(kCTTrackingAttributeName as String): run.spacing.letter,
-                ])
+                ]
+            )
             return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil)
         }
         func roundedAdvance(_ run: Run) -> Double { (advance(run) * 64).rounded(.up) / 64 }
@@ -64,7 +69,8 @@ struct InlineTests {
     }
 
     @Test(arguments: [
-        "A A", "A   A", "A\u{00A0}A", "A\u{1361}A", "A\u{10100}A", "A\u{10101}A", "A\u{1039F}A", "A\u{1091F}A",
+        "A A", "A   A", "A\u{00A0}A", "A\u{1361}A", "A\u{10100}A", "A\u{10101}A", "A\u{1039F}A",
+        "A\u{1091F}A",
     ])
     func wordSpacingExpandsEachSurvivingWordSeparator(text: String) throws {
         let markup = "<span>\(text)</span><span>B</span>"
@@ -125,7 +131,8 @@ struct InlineTests {
         let span = try #require(document.descendants.first { $0.tag == "span" })
         let row = try #require(span.parent)
         func extraLineHeight(_ alignment: String) throws -> Double {
-            let css = "body { line-height: 1.6 } span { display:inline-flex; align-items:center; \(alignment) }"
+            let css =
+                "body { line-height: 1.6 } span { display:inline-flex; align-items:center; \(alignment) }"
             let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 120, height: 80))
             let line = try #require(result.frames[ObjectIdentifier(row)])
             let flex = try #require(result.frames[ObjectIdentifier(span)])
@@ -141,32 +148,42 @@ struct InlineTests {
     func inlineAlignmentUsesTheImmediateParentGeometry(width: Int) throws {
         let wrapped = width == 35
         let ancestor = try inlineImage(
-            "abc <span style='vertical-align:middle'><span><svg width=14 height=14></svg></span></span>", width: width)
+            "abc <span style='vertical-align:middle'><span><svg width=14 height=14></svg></span></span>",
+            width: width
+        )
         #expect(ancestor.line.height == (wrapped ? 39.703125 : 20.203125))
         #expect(ancestor.image.minY == (wrapped ? 20.203125 : 0.703125))
 
         let atomic = try inlineImage(
-            "abc <span><svg style='vertical-align:middle' width=14 height=14></svg></span>", width: width)
+            "abc <span><svg style='vertical-align:middle' width=14 height=14></svg></span>",
+            width: width
+        )
         #expect(atomic.line.height == (wrapped ? 39 : 19.5))
         #expect(atomic.image.minY == (wrapped ? 22.953125 : 3.453125))
     }
 
     @Test func verticalOffsetsAndLineEdgesApplyToTheAlignedSubtree() throws {
         let shifted = try inlineImage("<span><svg style='vertical-align:2px' width=8 height=6></svg></span>")
-        #expect(shifted.image.maxY == 12) // Parent baseline at 14 px, raised once.
+        #expect(shifted.image.maxY == 12)  // Parent baseline at 14 px, raised once.
 
         let edge = try inlineImage("<span style='vertical-align:top'><svg width=8 height=30></svg></span>")
         #expect(edge.image.minY == 0)
-        #expect(edge.line.height == 35.5) // The span descends 5.5 px below the image.
+        #expect(edge.line.height == 35.5)  // The span descends 5.5 px below the image.
     }
 
     private func inlineImage(_ body: String, width: Int = 85) throws -> (line: CGRect, image: CGRect) {
         let document = HTMLParser.parse("<!doctype html><div>\(body)</div>")
         let line = try #require(document.descendants.first { $0.tag == "div" })
         let image = try #require(document.descendants.first { $0.tag == "svg" })
-        let result = LayoutEngine.render(document, css: "body { margin:0; font:13px/1.5 Verdana, sans-serif }",
-                                         viewport: CGSize(width: width, height: 120))
-        return (try #require(result.frames[ObjectIdentifier(line)]), try #require(result.frames[ObjectIdentifier(image)]))
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0; font:13px/1.5 Verdana, sans-serif }",
+            viewport: CGSize(width: width, height: 120)
+        )
+        return (
+            try #require(result.frames[ObjectIdentifier(line)]),
+            try #require(result.frames[ObjectIdentifier(image)])
+        )
     }
 
     @Test func underlineFollowsTheTextBaseline() throws {
@@ -178,7 +195,8 @@ struct InlineTests {
     @Test(arguments: [36, 64])
     func atomicInlinesProvideWrappingBoundaries(width: Int) throws {
         for space in ["", " "] {
-            let input = "<span>AA\(space)</span><span style='display:inline-block;width:24px;height:12px'></span><span>\(space)BB</span>"
+            let input =
+                "<span>AA\(space)</span><span style='display:inline-block;width:24px;height:12px'></span><span>\(space)BB</span>"
             let line = render(input, style: "line-height:20px", width: width)
             let first = try #require(line.runs.first { $0.text == "AA" }?.origin.y)
             let second = try #require(line.runs.first { $0.text == "BB" }?.origin.y)
@@ -202,11 +220,14 @@ struct InlineTests {
     }
 
     @Test func singleSelectUsesOptionLabelsAndReservesSpaceForTheIndicator() throws {
-        let result = render("""
+        let result = render(
+            """
             <select><option selected>X</option><optgroup><option selected label="Y">ignored</option></optgroup></select>
             <select style="padding:0 8px"><option disabled>disabled</option><option>Z</option></select>
             <select style="appearance:none"><option>Z</option></select>
-            """, width: 480)
+            """,
+            width: 480
+        )
         #expect(result.runs.map(\.text) == ["Y", "Z", "Z"])
         let first = try #require(result.runs.first)
         let native = try #require(result.runs.first { $0.text == "Z" })
@@ -224,8 +245,11 @@ struct InlineTests {
     @Test(arguments: [137, 152])
     func prettyWrappingCanRebalanceBothBreaksBeforeAnOrphan(width: Int) throws {
         func lines(_ wrap: String) -> [[String]] {
-            let runs = render("aaaaa bbbbb cc dddddd eeeeee fff",
-                              style: "font:16px Menlo; text-wrap:\(wrap)", width: width).runs
+            let runs = render(
+                "aaaaa bbbbb cc dddddd eeeeee fff",
+                style: "font:16px Menlo; text-wrap:\(wrap)",
+                width: width
+            ).runs
             return Dictionary(grouping: runs, by: \.origin.y).sorted { $0.key < $1.key }
                 .map { $0.value.map(\.text).filter { $0 != " " } }
         }
@@ -255,18 +279,25 @@ struct InlineTests {
     private typealias Run = (text: String, font: CTFont, origin: CGPoint, spacing: TextSpacing)
 
     private func render(
-        _ input: String, style: String = "", width: Int = 200, scale: Double = 1
+        _ input: String,
+        style: String = "",
+        width: Int = 200,
+        scale: Double = 1
     ) -> (runs: [Run], fills: [CGRect]) {
         let document = HTMLParser.parse("<!doctype html><body>\(input)</body>")
         let result = LayoutEngine.render(
-            document, css: "body { margin:0; font:16px Times; \(style) }",
-            viewport: CGSize(width: width, height: 240), scale: scale)
+            document,
+            css: "body { margin:0; font:16px Times; \(style) }",
+            viewport: CGSize(width: width, height: 240),
+            scale: scale
+        )
         var runs: [Run] = []
         var fills: [CGRect] = []
         for command in result.displayList.commands {
             switch command {
-            case let .text(text, font, _, origin, spacing): runs.append((text, font, origin, spacing))
-            case let .fill(rect, _, _): fills.append(rect)
+            case .text(let text, let font, _, let origin, let spacing):
+                runs.append((text, font, origin, spacing))
+            case .fill(let rect, _, _): fills.append(rect)
             default: break
             }
         }

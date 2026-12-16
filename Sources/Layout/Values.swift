@@ -1,5 +1,5 @@
-import CoreGraphics
 import CSS
+import CoreGraphics
 import Foundation
 import Graphics
 
@@ -18,7 +18,8 @@ struct CSSLength {
         var parser = LengthExpressionParser(
             value,
             fontSize: fontSize,
-            rootFontSize: rootFontSize, zeroAdvance: zeroAdvance,
+            rootFontSize: rootFontSize,
+            zeroAdvance: zeroAdvance,
             viewport: viewport,
             percentageBasis: basis
         )
@@ -74,8 +75,12 @@ private func parseHexColor(_ text: String) -> Color? {
         }
         values = parsed
     }
-    return Color(Float(values[0]) / 255, Float(values[1]) / 255, Float(values[2]) / 255,
-                 values.count == 4 ? Float(values[3]) / 255 : 1)
+    return Color(
+        Float(values[0]) / 255,
+        Float(values[1]) / 255,
+        Float(values[2]) / 255,
+        values.count == 4 ? Float(values[3]) / 255 : 1
+    )
 }
 
 private func color(_ rgb: UInt32) -> Color {
@@ -90,7 +95,9 @@ private func color(_ rgb: UInt32) -> Color {
 private func parseRGB(_ body: String) -> Color? {
     let parts = splitColorArguments(body)
     guard parts.count == 3 || parts.count == 4,
-          let red = rgbComponent(parts[0]), let green = rgbComponent(parts[1]), let blue = rgbComponent(parts[2]) else { return nil }
+        let red = rgbComponent(parts[0]), let green = rgbComponent(parts[1]),
+        let blue = rgbComponent(parts[2])
+    else { return nil }
     let alpha = parts.count == 4 ? normalizedComponent(parts[3]) : 1
     guard let alpha else { return nil }
     return Color(Float(red), Float(green), Float(blue), Float(alpha))
@@ -99,7 +106,9 @@ private func parseRGB(_ body: String) -> Color? {
 private func parseHSL(_ body: String) -> Color? {
     let parts = splitColorArguments(body)
     guard parts.count == 3 || parts.count == 4,
-          let hue = cssAngle(parts[0]), let saturation = unitInterval(parts[1]), let lightness = unitInterval(parts[2]) else { return nil }
+        let hue = cssAngle(parts[0]), let saturation = unitInterval(parts[1]),
+        let lightness = unitInterval(parts[2])
+    else { return nil }
     let alpha = parts.count == 4 ? normalizedComponent(parts[3]) : 1
     guard let alpha else { return nil }
     let chroma = (1 - abs(2 * lightness - 1)) * saturation
@@ -120,7 +129,8 @@ private func parseHSL(_ body: String) -> Color? {
 private func parseHWB(_ body: String) -> Color? {
     let parts = splitColorArguments(body)
     guard parts.count == 3 || parts.count == 4,
-          let hue = cssAngle(parts[0]), let white = unitInterval(parts[1]), let black = unitInterval(parts[2]) else { return nil }
+        let hue = cssAngle(parts[0]), let white = unitInterval(parts[1]), let black = unitInterval(parts[2])
+    else { return nil }
     let alpha = parts.count == 4 ? normalizedComponent(parts[3]) : 1
     guard let alpha else { return nil }
     if white + black >= 1 {
@@ -129,13 +139,20 @@ private func parseHWB(_ body: String) -> Color? {
     }
     guard let base = parseHSL("\(hue) 100% 50%") else { return nil }
     let factor = 1 - white - black
-    return Color(base.x * Float(factor) + Float(white), base.y * Float(factor) + Float(white), base.z * Float(factor) + Float(white), Float(alpha))
+    return Color(
+        base.x * Float(factor) + Float(white),
+        base.y * Float(factor) + Float(white),
+        base.z * Float(factor) + Float(white),
+        Float(alpha)
+    )
 }
 
 private func parseColorFunction(_ body: String) -> Color? {
     let parts = splitColorArguments(body)
     guard parts.count == 4 || parts.count == 5, parts[0] == "srgb",
-          let red = normalizedComponent(parts[1]), let green = normalizedComponent(parts[2]), let blue = normalizedComponent(parts[3]) else { return nil }
+        let red = normalizedComponent(parts[1]), let green = normalizedComponent(parts[2]),
+        let blue = normalizedComponent(parts[3])
+    else { return nil }
     let alpha = parts.count == 5 ? normalizedComponent(parts[4]) : 1
     guard let alpha else { return nil }
     return Color(Float(red), Float(green), Float(blue), Float(alpha))
@@ -174,7 +191,9 @@ func cssAngle(_ text: String) -> Double? {
     let degrees: Double?
     if let unit = multipliers.first(where: { lower.hasSuffix($0.0) }) {
         degrees = Double(lower.dropLast(unit.0.count)).map { $0 * unit.1 }
-    } else { degrees = Double(lower) }
+    } else {
+        degrees = Double(lower)
+    }
     guard let degrees, degrees.isFinite else { return nil }
     let result = degrees.truncatingRemainder(dividingBy: 360)
     return result < 0 ? result + 360 : result
@@ -183,7 +202,12 @@ private func clamp(_ value: Double) -> Double { min(1, max(0, value)) }
 
 private struct LengthExpressionParser {
     private var depth = 0
-    private enum Token: Equatable { case number(Double, String), symbol(Character), identifier(String), end }
+    private enum Token: Equatable {
+        case number(Double, String)
+        case symbol(Character)
+        case identifier(String)
+        case end
+    }
     private var tokens: [Token] = []
     private var index = 0
     private let fontSize: Double
@@ -192,7 +216,14 @@ private struct LengthExpressionParser {
     private let viewport: CGSize
     private let percentageBasis: Double
 
-    init(_ value: String, fontSize: Double, rootFontSize: Double, zeroAdvance: Double?, viewport: CGSize, percentageBasis: Double) {
+    init(
+        _ value: String,
+        fontSize: Double,
+        rootFontSize: Double,
+        zeroAdvance: Double?,
+        viewport: CGSize,
+        percentageBasis: Double
+    ) {
         self.tokens = Self.tokenize(value) + [.end]
         self.fontSize = fontSize
         self.rootFontSize = rootFontSize
@@ -207,26 +238,42 @@ private struct LengthExpressionParser {
     }
 
     private var peek: Token { tokens[index] }
-    private mutating func consume() -> Token { defer { index += 1 }; return tokens[index] }
+    private mutating func consume() -> Token {
+        defer { index += 1 }
+        return tokens[index]
+    }
     private mutating func accept(_ character: Character) -> Bool {
         guard peek == .symbol(character) else { return false }
-        index += 1; return true
+        index += 1
+        return true
     }
 
     private mutating func expression() -> Double? {
         guard var value = term() else { return nil }
         while true {
-            if accept("+") { guard let right = term() else { return nil }; value += right }
-            else if accept("-") { guard let right = term() else { return nil }; value -= right }
-            else { return value }
+            if accept("+") {
+                guard let right = term() else { return nil }
+                value += right
+            } else if accept("-") {
+                guard let right = term() else { return nil }
+                value -= right
+            } else {
+                return value
+            }
         }
     }
     private mutating func term() -> Double? {
         guard var value = primary() else { return nil }
         while true {
-            if accept("*") { guard let right = primary() else { return nil }; value *= right }
-            else if accept("/") { guard let right = primary(), right != 0 else { return nil }; value /= right }
-            else { return value }
+            if accept("*") {
+                guard let right = primary() else { return nil }
+                value *= right
+            } else if accept("/") {
+                guard let right = primary(), right != 0 else { return nil }
+                value /= right
+            } else {
+                return value
+            }
         }
     }
     private mutating func primary() -> Double? {
@@ -235,14 +282,17 @@ private struct LengthExpressionParser {
         defer { depth -= 1 }
         if accept("+") { return primary() }
         if accept("-") { return primary().map { -$0 } }
-        if accept("(") { let value = expression(); return accept(")") ? value : nil }
+        if accept("(") {
+            let value = expression()
+            return accept(")") ? value : nil
+        }
         // Never consume `.end`. Besides making malformed declarations benign,
         // this means all callers can reliably inspect the final token.
         switch peek {
-        case let .number(value, unit):
+        case .number(let value, let unit):
             index += 1
             return dimension(value, unit: unit)
-        case let .identifier(name):
+        case .identifier(let name):
             index += 1
             guard accept("(") else { return nil }
             return function(name)
@@ -264,7 +314,9 @@ private struct LengthExpressionParser {
             } while true
             return name == "min" ? values.min() : values.max()
         case "clamp":
-            guard let low = expression(), accept(","), let value = expression(), accept(","), let high = expression(), accept(")") else { return nil }
+            guard let low = expression(), accept(","), let value = expression(), accept(","),
+                let high = expression(), accept(")")
+            else { return nil }
             return max(low, min(value, high))
         default: return nil
         }
@@ -294,35 +346,57 @@ private struct LengthExpressionParser {
     }
     private static func tokenize(_ string: String) -> [Token] {
         let characters = Array(string.lowercased())
-        var output: [Token] = [], position = 0
+        var output: [Token] = []
+        var position = 0
         while position < characters.count {
             let character = characters[position]
-            if character.isWhitespace { position += 1; continue }
-            if "+-*/(),".contains(character) { output.append(.symbol(character)); position += 1; continue }
+            if character.isWhitespace {
+                position += 1
+                continue
+            }
+            if "+-*/(),".contains(character) {
+                output.append(.symbol(character))
+                position += 1
+                continue
+            }
             if character.isNumber || character == "." {
                 let start = position
                 var sawExponent = false
                 position += 1
                 while position < characters.count {
                     let next = characters[position]
-                    if next.isNumber || next == "." { position += 1 }
-                    else if (next == "e" || next == "E") && !sawExponent && validExponent(in: characters, at: position) {
+                    if next.isNumber || next == "." {
+                        position += 1
+                    } else if (next == "e" || next == "E") && !sawExponent
+                        && validExponent(in: characters, at: position)
+                    {
                         sawExponent = true
                         position += 1
-                        if position < characters.count && "+-".contains(characters[position]) { position += 1 }
+                        if position < characters.count && "+-".contains(characters[position]) {
+                            position += 1
+                        }
+                    } else {
+                        break
                     }
-                    else { break }
                 }
                 let number = Double(String(characters[start..<position]))
                 let unitStart = position
-                while position < characters.count, characters[position].isLetter || characters[position] == "%" { position += 1 }
-                if let number { output.append(.number(number, String(characters[unitStart..<position]))) }
-                else { return [] }
+                while position < characters.count,
+                    characters[position].isLetter || characters[position] == "%"
+                { position += 1 }
+                if let number {
+                    output.append(.number(number, String(characters[unitStart..<position])))
+                } else {
+                    return []
+                }
                 continue
             }
             if character.isLetter || character == "-" {
-                let start = position; position += 1
-                while position < characters.count, characters[position].isLetter || characters[position] == "-" { position += 1 }
+                let start = position
+                position += 1
+                while position < characters.count,
+                    characters[position].isLetter || characters[position] == "-"
+                { position += 1 }
                 output.append(.identifier(String(characters[start..<position])))
                 continue
             }

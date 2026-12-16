@@ -63,9 +63,11 @@ enum GeneratedContent {
                 }
                 let start = position
                 while position < input.count, input[position].isHexDigit,
-                      position - start < 6 { position += 1 }
-                if position > start, let scalar = UInt32(String(input[start..<position]), radix: 16)
-                    .flatMap(UnicodeScalar.init)
+                    position - start < 6
+                { position += 1 }
+                if position > start,
+                    let scalar = UInt32(String(input[start..<position]), radix: 16)
+                        .flatMap(UnicodeScalar.init)
                 {
                     result.unicodeScalars.append(scalar)
                     if position < input.count, input[position].isWhitespace { position += 1 }
@@ -79,8 +81,9 @@ enum GeneratedContent {
 
         private mutating func identifier() -> String? {
             let start = position
-            while position < input.count, input[position].isLetter || input[position].isNumber ||
-                input[position] == "-" || input[position] == "_"
+            while position < input.count,
+                input[position].isLetter || input[position].isNumber || input[position] == "-"
+                    || input[position] == "_"
             { position += 1 }
             guard position > start else { return nil }
             return String(input[start..<position])
@@ -89,7 +92,8 @@ enum GeneratedContent {
         private mutating func take(_ string: String) -> Bool {
             let characters = Array(string)
             guard position + characters.count <= input.count,
-                  String(input[position..<(position + characters.count)]).caseInsensitiveCompare(string) == .orderedSame
+                String(input[position..<(position + characters.count)]).caseInsensitiveCompare(string)
+                    == .orderedSame
             else { return false }
             position += characters.count
             return true

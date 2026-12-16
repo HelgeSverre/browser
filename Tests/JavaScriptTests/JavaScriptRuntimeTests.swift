@@ -41,14 +41,17 @@ struct JavaScriptRuntimeTests {
                 test("empty", () => {});
                 test("continued", () => expect(NaN).toBe(NaN));
             });
-            """)
+            """
+        )
         #expect(
             results.filter { $0.failure != nil }.map(\.name) == [
                 "checks / signed zero", "checks / wrong type", "checks / unsettled",
                 "checks / late", "checks / detached", "checks / empty",
-            ])
+            ]
+        )
         #expect(
-            results.first { $0.name.hasSuffix("detached") }?.failure?.contains("Expected 2, got 1") == true)
+            results.first { $0.name.hasSuffix("detached") }?.failure?.contains("Expected 2, got 1") == true
+        )
         #expect(results.last?.name == "checks / continued")
         #expect(results.first?.failure?.contains("-0") == true)
     }

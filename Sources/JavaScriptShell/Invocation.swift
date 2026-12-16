@@ -14,26 +14,49 @@ enum Invocation {
     case script(Source?, mode: Mode, arguments: [String], repl: Bool)
 
     private static let evaluate = Option<String>(
-        "eval", short: "e", valueName: "script", help: "Run inline source.")
+        "eval",
+        short: "e",
+        valueName: "script",
+        help: "Run inline source."
+    )
     private static let printValue = Option<String>(
-        "print", short: "p", valueName: "expression", help: "Run inline source and print the result.")
+        "print",
+        short: "p",
+        valueName: "expression",
+        help: "Run inline source and print the result."
+    )
     private static let check = Flag("check", short: "c", help: "Check syntax without running the script.")
     private static let interactive = Flag(
-        "interactive", short: "i", help: "Open a REPL, optionally after a script.")
+        "interactive",
+        short: "i",
+        help: "Open a REPL, optionally after a script."
+    )
     private static let test = Flag("test", help: "Run JavaScript tests in files or directories.")
     private static let filter = Option<String>(
-        "filter", valueName: "text", help: "With --test, select names containing this text.")
+        "filter",
+        valueName: "text",
+        help: "With --test, select names containing this text."
+    )
     private static let completions = Option<String>(
-        "completions", valueName: "shell", help: "Write the zsh completion script."
+        "completions",
+        valueName: "shell",
+        help: "Write the zsh completion script."
     ) { $0 == "zsh" ? $0 : nil }
     private static let versionFlag = Flag("version", short: "v", help: "Show the Browser engine version.")
     private static let file = Argument<String>(
-        "file|-", required: false, help: "Read a UTF-8 script or stdin.")
+        "file|-",
+        required: false,
+        help: "Read a UTF-8 script or stdin."
+    )
     private static let arguments = RemainingArguments(
-        "args", passthrough: true, help: "Pass the remaining arguments to the script as scriptArgs.")
+        "args",
+        passthrough: true,
+        help: "Pass the remaining arguments to the script as scriptArgs."
+    )
 
     static let command = Command(
-        "js", summary: "Run JavaScript with Browser’s Swift engine.",
+        "js",
+        summary: "Run JavaScript with Browser’s Swift engine.",
         parameters: [
             evaluate, printValue, check, interactive, test, filter, completions, versionFlag, file, arguments,
         ],
@@ -47,7 +70,8 @@ enum Invocation {
               js -e 'print(scriptArgs[0])' -- hello
               js --check example.js
               js --test --filter Promise
-            """)
+            """
+    )
 
     static func parse(_ arguments: [String], terminal: Bool) throws(CommandError) -> Invocation {
         let parsed = try command.parse(arguments)

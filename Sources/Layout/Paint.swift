@@ -1,6 +1,6 @@
 import CSS
-import DOM
 import CoreText
+import DOM
 import Foundation
 import Graphics
 
@@ -20,8 +20,8 @@ struct PaintSpace {
         let components = splitWhitespace(value)
         let lengths = box.lengths
         guard (1...3).contains(components.count),
-              let x = lengths.resolve(components[0], basis: box.frame.width),
-              let y = lengths.resolve(components.dropFirst().first ?? "0", basis: box.frame.height)
+            let x = lengths.resolve(components[0], basis: box.frame.width),
+            let y = lengths.resolve(components.dropFirst().first ?? "0", basis: box.frame.height)
         else { return self }
         var result = self
         result.offset.x += x
@@ -41,17 +41,26 @@ struct PaintSpace {
 extension Engine {
     func paint(_ root: Box, scroll: Double, scale: Double, candidates: [Node]) -> LayoutResult {
         let canvas = CGRect(origin: .zero, size: viewport)
-        var result = LayoutResult(displayList: DisplayList(size: viewport), frames: [:],
-                                  contentHeight: root.frame.height, links: [])
+        var result = LayoutResult(
+            displayList: DisplayList(size: viewport),
+            frames: [:],
+            contentHeight: root.frame.height,
+            links: []
+        )
         var commands: [DrawCommand] = []
         var interactions = InteractionGeometry(inlineOutlines: inlineOutlines)
         let html = root.children.first { $0.node.tag == "html" }
-        let canvasSource = html?.hasBackground != true
+        let canvasSource =
+            html?.hasBackground != true
             ? html?.children.first { $0.node.tag == "body" } : html
         let viewportSpace = PaintSpace(scale: scale)
         func visit(
-            _ box: Box, at point: CGPoint, in parent: PaintSpace,
-            clippingTo hitClip: CGRect = canvas, inheritedCursor: String = "", inheritedPointerEvents: String = "",
+            _ box: Box,
+            at point: CGPoint,
+            in parent: PaintSpace,
+            clippingTo hitClip: CGRect = canvas,
+            inheritedCursor: String = "",
+            inheritedPointerEvents: String = "",
             inheritedVisibility: String = ""
         ) {
             let space = parent.translated(by: box)
@@ -68,12 +77,24 @@ extension Engine {
             let pointerEvents = box["pointer-events"].isEmpty ? inheritedPointerEvents : box["pointer-events"]
             let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
             if !box.isGenerated {
-                interactions.record(box.node, bounds: rect, usesOwnBounds: box.display != "inline",
-                                    cursor: cursor, pointerEvents: pointerEvents, visibility: visibility)
+                interactions.record(
+                    box.node,
+                    bounds: rect,
+                    usesOwnBounds: box.display != "inline",
+                    cursor: cursor,
+                    pointerEvents: pointerEvents,
+                    visibility: visibility
+                )
             }
             if ["hidden", "collapse"].contains(visibility) { return }
             if !box.isGenerated {
-                interactions.recordHit(box.node, bounds: rect, clippingTo: hitClip, cursor: cursor, pointerEvents: pointerEvents)
+                interactions.recordHit(
+                    box.node,
+                    bounds: rect,
+                    clippingTo: hitClip,
+                    cursor: cursor,
+                    pointerEvents: pointerEvents
+                )
             }
             let start = commands.count
             // Transparent boxes retain their hit regions and focusability.
@@ -85,8 +106,10 @@ extension Engine {
                     commands.groupOpacity(value, from: start, clippedTo: canvas)
                 }
             }
-            let radius = min(min(rect.width,rect.height)/2,
-                             box.value("border-radius", rect.width) ?? 0)
+            let radius = min(
+                min(rect.width, rect.height) / 2,
+                box.value("border-radius", rect.width) ?? 0
+            )
             if !rect.isEmpty {
                 let shadows = box.shadows(in: bounds, radius: radius)
                 for shadow in shadows where !shadow.inset {
@@ -100,56 +123,90 @@ extension Engine {
                         paintBackground(box, rect: local, in: space, radius: radius, commands: &commands)
                     }
                     for shadow in shadows where shadow.inset { commands.append(.shadow(shadow)) }
-                    box.paintBorder(in: bounds, radius: radius, viewport: canvas, scale: scale, commands: &commands)
+                    box.paintBorder(
+                        in: bounds,
+                        radius: radius,
+                        viewport: canvas,
+                        scale: scale,
+                        commands: &commands
+                    )
                 }
             }
             let content = box.contentBox(in: local)
             let origin = space.map(content).origin
-            let clip = ["hidden","clip","scroll","auto"].contains(box["overflow"]) || box.isReplaced && radius > 0
+            let clip =
+                ["hidden", "clip", "scroll", "auto"].contains(box["overflow"]) || box.isReplaced && radius > 0
             let contentClip = clip ? hitClip.intersection(rect) : hitClip
             for (fragment, target) in box.interactionFragments {
                 let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                 interactions.record(target, fragment: rect)
-                interactions.recordHit(target, bounds: rect, clippingTo: contentClip, cursor: cursor, pointerEvents: pointerEvents)
+                interactions.recordHit(
+                    target,
+                    bounds: rect,
+                    clippingTo: contentClip,
+                    cursor: cursor,
+                    pointerEvents: pointerEvents
+                )
             }
             if clip { commands.append(.clip(bounds, radius: radius)) }
             if box.node.tag == "svg", rect.intersects(canvas) {
-                let size = CGSize(width: ceil((rect.width - box.extras.width) * scale),
-                                  height: ceil((rect.height - box.extras.height) * scale))
+                let size = CGSize(
+                    width: ceil((rect.width - box.extras.width) * scale),
+                    height: ceil((rect.height - box.extras.height) * scale)
+                )
                 if box.image?.naturalSize != size {
                     box.image = SVGImage.rasterize(
-                        box.node, size: size, currentColor: box.color, sheet: sheet
+                        box.node,
+                        size: size,
+                        currentColor: box.color,
+                        sheet: sheet
                     ).map(DecodedImage.init)
                 }
             }
             if let image = box.image, rect.intersects(canvas) {
                 let size = content.size
                 var area = content
-                if ["cover","contain"].contains(box["object-fit"]) {
+                if ["cover", "contain"].contains(box["object-fit"]) {
                     let natural = image.naturalSize
-                    let sx = size.width / natural.width, sy = size.height / natural.height
+                    let sx = size.width / natural.width
+                    let sy = size.height / natural.height
                     let scale = box["object-fit"] == "cover" ? max(sx, sy) : min(sx, sy)
                     area.size = CGSize(width: natural.width * scale, height: natural.height * scale)
                     let position = box["object-position"]
-                    area.origin.x += (size.width - area.width) * (position.contains("left") ? 0 : position.contains("right") ? 1 : 0.5)
-                    area.origin.y += (size.height - area.height) * (position.contains("top") ? 0 : position.contains("bottom") ? 1 : 0.5)
+                    area.origin.x +=
+                        (size.width - area.width)
+                        * (position.contains("left") ? 0 : position.contains("right") ? 1 : 0.5)
+                    area.origin.y +=
+                        (size.height - area.height)
+                        * (position.contains("top") ? 0 : position.contains("bottom") ? 1 : 0.5)
                 }
                 let destination = space.snapped(area)
                 commands.append(
-                    .image(image.bitmap, destination), bounds: destination, clippedTo: space.snapped(content))
+                    .image(image.bitmap, destination),
+                    bounds: destination,
+                    clippedTo: space.snapped(content)
+                )
             }
             if let control = box.select, rect.intersects(canvas),
-               let indicator = control.indicatorCommand(in: bounds.inset(by: box.border), color: box.color, scale: scale) {
+                let indicator = control.indicatorCommand(
+                    in: bounds.inset(by: box.border),
+                    color: box.color,
+                    scale: scale
+                )
+            {
                 commands.append(indicator)
             }
             let clipLabel = box.select != nil && !box.lines.isEmpty
             if clipLabel { commands.append(.clip(space.snapped(content), radius: 0)) }
             for command in box.lines {
-                if case let .text(text, font, _, point, _) = command {
+                if case .text(let text, let font, _, let point, _) = command {
                     let outset = CTFontGetSize(font) * 2
                     let y = point.y + origin.y
-                    if y < -outset || y > canvas.height + outset ||
-                       point.x + origin.x > canvas.width + outset || text == " " { continue }
+                    if y < -outset || y > canvas.height + outset || point.x + origin.x > canvas.width + outset
+                        || text == " "
+                    {
+                        continue
+                    }
                 }
                 commands.append(command.offset(origin))
             }
@@ -157,30 +214,52 @@ extension Engine {
             let ordered = box.children.sorted { ($0.paintOrder) < ($1.paintOrder) }
             for item in ordered {
                 if item["position"] == "fixed" {
-                    visit(item, at: .zero, in: viewportSpace, clippingTo: canvas,
-                          inheritedCursor: cursor, inheritedPointerEvents: pointerEvents,
-                          inheritedVisibility: visibility)
+                    visit(
+                        item,
+                        at: .zero,
+                        in: viewportSpace,
+                        clippingTo: canvas,
+                        inheritedCursor: cursor,
+                        inheritedPointerEvents: pointerEvents,
+                        inheritedVisibility: visibility
+                    )
                 } else {
-                    visit(item, at: content.origin, in: space,
-                          clippingTo: contentClip,
-                          inheritedCursor: cursor, inheritedPointerEvents: pointerEvents,
-                          inheritedVisibility: visibility)
+                    visit(
+                        item,
+                        at: content.origin,
+                        in: space,
+                        clippingTo: contentClip,
+                        inheritedCursor: cursor,
+                        inheritedPointerEvents: pointerEvents,
+                        inheritedVisibility: visibility
+                    )
                 }
             }
             if clip { commands.append(.restore) }
             if let style = box.style["outline-style"]?.lowercased(), style == "solid" || style == "none" {
                 result.overridesNativeFocus.insert(ObjectIdentifier(box.node))
                 if style == "solid" {
-                    box.paintOutline(in: interactions.outlineRects(for: box, bounds: bounds),
-                                     scale: scale, viewport: canvas, commands: &commands)
+                    box.paintOutline(
+                        in: interactions.outlineRects(for: box, bounds: bounds),
+                        scale: scale,
+                        viewport: canvas,
+                        commands: &commands
+                    )
                 }
             }
         }
-        commands.append(.fill(canvas,Color(repeating:1),radius:0))
+        commands.append(.fill(canvas, Color(repeating: 1), radius: 0))
         if let source = canvasSource, let html {
             // The propagated body background uses the root's positioning box.
             let rootRect = html.frame.offsetBy(dx: 0, dy: -scroll)
-            paintBackground(source, rect: rootRect, in: viewportSpace, radius: 0, root: html, commands: &commands)
+            paintBackground(
+                source,
+                rect: rootRect,
+                in: viewportSpace,
+                radius: 0,
+                root: html,
+                commands: &commands
+            )
         }
         visit(root, at: CGPoint(x: 0, y: -scroll), in: viewportSpace)
         interactions.apply(to: &result, candidates: candidates)
@@ -195,12 +274,12 @@ extension Box {
     }
 }
 
-private extension Box {
-    var paintOrder: Int {
+extension Box {
+    fileprivate var paintOrder: Int {
         Int(self["z-index"]) ?? (outOfFlow ? 1 : 0)
     }
 
-    func shadows(in rect: CGRect, radius: Double) -> [BoxShadow] {
+    fileprivate func shadows(in rect: CGRect, radius: Double) -> [BoxShadow] {
         let value = self["box-shadow"]
         guard !value.isEmpty, value != "none" else { return [] }
         return splitTopLevel(value, separator: ",").reversed().compactMap { entry in
@@ -209,14 +288,23 @@ private extension Box {
             let sizes = tokens.compactMap { length($0, rect.width) }
             guard (2...4).contains(sizes.count), sizes.count == 2 || sizes[2] >= 0 else { return nil }
             let ink = tokens.compactMap(parseColor).first ?? color
-            let box = inset ? CGRect(
-                x: rect.minX + border.left, y: rect.minY + border.top,
-                width: max(0, rect.width - border.horizontal), height: max(0, rect.height - border.vertical)
-            ) : rect
+            let box =
+                inset
+                ? CGRect(
+                    x: rect.minX + border.left,
+                    y: rect.minY + border.top,
+                    width: max(0, rect.width - border.horizontal),
+                    height: max(0, rect.height - border.vertical)
+                ) : rect
             return BoxShadow(
-                box, color: ink, radius: inset ? radius - max(border.top, border.left) : radius,
-                blur: sizes.count > 2 ? sizes[2] : 0, offset: CGSize(width: sizes[0], height: sizes[1]),
-                spread: sizes.count > 3 ? sizes[3] : 0, inset: inset)
+                box,
+                color: ink,
+                radius: inset ? radius - max(border.top, border.left) : radius,
+                blur: sizes.count > 2 ? sizes[2] : 0,
+                offset: CGSize(width: sizes[0], height: sizes[1]),
+                spread: sizes.count > 3 ? sizes[3] : 0,
+                inset: inset
+            )
         }
     }
 }
@@ -227,7 +315,8 @@ extension Array where Element == DrawCommand {
         let contents = Array(self[start...])
         removeSubrange(start...)
         guard let bounds = DrawCommand.paintBounds(of: contents)?.intersection(clip),
-              !bounds.isNull, !bounds.isEmpty else { return }
+            !bounds.isNull, !bounds.isEmpty
+        else { return }
         append(.opacityGroup(bounds: bounds, value: value, commands: contents))
     }
 
@@ -246,19 +335,20 @@ extension Array where Element == DrawCommand {
 
 extension DrawCommand {
     func offset(_ p: CGPoint) -> DrawCommand {
-        func move(_ r: CGRect) -> CGRect { r.offsetBy(dx:p.x,dy:p.y) }
+        func move(_ r: CGRect) -> CGRect { r.offsetBy(dx: p.x, dy: p.y) }
         switch self {
-        case let .fill(r,c,radius): return .fill(move(r),c,radius:radius)
-        case let .stroke(r,c,w,radius): return .stroke(move(r),c,width:w,radius:radius)
-        case let .clip(r,radius): return .clip(move(r),radius:radius)
+        case .fill(let r, let c, let radius): return .fill(move(r), c, radius: radius)
+        case .stroke(let r, let c, let w, let radius): return .stroke(move(r), c, width: w, radius: radius)
+        case .clip(let r, let radius): return .clip(move(r), radius: radius)
         case .shadow(var shadow):
             shadow.box = move(shadow.box)
             return .shadow(shadow)
-        case let .image(i,r): return .image(i,move(r))
-        case let .tile(image, rect, pattern): return .tile(image, move(rect), pattern: pattern)
-        case let .gradient(g,r): return .gradient(g,move(r))
-        case let .text(t,f,c,o,s): return .text(t,f,c,origin:CGPoint(x:o.x+p.x,y:o.y+p.y),spacing:s)
-        case let .opacityGroup(bounds, value, commands):
+        case .image(let i, let r): return .image(i, move(r))
+        case .tile(let image, let rect, let pattern): return .tile(image, move(rect), pattern: pattern)
+        case .gradient(let g, let r): return .gradient(g, move(r))
+        case .text(let t, let f, let c, let o, let s):
+            return .text(t, f, c, origin: CGPoint(x: o.x + p.x, y: o.y + p.y), spacing: s)
+        case .opacityGroup(let bounds, let value, let commands):
             return .opacityGroup(bounds: move(bounds), value: value, commands: commands.map { $0.offset(p) })
         case .restore: return .restore
         }
@@ -267,12 +357,17 @@ extension DrawCommand {
 
 extension CGRect {
     func inset(by edges: Edges) -> CGRect {
-        CGRect(x: minX + edges.left, y: minY + edges.top,
-               width: max(0, width - edges.horizontal), height: max(0, height - edges.vertical))
+        CGRect(
+            x: minX + edges.left,
+            y: minY + edges.top,
+            width: max(0, width - edges.horizontal),
+            height: max(0, height - edges.vertical)
+        )
     }
 
     func snapped(to scale: Double) -> CGRect {
-        let x = minX.snapped(to: scale), y = minY.snapped(to: scale)
+        let x = minX.snapped(to: scale)
+        let y = minY.snapped(to: scale)
         return CGRect(x: x, y: y, width: maxX.snapped(to: scale) - x, height: maxY.snapped(to: scale) - y)
     }
 }

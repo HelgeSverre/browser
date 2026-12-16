@@ -7,7 +7,10 @@ extension Engine {
     func flexTextWidth(_ box: Box) -> Double {
         let string = textTransform(box.node.data, style: box["text-transform"])
         if whitespaceMode(of: box).collapses {
-            return textWidth(string.split(whereSeparator: { " \t\r\n\u{c}".contains($0) }).joined(separator: " "), box: box)
+            return textWidth(
+                string.split(whereSeparator: { " \t\r\n\u{c}".contains($0) }).joined(separator: " "),
+                box: box
+            )
         }
         return textWidth(string, box: box)
     }
@@ -19,7 +22,7 @@ extension Engine {
         let text = textTransform(box.node.data, style: box["text-transform"])
         var width = 0.0
         for piece in inlinePieces(text, mode: mode) {
-            if case let .word(word) = piece { width = max(width, textWidth(word, box: box)) }
+            if case .word(let word) = piece { width = max(width, textWidth(word, box: box)) }
         }
         return width
     }
@@ -37,10 +40,19 @@ extension Engine {
     /// coordinate within the containing box's content area.
     @discardableResult
     func inline(
-        _ children: [Box], in container: Box, y: Double, width: Double, floats: FloatContext? = nil
+        _ children: [Box],
+        in container: Box,
+        y: Double,
+        width: Double,
+        floats: FloatContext? = nil
     ) -> Double {
         var output = InlineLineAccumulator(
-            engine: self, container: container, y: y, width: max(0, width), floats: floats)
+            engine: self,
+            container: container,
+            y: y,
+            width: max(0, width),
+            floats: floats
+        )
         var collapsingSpace = true
 
         func addText(_ text: String, from box: Box, context: InlineContext?) {
@@ -57,8 +69,15 @@ extension Engine {
                     if mode.collapses && collapsingSpace { continue }
                     output.add(.text(" ", box: box, breakBefore: true, context: context))
                     collapsingSpace = mode.collapses
-                case let .word(value):
-                    output.add(.text(value, box: box, breakBefore: output.items.last?.isAtomic == true, context: context))
+                case .word(let value):
+                    output.add(
+                        .text(
+                            value,
+                            box: box,
+                            breakBefore: output.items.last?.isAtomic == true,
+                            context: context
+                        )
+                    )
                     collapsingSpace = false
                 }
             }
@@ -94,7 +113,8 @@ extension Engine {
 
     private func isAtomicInline(_ box: Box) -> Bool {
         let display = box.display
-        return box.isReplaced || box.isTable || display == "inline-block" || display == "inline-flex" || display == "inline-grid"
+        return box.isReplaced || box.isTable || display == "inline-block" || display == "inline-flex"
+            || display == "inline-grid"
     }
 
     fileprivate func whitespaceMode(of box: Box) -> InlineWhitespace {
@@ -122,31 +142,39 @@ extension Engine {
         var space = ""
 
         func finishWord() {
-            if !word.isEmpty { result.append(.word(word)); word = "" }
+            if !word.isEmpty {
+                result.append(.word(word))
+                word = ""
+            }
         }
         func finishSpace() {
             if !space.isEmpty {
-                if mode.collapses { result.append(.space) }
-                else { result.append(.word(space)) }
+                if mode.collapses { result.append(.space) } else { result.append(.word(space)) }
                 space = ""
             }
         }
         for character in input {
             if character == "\r" { continue }
             if character == "\n" {
-                finishWord(); finishSpace()
-                if mode.preservesNewlines { result.append(.break) }
-                else if mode.collapses { result.append(.space) }
-                else { result.append(.word("\n")) }
+                finishWord()
+                finishSpace()
+                if mode.preservesNewlines {
+                    result.append(.break)
+                } else if mode.collapses {
+                    result.append(.space)
+                } else {
+                    result.append(.word("\n"))
+                }
             } else if character == " " || character == "\t" || character == "\u{000C}" {
                 finishWord()
-                if mode.collapses { space = " " }
-                else { space.append(character == "\t" ? "\t" : character) }
+                if mode.collapses { space = " " } else { space.append(character == "\t" ? "\t" : character) }
             } else {
-                finishSpace(); word.append(character)
+                finishSpace()
+                word.append(character)
             }
         }
-        finishWord(); finishSpace()
+        finishWord()
+        finishSpace()
         return result
     }
 }
@@ -223,7 +251,7 @@ private enum InlineItem {
 
     var box: Box {
         switch self {
-        case let .text(_, box, _, _), let .atomic(box, _): return box
+        case .text(_, let box, _, _), .atomic(let box, _): return box
         }
     }
 
@@ -234,14 +262,14 @@ private enum InlineItem {
 
     var canBreakBefore: Bool {
         switch self {
-        case let .text(_, _, allowed, _): return allowed
+        case .text(_, _, let allowed, _): return allowed
         case .atomic: return true
         }
     }
 
     var context: InlineContext? {
         switch self {
-        case let .text(_, _, _, context), let .atomic(_, context): return context
+        case .text(_, _, _, let context), .atomic(_, let context): return context
         }
     }
 }
@@ -272,7 +300,9 @@ private struct InlineLineAccumulator {
         self.cursor = y
         self.width = width
         self.floats = floats
-        prefersEvenEnding = floats == nil && ["pretty", "avoid-short-last-line"].contains(container["text-wrap-style"].lowercased())
+        prefersEvenEnding =
+            floats == nil
+            && ["pretty", "avoid-short-last-line"].contains(container["text-wrap-style"].lowercased())
             && engine.whitespaceMode(of: container).wraps
         updateSpan()
     }
@@ -285,7 +315,7 @@ private struct InlineLineAccumulator {
     }
 
     mutating func add(_ item: InlineItem) {
-        if case let .atomic(box, _) = item, box.frame.size == .zero {
+        if case .atomic(let box, _) = item, box.frame.size == .zero {
             // Atomic inline boxes establish their own formatting context. Text
             // nodes never reach this path, which prevents recursive text layout.
             engine.layout(box, width: width)
@@ -293,7 +323,8 @@ private struct InlineLineAccumulator {
         let itemWidth = measure(item)
         let doesWrap = engine.whitespaceMode(of: item.box).wraps
         if doesWrap, items.isEmpty, itemWidth > width, width > 0, canBreakLongWords(item.box),
-           case let .text(text, box, _, context) = item {
+            case .text(let text, let box, _, let context) = item
+        {
             let fragments = breakText(text, box: box, width: width)
             for (index, fragment) in fragments.enumerated() {
                 let part = InlineItem.text(fragment, box: box, breakBefore: false, context: context)
@@ -369,7 +400,8 @@ private struct InlineLineAccumulator {
     private mutating func transition(to groups: [InlineContext.Group]) {
         var shared = 0
         while shared < min(openGroups.count, groups.count),
-              openGroups[shared].group.box === groups[shared].box {
+            openGroups[shared].group.box === groups[shared].box
+        {
             shared += 1
         }
         while openGroups.count > shared {
@@ -387,16 +419,18 @@ private struct InlineLineAccumulator {
         let final = pending.count - 1
         let minimum = width / 3
         guard final > 0, pending[final].width < minimum, pending[final].items.count == 1,
-              case .text(_, let box, _, _) = pending[final].items[0],
-              engine.whitespaceMode(of: box).collapses else { return }
+            case .text(_, let box, _, _) = pending[final].items[0],
+            engine.whitespaceMode(of: box).collapses
+        else { return }
 
         for index in stride(from: final, through: 1, by: -1) {
             let source = pending[index - 1]
             let destination = pending[index]
             guard source.items.count >= 3,
-                  source.items.allSatisfy({ $0.box === box }),
-                  let word = source.items.last, case .text = word,
-                  case .text(" ", _, _, _) = source.items[source.items.count - 2] else { break }
+                source.items.allSatisfy({ $0.box === box }),
+                let word = source.items.last, case .text = word,
+                case .text(" ", _, _, _) = source.items[source.items.count - 2]
+            else { break }
 
             let space = source.items[source.items.count - 2]
             let advance = measure(space) + measure(word)
@@ -427,14 +461,22 @@ private struct InlineLineAccumulator {
         for (item, position) in zip(items, positions) {
             let box = item.box
             switch item {
-            case let .text(string, _, _, context):
+            case .text(let string, _, _, let context):
                 if !openGroups.isEmpty || context?.groups.isEmpty == false {
                     transition(to: context?.groups ?? [])
                 }
                 let baseline = position.group.offset + position.baseline
                 let spaced = box.spacing != TextSpacing()
                 let paintX = spaced ? trackedX : x
-                container.lines.append(.text(string, box.font, box.color, origin: CGPoint(x: paintX, y: baseline), spacing: box.spacing))
+                container.lines.append(
+                    .text(
+                        string,
+                        box.font,
+                        box.color,
+                        origin: CGPoint(x: paintX, y: baseline),
+                        spacing: box.spacing
+                    )
+                )
                 let itemWidth = measure(item)
                 appendTextDecorations(
                     for: box,
@@ -443,11 +485,13 @@ private struct InlineLineAccumulator {
                     width: itemWidth
                 )
                 if let owner = interactionOwner(for: box.node) {
-                    container.interactionFragments.append((CGRect(x: x, y: cursor, width: itemWidth, height: height), owner))
+                    container.interactionFragments.append(
+                        (CGRect(x: x, y: cursor, width: itemWidth, height: height), owner)
+                    )
                 }
                 x += itemWidth
                 trackedX = spaced ? trackedX + itemWidth.layoutUnit(.up) : x
-            case let .atomic(box, _):
+            case .atomic(let box, _):
                 let itemWidth = measure(item)
                 let itemHeight = atomicHeight(box)
                 let outerTop = position.group.offset + position.top
@@ -467,13 +511,17 @@ private struct InlineLineAccumulator {
 
     private func measure(_ item: InlineItem) -> Double {
         switch item {
-        case let .text(string, box, _, _):
+        case .text(let string, let box, _, _):
             return engine.textWidth(string, box: box)
-        case let .atomic(box, _):
+        case .atomic(let box, _):
             let content: Double
-            if box.frame.width > 0 { content = box.frame.width }
-            else if let explicit = box.value("width", width) { content = explicit }
-            else { content = box.image.map { Double($0.naturalSize.width) } ?? box.fontSize }
+            if box.frame.width > 0 {
+                content = box.frame.width
+            } else if let explicit = box.value("width", width) {
+                content = explicit
+            } else {
+                content = box.image.map { Double($0.naturalSize.width) } ?? box.fontSize
+            }
             return content + box.margin.horizontal
         }
     }
@@ -486,7 +534,8 @@ private struct InlineLineAccumulator {
 
     private func canBreakLongWords(_ box: Box) -> Bool {
         let wrapping = box["overflow-wrap"].lowercased()
-        return wrapping == "anywhere" || wrapping == "break-word" || box["word-break"].lowercased() == "break-all"
+        return wrapping == "anywhere" || wrapping == "break-word"
+            || box["word-break"].lowercased() == "break-all"
     }
 
     private func alignedX(for used: Double) -> Double {
@@ -586,7 +635,8 @@ private struct InlineLineAccumulator {
 
     private mutating func discardTrailingCollapsedSpace() {
         guard let last = items.last, case .text(" ", let box, _, _) = last,
-              engine.whitespaceMode(of: box).collapses else { return }
+            engine.whitespaceMode(of: box).collapses
+        else { return }
         items.removeLast()
         used -= measure(last)
     }
@@ -614,15 +664,20 @@ private struct InlineLineAccumulator {
         let color = parseColor(box["text-decoration-color"]) ?? box.color
         let thickness = max(
             1 / 64,
-            box.value("text-decoration-thickness", box.fontSize) ?? Double(CTFontGetUnderlineThickness(box.font))
+            box.value("text-decoration-thickness", box.fontSize)
+                ?? Double(CTFontGetUnderlineThickness(box.font))
         )
         if declaration.contains("underline") {
             let position = baseline - Double(CTFontGetUnderlinePosition(box.font))
-            container.lines.append(.fill(CGRect(x: x, y: position, width: width, height: thickness), color, radius: 0))
+            container.lines.append(
+                .fill(CGRect(x: x, y: position, width: width, height: thickness), color, radius: 0)
+            )
         }
         if declaration.contains("line-through") {
             let position = baseline - Double(CTFontGetXHeight(box.font)) * 0.35
-            container.lines.append(.fill(CGRect(x: x, y: position, width: width, height: thickness), color, radius: 0))
+            container.lines.append(
+                .fill(CGRect(x: x, y: position, width: width, height: thickness), color, radius: 0)
+            )
         }
     }
 

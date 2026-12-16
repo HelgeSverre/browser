@@ -30,7 +30,10 @@ struct JavaScriptTests {
         let document = JSObject()
         var title = "Initial"
         document.defineAccessor(
-            "title", getter: { .string(title) }, setter: { value in title = value.description })
+            "title",
+            getter: { .string(title) },
+            setter: { value in title = value.description }
+        )
         context.setGlobal("document", value: .object(document))
         #expect(try context.evaluate("document.title").description == "Initial")
         #expect(try context.evaluate("document.title = 'Updated'").description == "Updated")
@@ -61,10 +64,12 @@ struct JavaScriptTests {
         #expect(try context.evaluate("9223372036854775808").description == "9223372036854776000")
         #expect(
             try context.evaluate("let a = []; a[1000000000] = a; a[1000000000] === a").description
-                == "true")
+                == "true"
+        )
         #expect(
             try context.evaluate("let b = []; b['9223372036854775807'] = 1; b.length").description
-                == "0")
+                == "0"
+        )
     }
 
     @Test("parser accepts ordinary nested expressions within its safety limit")
@@ -106,7 +111,8 @@ struct JavaScriptTests {
     func callbacksPreserveIdentityAndReceiver() throws {
         let context = JSContext()
         let function = try context.evaluate(
-            "function listener(value) { return this.prefix + ':' + value; } listener")
+            "function listener(value) { return this.prefix + ':' + value; } listener"
+        )
         let first = try context.callback(from: function)
         let second = try context.callback(from: function)
         let receiver = JSObject()
@@ -115,18 +121,27 @@ struct JavaScriptTests {
         #expect(first == second)
         #expect(
             try context.invoke(first, this: .object(receiver), arguments: [.number(7)]).description
-                == "target:7")
+                == "target:7"
+        )
 
         let arrow = try context.evaluate(
-            "({ prefix: 'lexical:', make() { return value => this.prefix + value; } }).make()")
+            "({ prefix: 'lexical:', make() { return value => this.prefix + value; } }).make()"
+        )
         #expect(
-            try context.invoke(try context.callback(from: arrow), this: .object(receiver), arguments: [.number(3)])
-                .description == "lexical:3")
+            try context.invoke(
+                try context.callback(from: arrow),
+                this: .object(receiver),
+                arguments: [.number(3)]
+            )
+            .description == "lexical:3"
+        )
 
         let host = JSObject()
         host.defineHostFunction("answer") { _ in .number(9) }
         context.setGlobal("host", value: .object(host))
-        #expect(try context.invoke(try context.callback(from: context.evaluate("host.answer"))).description == "9")
+        #expect(
+            try context.invoke(try context.callback(from: context.evaluate("host.answer"))).description == "9"
+        )
 
         context.setHostFunction("makeTarget") { _ in
             let target = JSObject()
@@ -137,7 +152,8 @@ struct JavaScriptTests {
         #expect(try context.invoke(listener).description == "4")
 
         let throwing = try context.callback(
-            from: context.evaluate("function fail() { throw new TypeError('listener'); } fail"))
+            from: context.evaluate("function fail() { throw new TypeError('listener'); } fail")
+        )
         #expect(throws: JSError.type("listener")) { try context.invoke(throwing) }
     }
 
@@ -176,7 +192,8 @@ struct JavaScriptTests {
             return .undefined
         }
         let disposer = try deferred.callback(
-            from: deferred.evaluate("function listener() { dispose(); return 'finished'; } listener"))
+            from: deferred.evaluate("function listener() { dispose(); return 'finished'; } listener")
+        )
         #expect(try deferred.invoke(disposer).description == "finished")
         #expect(throws: JSError.self) { try deferred.evaluate("1") }
     }
@@ -188,7 +205,9 @@ struct JavaScriptTests {
         context.setHostFunction("deliver") { _ in
             try context.invoke(try #require(callback))
         }
-        callback = try context.callback(from: context.evaluate("function listener() { return deliver(); } listener"))
+        callback = try context.callback(
+            from: context.evaluate("function listener() { return deliver(); } listener")
+        )
 
         #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
             try context.invoke(try #require(callback))
@@ -227,14 +246,17 @@ struct JavaScriptTests {
             resolveFirst('first');
             rejectRight('right');
             rejectLeft('left');
-            """)
+            """
+        )
 
         #expect(try context.evaluate("trace.length").description == "0")
         _ = try context.performMicrotaskCheckpoint()
         let trace = try context.evaluate("trace.join('|')").description
         #expect(
-            trace == "all-empty:0|empty:AggregateError:0|broken:broken|all-reject:blocked|settled:fulfilled:no|race:winner|any:any|all:first,second|errors:left,right|thenable:adopted",
-            "got \(trace)")
+            trace
+                == "all-empty:0|empty:AggregateError:0|broken:broken|all-reject:blocked|settled:fulfilled:no|race:winner|any:any|all:first,second|errors:left,right|thenable:adopted",
+            "got \(trace)"
+        )
     }
 
     @Test("Promise combinators bound unending synchronous iterators")
@@ -249,7 +271,8 @@ struct JavaScriptTests {
                     return() { closed++; return {}; }
                 }; } };
                 Promise.race(unending);
-                """)
+                """
+            )
         }
         #expect(try context.evaluate("closed").description == "1")
     }
@@ -287,7 +310,8 @@ struct JavaScriptTests {
         context.setGlobal("parsed", value: parsed.value)
         context.setGlobal("invalid", value: invalid.value)
         _ = try context.evaluate(
-            "var trace = ''; failure.catch(error => trace += error.name); parsed.then(value => trace += ':' + value.item); invalid.catch(error => trace += ':' + error.name)")
+            "var trace = ''; failure.catch(error => trace += error.name); parsed.then(value => trace += ':' + value.item); invalid.catch(error => trace += ':' + error.name)"
+        )
 
         try context.reject(failure, typeError: "unavailable")
         try context.resolve(parsed, json: "{\"item\": 7}")
@@ -310,9 +334,11 @@ struct JavaScriptTests {
         let context = JSContext()
         _ = try context.evaluate("var trace = []")
         let failing = try context.callback(
-            from: context.evaluate("function failing() { throw new TypeError('job'); } failing"))
+            from: context.evaluate("function failing() { throw new TypeError('job'); } failing")
+        )
         let succeeding = try context.callback(
-            from: context.evaluate("function succeeding() { trace.push('after'); } succeeding"))
+            from: context.evaluate("function succeeding() { trace.push('after'); } succeeding")
+        )
 
         try context.enqueueMicrotask(failing)
         try context.enqueueMicrotask(succeeding)
@@ -327,11 +353,13 @@ struct JavaScriptTests {
     @Test("microtask checkpoints retain later work at their execution boundaries")
     func microtaskLimitsAndReentrancy() throws {
         let context = JSContext(
-            limits: .init(maximumSteps: 12, maximumQueuedJobs: 2, maximumJobsPerCheckpoint: 2))
+            limits: .init(maximumSteps: 12, maximumQueuedJobs: 2, maximumJobsPerCheckpoint: 2)
+        )
         _ = try context.evaluate("var trace = []")
         let busy = try context.callback(from: context.evaluate("function busy() { while (true) {} } busy"))
         let succeeding = try context.callback(
-            from: context.evaluate("function succeeding() { trace.push('after'); } succeeding"))
+            from: context.evaluate("function succeeding() { trace.push('after'); } succeeding")
+        )
         try context.enqueueMicrotask(busy)
         try context.enqueueMicrotask(succeeding)
         let limited = try context.performMicrotaskCheckpoint()
@@ -354,13 +382,18 @@ struct JavaScriptTests {
             return .undefined
         }
         let reentering = try context.callback(
-            from: context.evaluate("function reentering() { reenter(); } reentering"))
+            from: context.evaluate("function reentering() { reenter(); } reentering")
+        )
         try context.enqueueMicrotask(reentering)
         try context.enqueueMicrotask(succeeding)
         #expect(try context.performMicrotaskCheckpoint().jobsRun == 2)
-        #expect(nested == JSJobCheckpoint(jobsRun: 0, pendingJobs: 1, uncaughtErrors: [], reachedJobLimit: false))
+        #expect(
+            nested == JSJobCheckpoint(jobsRun: 0, pendingJobs: 1, uncaughtErrors: [], reachedJobLimit: false)
+        )
 
-        let fanout = JSContext(limits: .init(maximumSteps: 10_000, maximumQueuedJobs: 2, maximumJobsPerCheckpoint: 10))
+        let fanout = JSContext(
+            limits: .init(maximumSteps: 10_000, maximumQueuedJobs: 2, maximumJobsPerCheckpoint: 10)
+        )
         var repeating: JSCallback?
         fanout.setHostFunction("enqueueTwice") { _ in
             let callback = try #require(repeating)
@@ -369,25 +402,31 @@ struct JavaScriptTests {
             return .undefined
         }
         repeating = try fanout.callback(
-            from: fanout.evaluate("function repeat() { enqueueTwice(); } repeat"))
+            from: fanout.evaluate("function repeat() { enqueueTwice(); } repeat")
+        )
         try fanout.enqueueMicrotask(try #require(repeating))
         let overflow = try fanout.performMicrotaskCheckpoint()
         #expect(overflow.uncaughtErrors == [.budgetExceeded("maximumQueuedJobs reached")])
         #expect(overflow.pendingJobs == 2)
 
         let pending = JSContext(limits: .init(maximumQueuedJobs: 1))
-        _ = try pending.evaluate("var release; var pending = new Promise(resolve => release = resolve); pending.then(() => {});")
+        _ = try pending.evaluate(
+            "var release; var pending = new Promise(resolve => release = resolve); pending.then(() => {});"
+        )
         #expect(throws: JSError.budgetExceeded("maximumQueuedJobs reached")) {
             try pending.evaluate("pending.then(() => {})")
         }
 
-        let resolvedThenExhausted = JSContext(limits: .init(maximumSteps: 64, maximumQueuedJobs: 4, maximumJobsPerCheckpoint: 4))
+        let resolvedThenExhausted = JSContext(
+            limits: .init(maximumSteps: 64, maximumQueuedJobs: 4, maximumJobsPerCheckpoint: 4)
+        )
         _ = try resolvedThenExhausted.evaluate(
             """
             var result = '';
             new Promise(resolve => resolve({ then(resolve) { resolve('settled'); while (true) {} } }))
                 .then(value => { result = value; });
-            """)
+            """
+        )
         let exhausted = try resolvedThenExhausted.performMicrotaskCheckpoint()
         #expect(exhausted.uncaughtErrors == [.budgetExceeded("maximumSteps reached")])
         #expect(exhausted.pendingJobs == 1)
@@ -401,7 +440,8 @@ struct JavaScriptTests {
             var result = '';
             new Promise(resolve => resolve({ then(resolve) { resolve('settled'); failAfterResolve(); } }))
                 .then(value => { result = value; });
-            """)
+            """
+        )
         let propagated = try hardFailure.performMicrotaskCheckpoint()
         #expect(propagated.uncaughtErrors == [.host("bridge")])
         #expect(try hardFailure.evaluate("result").description == "settled")
@@ -416,7 +456,8 @@ struct JavaScriptTests {
             payload = object
             context.setGlobal("payload", value: .object(object))
             let callback = try context.callback(
-                from: context.evaluate("function retainPayload() { return payload; } retainPayload"))
+                from: context.evaluate("function retainPayload() { return payload; } retainPayload")
+            )
             try context.enqueueMicrotask(callback)
         }
         context.invalidate()

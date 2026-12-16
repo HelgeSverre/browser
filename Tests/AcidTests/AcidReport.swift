@@ -39,11 +39,18 @@ enum AcidReport {
     }
 
     private static func sheet(_ results: [AcidComparison], previous: [String: Int]) throws -> CGImage {
-        let w = 1743, h = 1192
+        let w = 1743
+        let h = 1192
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let cg = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                                 bytesPerRow: 4 * w, space: space,
-                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            let cg = CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: 4 * w,
+                space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
         else { throw PixelDifferenceError.cannotCreateBitmapContext }
         let ink = CGColor(srgbRed: 0.09, green: 0.13, blue: 0.20, alpha: 1)
         let muted = CGColor(srgbRed: 0.32, green: 0.37, blue: 0.46, alpha: 1)
@@ -59,12 +66,27 @@ enum AcidReport {
             cg.setFillColor(color)
             cg.fill(bounds)
         }
-        func label(_ string: String, _ x: Int, _ baseline: Int, _ size: CGFloat, color: CGColor, bold: Bool = false, right: Bool = false) {
-            let font = CTFontCreateWithName((bold ? "HelveticaNeue-Bold" : "HelveticaNeue") as CFString, size, nil)
-            let attributed = NSAttributedString(string: string, attributes: [
-                NSAttributedString.Key(kCTFontAttributeName as String): font,
-                NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
-            ])
+        func label(
+            _ string: String,
+            _ x: Int,
+            _ baseline: Int,
+            _ size: CGFloat,
+            color: CGColor,
+            bold: Bool = false,
+            right: Bool = false
+        ) {
+            let font = CTFontCreateWithName(
+                (bold ? "HelveticaNeue-Bold" : "HelveticaNeue") as CFString,
+                size,
+                nil
+            )
+            let attributed = NSAttributedString(
+                string: string,
+                attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String): font,
+                    NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
+                ]
+            )
             let text = CTLineCreateWithAttributedString(attributed)
             let width = right ? CTLineGetTypographicBounds(text, nil, nil, nil) : 0
             cg.textPosition = CGPoint(x: Double(x) - width, y: Double(h - baseline))
@@ -73,7 +95,14 @@ enum AcidReport {
         fill(rect(0, 0, w, h), paper)
         fill(rect(0, 0, w, 91), ink)
         label("Acid tests", 36, 58, 36, color: white, bold: true)
-        label("Browser     /     Software renderer     /     sRGB     /     1×", w - 36, 55, 20, color: white, right: true)
+        label(
+            "Browser     /     Software renderer     /     sRGB     /     1×",
+            w - 36,
+            55,
+            20,
+            color: white,
+            right: true
+        )
         for (i, title) in ["Browser", "Reference", "Different pixels"].enumerated() {
             label(title, 36 + 565 * i, 138, 23, color: ink, bold: true)
         }
@@ -82,20 +111,37 @@ enum AcidReport {
         for result in results {
             let count = result.difference.count
             let zoom = result.actual.width <= 250 ? 2 : 1
-            let width = result.actual.width * zoom, height = result.actual.height * zoom
+            let width = result.actual.width * zoom
+            let height = result.actual.height * zoom
             fill(rect(36, y, w - 72, 1), line)
             label(result.name, 36, y + 43, 27, color: ink, bold: true)
-            let dimensions = "\(result.actual.width) × \(result.actual.height) px" + (zoom > 1 ? "   ·   2× view" : "")
+            let dimensions =
+                "\(result.actual.width) × \(result.actual.height) px" + (zoom > 1 ? "   ·   2× view" : "")
             label(dimensions, 138, y + 42, 19, color: muted)
             let percent = 100.0 * Double(result.area - count) / Double(result.area)
             let formatted = String(format: "%.2f%% match", percent)
             label(formatted, 601, y + 42, 22, color: count == 0 ? green : ink, bold: true)
-            label("\(count.formatted()) of \(result.area.formatted()) pixels differ", 804, y + 42, 19, color: muted)
+            label(
+                "\(count.formatted()) of \(result.area.formatted()) pixels differ",
+                804,
+                y + 42,
+                19,
+                color: muted
+            )
             if let last = previous[result.name] {
                 let delta = count - last
-                let summary = delta == 0 ? "Unchanged since last run" :
-                    "\(abs(delta).formatted()) \(delta > 0 ? "more" : "fewer") differences since last run"
-                label(summary, w - 36, y + 42, 19, color: delta == 0 ? muted : delta > 0 ? rose : green, right: true)
+                let summary =
+                    delta == 0
+                    ? "Unchanged since last run"
+                    : "\(abs(delta).formatted()) \(delta > 0 ? "more" : "fewer") differences since last run"
+                label(
+                    summary,
+                    w - 36,
+                    y + 42,
+                    19,
+                    color: delta == 0 ? muted : delta > 0 ? rose : green,
+                    right: true
+                )
             }
             y += 64
             for (column, bitmap) in [result.actual, result.reference, result.difference.image].enumerated() {
@@ -116,7 +162,13 @@ enum AcidReport {
             }
             y += height + 48
         }
-        label("Any change in a red, green, blue or alpha channel marks the pixel in pink.", 36, h - 26, 18, color: muted)
+        label(
+            "Any change in a red, green, blue or alpha channel marks the pixel in pink.",
+            36,
+            h - 26,
+            18,
+            color: muted
+        )
         guard let result = cg.makeImage() else { throw PixelDifferenceError.cannotCreateImage }
         return result
     }

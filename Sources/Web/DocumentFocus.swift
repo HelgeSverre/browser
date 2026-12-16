@@ -150,11 +150,17 @@ final class DocumentFocus {
 
     private func recordChange(preventScroll: Bool) {
         pendingChange = FocusChange(
-            id: focused.map(ObjectIdentifier.init), visible: isVisible, preventScroll: preventScroll)
+            id: focused.map(ObjectIdentifier.init),
+            visible: isVisible,
+            preventScroll: preventScroll
+        )
     }
 
     private func dispatch(
-        _ type: String, to target: Node, relatedTarget: Node?, bubbles: Bool = false
+        _ type: String,
+        to target: Node,
+        relatedTarget: Node?,
+        bubbles: Bool = false
     ) {
         let event = DOMEvent(type: type, bubbles: bubbles)
         event.relatedTarget = relatedTarget
@@ -162,8 +168,8 @@ final class DocumentFocus {
     }
 }
 
-private extension Node {
-    var requiresKeyboardInputForFocus: Bool {
+extension Node {
+    fileprivate var requiresKeyboardInputForFocus: Bool {
         if tag == "textarea" || (self["contenteditable"] != nil && naturallyFocusable) { return true }
         guard tag == "input" else { return false }
         switch self["type"]?.lowercased() {
@@ -177,29 +183,39 @@ private extension Node {
 
 extension ScriptBridge {
     func installDocumentFocus(on documentObject: JSObject) {
-        documentObject.defineAccessor("activeElement", getter: { [weak self] in
-            guard let self else { return .null }
-            focus.reconcile()
-            return wrap(focus.activeElement)
-        })
+        documentObject.defineAccessor(
+            "activeElement",
+            getter: { [weak self] in
+                guard let self else { return .null }
+                focus.reconcile()
+                return wrap(focus.activeElement)
+            }
+        )
     }
 
     func installElementFocus(on object: JSObject, node: Node) {
         object.defineAccessor(
-            "tabIndex", getter: {
+            "tabIndex",
+            getter: {
                 .number(Double(node.parsedTabIndex ?? (node.naturallyFocusable ? 0 : -1)))
-            }, setter: { [weak self, weak node] value in
+            },
+            setter: { [weak self, weak node] value in
                 guard let self, let node else { return }
                 let text = value.description
                 guard node["tabindex"] != text else { return }
                 guard node.setAttribute("tabindex", value: text) else { return }
                 focus.reconcile()
                 needsLayout = true
-            })
+            }
+        )
         defineMethod("focus", on: object) { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let options = arguments.first.flatMap(FocusOptions.init)
-            focus.focusFromScript(node, visible: options?.visible, preventScroll: options?.preventScroll ?? false)
+            focus.focusFromScript(
+                node,
+                visible: options?.visible,
+                preventScroll: options?.preventScroll ?? false
+            )
             return .undefined
         }
         defineMethod("blur", on: object) { [weak self, weak node] _ in
@@ -215,7 +231,7 @@ private struct FocusOptions {
     let preventScroll: Bool
 
     init?(_ value: JSValue) {
-        guard case let .object(options) = value else { return nil }
+        guard case .object(let options) = value else { return nil }
         visible = options["focusVisible"]?.isTruthy
         preventScroll = options["preventScroll"]?.isTruthy ?? false
     }

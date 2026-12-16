@@ -20,7 +20,10 @@ extension JSInterpreter {
 
         func call(_ interpreter: JSInterpreter, _ arguments: [JSValue]) throws -> JSValue {
             try interpreter.call(
-                function ?? .undefined, this: .object(handler), [.object(target)] + arguments)
+                function ?? .undefined,
+                this: .object(handler),
+                [.object(target)] + arguments
+            )
         }
     }
 
@@ -153,10 +156,14 @@ extension JSInterpreter {
         var property: JSProperty
         if descriptor.isAccessor {
             property = JSProperty(
-                slot: .accessor(getter: descriptor.getter, setter: descriptor.setter), writable: false)
+                slot: .accessor(getter: descriptor.getter, setter: descriptor.setter),
+                writable: false
+            )
         } else {
             property = JSProperty(
-                slot: .data(descriptor.value ?? .undefined), writable: descriptor.writable ?? false)
+                slot: .data(descriptor.value ?? .undefined),
+                writable: descriptor.writable ?? false
+            )
         }
         property.enumerable = descriptor.enumerable ?? false
         property.configurable = descriptor.configurable ?? false
@@ -165,7 +172,9 @@ extension JSInterpreter {
 
     /// `IsCompatiblePropertyDescriptor`.
     private func isCompatible(
-        _ descriptor: JSPropertyDescriptor, with current: JSProperty?, extensible: Bool
+        _ descriptor: JSPropertyDescriptor,
+        with current: JSProperty?,
+        extensible: Bool
     ) -> Bool {
         guard let current else { return extensible }
         if current.configurable { return true }
@@ -257,7 +266,8 @@ extension JSInterpreter {
                 case .accessor(nil, _):
                     guard case .undefined = result else {
                         throw JSError.type(
-                            "the 'get' trap returned a value for '\(key)', which has no getter")
+                            "the 'get' trap returned a value for '\(key)', which has no getter"
+                        )
                     }
                 default: break
                 }

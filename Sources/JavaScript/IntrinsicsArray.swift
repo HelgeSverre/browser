@@ -50,8 +50,13 @@ extension JSInterpreter {
 
     /// `FlattenIntoArray`. Returns the next free index of `target`.
     private func flatten(
-        into target: JSObject, _ source: JSObject, length: Double, at start: Double, depth: Double,
-        nesting: Int = 0, mapper: (callback: JSValue, this: JSValue)? = nil
+        into target: JSObject,
+        _ source: JSObject,
+        length: Double,
+        at start: Double,
+        depth: Double,
+        nesting: Int = 0,
+        mapper: (callback: JSValue, this: JSValue)? = nil
     ) throws -> Double {
         guard nesting < limits.maximumCallDepth else { throw JSError.range("array nesting is too deep") }
         var position = start
@@ -64,12 +69,20 @@ extension JSInterpreter {
             var element = try get(source, key)
             if let mapper {
                 element = try call(
-                    mapper.callback, this: mapper.this, [element, .number(index), .object(source)])
+                    mapper.callback,
+                    this: mapper.this,
+                    [element, .number(index), .object(source)]
+                )
             }
             if depth > 0, case .object(let inner) = element, try isArray(element) {
                 position = try flatten(
-                    into: target, inner, length: try lengthOfArrayLike(inner), at: position, depth: depth - 1,
-                    nesting: nesting + 1)
+                    into: target,
+                    inner,
+                    length: try lengthOfArrayLike(inner),
+                    at: position,
+                    depth: depth - 1,
+                    nesting: nesting + 1
+                )
             } else {
                 guard position < JSInterpreter.maximumSafeInteger else {
                     throw JSError.type("the flattened array is too long")
@@ -99,7 +112,8 @@ extension JSInterpreter {
         let species = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
         array.defineOwn(
             .symbol(symbols.species),
-            JSProperty(slot: .accessor(getter: species, setter: nil), writable: false, enumerable: false))
+            JSProperty(slot: .accessor(getter: species, setter: nil), writable: false, enumerable: false)
+        )
 
         method(array, "of", 0) { interpreter, this, arguments, _ in
             let result = try interpreter.arrayFromConstructor(this, length: Double(arguments.count))
@@ -138,7 +152,10 @@ extension JSInterpreter {
                 while let next = try interpreter.iteratorStep(record) {
                     try interpreter.closingOnThrow(record) {
                         try interpreter.createDataProperty(
-                            result, interpreter.arrayKey(index), try mapped(next, index))
+                            result,
+                            interpreter.arrayKey(index),
+                            try mapped(next, index)
+                        )
                     }
                     index += 1
                 }
@@ -153,7 +170,10 @@ extension JSInterpreter {
                 try interpreter.step()
                 let key = interpreter.arrayKey(index)
                 try interpreter.createDataProperty(
-                    result, key, try mapped(try interpreter.get(source, key), index))
+                    result,
+                    key,
+                    try mapped(try interpreter.get(source, key), index)
+                )
                 index += 1
             }
             try interpreter.setLength(result, length)
@@ -222,7 +242,13 @@ extension JSInterpreter {
             let callback = try interpreter.requireCallable(arguments.at(0), "Array.prototype.flatMap")
             let result = try interpreter.arraySpeciesCreate(object, 0)
             _ = try interpreter.flatten(
-                into: result, object, length: length, at: 0, depth: 1, mapper: (callback, arguments.at(1)))
+                into: result,
+                object,
+                length: length,
+                at: 0,
+                depth: 1,
+                mapper: (callback, arguments.at(1))
+            )
             return .object(result)
         }
         for (name, returnsIndex) in [("findLast", false), ("findLastIndex", true)] {
@@ -234,7 +260,10 @@ extension JSInterpreter {
                     try interpreter.step()
                     let value = try interpreter.get(object, interpreter.arrayKey(index))
                     let result = try interpreter.call(
-                        callback, this: arguments.at(1), [value, .number(index), .object(object)])
+                        callback,
+                        this: arguments.at(1),
+                        [value, .number(index), .object(object)]
+                    )
                     if JSInterpreter.toBoolean(result) { return returnsIndex ? .number(index) : value }
                     index -= 1
                 }
@@ -267,7 +296,8 @@ extension JSInterpreter {
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             return .object(
-                interpreter.makeArray(try interpreter.elements(of: object, length: length, reversed: true)))
+                interpreter.makeArray(try interpreter.elements(of: object, length: length, reversed: true))
+            )
         }
         method(arrayPrototype, "toSorted", 1) { interpreter, this, arguments, _ in
             let comparator = arguments.at(0)
@@ -279,7 +309,8 @@ extension JSInterpreter {
             let length = try interpreter.lengthOfArrayLike(object)
             let values = try interpreter.elements(of: object, length: length)
             return .object(
-                interpreter.makeArray(try interpreter.sortedValues(values, comparator: comparator)))
+                interpreter.makeArray(try interpreter.sortedValues(values, comparator: comparator))
+            )
         }
         method(arrayPrototype, "toSpliced", 2) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
@@ -326,7 +357,8 @@ extension JSInterpreter {
                 try interpreter.step()
                 values.append(
                     position == index
-                        ? arguments.at(1) : try interpreter.get(object, interpreter.arrayKey(position)))
+                        ? arguments.at(1) : try interpreter.get(object, interpreter.arrayKey(position))
+                )
                 position += 1
             }
             return .object(interpreter.makeArray(values))
@@ -341,13 +373,16 @@ extension JSInterpreter {
         }
         arrayPrototype.defineOwn(
             .symbol(symbols.unscopables),
-            JSProperty(slot: .data(.object(unscopables)), writable: false, enumerable: false))
+            JSProperty(slot: .data(.object(unscopables)), writable: false, enumerable: false)
+        )
     }
 
     /// `Object.groupBy` and `Map.groupBy`.
     func installGrouping() {
         func groups(
-            _ interpreter: JSInterpreter, _ arguments: [JSValue], _ operation: String,
+            _ interpreter: JSInterpreter,
+            _ arguments: [JSValue],
+            _ operation: String,
             key: (JSValue) throws -> JSValue
         ) throws -> [(key: JSValue, values: [JSValue])] {
             let items = arguments.at(0)
@@ -384,7 +419,10 @@ extension JSInterpreter {
                 for group in grouped {
                     let key = try interpreter.toPropertyKey(group.key)
                     try interpreter.createDataProperty(
-                        result, key, .object(interpreter.makeArray(group.values)))
+                        result,
+                        key,
+                        .object(interpreter.makeArray(group.values))
+                    )
                 }
                 return .object(result)
             }
@@ -401,8 +439,10 @@ extension JSInterpreter {
                 let result = try interpreter.constructObject(map, [])
                 for group in grouped {
                     _ = try interpreter.call(
-                        .object(setter), this: .object(result),
-                        [group.key, .object(interpreter.makeArray(group.values))])
+                        .object(setter),
+                        this: .object(result),
+                        [group.key, .object(interpreter.makeArray(group.values))]
+                    )
                 }
                 return .object(result)
             }

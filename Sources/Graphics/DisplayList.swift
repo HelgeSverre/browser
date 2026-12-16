@@ -3,8 +3,8 @@ import CoreText
 
 /// Snap pixel edges and baselines in backing coordinates. Half-pixel ties
 /// resolve toward increasing coordinates on both sides of the origin.
-package extension CGFloat {
-    func snapped(to scale: Double) -> CGFloat { floor(self * scale + 0.5) / scale }
+extension CGFloat {
+    package func snapped(to scale: Double) -> CGFloat { floor(self * scale + 0.5) / scale }
 }
 
 /// Straight alpha sRGB components, in the range 0...1.
@@ -40,18 +40,18 @@ extension DrawCommand {
     /// Conservative ink bounds used to limit transient compositing surfaces.
     private var paintBounds: CGRect? {
         switch self {
-        case let .fill(rect, _, _), let .stroke(rect, _, _, _), let .image(_, rect),
-             let .tile(_, rect, _), let .gradient(_, rect):
+        case .fill(let rect, _, _), .stroke(let rect, _, _, _), .image(_, let rect),
+            .tile(_, let rect, _), .gradient(_, let rect):
             return rect
-        case let .shadow(shadow):
+        case .shadow(let shadow):
             if shadow.inset { return shadow.box }
             let margin = shadow.blur * 1.5
             return shadow.silhouette.insetBy(dx: -margin, dy: -margin)
-        case let .text(text, font, _, origin, spacing):
+        case .text(let text, let font, _, let origin, let spacing):
             let attributed = attributedText(text, font: font, spacing: spacing)
             let line = CTLineCreateWithAttributedString(attributed)
             return textBounds(line, at: origin).insetBy(dx: -1, dy: -1)
-        case let .opacityGroup(bounds, _, _):
+        case .opacityGroup(let bounds, _, _):
             return bounds
         case .clip, .restore:
             return nil
@@ -63,7 +63,7 @@ extension DrawCommand {
         var result: CGRect?
         for command in commands {
             switch command {
-            case let .clip(rect, _):
+            case .clip(let rect, _):
                 clips.append(clips.last?.intersection(rect) ?? rect)
             case .restore:
                 _ = clips.popLast()
@@ -89,8 +89,15 @@ public struct BoxShadow {
     public let spread: Double
     public let inset: Bool
 
-    public init(_ box: CGRect, color: Color, radius: Double = 0, blur: Double = 0,
-                offset: CGSize = .zero, spread: Double = 0, inset: Bool = false) {
+    public init(
+        _ box: CGRect,
+        color: Color,
+        radius: Double = 0,
+        blur: Double = 0,
+        offset: CGSize = .zero,
+        spread: Double = 0,
+        inset: Bool = false
+    ) {
         self.box = box
         self.color = color
         self.radius = max(0, min(radius, box.width / 2, box.height / 2))
@@ -102,8 +109,12 @@ public struct BoxShadow {
 
     public var silhouette: CGRect {
         let amount = inset ? -spread : spread
-        return CGRect(x: box.minX - amount + offset.width, y: box.minY - amount + offset.height,
-                      width: max(0, box.width + 2 * amount), height: max(0, box.height + 2 * amount))
+        return CGRect(
+            x: box.minX - amount + offset.width,
+            y: box.minY - amount + offset.height,
+            width: max(0, box.width + 2 * amount),
+            height: max(0, box.height + 2 * amount)
+        )
     }
 
     public var silhouetteRadius: Double {
@@ -145,12 +156,18 @@ public struct Gradient {
     public let pattern: TilePattern?
     public let stops: [(offset: Double, color: Color)]
 
-    public init?(origin: SIMD2<Double>, direction: SIMD2<Double>? = nil,
-                 repeating: Bool, stops: [(Double, Color)], aspectRatio: Double = 1,
-                 pattern: TilePattern? = nil) {
+    public init?(
+        origin: SIMD2<Double>,
+        direction: SIMD2<Double>? = nil,
+        repeating: Bool,
+        stops: [(Double, Color)],
+        aspectRatio: Double = 1,
+        pattern: TilePattern? = nil
+    ) {
         guard pattern?.isValid != false, aspectRatio.isFinite && aspectRatio > 0,
-              (2...64).contains(stops.count), origin.x.isFinite, origin.y.isFinite,
-              stops.allSatisfy({ $0.0.isFinite }) else { return nil }
+            (2...64).contains(stops.count), origin.x.isFinite, origin.y.isFinite,
+            stops.allSatisfy({ $0.0.isFinite })
+        else { return nil }
         self.origin = origin
         self.direction = direction
         self.repeating = repeating

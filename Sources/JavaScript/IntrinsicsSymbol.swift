@@ -14,7 +14,10 @@ extension JSInterpreter {
 
     func installSymbol() {
         let constructor = constructor("Symbol", 0, prototype: symbolPrototype) {
-            interpreter, _, arguments, newTarget in
+            interpreter,
+            _,
+            arguments,
+            newTarget in
             if newTarget != nil { throw JSError.type("Symbol is not a constructor") }
             if case .undefined = arguments.at(0) { return .symbol(JSSymbol(nil)) }
             return .symbol(JSSymbol(try interpreter.toString(arguments.at(0))))
@@ -58,13 +61,15 @@ extension JSInterpreter {
         }
         symbolPrototype.defineOwn(
             "description",
-            JSProperty(slot: .accessor(getter: description, setter: nil), writable: false, enumerable: false))
+            JSProperty(slot: .accessor(getter: description, setter: nil), writable: false, enumerable: false)
+        )
         let toPrimitive = makeBuiltin("[Symbol.toPrimitive]", 1) { interpreter, this, _, _ in
             .symbol(try interpreter.symbolValue(this, "Symbol.prototype[Symbol.toPrimitive]"))
         }
         symbolPrototype.defineOwn(
             .symbol(symbols.toPrimitive),
-            JSProperty(slot: .data(.object(toPrimitive)), writable: false, enumerable: false))
+            JSProperty(slot: .data(.object(toPrimitive)), writable: false, enumerable: false)
+        )
         defineTag(symbolPrototype, "Symbol")
 
         let hasInstance = makeBuiltin("[Symbol.hasInstance]", 1) { interpreter, this, arguments, _ in
@@ -78,6 +83,7 @@ extension JSInterpreter {
     func defineTag(_ object: JSObject, _ tag: String) {
         object.defineOwn(
             .symbol(symbols.toStringTag),
-            JSProperty(slot: .data(.string(tag)), writable: false, enumerable: false))
+            JSProperty(slot: .data(.string(tag)), writable: false, enumerable: false)
+        )
     }
 }

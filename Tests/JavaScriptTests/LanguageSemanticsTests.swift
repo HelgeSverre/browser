@@ -24,7 +24,8 @@ struct LanguageSemanticsTests {
             "class A { m() { return this.#missing; } }", "class A { #x; #x; }",
             "class A { #x; m() { delete this.#x; } }", "class A { x = arguments; }",
             "class A { static { return; } }", "class A { constructor; }", "var object = {}; object.#x;",
-        ])
+        ]
+    )
     func earlyErrors(_ source: String) throws {
         do {
             try JSContext().checkSyntax(source)
@@ -36,11 +37,14 @@ struct LanguageSemanticsTests {
     func regularExpressionLimits() throws {
         #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
             try JSContext(limits: .init(maximumSteps: 64)).evaluate(
-                "/z/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")
+                "/z/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')"
+            )
         }
         let limited = JSContext(limits: .init(maximumSourceLength: 32))
         limited.setGlobal("pattern", value: .string(String(repeating: "a", count: 64)))
-        #expect(throws: JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")) {
+        #expect(
+            throws: JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")
+        ) {
             try limited.evaluate("new RegExp(pattern)")
         }
         let captureLimited = JSContext(limits: .init(maximumTokens: 16))
@@ -67,7 +71,8 @@ struct LanguageSemanticsTests {
         #expect(
             try JSContext().evaluate(
                 "function f(n) { return n ? f(n - 1) : 0; } try { f(1000); } catch (e) { e instanceof RangeError; }"
-            ).description == "true")
+            ).description == "true"
+        )
     }
 
     @Test("host objects take part in prototype lookups")
@@ -79,7 +84,8 @@ struct LanguageSemanticsTests {
         context.setGlobal("host", value: .object(host))
         #expect(
             try context.evaluate("host.hasOwnProperty('answer') && typeof host.twice === 'function'")
-                .description == "true")
+                .description == "true"
+        )
         #expect(try context.evaluate("host.twice.call(null, host.answer)").description == "84")
         #expect(try context.evaluate("host.added = [1, 2]; host.added").description == "[1,2]")
         #expect(host["added"] != nil)

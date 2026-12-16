@@ -22,9 +22,11 @@ final class BrowserSessionTests: XCTestCase {
         let visible = await session.documentCookie(for: document)
         let elsewhere = await session.documentCookie(for: URL(string: "https://app.example.test/elsewhere")!)
         let insecure = await session.documentCookie(
-            for: URL(string: "http://app.example.test/account/profile")!)
+            for: URL(string: "http://app.example.test/account/profile")!
+        )
         let subdomain = await session.documentCookie(
-            for: URL(string: "https://other.example.test/account/profile")!)
+            for: URL(string: "https://other.example.test/account/profile")!
+        )
         XCTAssertEqual(visible, "host=yes; path=yes; secure=yes")
         XCTAssertEqual(elsewhere, "")
         XCTAssertEqual(insecure, "host=yes; path=yes")
@@ -63,7 +65,8 @@ final class BrowserSessionTests: XCTestCase {
         let result = try await session.fetch(secure)
         XCTAssertEqual(
             String(decoding: result.data, as: UTF8.self),
-            "__Secure-client=accepted; __Host-client=accepted; __Http-network=accepted; __Host-Http-network=accepted")
+            "__Secure-client=accepted; __Host-client=accepted; __Http-network=accepted; __Host-Http-network=accepted"
+        )
     }
 
     func testInsecureResponseCannotOverlayASecureCookie() async throws {
@@ -71,7 +74,8 @@ final class BrowserSessionTests: XCTestCase {
         let session = BrowserSession(configuration: configuration())
         await session.setDocumentCookie("session=protected; Secure; Path=/secure", for: secure)
         StubURLProtocol.handler = { request in
-            let cookies = "session=overwrite; Path=/secure, session=shadow; Path=/secure/check, session=independent; Path=/other"
+            let cookies =
+                "session=overwrite; Path=/secure, session=shadow; Path=/secure/check, session=independent; Path=/other"
             return response(request.url!, 200, ["Set-Cookie": cookies])
         }
         _ = try await session.fetch(URL(string: "http://example.test/")!)
@@ -104,7 +108,10 @@ final class BrowserSessionTests: XCTestCase {
             let url = request.url!
             if url.path == "/start" {
                 return response(
-                    url, 302, ["Location": "/finish", "Set-Cookie": "redirect=yes; Path=/; HttpOnly"])
+                    url,
+                    302,
+                    ["Location": "/finish", "Set-Cookie": "redirect=yes; Path=/; HttpOnly"]
+                )
             }
             return response(url, 200, [:], Data((request.value(forHTTPHeaderField: "Cookie") ?? "").utf8))
         }
@@ -128,10 +135,12 @@ final class BrowserSessionTests: XCTestCase {
             switch (url.host, url.path) {
             case ("destination.example.test", "/set"):
                 return response(
-                    url, 200,
+                    url,
+                    200,
                     [
                         "Set-Cookie": "strict=1; Path=/; SameSite=Strict, lax=1; Path=/; SameSite=Lax"
-                    ])
+                    ]
+                )
             case ("destination.example.test", "/via"):
                 return response(url, 302, ["Location": "https://origin.unrelated.test/start"])
             case ("origin.unrelated.test", "/start"):
@@ -147,15 +156,19 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(String(decoding: typed.data, as: UTF8.self), "strict=1; lax=1")
         let initiated = try await session.navigate(
             to: URL(string: "https://destination.example.test/finished")!,
-            source: .initiatedBy(URL(string: "https://origin.unrelated.test/link-source")!))
+            source: .initiatedBy(URL(string: "https://origin.unrelated.test/link-source")!)
+        )
         XCTAssertEqual(String(decoding: initiated.data, as: UTF8.self), "lax=1")
         let redirected = try await session.navigate(
-            to: URL(string: "https://destination.example.test/via#section")!)
+            to: URL(string: "https://destination.example.test/via#section")!
+        )
         XCTAssertEqual(redirected.url.absoluteString, "https://destination.example.test/finished#section")
         XCTAssertEqual(redirected.navigationContext, .crossSite)
         XCTAssertEqual(String(decoding: redirected.data, as: UTF8.self), "lax=1")
         let reloaded = try await session.navigate(
-            to: redirected.url, source: .userReload(redirected.navigationContext))
+            to: redirected.url,
+            source: .userReload(redirected.navigationContext)
+        )
         XCTAssertEqual(String(decoding: reloaded.data, as: UTF8.self), "lax=1")
     }
 
@@ -208,14 +221,18 @@ final class BrowserSessionTests: XCTestCase {
 
         do {
             _ = try await session.fetch(
-                URL(string: "https://document.example.test/start")!, requestPolicy: policy)
+                URL(string: "https://document.example.test/start")!,
+                requestPolicy: policy
+            )
             XCTFail("expected policyRejected")
         } catch let error as BrowserSessionError {
             XCTAssertEqual(error, .policyRejected)
         }
 
         let allowed = try await session.fetch(
-            URL(string: "https://document.example.test/allowed")!, requestPolicy: policy)
+            URL(string: "https://document.example.test/allowed")!,
+            requestPolicy: policy
+        )
         XCTAssertEqual(allowed.headerValues(for: "content-security-policy"), ["default-src 'self'"])
     }
 
@@ -253,7 +270,8 @@ final class BrowserSessionTests: XCTestCase {
         StubURLProtocol.handler = { request in
             let url = request.url!
             if url == seed {
-                let cookies = "lax=1; Path=/, strict=1; Path=/; SameSite=Strict, none=1; Path=/; SameSite=None; Secure"
+                let cookies =
+                    "lax=1; Path=/, strict=1; Path=/; SameSite=Strict, none=1; Path=/; SameSite=None; Secure"
                 return response(url, 200, ["Set-Cookie": cookies])
             }
             if url == remote { return response(url, 302, ["Location": check.absoluteString]) }
@@ -280,7 +298,10 @@ final class BrowserSessionTests: XCTestCase {
             let url = request.url!
             if url.path == "/set" {
                 return response(
-                    url, 200, ["Set-Cookie": "escaped=1; Domain=github.io; Path=/; SameSite=None; Secure"])
+                    url,
+                    200,
+                    ["Set-Cookie": "escaped=1; Domain=github.io; Path=/; SameSite=None; Secure"]
+                )
             }
             return response(url, 200, [:], Data((request.value(forHTTPHeaderField: "Cookie") ?? "").utf8))
         }
@@ -295,7 +316,10 @@ final class BrowserSessionTests: XCTestCase {
             let url = request.url!
             if url.path == "/set" {
                 return response(
-                    url, 200, ["Set-Cookie": "strict=1; Domain=example.co.uk; Path=/; SameSite=Strict"])
+                    url,
+                    200,
+                    ["Set-Cookie": "strict=1; Domain=example.co.uk; Path=/; SameSite=Strict"]
+                )
             }
             return response(url, 200, [:], Data((request.value(forHTTPHeaderField: "Cookie") ?? "").utf8))
         }
@@ -304,12 +328,14 @@ final class BrowserSessionTests: XCTestCase {
 
         let related = try await session.fetch(
             URL(string: "https://www.example.co.uk/check")!,
-            topLevel: URL(string: "https://portal.example.co.uk/")!)
+            topLevel: URL(string: "https://portal.example.co.uk/")!
+        )
         XCTAssertEqual(String(decoding: related.data, as: UTF8.self), "strict=1")
 
         let unrelated = try await session.fetch(
             URL(string: "https://www.example.co.uk/check")!,
-            topLevel: URL(string: "https://different.co.uk/")!)
+            topLevel: URL(string: "https://different.co.uk/")!
+        )
         XCTAssertEqual(String(decoding: unrelated.data, as: UTF8.self), "")
     }
 
@@ -360,18 +386,27 @@ final class BrowserSessionTests: XCTestCase {
             XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "https://app.example.test")
             if url == remote {
                 XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
-                return response(url, 302, [
-                    "Location": finish.absoluteString,
-                    "Access-Control-Allow-Origin": "https://app.example.test",
-                ])
+                return response(
+                    url,
+                    302,
+                    [
+                        "Location": finish.absoluteString,
+                        "Access-Control-Allow-Origin": "https://app.example.test",
+                    ]
+                )
             }
-            return response(url, 200, [
-                "Access-Control-Allow-Origin": "https://app.example.test",
-                "Content-Type": "text/plain",
-                "X-Private": "not-exposed",
-                "Access-Control-Expose-Headers": "X-Public",
-                "X-Public": "exposed",
-            ], Data("ok".utf8))
+            return response(
+                url,
+                200,
+                [
+                    "Access-Control-Allow-Origin": "https://app.example.test",
+                    "Content-Type": "text/plain",
+                    "X-Private": "not-exposed",
+                    "Access-Control-Expose-Headers": "X-Public",
+                    "X-Public": "exposed",
+                ],
+                Data("ok".utf8)
+            )
         }
 
         let result = try await session.fetchForScript(remote, from: document)
@@ -410,11 +445,15 @@ final class BrowserSessionTests: XCTestCase {
         StubURLProtocol.handler = { request in
             // Credentials apply independently of whether the response can be read.
             XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "remote=1; applied=1")
-            return response(request.url!, 200, [
-                "Access-Control-Allow-Origin": "https://app.example.test",
-                "Access-Control-Allow-Credentials": "true",
-                "Set-Cookie": "received=1; Path=/; SameSite=None; Secure",
-            ])
+            return response(
+                request.url!,
+                200,
+                [
+                    "Access-Control-Allow-Origin": "https://app.example.test",
+                    "Access-Control-Allow-Credentials": "true",
+                    "Set-Cookie": "received=1; Path=/; SameSite=None; Secure",
+                ]
+            )
         }
         _ = try await session.fetchForScript(remote, from: document, credentials: .include)
         let cookies = await session.documentCookie(for: remote)
@@ -452,15 +491,22 @@ final class BrowserSessionTests: XCTestCase {
                 XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
             }
             return response(
-                request.url!, 200,
-                request.url?.path == "/omit" ? ["Set-Cookie": "ignored=1; Path=/"] : [:])
+                request.url!,
+                200,
+                request.url?.path == "/omit" ? ["Set-Cookie": "ignored=1; Path=/"] : [:]
+            )
         }
 
         let defaultResponse = try await session.fetchForScript(
-            URL(string: "https://app.example.test/default")!, from: document)
+            URL(string: "https://app.example.test/default")!,
+            from: document
+        )
         XCTAssertEqual(defaultResponse.headerValues(for: "set-cookie"), [])
         _ = try await session.fetchForScript(
-            URL(string: "https://app.example.test/omit")!, from: document, credentials: .omit)
+            URL(string: "https://app.example.test/omit")!,
+            from: document,
+            credentials: .omit
+        )
         let cookies = await session.documentCookie(for: document)
         XCTAssertEqual(cookies, "existing=1")
     }
@@ -481,10 +527,14 @@ final class BrowserSessionTests: XCTestCase {
             case bridge:
                 XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "https://app.example.test")
-                return response(bridge, 302, [
-                    "Location": returned.absoluteString,
-                    "Access-Control-Allow-Origin": "https://app.example.test",
-                ])
+                return response(
+                    bridge,
+                    302,
+                    [
+                        "Location": returned.absoluteString,
+                        "Access-Control-Allow-Origin": "https://app.example.test",
+                    ]
+                )
             case returned:
                 XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "null")
@@ -513,7 +563,9 @@ final class BrowserSessionTests: XCTestCase {
 
         do {
             _ = try await session.fetchForScript(
-                URL(string: "https://user:secret@bridge.other.test/private")!, from: document)
+                URL(string: "https://user:secret@bridge.other.test/private")!,
+                from: document
+            )
             XCTFail("expected embedded credentials rejection")
         } catch let error as BrowserSessionError {
             XCTAssertEqual(error, .policyRejected)
@@ -525,14 +577,20 @@ final class BrowserSessionTests: XCTestCase {
         let target = URL(string: "https://api.example.test/read")!
         let session = BrowserSession(configuration: configuration())
         await session.setDocumentCookie(
-            "strict=1; Domain=example.test; Path=/; SameSite=Strict", for: document)
+            "strict=1; Domain=example.test; Path=/; SameSite=Strict",
+            for: document
+        )
         StubURLProtocol.handler = { request in
             XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "strict=1")
-            return response(request.url!, 200, [
-                "Access-Control-Allow-Origin": "https://app.example.test",
-                "Access-Control-Allow-Credentials": "true",
-                "Set-Cookie2": "never-exposed=1",
-            ])
+            return response(
+                request.url!,
+                200,
+                [
+                    "Access-Control-Allow-Origin": "https://app.example.test",
+                    "Access-Control-Allow-Credentials": "true",
+                    "Set-Cookie2": "never-exposed=1",
+                ]
+            )
         }
         let result = try await session.fetchForScript(target, from: document, credentials: .include)
         XCTAssertEqual(result.headerValues(for: "set-cookie2"), [])

@@ -29,7 +29,8 @@ final class SelectControl {
         }
         self.label = selected ?? ""
         widestLabel = widest
-        let native = box["appearance"] != "none" && box["-webkit-appearance"] != "none"
+        let native =
+            box["appearance"] != "none" && box["-webkit-appearance"] != "none"
             && box.node["multiple"] == nil && (Int(box.node["size"] ?? "") ?? 1) <= 1
         indicatorWidth = native ? (engine.scrollbarStyle == .classic ? 16 : 12) : 0
     }
@@ -48,12 +49,24 @@ final class SelectControl {
         // Leave one point on either side of the chevron for the stroke.
         let width = Int(ceil(min(scale, 4))) * 10
         if indicator?.width != width {
-            guard let context = CGContext(
-                data: nil, width: width, height: width, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            guard
+                let context = CGContext(
+                    data: nil,
+                    width: width,
+                    height: width,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
             else { return nil }
             context.scaleBy(x: CGFloat(width) / 10, y: CGFloat(width) / 10)
-            context.setStrokeColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: CGFloat(color.w))
+            context.setStrokeColor(
+                red: CGFloat(color.x),
+                green: CGFloat(color.y),
+                blue: CGFloat(color.z),
+                alpha: CGFloat(color.w)
+            )
             context.setLineWidth(2)
             context.move(to: CGPoint(x: 1, y: 7))
             context.addLine(to: CGPoint(x: 5, y: 3))

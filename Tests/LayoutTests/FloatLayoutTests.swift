@@ -7,12 +7,15 @@ import Testing
 struct FloatLayoutTests {
     @Test("auto margins divide free space after sizing", arguments: [125, 200, 325])
     func horizontalMargins(available: Int) throws {
-        let fixture = fixture([
-            ("middle", "width:160px; margin:0 auto; height:10px"),
-            ("end", "max-width:100px; margin-left:auto; margin-right:10px; height:10px"),
-            ("start", "width:55px; margin-left:17px; margin-right:auto; height:10px"),
-            ("grid", "display:table; width:70px; margin-inline:auto; height:2px"),
-        ], containerStyle: "width:\(available)px")
+        let fixture = fixture(
+            [
+                ("middle", "width:160px; margin:0 auto; height:10px"),
+                ("end", "max-width:100px; margin-left:auto; margin-right:10px; height:10px"),
+                ("start", "width:55px; margin-left:17px; margin-right:auto; height:10px"),
+                ("grid", "display:table; width:70px; margin-inline:auto; height:2px"),
+            ],
+            containerStyle: "width:\(available)px"
+        )
         let result = render(fixture)
         let container = frame(fixture.container, result)
         func offset(_ name: String) throws -> Double {
@@ -59,10 +62,15 @@ struct FloatLayoutTests {
         #expect(content.minY == floated.minY)
     }
 
-    @Test("inline lines regain the full width after a float", arguments: [("left", 40), ("right", 40), ("left", 89)])
+    @Test(
+        "inline lines regain the full width after a float",
+        arguments: [("left", 40), ("right", 40), ("left", 89)]
+    )
     func inlineLinesFollowFloatEdges(side: String, width: Int) throws {
-        let sample = fixture([("float", "float:\(side);width:\(width)px;height:20px")],
-                             containerStyle: "width:100px;font:10px/10px Menlo")
+        let sample = fixture(
+            [("float", "float:\(side);width:\(width)px;height:20px")],
+            containerStyle: "width:100px;font:10px/10px Menlo"
+        )
         sample.container.append(Node(tag: "#text", data: "aaa bbb ccc ddd eee fff ggg hhh"))
         let result = render(sample)
         let start = frame(sample.container, result).minX
@@ -107,12 +115,15 @@ struct FloatLayoutTests {
 
     @Test("floats share pending margins without consuming them", arguments: [0, 14, 24])
     func consecutiveFloats(pending: Int) {
-        let fixture = fixture([
-            ("before", "height:20px; margin-bottom:\(pending)px"),
-            ("first", "float:left; width:40px; height:30px; margin-top:-10px"),
-            ("second", "float:left; width:50px; height:22px; margin-top:-10px"),
-            ("after", "height:20px; margin-top:8px"),
-        ], containerStyle: "width:300px; display:flow-root")
+        let fixture = fixture(
+            [
+                ("before", "height:20px; margin-bottom:\(pending)px"),
+                ("first", "float:left; width:40px; height:30px; margin-top:-10px"),
+                ("second", "float:left; width:50px; height:22px; margin-top:-10px"),
+                ("after", "height:20px; margin-top:8px"),
+            ],
+            containerStyle: "width:300px; display:flow-root"
+        )
         let result = render(fixture)
         let before = frame(fixture.nodes["before"]!, result)
         let first = frame(fixture.nodes["first"]!, result)
@@ -157,15 +168,20 @@ struct FloatLayoutTests {
 
     @Test("automatic-width floats use the shrink-to-fit width of their contents")
     func autoWidthFloat() {
-        let fixture = fixture([
-            ("float", "float:left"),
-            ("inner", "width:70px; height:8px"),
-        ], structure: [("float", ["inner"])])
+        let fixture = fixture(
+            [
+                ("float", "float:left"),
+                ("inner", "width:70px; height:8px"),
+            ],
+            structure: [("float", ["inner"])]
+        )
         let result = render(fixture)
         #expect(frame(fixture.nodes["float"]!, result).width == 70)
     }
 
-    @Test("an inline-level floated element is blockified while a following block retains its containing width")
+    @Test(
+        "an inline-level floated element is blockified while a following block retains its containing width"
+    )
     func inlineFloatBlockification() {
         let document = Node(tag: "#document")
         let body = Node(tag: "body")
@@ -177,10 +193,10 @@ struct FloatLayoutTests {
         container.append(floated)
         container.append(following)
         let css = """
-        #container { width: 120px }
-        #floated { display:inline; float:left; width:30px; height:20px }
-        #following { height:10px }
-        """
+            #container { width: 120px }
+            #floated { display:inline; float:left; width:30px; height:20px }
+            #following { height:10px }
+            """
         let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 300, height: 100))
         let containerFrame = frame(container, result)
         let floatFrame = frame(floated, result)
@@ -208,10 +224,13 @@ struct FloatLayoutTests {
 
     @Test("a block formatting context containing only floats has the float bottom as its content height")
     func floatContainment() {
-        let fixture = fixture([
-            ("left", "float:left; width:30px; height:35px"),
-            ("right", "float:right; width:30px; height:20px"),
-        ], containerStyle: "width:200px; overflow:hidden")
+        let fixture = fixture(
+            [
+                ("left", "float:left; width:30px; height:35px"),
+                ("right", "float:right; width:30px; height:20px"),
+            ],
+            containerStyle: "width:200px; overflow:hidden"
+        )
         let result = render(fixture)
         let container = frame(fixture.container, result)
         let left = frame(fixture.nodes["left"]!, result)
@@ -244,7 +263,12 @@ struct FloatLayoutTests {
             for child in children { nodes[parent]!.append(nodes[child]!) }
         }
         let rules = ["#container { \(containerStyle) }"] + styles.map { "#\($0.0) { \($0.1) }" }
-        return Fixture(document: document, container: container, nodes: nodes, css: rules.joined(separator: "\n"))
+        return Fixture(
+            document: document,
+            container: container,
+            nodes: nodes,
+            css: rules.joined(separator: "\n")
+        )
     }
 
     private func frame(_ node: Node, _ result: LayoutResult) -> CGRect {

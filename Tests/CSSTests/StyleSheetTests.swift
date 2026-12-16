@@ -4,294 +4,328 @@ import Testing
 
 @Suite("CSS cascade")
 struct StyleSheetTests {
-  @Test("selectors cascade by origin order, specificity and inline declarations")
-  func cascadePrecedence() {
-    let root = Node(tag: "body", attributes: ["class": "theme"])
-    let item = Node(
-      tag: "a", attributes: ["id": "home", "class": "nav active", "style": "color: purple"])
-    root.append(item)
-    let stylesheet = StyleSheet(
-      "a { color: red } .nav { color: green } #home { color: blue } body .active { color: orange }",
-      viewportWidth: 900)
-    #expect(stylesheet.style(for: item)["color"] == "purple")
-  }
+    @Test("selectors cascade by origin order, specificity and inline declarations")
+    func cascadePrecedence() {
+        let root = Node(tag: "body", attributes: ["class": "theme"])
+        let item = Node(
+            tag: "a",
+            attributes: ["id": "home", "class": "nav active", "style": "color: purple"]
+        )
+        root.append(item)
+        let stylesheet = StyleSheet(
+            "a { color: red } .nav { color: green } #home { color: blue } body .active { color: orange }",
+            viewportWidth: 900
+        )
+        #expect(stylesheet.style(for: item)["color"] == "purple")
+    }
 
-  @Test("important wins over inline normal declarations")
-  func importantPrecedence() {
-    let node = Node(tag: "div", attributes: ["class": "banner", "style": "display: block"])
-    let stylesheet = StyleSheet(".banner { display: none !important }", viewportWidth: 900)
-    #expect(stylesheet.style(for: node)["display"] == "none")
-  }
+    @Test("important wins over inline normal declarations")
+    func importantPrecedence() {
+        let node = Node(tag: "div", attributes: ["class": "banner", "style": "display: block"])
+        let stylesheet = StyleSheet(".banner { display: none !important }", viewportWidth: 900)
+        #expect(stylesheet.style(for: node)["display"] == "none")
+    }
 
-  @Test("author declarations override user-agent normal defaults")
-  func userAgentOrigin() {
-    let link = Node(tag: "a", attributes: ["class": "muted"])
-    let stylesheet = StyleSheet(
-      author: ".muted { color: inherit }", userAgent: "a { color: blue }", viewportWidth: 900)
-    #expect(stylesheet.style(for: link, inheriting: ["color": "black"])["color"] == "black")
-  }
+    @Test("author declarations override user-agent normal defaults")
+    func userAgentOrigin() {
+        let link = Node(tag: "a", attributes: ["class": "muted"])
+        let stylesheet = StyleSheet(
+            author: ".muted { color: inherit }",
+            userAgent: "a { color: blue }",
+            viewportWidth: 900
+        )
+        #expect(stylesheet.style(for: link, inheriting: ["color": "black"])["color"] == "black")
+    }
 
-  @Test("source order and CSS-wide keywords resolve against inheritance")
-  func sourceOrderAndWideKeywords() {
-    let parent = Node(tag: "main")
-    let child = Node(tag: "a", attributes: ["class": "first second"])
-    parent.append(child)
-    let stylesheet = StyleSheet(
-      """
-      main { color: purple; font-weight: 700; text-wrap: nowrap pretty }
-      a { color: red }
-      .first { color: blue; margin: 2px }
-      .second { color: green; margin: initial; font-weight: unset; white-space: pre-wrap }
-      """, viewportWidth: 900)
-    let inherited = stylesheet.style(for: parent)
-    let style = stylesheet.style(for: child, inheriting: inherited)
-    #expect(style["color"] == "green")
-    #expect(style["margin-left"] == nil)
-    #expect(style["font-weight"] == "700")
-    #expect(inherited["text-wrap-mode"] == "nowrap")
-    #expect(style["text-wrap-mode"] == "wrap")
-    #expect(style["white-space-collapse"] == "preserve")
-    #expect(style["text-wrap-style"] == "pretty")
-  }
+    @Test("source order and CSS-wide keywords resolve against inheritance")
+    func sourceOrderAndWideKeywords() {
+        let parent = Node(tag: "main")
+        let child = Node(tag: "a", attributes: ["class": "first second"])
+        parent.append(child)
+        let stylesheet = StyleSheet(
+            """
+            main { color: purple; font-weight: 700; text-wrap: nowrap pretty }
+            a { color: red }
+            .first { color: blue; margin: 2px }
+            .second { color: green; margin: initial; font-weight: unset; white-space: pre-wrap }
+            """,
+            viewportWidth: 900
+        )
+        let inherited = stylesheet.style(for: parent)
+        let style = stylesheet.style(for: child, inheriting: inherited)
+        #expect(style["color"] == "green")
+        #expect(style["margin-left"] == nil)
+        #expect(style["font-weight"] == "700")
+        #expect(inherited["text-wrap-mode"] == "nowrap")
+        #expect(style["text-wrap-mode"] == "wrap")
+        #expect(style["white-space-collapse"] == "preserve")
+        #expect(style["text-wrap-style"] == "pretty")
+    }
 
-  @Test("custom properties inherit and variables use fallbacks")
-  func variablesAndInheritance() {
-    let parent = Node(tag: "main", attributes: ["class": "site"])
-    let child = Node(tag: "a", attributes: ["class": "link"])
-    parent.append(child)
-    let stylesheet = StyleSheet(
-      """
-      .site { --Accent: rebeccapurple; --accent: #248; --inherited: var(--Accent); color: var(--ink, #111) }
-      .link { --Accent: green; color: var(--inherited); border-color: var(--accent); font-size: var(--missing) }
-      """,
-      viewportWidth: 900)
-    let parentStyle = stylesheet.style(for: parent, inheriting: ["font-size": "18px"])
-    let childStyle = stylesheet.style(for: child, inheriting: parentStyle)
-    #expect(parentStyle["color"] == "#111")
-    #expect(parentStyle["--Accent"] == "rebeccapurple")
-    #expect(childStyle["color"] == "rebeccapurple")
-    #expect(childStyle["border-top-color"] == "#248")
-    #expect(childStyle["--accent"] == "#248")
-    #expect(childStyle["--Accent"] == "green")
-    #expect(childStyle["font-size"] == "18px")
-  }
+    @Test("custom properties inherit and variables use fallbacks")
+    func variablesAndInheritance() {
+        let parent = Node(tag: "main", attributes: ["class": "site"])
+        let child = Node(tag: "a", attributes: ["class": "link"])
+        parent.append(child)
+        let stylesheet = StyleSheet(
+            """
+            .site { --Accent: rebeccapurple; --accent: #248; --inherited: var(--Accent); color: var(--ink, #111) }
+            .link { --Accent: green; color: var(--inherited); border-color: var(--accent); font-size: var(--missing) }
+            """,
+            viewportWidth: 900
+        )
+        let parentStyle = stylesheet.style(for: parent, inheriting: ["font-size": "18px"])
+        let childStyle = stylesheet.style(for: child, inheriting: parentStyle)
+        #expect(parentStyle["color"] == "#111")
+        #expect(parentStyle["--Accent"] == "rebeccapurple")
+        #expect(childStyle["color"] == "rebeccapurple")
+        #expect(childStyle["border-top-color"] == "#248")
+        #expect(childStyle["--accent"] == "#248")
+        #expect(childStyle["--Accent"] == "green")
+        #expect(childStyle["font-size"] == "18px")
+    }
 
-  @Test("media rules select the configured viewport")
-  func mediaQueries() {
-    let node = Node(tag: "div", attributes: ["class": "layout"])
-    let narrow = StyleSheet(
-      ".layout { display:grid } @media (max-width: 700px) { .layout { display:block } }",
-      viewportWidth: 700)
-    let wide = StyleSheet(
-      ".layout { display:grid } @media (max-width: 700px) { .layout { display:block } }",
-      viewportWidth: 701)
-    #expect(narrow.style(for: node)["display"] == "block")
-    #expect(wide.style(for: node)["display"] == "grid")
-  }
+    @Test("media rules select the configured viewport")
+    func mediaQueries() {
+        let node = Node(tag: "div", attributes: ["class": "layout"])
+        let narrow = StyleSheet(
+            ".layout { display:grid } @media (max-width: 700px) { .layout { display:block } }",
+            viewportWidth: 700
+        )
+        let wide = StyleSheet(
+            ".layout { display:grid } @media (max-width: 700px) { .layout { display:block } }",
+            viewportWidth: 701
+        )
+        #expect(narrow.style(for: node)["display"] == "block")
+        #expect(wide.style(for: node)["display"] == "grid")
+    }
 
-  @Test("Unlayered declarations take precedence and expand box shorthands")
-  func unlayeredShorthands() {
-    let node = Node(tag: "section", attributes: ["class": "card"])
-    let stylesheet = StyleSheet(
-      "@layer reset { .card { margin: 1px 2px; color: red } } .card { color: blue; padding: 3px 4px 5px; border: 1px solid black; gap: 6px 7px; inset-inline: 8px 9px }",
-      viewportWidth: 900)
-    let style = stylesheet.style(for: node)
-    #expect(style["color"] == "blue")
-    #expect(style["padding-top"] == "3px")
-    #expect(style["padding-right"] == "4px")
-    #expect(style["padding-bottom"] == "5px")
-    #expect(style["padding-left"] == "4px")
-    #expect(style["border-style"] == "solid")
-    #expect(style["border-width"] == "1px")
-    #expect(style["border-color"] == "black")
-    #expect(style["row-gap"] == "6px")
-    #expect(style["column-gap"] == "7px")
-    #expect(style["left"] == "8px")
-    #expect(style["right"] == "9px")
-  }
+    @Test("Unlayered declarations take precedence and expand box shorthands")
+    func unlayeredShorthands() {
+        let node = Node(tag: "section", attributes: ["class": "card"])
+        let stylesheet = StyleSheet(
+            "@layer reset { .card { margin: 1px 2px; color: red } } .card { color: blue; padding: 3px 4px 5px; border: 1px solid black; gap: 6px 7px; inset-inline: 8px 9px }",
+            viewportWidth: 900
+        )
+        let style = stylesheet.style(for: node)
+        #expect(style["color"] == "blue")
+        #expect(style["padding-top"] == "3px")
+        #expect(style["padding-right"] == "4px")
+        #expect(style["padding-bottom"] == "5px")
+        #expect(style["padding-left"] == "4px")
+        #expect(style["border-style"] == "solid")
+        #expect(style["border-width"] == "1px")
+        #expect(style["border-color"] == "black")
+        #expect(style["row-gap"] == "6px")
+        #expect(style["column-gap"] == "7px")
+        #expect(style["left"] == "8px")
+        #expect(style["right"] == "9px")
+    }
 
-  @Test("outline shorthand expands and CSS-wide keywords clear its longhands")
-  func outlineShorthand() {
-    let node = Node(tag: "button")
-    let styled = StyleSheet("button { outline: thin solid currentColor; outline-offset: 2px }", viewportWidth: 400)
-    let style = styled.style(for: node)
-    #expect(style["outline-width"] == "thin")
-    #expect(style["outline-style"] == "solid")
-    #expect(style["outline-color"] == "currentColor")
-    #expect(style["outline-offset"] == "2px")
+    @Test("outline shorthand expands and CSS-wide keywords clear its longhands")
+    func outlineShorthand() {
+        let node = Node(tag: "button")
+        let styled = StyleSheet(
+            "button { outline: thin solid currentColor; outline-offset: 2px }",
+            viewportWidth: 400
+        )
+        let style = styled.style(for: node)
+        #expect(style["outline-width"] == "thin")
+        #expect(style["outline-style"] == "solid")
+        #expect(style["outline-color"] == "currentColor")
+        #expect(style["outline-offset"] == "2px")
 
-    let variable = StyleSheet("button { --ring: 2px solid blue; outline: var(--ring) }", viewportWidth: 400)
-    #expect(variable.style(for: node)["outline-style"] == "solid")
-    #expect(variable.style(for: node)["outline-width"] == "2px")
-    #expect(variable.style(for: node)["outline-color"] == "blue")
+        let variable = StyleSheet(
+            "button { --ring: 2px solid blue; outline: var(--ring) }",
+            viewportWidth: 400
+        )
+        #expect(variable.style(for: node)["outline-style"] == "solid")
+        #expect(variable.style(for: node)["outline-width"] == "2px")
+        #expect(variable.style(for: node)["outline-color"] == "blue")
 
-    let reset = StyleSheet("button { outline: solid red } button { outline: initial }", viewportWidth: 400)
-    #expect(reset.style(for: node)["outline-style"] == nil)
-    #expect(reset.style(for: node)["outline-width"] == nil)
-    #expect(reset.style(for: node)["outline-color"] == nil)
-  }
+        let reset = StyleSheet(
+            "button { outline: solid red } button { outline: initial }",
+            viewportWidth: 400
+        )
+        #expect(reset.style(for: node)["outline-style"] == nil)
+        #expect(reset.style(for: node)["outline-width"] == nil)
+        #expect(reset.style(for: node)["outline-color"] == nil)
+    }
 
-  @Test("Layer order follows first declaration and reverses for important declarations")
-  func layerOrder() {
-    let sheet = StyleSheet(
-      """
-      @layer base {
-        @layer first, second;
-        @layer second { p { color: navy !important; border-color: blue !important } }
-        @layer first { p { color: teal !important; border-color: red !important } }
-        p { color: gold !important; background: red }
-      }
-      @layer late, base;
-      @layer late { p { color: maroon !important; background: blue } }
-      p { color: black !important }
-      """, viewportWidth: 320)
-    let style = sheet.style(for: Node(tag: "p"))
-    #expect(style["color"] == "teal")
-    #expect(style["background-color"] == "blue")
-    #expect(style["border-top-color"] == "red")
-    let inline = Node(tag: "p", attributes: ["style": "color: purple !important"])
-    #expect(sheet.style(for: inline)["color"] == "purple")
-  }
+    @Test("Layer order follows first declaration and reverses for important declarations")
+    func layerOrder() {
+        let sheet = StyleSheet(
+            """
+            @layer base {
+              @layer first, second;
+              @layer second { p { color: navy !important; border-color: blue !important } }
+              @layer first { p { color: teal !important; border-color: red !important } }
+              p { color: gold !important; background: red }
+            }
+            @layer late, base;
+            @layer late { p { color: maroon !important; background: blue } }
+            p { color: black !important }
+            """,
+            viewportWidth: 320
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        #expect(style["color"] == "teal")
+        #expect(style["background-color"] == "blue")
+        #expect(style["border-top-color"] == "red")
+        let inline = Node(tag: "p", attributes: ["style": "color: purple !important"])
+        #expect(sheet.style(for: inline)["color"] == "purple")
+    }
 
-  @Test("descendant, child, attribute, ID, class and tag selectors")
-  func selectors() {
-    let root = Node(tag: "article", attributes: ["class": "article-content"])
-    let container = Node(tag: "div")
-    let link = Node(tag: "a", attributes: ["id": "post", "class": "tag external", "href": "/post"])
-    root.append(container)
-    container.append(link)
-    let stylesheet = StyleSheet(
-      "article > a { color: red } article .tag[href='/post']#post { color: teal }",
-      viewportWidth: 900)
-    #expect(stylesheet.style(for: link)["color"] == "teal")
-  }
+    @Test("descendant, child, attribute, ID, class and tag selectors")
+    func selectors() {
+        let root = Node(tag: "article", attributes: ["class": "article-content"])
+        let container = Node(tag: "div")
+        let link = Node(tag: "a", attributes: ["id": "post", "class": "tag external", "href": "/post"])
+        root.append(container)
+        container.append(link)
+        let stylesheet = StyleSheet(
+            "article > a { color: red } article .tag[href='/post']#post { color: teal }",
+            viewportWidth: 900
+        )
+        #expect(stylesheet.style(for: link)["color"] == "teal")
+    }
 
-  @Test("font and background shorthands produce useful longhands")
-  func fontAndBackground() {
-    let node = Node(tag: "h1")
-    let stylesheet = StyleSheet(
-      "h1 { font: italic 700 16px/1.5 Helvetica, Arial; background: #123 linear-gradient(red, blue) }",
-      viewportWidth: 900)
-    let style = stylesheet.style(for: node)
-    #expect(style["font-style"] == "italic")
-    #expect(style["font-weight"] == "700")
-    #expect(style["font-size"] == "16px")
-    #expect(style["line-height"] == "1.5")
-    #expect(style["font-family"] == "Helvetica, Arial")
-    #expect(style["background-color"] == "#123")
-  }
+    @Test("font and background shorthands produce useful longhands")
+    func fontAndBackground() {
+        let node = Node(tag: "h1")
+        let stylesheet = StyleSheet(
+            "h1 { font: italic 700 16px/1.5 Helvetica, Arial; background: #123 linear-gradient(red, blue) }",
+            viewportWidth: 900
+        )
+        let style = stylesheet.style(for: node)
+        #expect(style["font-style"] == "italic")
+        #expect(style["font-weight"] == "700")
+        #expect(style["font-size"] == "16px")
+        #expect(style["line-height"] == "1.5")
+        #expect(style["font-family"] == "Helvetica, Arial")
+        #expect(style["background-color"] == "#123")
+    }
 
-  @Test("layered background substitution respects longhands and invalid overrides")
-  func layeredBackgrounds() {
-    let layered = StyleSheet(
-      """
-      .surface {
-        --layers: url(a.svg) left top / 20px 30px no-repeat fixed content-box,
-                  linear-gradient(red, blue) center / cover repeat-y local padding-box border-box;
-        background: var(--layers) gold;
-        background: url(invalid.svg) sideways / 1px;
-      }
-      """,
-      viewportWidth: 900)
-      .style(for: Node(tag: "div", attributes: ["class": "surface"]))
-    #expect(layered["background-image"] == "url(a.svg), linear-gradient(red, blue)")
-    #expect(layered["background-position"] == "left top, center")
-    #expect(layered["background-size"] == "20px 30px, cover")
-    #expect(layered["background-repeat"] == "no-repeat, repeat-y")
-    #expect(layered["background-attachment"] == "fixed, local")
-    #expect(layered["background-origin"] == "content-box, padding-box")
-    #expect(layered["background-clip"] == "content-box, border-box")
-    #expect(layered["background-color"] == "gold")
-  }
+    @Test("layered background substitution respects longhands and invalid overrides")
+    func layeredBackgrounds() {
+        let layered = StyleSheet(
+            """
+            .surface {
+              --layers: url(a.svg) left top / 20px 30px no-repeat fixed content-box,
+                        linear-gradient(red, blue) center / cover repeat-y local padding-box border-box;
+              background: var(--layers) gold;
+              background: url(invalid.svg) sideways / 1px;
+            }
+            """,
+            viewportWidth: 900
+        )
+        .style(for: Node(tag: "div", attributes: ["class": "surface"]))
+        #expect(layered["background-image"] == "url(a.svg), linear-gradient(red, blue)")
+        #expect(layered["background-position"] == "left top, center")
+        #expect(layered["background-size"] == "20px 30px, cover")
+        #expect(layered["background-repeat"] == "no-repeat, repeat-y")
+        #expect(layered["background-attachment"] == "fixed, local")
+        #expect(layered["background-origin"] == "content-box, padding-box")
+        #expect(layered["background-clip"] == "content-box, border-box")
+        #expect(layered["background-color"] == "gold")
+    }
 
-  @Test("logical geometry resolves to physical horizontal LTR properties")
-  func logicalGeometry() {
-    let node = Node(tag: "div", attributes: ["class": "panel"])
-    let stylesheet = StyleSheet(
-      ".panel { inline-size: 12rem; block-size: 5rem; min-inline-size: 2rem; max-block-size: 8rem; margin-inline: 1px 2px; padding-block-start: 3px; padding-inline-end: 4px; inset-block-start: 5px; inset-inline-end: 6px }",
-      viewportWidth: 900)
-    let style = stylesheet.style(for: node)
-    #expect(style["width"] == "12rem")
-    #expect(style["height"] == "5rem")
-    #expect(style["min-width"] == "2rem")
-    #expect(style["max-height"] == "8rem")
-    #expect(style["margin-left"] == "1px")
-    #expect(style["margin-right"] == "2px")
-    #expect(style["padding-top"] == "3px")
-    #expect(style["padding-right"] == "4px")
-    #expect(style["top"] == "5px")
-    #expect(style["right"] == "6px")
-  }
+    @Test("logical geometry resolves to physical horizontal LTR properties")
+    func logicalGeometry() {
+        let node = Node(tag: "div", attributes: ["class": "panel"])
+        let stylesheet = StyleSheet(
+            ".panel { inline-size: 12rem; block-size: 5rem; min-inline-size: 2rem; max-block-size: 8rem; margin-inline: 1px 2px; padding-block-start: 3px; padding-inline-end: 4px; inset-block-start: 5px; inset-inline-end: 6px }",
+            viewportWidth: 900
+        )
+        let style = stylesheet.style(for: node)
+        #expect(style["width"] == "12rem")
+        #expect(style["height"] == "5rem")
+        #expect(style["min-width"] == "2rem")
+        #expect(style["max-height"] == "8rem")
+        #expect(style["margin-left"] == "1px")
+        #expect(style["margin-right"] == "2px")
+        #expect(style["padding-top"] == "3px")
+        #expect(style["padding-right"] == "4px")
+        #expect(style["top"] == "5px")
+        #expect(style["right"] == "6px")
+    }
 
-  @Test("logical borders and border zero reset all physical sides")
-  func logicalBordersAndZeroReset() {
-    let node = Node(tag: "div", attributes: ["class": "panel"])
-    let stylesheet = StyleSheet(
-      ".panel { border: 0; border-inline: 2px solid red; border-block-start: 3px dashed blue; border-inline-end-color: green }",
-      viewportWidth: 900)
-    let style = stylesheet.style(for: node)
-    #expect(style["border-left-width"] == "2px")
-    #expect(style["border-left-style"] == "solid")
-    #expect(style["border-left-color"] == "red")
-    #expect(style["border-right-width"] == "2px")
-    #expect(style["border-right-color"] == "green")
-    #expect(style["border-top-width"] == "3px")
-    #expect(style["border-top-style"] == "dashed")
-    #expect(style["border-top-color"] == "blue")
-    #expect(style["border-bottom-width"] == "0")
-    #expect(style["border-bottom-style"] == "none")
-  }
+    @Test("logical borders and border zero reset all physical sides")
+    func logicalBordersAndZeroReset() {
+        let node = Node(tag: "div", attributes: ["class": "panel"])
+        let stylesheet = StyleSheet(
+            ".panel { border: 0; border-inline: 2px solid red; border-block-start: 3px dashed blue; border-inline-end-color: green }",
+            viewportWidth: 900
+        )
+        let style = stylesheet.style(for: node)
+        #expect(style["border-left-width"] == "2px")
+        #expect(style["border-left-style"] == "solid")
+        #expect(style["border-left-color"] == "red")
+        #expect(style["border-right-width"] == "2px")
+        #expect(style["border-right-color"] == "green")
+        #expect(style["border-top-width"] == "3px")
+        #expect(style["border-top-style"] == "dashed")
+        #expect(style["border-top-color"] == "blue")
+        #expect(style["border-bottom-width"] == "0")
+        #expect(style["border-bottom-style"] == "none")
+    }
 
-  @Test("function-heavy compact shorthands retain each value")
-  func compactFunctionShorthands() {
-    let node = Node(tag: "div", attributes: ["class": "hero"])
-    let stylesheet = StyleSheet(
-      ".hero { padding:clamp(1rem,2vw,3rem)clamp(2rem,3vw,4rem); font:700 clamp(1rem,2vw,3rem)/.95 var(--display-font, sans-serif) }",
-      viewportWidth: 900)
-    let style = stylesheet.style(for: node, inheriting: ["--display-font": "Variable Test Face"])
-    #expect(style["padding-top"] == "clamp(1rem,2vw,3rem)")
-    #expect(style["padding-left"] == "clamp(2rem,3vw,4rem)")
-    #expect(style["font-weight"] == "700")
-    #expect(style["font-size"] == "clamp(1rem,2vw,3rem)")
-    #expect(style["line-height"] == ".95")
-    #expect(style["font-family"] == "Variable Test Face")
+    @Test("function-heavy compact shorthands retain each value")
+    func compactFunctionShorthands() {
+        let node = Node(tag: "div", attributes: ["class": "hero"])
+        let stylesheet = StyleSheet(
+            ".hero { padding:clamp(1rem,2vw,3rem)clamp(2rem,3vw,4rem); font:700 clamp(1rem,2vw,3rem)/.95 var(--display-font, sans-serif) }",
+            viewportWidth: 900
+        )
+        let style = stylesheet.style(for: node, inheriting: ["--display-font": "Variable Test Face"])
+        #expect(style["padding-top"] == "clamp(1rem,2vw,3rem)")
+        #expect(style["padding-left"] == "clamp(2rem,3vw,4rem)")
+        #expect(style["font-weight"] == "700")
+        #expect(style["font-size"] == "clamp(1rem,2vw,3rem)")
+        #expect(style["line-height"] == ".95")
+        #expect(style["font-family"] == "Variable Test Face")
 
-    let reset = StyleSheet("p { font: 17px system-ui }", viewportWidth: 320)
-      .style(for: Node(tag: "p"), inheriting: ["line-height": "1", "font-style": "italic", "font-weight": "700"])
-    #expect(reset["line-height"] == "normal")
-    #expect(reset["font-weight"] == "normal")
-    #expect(reset["font-style"] == "normal")
-  }
-  @Test("Only evaluated references participate in custom property cycles")
-  func variableCyclesTerminateAndUseFallback() {
-    let sheet = StyleSheet(
-      """
-      div {
-        --a: var(--b, navy); --b: var(--a, olive);
-        --ok: var(--a, teal); --safe: var(--ok, var(--safe));
-        --loop: var(--missing, var(--loop, green));
-        --empty: var(--missing,); --literal: "var(--literal)";
-        color: VAR(--loop, red); content: var(--literal);
-      }
-      """, viewportWidth: 400)
-    let style = sheet.style(for: Node(tag: "div"))
-    #expect(style["--a"] == nil)
-    #expect(style["--b"] == nil)
-    #expect(style["--safe"] == "teal")
-    #expect(style["--loop"] == nil)
-    #expect(style["--empty"] == "")
-    #expect(style["content"] == #""var(--literal)""#)
-    #expect(style["color"] == "red")
-  }
+        let reset = StyleSheet("p { font: 17px system-ui }", viewportWidth: 320)
+            .style(
+                for: Node(tag: "p"),
+                inheriting: ["line-height": "1", "font-style": "italic", "font-weight": "700"]
+            )
+        #expect(reset["line-height"] == "normal")
+        #expect(reset["font-weight"] == "normal")
+        #expect(reset["font-style"] == "normal")
+    }
+    @Test("Only evaluated references participate in custom property cycles")
+    func variableCyclesTerminateAndUseFallback() {
+        let sheet = StyleSheet(
+            """
+            div {
+              --a: var(--b, navy); --b: var(--a, olive);
+              --ok: var(--a, teal); --safe: var(--ok, var(--safe));
+              --loop: var(--missing, var(--loop, green));
+              --empty: var(--missing,); --literal: "var(--literal)";
+              color: VAR(--loop, red); content: var(--literal);
+            }
+            """,
+            viewportWidth: 400
+        )
+        let style = sheet.style(for: Node(tag: "div"))
+        #expect(style["--a"] == nil)
+        #expect(style["--b"] == nil)
+        #expect(style["--safe"] == "teal")
+        #expect(style["--loop"] == nil)
+        #expect(style["--empty"] == "")
+        #expect(style["content"] == #""var(--literal)""#)
+        #expect(style["color"] == "red")
+    }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {
-    let container = Node(tag:"div", attributes:["class":"page"])
-    let body = Node(tag:"div",attributes:["class":"inner"])
-    let title = Node(tag:"h2")
+    let container = Node(tag: "div", attributes: ["class": "page"])
+    let body = Node(tag: "div", attributes: ["class": "inner"])
+    let title = Node(tag: "h2")
     container.append(body)
     body.append(title)
-    let sheet = StyleSheet(".inner{padding:24px}.page :where(h2,p){padding:0}", viewportWidth:1280)
-    #expect(sheet.style(for:body)["padding-top"] == "24px")
-    #expect(sheet.style(for:title)["padding-top"] == "0")
+    let sheet = StyleSheet(".inner{padding:24px}.page :where(h2,p){padding:0}", viewportWidth: 1280)
+    #expect(sheet.style(for: body)["padding-top"] == "24px")
+    #expect(sheet.style(for: title)["padding-top"] == "0")
 }

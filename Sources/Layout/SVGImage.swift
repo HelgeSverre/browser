@@ -18,7 +18,9 @@ enum SVGImage {
             return CGSize(width: 300, height: 150)
         }
         return CGSize(
-            width: min(width, Double(maximumDimension)), height: min(height, Double(maximumDimension)))
+            width: min(width, Double(maximumDimension)),
+            height: min(height, Double(maximumDimension))
+        )
     }
 
     static func rasterize(_ node: Node, size: CGSize, currentColor: Color, sheet: StyleSheet) -> CGImage? {
@@ -31,9 +33,14 @@ enum SVGImage {
         guard width > 0, height > 0, width * height <= maximumPixels,
             let space = CGColorSpace(name: CGColorSpace.sRGB),
             let context = CGContext(
-                data: nil, width: width, height: height, bitsPerComponent: 8,
-                bytesPerRow: width * 4, space: space,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
         else { return nil }
 
         // SVG geometry uses a top-left origin. CGImage also interprets the first
@@ -45,16 +52,25 @@ enum SVGImage {
             ViewBox(node["viewbox"]) ?? ViewBox(x: 0, y: 0, width: viewport.width, height: viewport.height)
         guard viewBox.width > 0, viewBox.height > 0 else { return nil }
         applyViewport(
-            viewBox, to: viewport, preserveAspectRatio: node["preserveaspectratio"], context: context)
+            viewBox,
+            to: viewport,
+            preserveAspectRatio: node["preserveaspectratio"],
+            context: context
+        )
         let root = PaintStyle.root(
-            currentColor: currentColor, style: style(for: node, inherited: [:], sheet: sheet))
+            currentColor: currentColor,
+            style: style(for: node, inherited: [:], sheet: sheet)
+        )
         render(node, in: context, style: root, sheet: sheet, depth: 0)
         return context.makeImage()
     }
 
     private static func render(
-        _ node: Node, in context: CGContext, style parent: PaintStyle,
-        sheet: StyleSheet, depth: Int
+        _ node: Node,
+        in context: CGContext,
+        style parent: PaintStyle,
+        sheet: StyleSheet,
+        depth: Int
     ) {
         guard depth < 48 else { return }
         let style = parent.applying(style(for: node, inherited: parent.inheritedProperties, sheet: sheet))
@@ -116,7 +132,10 @@ enum SVGImage {
             return rx > 0 || ry > 0
                 ? CGPath(
                     roundedRect: CGRect(x: x, y: y, width: width, height: height),
-                    cornerWidth: rx, cornerHeight: ry, transform: nil)
+                    cornerWidth: rx,
+                    cornerHeight: ry,
+                    transform: nil
+                )
                 : CGPath(rect: CGRect(x: x, y: y, width: width, height: height), transform: nil)
         case "circle":
             let radius = svgNumber(node["r"]) ?? 0
@@ -125,7 +144,11 @@ enum SVGImage {
                 ellipseIn: CGRect(
                     x: (svgNumber(node["cx"]) ?? 0) - radius,
                     y: (svgNumber(node["cy"]) ?? 0) - radius,
-                    width: radius * 2, height: radius * 2), transform: nil)
+                    width: radius * 2,
+                    height: radius * 2
+                ),
+                transform: nil
+            )
         case "ellipse":
             let rx = svgNumber(node["rx"]) ?? 0
             let ry = svgNumber(node["ry"]) ?? 0
@@ -134,7 +157,11 @@ enum SVGImage {
                 ellipseIn: CGRect(
                     x: (svgNumber(node["cx"]) ?? 0) - rx,
                     y: (svgNumber(node["cy"]) ?? 0) - ry,
-                    width: rx * 2, height: ry * 2), transform: nil)
+                    width: rx * 2,
+                    height: ry * 2
+                ),
+                transform: nil
+            )
         case "line":
             let path = CGMutablePath()
             path.move(to: CGPoint(x: svgNumber(node["x1"]) ?? 0, y: svgNumber(node["y1"]) ?? 0))
@@ -168,8 +195,10 @@ enum SVGImage {
     }
 
     private static func applyViewport(
-        _ viewBox: ViewBox, to viewport: CGSize,
-        preserveAspectRatio: String?, context: CGContext
+        _ viewBox: ViewBox,
+        to viewport: CGSize,
+        preserveAspectRatio: String?,
+        context: CGContext
     ) {
         let sx = viewport.width / viewBox.width
         let sy = viewport.height / viewBox.height
@@ -264,7 +293,10 @@ private struct PaintStyle {
         }
         output.fill = paintColor(properties["fill"], currentColor: output.currentColor, fallback: output.fill)
         output.stroke = paintColor(
-            properties["stroke"], currentColor: output.currentColor, fallback: output.stroke)
+            properties["stroke"],
+            currentColor: output.currentColor,
+            fallback: output.stroke
+        )
         output.opacity = svgOpacity(properties["opacity"], default: output.opacity)
         output.fillOpacity = svgOpacity(properties["fill-opacity"], default: output.fillOpacity)
         output.strokeOpacity = svgOpacity(properties["stroke-opacity"], default: output.strokeOpacity)
@@ -308,8 +340,11 @@ extension SIMD4 where Scalar == Float {
 
 private func svgCGColor(_ color: Color) -> CGColor {
     CGColor(
-        srgbRed: CGFloat(max(0, min(1, color.x))), green: CGFloat(max(0, min(1, color.y))),
-        blue: CGFloat(max(0, min(1, color.z))), alpha: CGFloat(max(0, min(1, color.w))))
+        srgbRed: CGFloat(max(0, min(1, color.x))),
+        green: CGFloat(max(0, min(1, color.y))),
+        blue: CGFloat(max(0, min(1, color.z))),
+        alpha: CGFloat(max(0, min(1, color.w)))
+    )
 }
 
 private struct Transform {
@@ -338,7 +373,13 @@ private struct Transform {
                 transform = result
             case "matrix" where values.count == 6:
                 transform = CGAffineTransform(
-                    a: values[0], b: values[1], c: values[2], d: values[3], tx: values[4], ty: values[5])
+                    a: values[0],
+                    b: values[1],
+                    c: values[2],
+                    d: values[3],
+                    tx: values[4],
+                    ty: values[5]
+                )
             default: return nil
             }
             output = output.concatenating(transform!)
@@ -438,8 +479,15 @@ private struct PathData {
                     let large = scanner.flag(), let sweep = scanner.flag(), let next = point(relative)
                 else { return nil }
                 addArc(
-                    from: current, to: next, rx: rx, ry: ry, rotation: rotation, large: large, sweep: sweep,
-                    path: path)
+                    from: current,
+                    to: next,
+                    rx: rx,
+                    ry: ry,
+                    rotation: rotation,
+                    large: large,
+                    sweep: sweep,
+                    path: path
+                )
                 current = next
                 previousControl = nil
             case "z":
@@ -524,8 +572,14 @@ private struct Scanner {
 }
 
 private func addArc(
-    from start: CGPoint, to end: CGPoint, rx rawX: Double, ry rawY: Double,
-    rotation: Double, large: Bool, sweep: Bool, path: CGMutablePath
+    from start: CGPoint,
+    to end: CGPoint,
+    rx rawX: Double,
+    ry rawY: Double,
+    rotation: Double,
+    large: Bool,
+    sweep: Bool,
+    path: CGMutablePath
 ) {
     var rx = abs(rawX)
     var ry = abs(rawY)
@@ -554,7 +608,8 @@ private func addArc(
     let cy1 = -factor * ry * x1 / rx
     let center = CGPoint(
         x: cosine * cx1 - sine * cy1 + (start.x + end.x) / 2,
-        y: sine * cx1 + cosine * cy1 + (start.y + end.y) / 2)
+        y: sine * cx1 + cosine * cy1 + (start.y + end.y) / 2
+    )
     let startAngle = atan2((y1 - cy1) / ry, (x1 - cx1) / rx)
     var delta = atan2((-y1 - cy1) / ry, (-x1 - cx1) / rx) - startAngle
     if !sweep, delta > 0 { delta -= .pi * 2 }
@@ -567,16 +622,19 @@ private func addArc(
         func point(_ angle: Double) -> CGPoint {
             CGPoint(
                 x: center.x + rx * cos(angle) * cosine - ry * sin(angle) * sine,
-                y: center.y + rx * cos(angle) * sine + ry * sin(angle) * cosine)
+                y: center.y + rx * cos(angle) * sine + ry * sin(angle) * cosine
+            )
         }
         let p0 = point(a0)
         let p3 = point(a1)
         let c1 = CGPoint(
             x: p0.x + alpha * (-rx * sin(a0) * cosine - ry * cos(a0) * sine),
-            y: p0.y + alpha * (-rx * sin(a0) * sine + ry * cos(a0) * cosine))
+            y: p0.y + alpha * (-rx * sin(a0) * sine + ry * cos(a0) * cosine)
+        )
         let c2 = CGPoint(
             x: p3.x - alpha * (-rx * sin(a1) * cosine - ry * cos(a1) * sine),
-            y: p3.y - alpha * (-rx * sin(a1) * sine + ry * cos(a1) * cosine))
+            y: p3.y - alpha * (-rx * sin(a1) * sine + ry * cos(a1) * cosine)
+        )
         path.addCurve(to: p3, control1: c1, control2: c2)
     }
 }

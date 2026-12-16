@@ -40,7 +40,11 @@ struct Selector: Sendable {
     init(_ source: String) { self.init(source, depth: 0) }
 
     static func list(
-        _ source: String, forgiving: Bool = false, depth: Int = 0, relative: Bool = false, allowsHas: Bool = true
+        _ source: String,
+        forgiving: Bool = false,
+        depth: Int = 0,
+        relative: Bool = false,
+        allowsHas: Bool = true
     ) -> [Selector] {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         var selectors = splitTopLevel(trimmed, separator: ",").map {
@@ -114,16 +118,20 @@ struct Selector: Sendable {
             guard context.remaining > 0 else { return false }
             context.remaining -= 1
             guard !node.tag.hasPrefix("#"), component.matches(node, context: &context) else { return false }
-            return index + 1 == components.count || matchesRelative(to: node, index: index + 1, context: &context)
+            return index + 1 == components.count
+                || matchesRelative(to: node, index: index + 1, context: &context)
         }
 
         switch component.relation {
         case "+", "~":
             guard let siblings = anchor.parent?.children,
-                  let position = siblings.firstIndex(where: { $0 === anchor }) else { return false }
+                let position = siblings.firstIndex(where: { $0 === anchor })
+            else { return false }
             for sibling in siblings[(position + 1)...] {
                 if check(sibling) { return true }
-                if context.remaining == 0 || (component.relation == "+" && !sibling.tag.hasPrefix("#")) { break }
+                if context.remaining == 0 || (component.relation == "+" && !sibling.tag.hasPrefix("#")) {
+                    break
+                }
             }
         case ">":
             for child in anchor.children {
@@ -191,7 +199,7 @@ private enum Condition: Sendable {
         switch self {
         case .action(let state):
             return node.userActionState.contains(state)
-        case let .attribute(name, operation, expected, insensitive):
+        case .attribute(let name, let operation, let expected, let insensitive):
             guard let raw = node[name] else { return false }
             let actual = insensitive ? raw.lowercased() : raw
             switch operation {
@@ -204,16 +212,17 @@ private enum Condition: Sendable {
             case "*=": return !expected.isEmpty && actual.contains(expected)
             default: return false
             }
-        case let .alternatives(selectors, negated):
+        case .alternatives(let selectors, let negated):
             for selector in selectors where selector.matches(node, context: &context) { return !negated }
             return negated && context.remaining > 0
-        case let .has(selectors):
+        case .has(let selectors):
             return selectors.contains { $0.matchesRelative(to: node, context: &context) }
-        case let .nth(a, b, reversed, sameType):
+        case .nth(let a, let b, let reversed, let sameType):
             guard let parent = node.parent else { return false }
             var count = 0
             var position = 0
-            for child in parent.children where !child.tag.hasPrefix("#") && (!sameType || child.tag == node.tag) {
+            for child in parent.children
+            where !child.tag.hasPrefix("#") && (!sameType || child.tag == node.tag) {
                 count += 1
                 if child === node { position = count }
             }
@@ -235,7 +244,9 @@ private enum Condition: Sendable {
                 return node.parent?.children.allSatisfy { $0 === node || $0.tag != node.tag } == true
             case "checked": return node["checked"] != nil || (node.tag == "option" && node["selected"] != nil)
             case "disabled", "enabled":
-                return ["button","input","select","textarea","option","optgroup","fieldset"].contains(node.tag)
+                return ["button", "input", "select", "textarea", "option", "optgroup", "fieldset"].contains(
+                    node.tag
+                )
                     && (node["disabled"] != nil) == (name == "disabled")
             default: return false
             }
@@ -300,20 +311,31 @@ private struct SelectorParser {
                         guard let argument = argument() else { return [] }
                         if ["not", "is", "where"].contains(name) {
                             let list = Selector.list(
-                                argument, forgiving: name != "not", depth: depth + 1, allowsHas: allowsHas)
+                                argument,
+                                forgiving: name != "not",
+                                depth: depth + 1,
+                                allowsHas: allowsHas
+                            )
                             guard name != "not" || !list.isEmpty else { return [] }
                             for selector in list { userActions.formUnion(selector.userActions) }
                             part.conditions.append(.alternatives(list, negated: name == "not"))
                             if name != "where" { part.specificity += list.map(\.specificity).max() ?? 0 }
                         } else if name == "has" {
                             guard allowsHas else { return [] }
-                            let list = Selector.list(argument, depth: depth + 1, relative: true, allowsHas: false)
+                            let list = Selector.list(
+                                argument,
+                                depth: depth + 1,
+                                relative: true,
+                                allowsHas: false
+                            )
                             guard !list.isEmpty else { return [] }
                             for selector in list { userActions.formUnion(selector.userActions) }
                             part.conditions.append(.has(list))
                             part.specificity += list.map(\.specificity).max() ?? 0
                         } else if ["lang", "dir", "state", "nth-col", "nth-last-col"].contains(name) {
-                            guard !argument.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+                            guard !argument.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                                return []
+                            }
                             part.conditions.append(.never)
                             part.specificity += 100
                         } else {
@@ -324,7 +346,9 @@ private struct SelectorParser {
                     } else {
                         switch name {
                         case "first-child", "last-child", "first-of-type", "last-of-type":
-                            part.conditions.append(.nth(0, 1, reversed: name.hasPrefix("last"), sameType: name.hasSuffix("type")))
+                            part.conditions.append(
+                                .nth(0, 1, reversed: name.hasPrefix("last"), sameType: name.hasSuffix("type"))
+                            )
                         default:
                             if let action = userActionClasses[name] {
                                 part.conditions.append(.action(action))
@@ -391,7 +415,9 @@ private struct SelectorParser {
             } else if c.isLetter || c.isNumber || c == "-" || c == "_" || !c.isASCII {
                 name.append(c)
                 index += 1
-            } else { break }
+            } else {
+                break
+            }
         }
         return name.isEmpty ? nil : name
     }
@@ -402,7 +428,10 @@ private struct SelectorParser {
         skipWhitespace()
         if take("]") { return .attribute(name, "", "", insensitive: false) }
         var operation = ""
-        if let op = next, "~|^$*".contains(op) { operation.append(op); index += 1 }
+        if let op = next, "~|^$*".contains(op) {
+            operation.append(op)
+            index += 1
+        }
         guard take("=") else { return nil }
         operation.append("=")
         skipWhitespace()
@@ -433,8 +462,14 @@ private struct SelectorParser {
         var quote: Character?
         while let char = next {
             index += 1
-            if char == "\\" { if next != nil { index += 1 }; continue }
-            if let active = quote { if active == char { quote = nil }; continue }
+            if char == "\\" {
+                if next != nil { index += 1 }
+                continue
+            }
+            if let active = quote {
+                if active == char { quote = nil }
+                continue
+            }
             if char == "\"" || char == "'" { quote = char }
             if char == "(" { parens += 1 }
             if char == ")" { parens -= 1 }
@@ -444,7 +479,9 @@ private struct SelectorParser {
     }
 
     private func nth(_ name: String, expression: String) -> Condition? {
-        guard ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"].contains(name) else { return nil }
+        guard ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"].contains(name) else {
+            return nil
+        }
         let input = expression.lowercased().filter { !$0.isWhitespace }
         func term(_ a: Int, _ b: Int) -> Condition {
             .nth(a, b, reversed: name.contains("last"), sameType: name.hasSuffix("type"))

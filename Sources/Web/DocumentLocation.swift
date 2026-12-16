@@ -55,7 +55,8 @@ final class DocumentLocation {
                 let fragment = value.description
                 let target = fragment.hasPrefix("#") ? fragment : "#" + fragment
                 if target != "#" + (url.fragment ?? "") || url.fragment == nil { request(target) }
-            })
+            }
+        )
         let origin = HTTPOrigin(url)
         location.defineAccessor("protocol", getter: { [self] in .string((url.scheme ?? "") + ":") })
         location.defineAccessor("hostname", getter: { .string(origin?.hostname ?? "") })
@@ -67,12 +68,14 @@ final class DocumentLocation {
             getter: { [self] in
                 let path = url.path(percentEncoded: true)
                 return .string(path.isEmpty ? "/" : path)
-            })
+            }
+        )
         location.defineAccessor(
             "search",
             getter: { [self] in
                 .string(url.query.map { $0.isEmpty ? "" : "?" + $0 } ?? "")
-            })
+            }
+        )
         for name in ["assign", "replace"] {
             location.defineHostFunction(name) { [weak self] args in
                 guard let value = args.first else { throw JSError.type("Missing URL argument") }

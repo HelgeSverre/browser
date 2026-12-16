@@ -1,7 +1,7 @@
-import Foundation
-import CoreGraphics
 import CSS
+import CoreGraphics
 import DOM
+import Foundation
 import Graphics
 
 extension Box {
@@ -10,7 +10,7 @@ extension Box {
     fileprivate var isTableChild: Bool {
         switch display {
         case "table-row", "table-row-group", "table-header-group", "table-footer-group",
-             "table-column", "table-column-group", "table-caption":
+            "table-column", "table-column-group", "table-caption":
             true
         default:
             false
@@ -55,9 +55,9 @@ extension Engine {
         box.children = children.indices.compactMap { index in
             let child = children[index]
             guard child.node.tag == "#text",
-                  child.node.data.utf8.allSatisfy({ $0 == 32 || $0 == 9 || $0 == 10 || $0 == 13 || $0 == 12 }),
-                  index == 0 ? atEdges : children[index - 1].needsTableParent,
-                  index + 1 == children.count ? atEdges : children[index + 1].needsTableParent
+                child.node.data.utf8.allSatisfy({ $0 == 32 || $0 == 9 || $0 == 10 || $0 == 13 || $0 == 12 }),
+                index == 0 ? atEdges : children[index - 1].needsTableParent,
+                index + 1 == children.count ? atEdges : children[index + 1].needsTableParent
             else { return child }
             return nil
         }
@@ -79,7 +79,12 @@ extension Engine {
             for property in ["border-spacing", "border-collapse"] {
                 style[property] = parent.style[property]
             }
-            let wrapper = Box(node: Node(tag: "#anonymous-table-box"), style: style, parent: parent, engine: self)
+            let wrapper = Box(
+                node: Node(tag: "#anonymous-table-box"),
+                style: style,
+                parent: parent,
+                engine: self
+            )
             wrapper.children = Array(children[start..<end])
             if display == "table-row" {
                 wrapChildren(of: wrapper, in: "table-cell") { $0.display != "table-cell" }
@@ -108,7 +113,11 @@ extension Engine {
         var descents = rowHeights
         var cellBaselines = [Double?](repeating: nil, count: grid.slots.count)
         for (index, slot) in grid.slots.enumerated() {
-            let cellWidth = trackSpan(columns, range: slot.column..<(slot.column + slot.columnSpan), gap: spacing.horizontal)
+            let cellWidth = trackSpan(
+                columns,
+                range: slot.column..<(slot.column + slot.columnSpan),
+                gap: spacing.horizontal
+            )
             layout(slot.cell, width: cellWidth, forcedWidth: cellWidth)
             let height = slot.cell.frame.height
             guard slot.rowSpan == 1 else { continue }
@@ -124,7 +133,13 @@ extension Engine {
 
         // Resolve spans after single-row cells establish each row's minimum.
         for slot in grid.slots where slot.rowSpan > 1 {
-            grow(&rowHeights, toFit: slot.cell.frame.height, at: slot.row, span: slot.rowSpan, spacing: spacing.vertical)
+            grow(
+                &rowHeights,
+                toFit: slot.cell.frame.height,
+                at: slot.row,
+                span: slot.rowSpan,
+                spacing: spacing.vertical
+            )
         }
         let (columnOrigins, _) = trackOrigins(columns, gap: spacing.horizontal)
         let (rowOrigins, totalHeight) = trackOrigins(rowHeights, gap: spacing.vertical)
@@ -181,7 +196,9 @@ private struct TableGrid {
                 while occupied[column] != nil { column += 1 }
                 let columnSpan = TableGrid.span(cell.node["colspan"])
                 let rowSpan = TableGrid.span(cell.node["rowspan"])
-                slots.append(Slot(row: rowIndex, column: column, rowSpan: rowSpan, columnSpan: columnSpan, cell: cell))
+                slots.append(
+                    Slot(row: rowIndex, column: column, rowSpan: rowSpan, columnSpan: columnSpan, cell: cell)
+                )
                 if rowSpan > 1 {
                     for offset in 0..<columnSpan { occupied[column + offset] = rowIndex + rowSpan }
                 }
@@ -199,7 +216,10 @@ private struct TableGrid {
         var bodies: [Box] = []
         var footers: [Box] = []
         func appendRows(_ candidate: Box, into target: inout [Box]) {
-            if candidate.display == "table-row" { target.append(candidate); return }
+            if candidate.display == "table-row" {
+                target.append(candidate)
+                return
+            }
             target.append(contentsOf: candidate.children.filter { $0.display == "table-row" })
         }
         for child in box.children {
@@ -244,25 +264,33 @@ private struct TableGrid {
     private static let maximumCellSpan = 1_000
 
     private static func span(_ value: String?) -> Int {
-        guard let value, let span = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)) else { return 1 }
+        guard let value, let span = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return 1
+        }
         return min(maximumCellSpan, max(1, span))
     }
 }
 
-private extension Engine {
-    struct TableSpacing { let horizontal: Double; let vertical: Double }
+extension Engine {
+    fileprivate struct TableSpacing {
+        let horizontal: Double
+        let vertical: Double
+    }
 
-    func tableSpacing(_ table: Box, basis: Double) -> TableSpacing {
+    fileprivate func tableSpacing(_ table: Box, basis: Double) -> TableSpacing {
         let legacy = Double(table.node["cellspacing"] ?? "") ?? 0
         let value = table["border-spacing"].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return TableSpacing(horizontal: legacy, vertical: legacy) }
         let values = value.split(whereSeparator: \.isWhitespace)
         let horizontal = table.length(String(values.first ?? "0"), basis) ?? legacy
-        let vertical = table.length(String(values.dropFirst().first ?? values.first ?? "0"), basis) ?? horizontal
+        let vertical =
+            table.length(String(values.dropFirst().first ?? values.first ?? "0"), basis) ?? horizontal
         return TableSpacing(horizontal: max(0, horizontal), vertical: max(0, vertical))
     }
 
-    func tableColumns(for grid: TableGrid, table: Box, available: Double, spacing: Double) -> [Double] {
+    fileprivate func tableColumns(for grid: TableGrid, table: Box, available: Double, spacing: Double)
+        -> [Double]
+    {
         guard grid.columnCount > 0 else { return [] }
         var minimum = grid.columnHints.map { $0 ?? 0 }
         var maximum = minimum
@@ -276,7 +304,7 @@ private extension Engine {
 
         let fixed = table["table-layout"] == "fixed" && requested != nil
         let candidates = fixed ? grid.slots.filter { $0.row == 0 } : grid.slots
-        var percentageTargets = Array<Double?>(repeating: nil, count: minimum.count)
+        var percentageTargets = [Double?](repeating: nil, count: minimum.count)
         for slot in candidates {
             let widthHint = parseWidthHint(slot.cell, basis: available)
             if case .percentage(let percentage) = widthHint, let requested {
@@ -292,8 +320,20 @@ private extension Engine {
             case .percentage where !fixed, nil where !fixed:
                 let minimumContribution = tableMinimumContribution(of: slot.cell, width: available)
                 let maximumContribution = intrinsic(slot.cell, width: available, percentagesAreAuto: true)
-                grow(&minimum, toFit: minimumContribution, at: slot.column, span: slot.columnSpan, spacing: spacing)
-                grow(&maximum, toFit: max(minimumContribution, maximumContribution), at: slot.column, span: slot.columnSpan, spacing: spacing)
+                grow(
+                    &minimum,
+                    toFit: minimumContribution,
+                    at: slot.column,
+                    span: slot.columnSpan,
+                    spacing: spacing
+                )
+                grow(
+                    &maximum,
+                    toFit: max(minimumContribution, maximumContribution),
+                    at: slot.column,
+                    span: slot.columnSpan,
+                    spacing: spacing
+                )
             case .percentage, nil:
                 break
             }
@@ -327,7 +367,9 @@ private extension Engine {
             }
         }
         if extra > 0 {
-            let recipients = columns.indices.filter { grid.columnHints[$0] == nil && percentageTargets[$0] == nil }
+            let recipients = columns.indices.filter {
+                grid.columnHints[$0] == nil && percentageTargets[$0] == nil
+            }
             let indices = recipients.isEmpty ? Array(columns.indices) : recipients
             let weight = indices.reduce(0.0) { $0 + columns[$1] }
             if weight > 0 {
@@ -342,7 +384,7 @@ private extension Engine {
 
     /// The smallest outer width at which a cell can lay out without wrapping
     /// an unbreakable inline segment.
-    func tableMinimumContribution(of box: Box, width: Double) -> Double {
+    fileprivate func tableMinimumContribution(of box: Box, width: Double) -> Double {
         prepare(box, width: width)
         if let size = box.dimension("width", width, percentagesAreAuto: true) { return size }
         if box.node.tag == "#text" { return minimumTextWidth(box) }
@@ -359,12 +401,12 @@ private extension Engine {
         return constrained
     }
 
-    enum WidthHint {
+    fileprivate enum WidthHint {
         case length(Double)
         case percentage(Double)
     }
 
-    func parseWidthHint(_ box: Box, basis: Double) -> WidthHint? {
+    fileprivate func parseWidthHint(_ box: Box, basis: Double) -> WidthHint? {
         let css = box["width"].trimmingCharacters(in: .whitespacesAndNewlines)
         if !css.isEmpty {
             if css.hasSuffix("%"), let percentage = Double(css.dropLast()) {
@@ -373,7 +415,7 @@ private extension Engine {
             if let length = box.length(css, basis) { return .length(length) }
         }
         guard let legacy = box.node["width"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !legacy.isEmpty
+            !legacy.isEmpty
         else { return nil }
         if legacy.hasSuffix("%"), let percentage = Double(legacy.dropLast()) {
             return .percentage(max(0, percentage))
@@ -381,7 +423,7 @@ private extension Engine {
         return Double(legacy.replacingOccurrences(of: "px", with: "")).map(WidthHint.length)
     }
 
-    func tableWidthHint(_ box: Box, basis: Double) -> Double? {
+    fileprivate func tableWidthHint(_ box: Box, basis: Double) -> Double? {
         switch parseWidthHint(box, basis: basis) {
         case .length(let length): return length
         case .percentage(let percentage): return basis * percentage / 100
@@ -389,12 +431,13 @@ private extension Engine {
         }
     }
 
-    func tableVerticalAlignment(of cell: Box) -> String {
-        let value = cell["vertical-align"].isEmpty ? cell.node["valign"] ?? "baseline" : cell["vertical-align"]
+    fileprivate func tableVerticalAlignment(of cell: Box) -> String {
+        let value =
+            cell["vertical-align"].isEmpty ? cell.node["valign"] ?? "baseline" : cell["vertical-align"]
         return value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    func alignCellContents(_ cell: Box, measuredHeight: Double, baselineOffset: Double?) {
+    fileprivate func alignCellContents(_ cell: Box, measuredHeight: Double, baselineOffset: Double?) {
         let alignment = tableVerticalAlignment(of: cell)
         let free = max(0, Double(cell.frame.height) - measuredHeight)
         let offset: Double

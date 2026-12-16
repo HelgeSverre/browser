@@ -40,8 +40,10 @@ struct PatternSampler {
             guard alpha > 0 else { return .zero }
             return sample((index + 0.5) * texel) * alpha
         }
-        let a = read(base), b = read(base + SIMD2(1, 0))
-        let c = read(base + SIMD2(0, 1)), d = read(base + 1)
+        let a = read(base)
+        let b = read(base + SIMD2(1, 0))
+        let c = read(base + SIMD2(0, 1))
+        let d = read(base + 1)
         let top = a + (b - a) * t.x
         let bottom = c + (d - c) * t.x
         return top + (bottom - top) * t.y

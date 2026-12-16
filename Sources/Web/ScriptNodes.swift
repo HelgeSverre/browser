@@ -24,9 +24,12 @@ extension ScriptBridge {
     }
 
     func installNodeOperations(on object: JSObject, node: Node) {
-        object.defineAccessor("parentNode", getter: { [weak self, weak node] in
-            self?.wrap(node?.parent) ?? .null
-        })
+        object.defineAccessor(
+            "parentNode",
+            getter: { [weak self, weak node] in
+                self?.wrap(node?.parent) ?? .null
+            }
+        )
         defineMethod("appendChild", on: object) { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
@@ -81,7 +84,7 @@ extension ScriptBridge {
     }
 
     private func wrappedNode(from value: JSValue?) throws -> Node {
-        guard case let .object(object) = value, let node = nodes[ObjectIdentifier(object)] else {
+        guard case .object(let object) = value, let node = nodes[ObjectIdentifier(object)] else {
             throw JSError.type("value is not a Node")
         }
         return node

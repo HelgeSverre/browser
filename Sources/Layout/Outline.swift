@@ -5,7 +5,10 @@ extension Box {
     /// The display list strokes inward from the supplied path. An outline's
     /// outer edge includes both its width and its distance from the border.
     func paintOutline(
-        in shapes: [CGRect], scale: Double, viewport: CGRect, commands: inout [DrawCommand]
+        in shapes: [CGRect],
+        scale: Double,
+        viewport: CGRect,
+        commands: inout [DrawCommand]
     ) {
         let width = borderWidth("outline", scale: scale)
         guard width > 0 else { return }

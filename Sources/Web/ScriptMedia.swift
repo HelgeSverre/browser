@@ -39,7 +39,11 @@ extension ScriptBridge {
                 guard let value = arguments.first, case .object = value else { return .undefined }
                 let callback = try context.callback(from: value)
                 let listener = Listener(
-                    target: ObjectIdentifier(list.target), type: "change", callback: callback, capture: false)
+                    target: ObjectIdentifier(list.target),
+                    type: "change",
+                    callback: callback,
+                    capture: false
+                )
                 try add(listener, to: list.target, options: .init())
                 return .undefined
             }
@@ -48,7 +52,11 @@ extension ScriptBridge {
                 guard let value = arguments.first, case .object = value else { return .undefined }
                 let callback = try context.callback(from: value)
                 let listener = Listener(
-                    target: ObjectIdentifier(list.target), type: "change", callback: callback, capture: false)
+                    target: ObjectIdentifier(list.target),
+                    type: "change",
+                    callback: callback,
+                    capture: false
+                )
                 if let registration = listeners.removeValue(forKey: listener) {
                     registration.target.removeEventListener(listener.type, token: registration.token)
                 }

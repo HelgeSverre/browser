@@ -56,7 +56,9 @@ struct ChromeCDPCapture {
         let target = try await client.call("Target.createTarget", parameters: ["url": "about:blank"])
         let targetID = try target.string("targetId")
         let attachment = try await client.call(
-            "Target.attachToTarget", parameters: ["targetId": targetID, "flatten": true])
+            "Target.attachToTarget",
+            parameters: ["targetId": targetID, "flatten": true]
+        )
         let sessionID = try attachment.string("sessionId")
 
         _ = try await client.call("Page.enable", sessionID: sessionID)
@@ -64,7 +66,9 @@ struct ChromeCDPCapture {
             "Emulation.setDeviceMetricsOverride",
             parameters: [
                 "width": width, "height": height, "deviceScaleFactor": 1, "mobile": false,
-            ], sessionID: sessionID)
+            ],
+            sessionID: sessionID
+        )
         _ = try await client.call(
             "Emulation.setEmulatedMedia",
             parameters: [
@@ -73,12 +77,20 @@ struct ChromeCDPCapture {
                     ["name": "prefers-color-scheme", "value": "light"],
                     ["name": "prefers-reduced-motion", "value": "reduce"],
                 ],
-            ], sessionID: sessionID)
+            ],
+            sessionID: sessionID
+        )
         _ = try await client.call("Network.enable", sessionID: sessionID)
         _ = try await client.call(
-            "Network.setBlockedURLs", parameters: ["urls": ["http://*", "https://*"]], sessionID: sessionID)
+            "Network.setBlockedURLs",
+            parameters: ["urls": ["http://*", "https://*"]],
+            sessionID: sessionID
+        )
         let navigation = try await client.call(
-            "Page.navigate", parameters: ["url": fixtureURL.absoluteString], sessionID: sessionID)
+            "Page.navigate",
+            parameters: ["url": fixtureURL.absoluteString],
+            sessionID: sessionID
+        )
         if let error = navigation["errorText"] as? String { throw CaptureError.protocolError(error) }
         try await client.waitForEvent("Page.loadEventFired", sessionID: sessionID)
         let ready = try await client.call(
@@ -96,7 +108,9 @@ struct ChromeCDPCapture {
                 })()
                 """,
                 "awaitPromise": true,
-            ], sessionID: sessionID)
+            ],
+            sessionID: sessionID
+        )
         if ready["exceptionDetails"] != nil { throw CaptureError.protocolError("Page preparation failed") }
 
         let metrics = try await client.call("Page.getLayoutMetrics", sessionID: sessionID)
@@ -106,37 +120,50 @@ struct ChromeCDPCapture {
                 "computedStyles": [
                     "display", "position", "font-family", "font-size", "color", "background-color",
                 ]
-            ], sessionID: sessionID)
+            ],
+            sessionID: sessionID
+        )
         let capture = try await client.call(
             "Page.captureScreenshot",
             parameters: [
                 "format": "png", "fromSurface": true, "captureBeyondViewport": false,
-            ], sessionID: sessionID)
+            ],
+            sessionID: sessionID
+        )
 
         guard let png = Data(base64Encoded: try capture.string("data")) else {
             throw CaptureError.invalidScreenshot
         }
         try FileManager.default.createDirectory(
-            at: screenshotURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            at: screenshotURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
         try FileManager.default.createDirectory(
-            at: frameDumpURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            at: frameDumpURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
         try png.write(to: screenshotURL, options: .atomic)
         let dump: [String: Any] = [
             "fixture": fixtureURL.lastPathComponent,
             "browserVersion": browserVersion,
             "viewport": [
                 "width": width, "height": height, "deviceScaleFactor": 1,
-                "classicScrollbars": classic, "colorScheme": "light", "reducedMotion": "reduce", "colorProfile": "sRGB",
+                "classicScrollbars": classic, "colorScheme": "light", "reducedMotion": "reduce",
+                "colorProfile": "sRGB",
             ],
             "metrics": metrics,
             "snapshot": snapshot,
         ]
         let dumpData = try JSONSerialization.data(
-            withJSONObject: dump, options: [.prettyPrinted, .sortedKeys])
+            withJSONObject: dump,
+            options: [.prettyPrinted, .sortedKeys]
+        )
         try dumpData.write(to: frameDumpURL, options: .atomic)
     }
 
-    private static func launchChrome(at chromeURL: URL, profileURL: URL, classicScrollbars: Bool) throws -> Process {
+    private static func launchChrome(at chromeURL: URL, profileURL: URL, classicScrollbars: Bool) throws
+        -> Process
+    {
         let process = Process()
         process.executableURL = chromeURL
         process.arguments = [

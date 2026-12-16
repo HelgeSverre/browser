@@ -68,12 +68,24 @@ final class Browser: NSObject, NSApplicationDelegate {
         }
 
         let app = menu("Browser")
-        app.addItem(withTitle: "About Browser", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(
+            withTitle: "About Browser",
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: ""
+        )
         app.addItem(.separator())
-        app.addItem(withTitle: "Quit Browser", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(
+            withTitle: "Quit Browser",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
 
         let file = menu("File")
-        file.addItem(withTitle: "New Tab", action: #selector(NSResponder.newWindowForTab(_:)), keyEquivalent: "t")
+        file.addItem(
+            withTitle: "New Tab",
+            action: #selector(NSResponder.newWindowForTab(_:)),
+            keyEquivalent: "t"
+        )
         file.addItem(withTitle: "Close Tab", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 
         let edit = menu("Edit")
@@ -90,7 +102,10 @@ final class Browser: NSObject, NSApplicationDelegate {
 
         let window = menu("Window")
         for (title, action, key, modifiers) in [
-            ("Show Previous Tab", #selector(NSWindow.selectPreviousTab(_:)), "{", NSEvent.ModifierFlags.control.union(.shift)),
+            (
+                "Show Previous Tab", #selector(NSWindow.selectPreviousTab(_:)), "{",
+                NSEvent.ModifierFlags.control.union(.shift)
+            ),
             ("Show Next Tab", #selector(NSWindow.selectNextTab(_:)), "}", .control),
         ] {
             let item = window.addItem(withTitle: title, action: action, keyEquivalent: "\t")
@@ -101,8 +116,10 @@ final class Browser: NSObject, NSApplicationDelegate {
         }
         for number in 1...9 {
             let item = window.addItem(
-                withTitle: "Select Tab \(number)", action: #selector(BrowserTab.selectTab(_:)),
-                keyEquivalent: String(number))
+                withTitle: "Select Tab \(number)",
+                action: #selector(BrowserTab.selectTab(_:)),
+                keyEquivalent: String(number)
+            )
             item.tag = number
             item.isHidden = true
             item.allowsKeyEquivalentWhenHidden = true

@@ -23,7 +23,8 @@ struct Parser {
                 option.short != "-", option.short != "=", option.short?.isWhitespace != true
             else {
                 throw result.error(
-                    "Invalid option declaration '\(option.name)'. Use names without leading dashes.")
+                    "Invalid option declaration '\(option.name)'. Use names without leading dashes."
+                )
             }
             for spelling in option.spellings {
                 guard options.updateValue(option, forKey: spelling) == nil else {

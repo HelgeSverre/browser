@@ -242,8 +242,12 @@ indirect enum JSStatement {
     case `while`(JSExpression, JSStatement)
     case doWhile(JSStatement, JSExpression)
     case `for`(
-        initializer: JSStatement?, test: JSExpression?, update: JSExpression?, body: JSStatement,
-        perIteration: [JSLexicalName])
+        initializer: JSStatement?,
+        test: JSExpression?,
+        update: JSExpression?,
+        body: JSStatement,
+        perIteration: [JSLexicalName]
+    )
     /// `for-in`, or `for-of` when `isOf` is set.
     case forIn(kind: JSVariableKind?, target: JSPattern, object: JSExpression, body: JSStatement, isOf: Bool)
     case `break`(String?)

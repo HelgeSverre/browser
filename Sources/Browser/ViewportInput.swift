@@ -61,24 +61,25 @@ extension NSEvent {
     }
 
     var keyDetails: KeyboardEventDetails {
-        let names: (String, String) = switch Int(keyCode) {
-        case kVK_Tab: ("Tab", "Tab")
-        case kVK_Return: ("Enter", "Enter")
-        case kVK_ANSI_KeypadEnter: ("Enter", "NumpadEnter")
-        case kVK_Space: (" ", "Space")
-        case kVK_Escape: ("Escape", "Escape")
-        case kVK_Delete: ("Backspace", "Backspace")
-        case kVK_ForwardDelete: ("Delete", "Delete")
-        case kVK_Home: ("Home", "Home")
-        case kVK_End: ("End", "End")
-        case kVK_PageUp: ("PageUp", "PageUp")
-        case kVK_PageDown: ("PageDown", "PageDown")
-        case kVK_UpArrow: ("ArrowUp", "ArrowUp")
-        case kVK_DownArrow: ("ArrowDown", "ArrowDown")
-        case kVK_LeftArrow: ("ArrowLeft", "ArrowLeft")
-        case kVK_RightArrow: ("ArrowRight", "ArrowRight")
-        default: (characters ?? "", "")
-        }
+        let names: (String, String) =
+            switch Int(keyCode) {
+            case kVK_Tab: ("Tab", "Tab")
+            case kVK_Return: ("Enter", "Enter")
+            case kVK_ANSI_KeypadEnter: ("Enter", "NumpadEnter")
+            case kVK_Space: (" ", "Space")
+            case kVK_Escape: ("Escape", "Escape")
+            case kVK_Delete: ("Backspace", "Backspace")
+            case kVK_ForwardDelete: ("Delete", "Delete")
+            case kVK_Home: ("Home", "Home")
+            case kVK_End: ("End", "End")
+            case kVK_PageUp: ("PageUp", "PageUp")
+            case kVK_PageDown: ("PageDown", "PageDown")
+            case kVK_UpArrow: ("ArrowUp", "ArrowUp")
+            case kVK_DownArrow: ("ArrowDown", "ArrowDown")
+            case kVK_LeftArrow: ("ArrowLeft", "ArrowLeft")
+            case kVK_RightArrow: ("ArrowRight", "ArrowRight")
+            default: (characters ?? "", "")
+            }
         var details = KeyboardEventDetails(key: names.0, code: names.1)
         details.isRepeat = isARepeat
         details.modifiers = webModifiers

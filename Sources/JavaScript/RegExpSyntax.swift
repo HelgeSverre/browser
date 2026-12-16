@@ -157,7 +157,10 @@ final class JSRegExpParser {
     }
 
     static func parse(
-        _ source: String, flags: JSRegExpFlags, maximumSourceLength: Int, maximumGroups: Int
+        _ source: String,
+        flags: JSRegExpFlags,
+        maximumSourceLength: Int,
+        maximumGroups: Int
     ) throws -> JSRegExpPattern {
         guard source.utf8.count <= maximumSourceLength else {
             throw JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")
@@ -167,7 +170,8 @@ final class JSRegExpParser {
         var node = try parser.disjunction()
         guard parser.index == parser.units.count else {
             throw JSSyntaxFailure(
-                parser.peek() == 41 ? "unmatched ')' in regular expression" : "invalid regular expression")
+                parser.peek() == 41 ? "unmatched ')' in regular expression" : "invalid regular expression"
+            )
         }
         node = try parser.resolve(node)
         return JSRegExpPattern(node: node, groupCount: parser.groupCount, groupNames: parser.groupNames)
@@ -872,7 +876,9 @@ final class JSRegExpParser {
         guard hasNamedReferences else { return node }
         switch node {
         case .namedBackreference(let name):
-            guard let indices = groupsByName[name] else { throw failure("reference to a group that does not exist") }
+            guard let indices = groupsByName[name] else {
+                throw failure("reference to a group that does not exist")
+            }
             return .backreference(indices)
         case .sequence(let nodes): return .sequence(try nodes.map(resolve))
         case .alternation(let nodes): return .alternation(try nodes.map(resolve))

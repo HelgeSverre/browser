@@ -68,7 +68,10 @@ import Testing
         #expect(!ElementSelector("section:has(+ aside > :not(button))").matches(group))
         #expect(ElementSelector("section:has(+ aside + aside)").matches(group))
 
-        let sheet = StyleSheet("section:has(> :hover), section:has(:focus-visible) { color: red }", viewportWidth: 100)
+        let sheet = StyleSheet(
+            "section:has(> :hover), section:has(:focus-visible) { color: red }",
+            viewportWidth: 100
+        )
         #expect(sheet.style(for: group)["color"] == nil)
         toggle.userActionState = [.hover]
         #expect(sheet.style(for: group)["color"] == "red")
@@ -76,11 +79,16 @@ import Testing
         #expect(sheet.style(for: group)["color"] == "red")
 
         let precedence = StyleSheet(
-            "section:has(.hot){color:red} section{color:blue}", viewportWidth: 100)
+            "section:has(.hot){color:red} section{color:blue}",
+            viewportWidth: 100
+        )
         toggle.setAttribute("class", value: "hot")
         #expect(precedence.style(for: group)["color"] == "red")
 
-        for source in ["section:has()", "section:has(:has(button))", "section:has(::before)", "section:has(, button)", "section:has(button,)"] {
+        for source in [
+            "section:has()", "section:has(:has(button))", "section:has(::before)", "section:has(, button)",
+            "section:has(button,)",
+        ] {
             #expect(ElementSelector(validating: source) == nil)
         }
     }
@@ -99,17 +107,24 @@ import Testing
 
     @Test func attributesAndMalformedInput() {
         let node = Node(tag: "a", attributes: ["href": "/path/page.HTML", "rel": "preload stylesheet"])
-        for source in ["a[href^='/path']", "[rel~=stylesheet]", "a[href$='.html' i]", "a[href*='page']", "a:any-link"] {
+        for source in [
+            "a[href^='/path']", "[rel~=stylesheet]", "a[href$='.html' i]", "a[href*='page']", "a:any-link",
+        ] {
             #expect(ElementSelector(source).matches(node))
         }
-        for source in ["a[]", "[=]", "a::after", "a[rel=]", "a[rel='unclosed]", "a:made-up", "a:hover", "a:not(", "a >"] {
+        for source in [
+            "a[]", "[=]", "a::after", "a[rel=]", "a[rel='unclosed]", "a:made-up", "a:hover", "a:not(", "a >",
+        ] {
             #expect(!ElementSelector(source).matches(node))
         }
     }
 
     @Test func functionalListsMatchAndCarryAppropriateSpecificity() {
         let node = Node(tag: "span", attributes: ["class": "hot"])
-        let sheet = StyleSheet("span.hot{color:red} :is(#id,span){color:green} :where(#id,.hot){color:blue}",viewportWidth: 800)
+        let sheet = StyleSheet(
+            "span.hot{color:red} :is(#id,span){color:green} :where(#id,.hot){color:blue}",
+            viewportWidth: 800
+        )
         #expect(sheet.style(for: node)["color"] == "green")
         #expect(ElementSelector(":is([=], .hot)").matches(node))
         #expect(ElementSelector(":where([=], .hot)").matches(node))
@@ -128,10 +143,17 @@ import Testing
 
     @Test func pseudoElementsMatchTheOriginatingElementOnlyInTheirOwnCascade() {
         let node = Node(tag: "a")
-        let sheet = StyleSheet("a { color: black } a::before { color:red; content:'x' } a:after { color:blue; content:'y' }", viewportWidth: 800)
+        let sheet = StyleSheet(
+            "a { color: black } a::before { color:red; content:'x' } a:after { color:blue; content:'y' }",
+            viewportWidth: 800
+        )
         #expect(sheet.style(for: node)["color"] == "black")
-        #expect(sheet.style(for: sheet.match(node, pseudoElement: "before"), inheriting: [:])["color"] == "red")
-        #expect(sheet.style(for: sheet.match(node, pseudoElement: "after"), inheriting: [:])["color"] == "blue")
+        #expect(
+            sheet.style(for: sheet.match(node, pseudoElement: "before"), inheriting: [:])["color"] == "red"
+        )
+        #expect(
+            sheet.style(for: sheet.match(node, pseudoElement: "after"), inheriting: [:])["color"] == "blue"
+        )
         #expect(!ElementSelector("a::before").matches(node))
         #expect(ElementSelector(validating: "a::before.extra") == nil)
     }

@@ -35,7 +35,9 @@ extension JSInterpreter {
     // MARK: Abstract operations
 
     static func compileRegExp(
-        _ source: String, _ flagText: String, limits: JSExecutionLimits = JSExecutionLimits()
+        _ source: String,
+        _ flagText: String,
+        limits: JSExecutionLimits = JSExecutionLimits()
     ) throws -> JSRegExpProgram {
         guard let flags = JSRegExpFlags(parsing: flagText) else {
             throw JSSyntaxFailure("invalid regular expression flags '\(flagText)'")
@@ -62,7 +64,9 @@ extension JSInterpreter {
     private func allocateRegExp(prototype: JSObject) -> JSObject {
         let object = makeObject(prototype: prototype, kind: .regExp)
         object.defineOwn(
-            "lastIndex", JSProperty(slot: .data(.number(0)), enumerable: false, configurable: false))
+            "lastIndex",
+            JSProperty(slot: .data(.number(0)), enumerable: false, configurable: false)
+        )
         return object
     }
 
@@ -150,7 +154,11 @@ extension JSInterpreter {
             if let range = range(group) {
                 values.append(.string(String(decoding: units[range], as: UTF16.self)))
                 if flags.contains(.hasIndices) {
-                    pairs.append(.object(makeArray([.number(Double(range.lowerBound)), .number(Double(range.upperBound))])))
+                    pairs.append(
+                        .object(
+                            makeArray([.number(Double(range.lowerBound)), .number(Double(range.upperBound))])
+                        )
+                    )
                 }
             } else {
                 values.append(.undefined)
@@ -200,7 +208,11 @@ extension JSInterpreter {
 
     /// `GetSubstitution`.
     func substitution(
-        matched: [UInt16], text: [UInt16], position: Int, captures: [JSValue], namedCaptures: JSValue,
+        matched: [UInt16],
+        text: [UInt16],
+        position: Int,
+        captures: [JSValue],
+        namedCaptures: JSValue,
         template: [UInt16]
     ) throws -> [UInt16] {
         var result: [UInt16] = []
@@ -271,7 +283,10 @@ extension JSInterpreter {
         let prototype = regExpPrototype
         let box = JSObjectBox()
         let constructor = constructor("RegExp", 2, prototype: prototype) {
-            interpreter, _, arguments, newTarget in
+            interpreter,
+            _,
+            arguments,
+            newTarget in
             let pattern = arguments.at(0)
             let flags = arguments.at(1)
             let patternIsRegExp = try interpreter.isRegExp(pattern)
@@ -291,7 +306,8 @@ extension JSInterpreter {
             }
             let target = newTarget ?? box.object
             let object = interpreter.allocateRegExp(
-                prototype: try interpreter.prototype(forNew: target, default: prototype))
+                prototype: try interpreter.prototype(forNew: target, default: prototype)
+            )
             try interpreter.initializeRegExp(object, source, flagValue)
             return .object(object)
         }
@@ -299,7 +315,8 @@ extension JSInterpreter {
         let species = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
         constructor.defineOwn(
             .symbol(symbols.species),
-            JSProperty(slot: .accessor(getter: species, setter: nil), writable: false, enumerable: false))
+            JSProperty(slot: .accessor(getter: species, setter: nil), writable: false, enumerable: false)
+        )
 
         func regExp(_ this: JSValue, _ name: String) throws -> JSObject {
             guard case .object(let object) = this else {
@@ -311,13 +328,18 @@ extension JSInterpreter {
             prototype.defineOwn(
                 name,
                 JSProperty(
-                    slot: .accessor(getter: getter(prototype, name, body), setter: nil), writable: false,
-                    enumerable: false))
+                    slot: .accessor(getter: getter(prototype, name, body), setter: nil),
+                    writable: false,
+                    enumerable: false
+                )
+            )
         }
         func symbolMethod(_ symbol: JSSymbol, _ name: String, _ length: Int, _ body: @escaping JSBuiltinBody)
         {
             prototype.defineOwn(
-                .symbol(symbol), .hidden(.object(makeBuiltin("[Symbol.\(name)]", length, body))))
+                .symbol(symbol),
+                .hidden(.object(makeBuiltin("[Symbol.\(name)]", length, body)))
+            )
         }
 
         method(prototype, "exec", 1) { interpreter, this, arguments, _ in
@@ -408,7 +430,8 @@ extension JSInterpreter {
         }
 
         let iteratorPrototype = makeObject(
-            prototype: self.prototype(of: arrayIteratorPrototypeObject) ?? objectPrototype)
+            prototype: self.prototype(of: arrayIteratorPrototypeObject) ?? objectPrototype
+        )
         method(iteratorPrototype, "next", 0) { interpreter, this, _, _ in
             guard case .object(let object) = this, let state = object.regExpIteration else {
                 throw JSError.type("next requires a RegExp String Iterator")
@@ -424,7 +447,10 @@ extension JSInterpreter {
             }
             if try interpreter.toString(try interpreter.get(result, "0")).isEmpty {
                 try interpreter.advanceLastIndex(
-                    of: state.matcher, in: Array(state.text.utf16), unicode: state.isUnicode)
+                    of: state.matcher,
+                    in: Array(state.text.utf16),
+                    unicode: state.isUnicode
+                )
             }
             return interpreter.iteratorResult(.object(result), done: false)
         }
@@ -443,8 +469,11 @@ extension JSInterpreter {
             try interpreter.setOrThrow(matcher, "lastIndex", .number(index))
             let iterator = interpreter.makeObject(prototype: iteratorPrototype)
             iterator.regExpIteration = JSRegExpIteration(
-                matcher: matcher, text: text, isGlobal: flags.contains("g"),
-                isUnicode: flags.contains("u") || flags.contains("v"))
+                matcher: matcher,
+                text: text,
+                isGlobal: flags.contains("g"),
+                isUnicode: flags.contains("u") || flags.contains("v")
+            )
             return .object(iterator)
         }
 
@@ -500,8 +529,13 @@ extension JSInterpreter {
                     }
                     guard case .string(let template) = replaceValue else { continue }
                     replacement = try interpreter.substitution(
-                        matched: matched, text: units, position: position, captures: captures,
-                        namedCaptures: namedCaptures, template: Array(template.utf16))
+                        matched: matched,
+                        text: units,
+                        position: position,
+                        captures: captures,
+                        namedCaptures: namedCaptures,
+                        template: Array(template.utf16)
+                    )
                 }
                 if position >= nextPosition {
                     accumulated += units[nextPosition..<position]
@@ -718,17 +752,24 @@ extension JSInterpreter {
                     let replacement: [UInt16]
                     if isFunctional {
                         let value = try interpreter.call(
-                            replaceValue, this: .undefined,
+                            replaceValue,
+                            this: .undefined,
                             [
                                 .string(String(decoding: search, as: UTF16.self)), .number(Double(position)),
                                 .string(text),
-                            ])
+                            ]
+                        )
                         replacement = Array(try interpreter.toString(value).utf16)
                     } else {
                         guard case .string(let template) = replaceValue else { continue }
                         replacement = try interpreter.substitution(
-                            matched: search, text: units, position: position, captures: [],
-                            namedCaptures: .undefined, template: Array(template.utf16))
+                            matched: search,
+                            text: units,
+                            position: position,
+                            captures: [],
+                            namedCaptures: .undefined,
+                            template: Array(template.utf16)
+                        )
                     }
                     result += units[end..<position]
                     result += replacement

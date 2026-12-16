@@ -7,7 +7,12 @@ package struct DocumentInput: Sendable {
     }
 
     package enum Action: Sendable {
-        case pointer(PointerPhase, target: ObjectIdentifier?, focus: ObjectIdentifier?, mouse: MouseEventDetails)
+        case pointer(
+            PointerPhase,
+            target: ObjectIdentifier?,
+            focus: ObjectIdentifier?,
+            mouse: MouseEventDetails
+        )
         case focus(ObjectIdentifier?)
         case key(KeyboardEventDetails, down: Bool)
     }
@@ -92,7 +97,7 @@ final class DocumentInteraction {
             if !down, details.code == "Space" { releaseKeyboardPress() }
             guard !result.canceled else { break }
             try activateFromKeyboard(details, down: down, target: focused, pressed: pressed, into: &result)
-        case let .pointer(phase, id, focusID, mouse):
+        case .pointer(let phase, let id, let focusID, let mouse):
             let target = element(id)
             let path = target?.elementAncestors ?? []
             if !hovered.elementsEqual(path, by: { $0 === $1 }) {
@@ -125,8 +130,9 @@ final class DocumentInteraction {
                 // When down and up hit different descendants, click their
                 // nearest common inclusive ancestor, never an unrelated link.
                 if let original, original.button == mouse.button,
-                   let common = commonAncestor(of: original.path, and: path),
-                   !common.excludedFromInteraction, common.elementAncestors.last?.parent === document {
+                    let common = commonAncestor(of: original.path, and: path),
+                    !common.excludedFromInteraction, common.elementAncestors.last?.parent === document
+                {
                     result.link = try activate(common, mouse: mouse)
                 }
             case .cancel:
@@ -146,8 +152,9 @@ final class DocumentInteraction {
     private func activate(_ node: Node, mouse: MouseEventDetails) throws -> (href: String, target: String?)? {
         let link = node.elementAncestors.first { $0.tag == "a" && $0["href"] != nil }
         guard try send(mouse.button == 0 ? "click" : "auxclick", to: node, mouse: mouse),
-              let link, let href = link["href"], !link.excludedFromInteraction,
-              link.elementAncestors.last?.parent === document else { return nil }
+            let link, let href = link["href"], !link.excludedFromInteraction,
+            link.elementAncestors.last?.parent === document
+        else { return nil }
         return (href, link["target"])
     }
 
@@ -194,7 +201,11 @@ final class DocumentInteraction {
     }
 
     private func activateFromKeyboard(
-        _ details: KeyboardEventDetails, down: Bool, target: Node?, pressed: Node?, into result: inout Result
+        _ details: KeyboardEventDetails,
+        down: Bool,
+        target: Node?,
+        pressed: Node?,
+        into result: inout Result
     ) throws {
         guard !details.modifiers.metaKey, !details.modifiers.ctrlKey, !details.modifiers.altKey,
             let key = ActivationKey(details.code), let target, focus.focused === target,
@@ -258,8 +269,11 @@ final class DocumentInteraction {
 
     @discardableResult
     private func send(
-        _ type: String, to target: Node, mouse: MouseEventDetails,
-        related: Node? = nil, bubbles: Bool = true
+        _ type: String,
+        to target: Node,
+        mouse: MouseEventDetails,
+        related: Node? = nil,
+        bubbles: Bool = true
     ) throws -> Bool {
         let event = DOMEvent(type: type, bubbles: bubbles, cancelable: bubbles)
         event.mouse = mouse

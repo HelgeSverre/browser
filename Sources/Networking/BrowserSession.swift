@@ -27,7 +27,11 @@ public struct Response: Sendable {
     package fileprivate(set) var headers: [String: [String]]
 
     public init(
-        data: Data, url: URL, status: Int, mimeType: String?, headers: [String: [String]] = [:],
+        data: Data,
+        url: URL,
+        status: Int,
+        mimeType: String?,
+        headers: [String: [String]] = [:],
         navigationContext: NavigationContext = .sameSite
     ) {
         self.data = data
@@ -140,43 +144,65 @@ public actor BrowserSession {
     /// top-level URL describes a subresource's site for cookies and prevents
     /// an HTTPS document from loading an HTTP subresource at any hop.
     public func fetch(
-        _ url: URL, topLevel: URL? = nil, requestPolicy: ResourceRequestPolicy? = nil
+        _ url: URL,
+        topLevel: URL? = nil,
+        requestPolicy: ResourceRequestPolicy? = nil
     ) async throws -> Response {
         try await request(
-            url, site: topLevel ?? url, initialContext: .sameSite,
+            url,
+            site: topLevel ?? url,
+            initialContext: .sameSite,
             kind: topLevel == nil ? .navigation : .subresource,
-            requestPolicy: requestPolicy)
+            requestPolicy: requestPolicy
+        )
     }
 
     /// Loads a top-level document with the request context established by its source.
     public func navigate(
-        to url: URL, source: NavigationSource = .direct, requestPolicy: ResourceRequestPolicy? = nil
+        to url: URL,
+        source: NavigationSource = .direct,
+        requestPolicy: ResourceRequestPolicy? = nil
     ) async throws -> Response {
-        let provenance: (site: URL?, context: CookieContext) = switch source {
-        case .direct, .scriptReload, .userReload(.sameSite): (url, .sameSite)
-        case .initiatedBy(let initiator): (initiator, .sameSite)
-        case .userReload(.crossSite): (nil, .crossSiteNavigation)
-        }
+        let provenance: (site: URL?, context: CookieContext) =
+            switch source {
+            case .direct, .scriptReload, .userReload(.sameSite): (url, .sameSite)
+            case .initiatedBy(let initiator): (initiator, .sameSite)
+            case .userReload(.crossSite): (nil, .crossSiteNavigation)
+            }
         return try await request(
-            url, site: provenance.site, initialContext: provenance.context, kind: .navigation,
-            requestPolicy: requestPolicy)
+            url,
+            site: provenance.site,
+            initialContext: provenance.context,
+            kind: .navigation,
+            requestPolicy: requestPolicy
+        )
     }
 
     /// Loads a GET for a document. This has CORS response checks at every hop
     /// and leaves navigations and parser-owned subresources on their own paths.
     public func fetchForScript(
-        _ url: URL, from documentURL: URL, credentials: ScriptCredentials = .sameOrigin,
+        _ url: URL,
+        from documentURL: URL,
+        credentials: ScriptCredentials = .sameOrigin,
         requestPolicy: ResourceRequestPolicy? = nil
     ) async throws -> Response {
         try await request(
-            url, site: documentURL, initialContext: .sameSite, kind: .subresource,
+            url,
+            site: documentURL,
+            initialContext: .sameSite,
+            kind: .subresource,
             requestPolicy: requestPolicy,
-            script: ScriptRequest(documentURL: documentURL, credentials: credentials))
+            script: ScriptRequest(documentURL: documentURL, credentials: credentials)
+        )
     }
 
     private func request(
-        _ url: URL, site: URL?, initialContext: CookieContext, kind: RequestKind,
-        requestPolicy: ResourceRequestPolicy?, script: ScriptRequest? = nil
+        _ url: URL,
+        site: URL?,
+        initialContext: CookieContext,
+        kind: RequestKind,
+        requestPolicy: ResourceRequestPolicy?,
+        script: ScriptRequest? = nil
     ) async throws -> Response {
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && site?.scheme?.lowercased() == "https"
@@ -201,7 +227,8 @@ public actor BrowserSession {
             var request = URLRequest(url: current)
             request.httpShouldHandleCookies = false
             if let origin = script?.originHeader { request.setValue(origin, forHTTPHeaderField: "Origin") }
-            if sendsCredentials, let header = cookieStore.requestHeader(for: current, context: cookieContext) {
+            if sendsCredentials, let header = cookieStore.requestHeader(for: current, context: cookieContext)
+            {
                 request.setValue(header, forHTTPHeaderField: "Cookie")
             }
             let collector = ResponseCollector(limit: Self.maximumResponseBytes)
@@ -212,8 +239,12 @@ public actor BrowserSession {
             fields.removeValue(forKey: "set-cookie2")
             if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
             var response = Response(
-                data: data, url: current, status: http.statusCode, mimeType: http.mimeType,
-                navigationContext: cookieContext.navigationContext)
+                data: data,
+                url: current,
+                status: http.statusCode,
+                mimeType: http.mimeType,
+                navigationContext: cookieContext.navigationContext
+            )
             response.headers = fields
             guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
             if let script {
@@ -271,7 +302,10 @@ private enum RequestKind {
     }
 }
 
-private enum CookieSource { case network(CookieContext), script }
+private enum CookieSource {
+    case network(CookieContext)
+    case script
+}
 private enum SameSite: Sendable, Equatable { case strict, lax, none }
 
 private enum CookieContext {
@@ -362,11 +396,15 @@ private struct CookieStore: Sendable {
 
         // RFC 6265bis §5.7 compares paths in one direction. A more specific
         // insecure cookie could otherwise take precedence over a secure one.
-        if !isHTTPS && entries.contains(where: { existing in
-            existing.secure && existing.name == parsed.name
-                && (domainMatches(existing.domain, domain) || domainMatches(domain, existing.domain))
-                && pathMatches(path, existing.path)
-        }) { return }
+        if !isHTTPS
+            && entries.contains(where: { existing in
+                existing.secure && existing.name == parsed.name
+                    && (domainMatches(existing.domain, domain) || domainMatches(domain, existing.domain))
+                    && pathMatches(path, existing.path)
+            })
+        {
+            return
+        }
         let existing = entries.firstIndex { $0.name == parsed.name && $0.domain == domain && $0.path == path }
         switch source {
         case .script:
@@ -394,9 +432,18 @@ private struct CookieStore: Sendable {
         }
         entries.append(
             Cookie(
-                name: parsed.name, value: parsed.value, domain: domain, hostOnly: hostOnly, path: path,
-                expires: expiry, secure: parsed.secure, httpOnly: parsed.httpOnly, sameSite: parsed.sameSite,
-                creationOrder: creationOrder))
+                name: parsed.name,
+                value: parsed.value,
+                domain: domain,
+                hostOnly: hostOnly,
+                path: path,
+                expires: expiry,
+                secure: parsed.secure,
+                httpOnly: parsed.httpOnly,
+                sameSite: parsed.sameSite,
+                creationOrder: creationOrder
+            )
+        )
         enforceLimits(for: domain)
     }
 

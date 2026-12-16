@@ -48,7 +48,8 @@ private func beginsURLFunction(_ css: String, at index: String.Index) -> Bool {
     return true
 }
 
-private func parseURLFunction(_ css: String, from start: String.Index) -> (value: String, end: String.Index)? {
+private func parseURLFunction(_ css: String, from start: String.Index) -> (value: String, end: String.Index)?
+{
     var index = css.index(start, offsetBy: 4)
     while index < css.endIndex, css[index].isWhitespace { index = css.index(after: index) }
     let valueStart = index

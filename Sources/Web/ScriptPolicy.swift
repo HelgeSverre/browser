@@ -27,7 +27,9 @@ struct ScriptPolicy: Sendable {
             guard let name = fields.first?.lowercased(), directives[name] == nil else { continue }
             directives[name] = fields.dropFirst().map(String.init)
         }
-        if let scripts = directives["script-src-elem"] ?? directives["script-src"] ?? directives["default-src"] {
+        if let scripts = directives["script-src-elem"] ?? directives["script-src"]
+            ?? directives["default-src"]
+        {
             sourceLists.append(SourceList(tokens: scripts))
         }
         if let connections = directives["connect-src"] ?? directives["default-src"] {
@@ -37,8 +39,8 @@ struct ScriptPolicy: Sendable {
 
     func connectionPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {
         ResourceRequestPolicy { url in
-            (!sameOriginOnly || matchesOrigin(url, documentURL)) &&
-                connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+            (!sameOriginOnly || matchesOrigin(url, documentURL))
+                && connectionLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
         }
     }
 
@@ -52,11 +54,12 @@ struct ScriptPolicy: Sendable {
     func externalScriptRequestPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
-                guard matchesOrigin(url, documentURL) || (
-                    !sameOriginOnly && embedderPolicy != "credentialless"
-                        && documentURL.isWebAddress && url.isWebAddress
-                        && url.user == nil && url.password == nil
-                ) else { return false }
+                guard
+                    matchesOrigin(url, documentURL)
+                        || (!sameOriginOnly && embedderPolicy != "credentialless"
+                            && documentURL.isWebAddress && url.isWebAddress
+                            && url.user == nil && url.password == nil)
+                else { return false }
                 return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
             },
             checkResponse: { response in
@@ -64,7 +67,8 @@ struct ScriptPolicy: Sendable {
                 guard local || allowsEmbedding(response) else { return false }
                 guard (200..<300).contains(response.status) else { return true }
                 return Self.allowsScriptType(response, opaque: !local)
-            })
+            }
+        )
     }
 
     private func allowsEmbedding(_ response: Response) -> Bool {
@@ -81,7 +85,8 @@ struct ScriptPolicy: Sendable {
     }
 
     private static func allowsScriptType(_ response: Response, opaque: Bool) -> Bool {
-        let type = response.headerValues(for: "Content-Type").last?
+        let type =
+            response.headerValues(for: "Content-Type").last?
             .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
             .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
         if javaScriptTypes.contains(type) { return true }
@@ -98,8 +103,10 @@ struct ScriptPolicy: Sendable {
 
     /// Script elements and response checks use the JavaScript MIME type essences from MIME Sniffing.
     static let javaScriptTypes: Set<String> = [
-        "application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript",
-        "text/ecmascript", "text/javascript", "text/javascript1.0", "text/javascript1.1", "text/javascript1.2",
+        "application/ecmascript", "application/javascript", "application/x-ecmascript",
+        "application/x-javascript",
+        "text/ecmascript", "text/javascript", "text/javascript1.0", "text/javascript1.1",
+        "text/javascript1.2",
         "text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript",
         "text/x-ecmascript", "text/x-javascript",
     ]
@@ -161,7 +168,9 @@ private func hostSourceMatches(_ source: String, url: URL, documentURL: URL) -> 
     if authorityParts.count == 2 {
         let port = authorityParts[1]
         if port != "*" {
-            guard let expectedPort = UInt16(port), HTTPOrigin(url)?.effectivePort == Int(expectedPort) else { return false }
+            guard let expectedPort = UInt16(port), HTTPOrigin(url)?.effectivePort == Int(expectedPort) else {
+                return false
+            }
         }
     } else if HTTPOrigin(url)?.port != nil {
         return false

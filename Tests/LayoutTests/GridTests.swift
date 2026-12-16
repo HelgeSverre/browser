@@ -1,8 +1,9 @@
-import CoreGraphics
 import CSS
+import CoreGraphics
 import DOM
 import Foundation
 import Testing
+
 @testable import Layout
 
 @Suite("CSS Grid layout")
@@ -10,9 +11,13 @@ struct GridTests {
     @Test("fixed and flexible columns share the available inline space")
     func sizesFlexibleTracks() {
         let engine = makeEngine()
-        let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "100px 1fr", "column-gap": "10px",
-        ], engine: engine)
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "100px 1fr", "column-gap": "10px",
+            ],
+            engine: engine
+        )
         let first = box("div", engine: engine, parent: grid)
         let second = box("div", engine: engine, parent: grid)
         grid.children = [first, second]
@@ -28,9 +33,14 @@ struct GridTests {
     @Test("automatic placement fills explicit columns before implicit rows")
     func automaticPlacementCreatesRows() {
         let engine = makeEngine()
-        let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "50px 50px", "grid-auto-rows": "20px", "gap": "5px",
-        ], engine: engine)
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "50px 50px", "grid-auto-rows": "20px",
+                "gap": "5px",
+            ],
+            engine: engine
+        )
         let children = (0..<3).map { _ in box("div", engine: engine, parent: grid) }
         grid.children = children
 
@@ -46,9 +56,14 @@ struct GridTests {
     @Test("spans reserve all selected tracks", arguments: ["1 / span 2", "1 / -2", "-2 / 1", "span 2 / -2"])
     func honorsSpanningPlacement(_ lines: String) {
         let engine = makeEngine()
-        let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "repeat(3, 40px)", "column-gap": "2px", "grid-auto-rows": "20px",
-        ], engine: engine)
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "repeat(3, 40px)", "column-gap": "2px",
+                "grid-auto-rows": "20px",
+            ],
+            engine: engine
+        )
         let span = box("div", style: ["grid-column": lines], engine: engine, parent: grid)
         let next = box("div", engine: engine, parent: grid)
         grid.children = [span, next]
@@ -63,11 +78,25 @@ struct GridTests {
     @Test("negative grid lines resolve against the original explicit tracks")
     func resolvesNegativeLinesBeforeImplicitTracks() {
         let engine = makeEngine()
-        let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "20px 20px", "grid-template-rows": "20px 20px",
-        ], engine: engine)
-        let implicit = box("div", style: ["grid-column": "4 / 5", "grid-row": "1"], engine: engine, parent: grid)
-        let explicit = box("div", style: ["grid-column": "1 / -1", "grid-row": "2 / -1"], engine: engine, parent: grid)
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "20px 20px", "grid-template-rows": "20px 20px",
+            ],
+            engine: engine
+        )
+        let implicit = box(
+            "div",
+            style: ["grid-column": "4 / 5", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let explicit = box(
+            "div",
+            style: ["grid-column": "1 / -1", "grid-row": "2 / -1"],
+            engine: engine,
+            parent: grid
+        )
         grid.children = [implicit, explicit]
 
         _ = engine.grid(grid, width: 80, height: 40)
@@ -79,12 +108,21 @@ struct GridTests {
     @Test("a definite column range places on an automatic row")
     func placesColumnRangeOnAutomaticRow() {
         let engine = makeEngine()
-        let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "200px 1fr", "gap": "10px",
-        ], engine: engine)
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "200px 1fr", "gap": "10px",
+            ],
+            engine: engine
+        )
         let first = box("div", style: ["height": "20px"], engine: engine, parent: grid)
         let second = box("div", engine: engine, parent: grid)
-        let span = box("div", style: ["grid-column": "1 / -1", "height": "20px"], engine: engine, parent: grid)
+        let span = box(
+            "div",
+            style: ["grid-column": "1 / -1", "height": "20px"],
+            engine: engine,
+            parent: grid
+        )
         grid.children = [first, second, span]
 
         _ = engine.grid(grid, width: 370, height: nil)
@@ -95,10 +133,19 @@ struct GridTests {
     @Test("a lone grid line defaults to one track")
     func placesRangeFromOneLine() {
         let engine = makeEngine()
-        let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "repeat(3, 20px)", "grid-auto-rows": "15px",
-        ], engine: engine)
-        let item = box("div", style: ["grid-column-end": "-1", "grid-row-start": "2"], engine: engine, parent: grid)
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "repeat(3, 20px)", "grid-auto-rows": "15px",
+            ],
+            engine: engine
+        )
+        let item = box(
+            "div",
+            style: ["grid-column-end": "-1", "grid-row-start": "2"],
+            engine: engine,
+            parent: grid
+        )
         grid.children = [item]
         _ = engine.grid(grid, width: 60, height: nil)
         #expect(item.frame == CGRect(x: 40, y: 15, width: 20, height: 15))
@@ -107,10 +154,14 @@ struct GridTests {
     @Test("negative lines can add tracks before the explicit grid")
     func createsLeadingImplicitTracksForNegativeLines() {
         let engine = makeEngine()
-        let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "20px 20px", "grid-template-rows": "20px",
-            "grid-auto-columns": "12px",
-        ], engine: engine)
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "20px 20px", "grid-template-rows": "20px",
+                "grid-auto-columns": "12px",
+            ],
+            engine: engine
+        )
         let before = box("div", style: ["grid-column": "-4 / -3"], engine: engine, parent: grid)
         let firstExplicit = box("div", style: ["grid-column": "1 / 2"], engine: engine, parent: grid)
         grid.children = [before, firstExplicit]
@@ -124,9 +175,13 @@ struct GridTests {
     @Test("repeat and minmax are expanded before flexible space distributes")
     func expandsTrackSyntax() {
         let engine = makeEngine()
-        let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "repeat(2, minmax(0, 1fr))", "column-gap": "8px",
-        ], engine: engine)
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "repeat(2, minmax(0, 1fr))", "column-gap": "8px",
+            ],
+            engine: engine
+        )
         let left = box("div", engine: engine, parent: grid)
         let right = box("div", engine: engine, parent: grid)
         grid.children = [left, right]
@@ -141,9 +196,13 @@ struct GridTests {
     @Test("minified adjacent functional tracks retain both tracks and grow finite maxima")
     func tokenizesAdjacentFunctions() {
         let engine = makeEngine()
-        let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "minmax(0,1fr)minmax(15rem,20rem)",
-        ], engine: engine)
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "minmax(0,1fr)minmax(15rem,20rem)",
+            ],
+            engine: engine
+        )
         let fluid = box("div", engine: engine, parent: grid)
         let constrained = box("div", engine: engine, parent: grid)
         grid.children = [fluid, constrained]
@@ -158,9 +217,14 @@ struct GridTests {
     @Test("place-items centers both axes when self alignment is automatic")
     func honorsPlaceItems() {
         let engine = makeEngine()
-        let grid = box("div", style: [
-            "display": "grid", "grid-template-columns": "100px", "grid-template-rows": "100px", "place-items": "center",
-        ], engine: engine)
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "100px", "grid-template-rows": "100px",
+                "place-items": "center",
+            ],
+            engine: engine
+        )
         let child = box("div", style: ["width": "20px", "height": "20px"], engine: engine, parent: grid)
         grid.children = [child]
 
@@ -184,10 +248,16 @@ struct GridTests {
     }
 
     private func makeEngine() -> Engine {
-        Engine(viewport: CGSize(width: 400, height: 300), sheet: StyleSheet("", viewportWidth: 400), images: [:], fonts: FontBook(fonts: [:]))
+        Engine(
+            viewport: CGSize(width: 400, height: 300),
+            sheet: StyleSheet("", viewportWidth: 400),
+            images: [:],
+            fonts: FontBook(fonts: [:])
+        )
     }
 
-    private func box(_ tag: String, style: [String: String] = [:], engine: Engine, parent: Box? = nil) -> Box {
+    private func box(_ tag: String, style: [String: String] = [:], engine: Engine, parent: Box? = nil) -> Box
+    {
         Box(node: Node(tag: tag), style: style, parent: parent, engine: engine)
     }
 }

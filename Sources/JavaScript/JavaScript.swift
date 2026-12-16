@@ -164,8 +164,9 @@ public final class JSContext {
     package func evaluateInput(_ source: String) throws -> JSValue? {
         try perform {
             let program: JSProgramNode
-            do { program = try interpreter.parse(source) }
-            catch let failure as JSSyntaxFailure where failure.atEndOfInput { return nil }
+            do { program = try interpreter.parse(source) } catch let failure as JSSyntaxFailure
+                where failure.atEndOfInput
+            { return nil }
             return try interpreter.run(program)
         }
     }
@@ -206,7 +207,9 @@ public final class JSContext {
     /// Converts a callable value from this realm into a stable host callback.
     public func callback(from value: JSValue) throws -> JSCallback {
         try requireLive()
-        guard case .object(let function) = value, function.realm === interpreter.realm, function.callable != nil else {
+        guard case .object(let function) = value, function.realm === interpreter.realm,
+            function.callable != nil
+        else {
             throw JSError.type("value is not a callable from this context")
         }
         return JSCallback(function: function)
@@ -216,7 +219,9 @@ public final class JSContext {
     /// Nested invocations share the surrounding execution budget.
     @discardableResult
     public func invoke(
-        _ callback: JSCallback, this receiver: JSValue = .undefined, arguments: [JSValue] = []
+        _ callback: JSCallback,
+        this receiver: JSValue = .undefined,
+        arguments: [JSValue] = []
     ) throws -> JSValue {
         try perform {
             guard callback.function.realm === interpreter.realm else {
@@ -234,7 +239,9 @@ public final class JSContext {
     /// embedding application calls `performMicrotaskCheckpoint()` at its
     /// chosen task boundary to deliver callbacks and Promise reactions.
     public func enqueueMicrotask(
-        _ callback: JSCallback, this receiver: JSValue = .undefined, arguments: [JSValue] = []
+        _ callback: JSCallback,
+        this receiver: JSValue = .undefined,
+        arguments: [JSValue] = []
     ) throws {
         try requireLive()
         guard callback.function.realm === interpreter.realm else {
@@ -344,8 +351,7 @@ public final class JSContext {
     private func perform<Result>(_ operation: () throws -> Result) throws -> Result {
         try requireLive()
         defer { releaseIfIdle() }
-        do { return try operation() }
-        catch { throw interpreter.hostError(for: error) }
+        do { return try operation() } catch { throw interpreter.hostError(for: error) }
     }
 
     private func releaseIfIdle() {

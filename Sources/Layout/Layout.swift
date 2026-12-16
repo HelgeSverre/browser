@@ -35,27 +35,53 @@ public final class LayoutEngine {
     private var userActionMatcher: UserActionMatcher
     public var contentHeight: Double { root.frame.height }
     public convenience init(
-        _ document: Node, css: String, viewport: CGSize, images: [String: CGImage], fonts: [String: [Data]],
-        scriptingEnabled: Bool = true, scale: Double = 1, scrollbarStyle: ScrollbarStyle = .overlay
+        _ document: Node,
+        css: String,
+        viewport: CGSize,
+        images: [String: CGImage],
+        fonts: [String: [Data]],
+        scriptingEnabled: Bool = true,
+        scale: Double = 1,
+        scrollbarStyle: ScrollbarStyle = .overlay
     ) {
-        let sheet = Self.styleSheet(css: css, scriptingEnabled: scriptingEnabled, viewportWidth: viewport.width)
+        let sheet = Self.styleSheet(
+            css: css,
+            scriptingEnabled: scriptingEnabled,
+            viewportWidth: viewport.width
+        )
         self.init(
-            document, sheet: sheet, viewport: viewport, images: images.mapValues(DecodedImage.init),
-            fonts: fonts, scale: scale, scrollbarStyle: scrollbarStyle)
+            document,
+            sheet: sheet,
+            viewport: viewport,
+            images: images.mapValues(DecodedImage.init),
+            fonts: fonts,
+            scale: scale,
+            scrollbarStyle: scrollbarStyle
+        )
     }
 
     package static func styleSheet(css: String, scriptingEnabled: Bool, viewportWidth: Double) -> StyleSheet {
-        let defaults = scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
+        let defaults =
+            scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
         return StyleSheet(author: css, userAgent: defaults, viewportWidth: viewportWidth)
     }
 
     package init(
-        _ document: Node, sheet: StyleSheet, viewport: CGSize, images: [String: DecodedImage], fonts: [String: [Data]],
-        scale: Double, scrollbarStyle: ScrollbarStyle
+        _ document: Node,
+        sheet: StyleSheet,
+        viewport: CGSize,
+        images: [String: DecodedImage],
+        fonts: [String: [Data]],
+        scale: Double,
+        scrollbarStyle: ScrollbarStyle
     ) {
         engine = Engine(
-            viewport: viewport, sheet: sheet.resized(to: viewport.width),
-            images: images, fonts: FontBook(fonts: fonts), scale: scale)
+            viewport: viewport,
+            sheet: sheet.resized(to: viewport.width),
+            images: images,
+            fonts: FontBook(fonts: fonts),
+            scale: scale
+        )
         engine.scrollbarStyle = scrollbarStyle
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
@@ -100,15 +126,21 @@ public final class LayoutEngine {
         let name = raw.removingPercentEncoding ?? raw
         guard !name.isEmpty else { return 0 }
         let elements = root.node.descendants
-        guard let target = elements.first(where: { $0["id"] == name })
+        guard
+            let target = elements.first(where: { $0["id"] == name })
                 ?? elements.first(where: { $0.tag == "a" && $0["name"] == name }),
-              let frame = paint(scroll: 0).frames[ObjectIdentifier(target)] else { return 0 }
+            let frame = paint(scroll: 0).frames[ObjectIdentifier(target)]
+        else { return 0 }
         return max(0, min(frame.minY, contentHeight - engine.viewport.height))
     }
     public static func render(
-        _ document: Node, css: String, viewport: CGSize,
-        images: [String: CGImage] = [:], fonts: [String: [Data]] = [:],
-        scroll: Double = 0, scale: Double = 1
+        _ document: Node,
+        css: String,
+        viewport: CGSize,
+        images: [String: CGImage] = [:],
+        fonts: [String: [Data]] = [:],
+        scroll: Double = 0,
+        scale: Double = 1
     ) -> LayoutResult {
         LayoutEngine(document, css: css, viewport: viewport, images: images, fonts: fonts, scale: scale)
             .paint(scroll: scroll)
@@ -159,7 +191,9 @@ final class Box {
     var hasViewportTypography = false
     var outOfFlow: Bool { ["absolute", "fixed"].contains(self["position"]) }
     var flow: [Box] {
-        children.filter { !$0.outOfFlow && ($0.node.tag != "#text" || !$0.node.data.allSatisfy(\.isWhitespace)) }
+        children.filter {
+            !$0.outOfFlow && ($0.node.tag != "#text" || !$0.node.data.allSatisfy(\.isWhitespace))
+        }
     }
     var extras: CGSize {
         CGSize(width: padding.horizontal + border.horizontal, height: padding.vertical + border.vertical)
@@ -167,7 +201,12 @@ final class Box {
 
     subscript(_ key: String) -> String { style[key] ?? "" }
     var lengths: CSSLength {
-        CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize, zeroAdvance: zeroAdvance)
+        CSSLength(
+            fontSize: fontSize,
+            viewport: viewport,
+            rootFontSize: rootFontSize,
+            zeroAdvance: zeroAdvance
+        )
     }
 
     func length(_ value: String, _ basis: Double) -> Double? {
@@ -183,15 +222,18 @@ final class Box {
         if let size = value(axis, basis) {
             return max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
         }
-        guard self[axis].isEmpty, ["width","height"].contains(axis),
-              let hint = node[axis], ["img","table","td","th","svg","iframe","video"].contains(node.tag)
+        guard self[axis].isEmpty, ["width", "height"].contains(axis),
+            let hint = node[axis], ["img", "table", "td", "th", "svg", "iframe", "video"].contains(node.tag)
         else { return nil }
         guard let hintSize = length(hint, basis), hintSize >= 0 else { return nil }
         return hintSize
     }
 
     init(
-        node: Node, style: [String: String], parent: Box?, engine: Engine,
+        node: Node,
+        style: [String: String],
+        parent: Box?,
+        engine: Engine,
         isGenerated: Bool = false
     ) {
         self.node = node
@@ -199,16 +241,20 @@ final class Box {
         viewport = engine.viewport
         display = style["display"] ?? "inline"
         let parentSize = parent?.fontSize ?? 16
-        let size = CSSLength(fontSize: parentSize, viewport: engine.viewport)
+        let size =
+            CSSLength(fontSize: parentSize, viewport: engine.viewport)
             .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
         fontSize = min(max(size, 0), 4096)
         rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16
         let lengths = CSSLength(fontSize: fontSize, viewport: engine.viewport, rootFontSize: rootFontSize)
         let weight = style["font-weight"] ?? ""
         let numericWeight = Double(weight).flatMap { (1...1000).contains($0) ? $0 : nil }
-        font = engine.fonts.font(family: style["font-family"] ?? "Times", size: max(0.01, fontSize),
-                                 weight: numericWeight ?? (weight == "bold" ? 700 : 400),
-                                 italic: style["font-style"] == "italic")
+        font = engine.fonts.font(
+            family: style["font-family"] ?? "Times",
+            size: max(0.01, fontSize),
+            weight: numericWeight ?? (weight == "bold" ? 700 : 400),
+            italic: style["font-style"] == "italic"
+        )
         var zero: UniChar = 48
         var glyph: CGGlyph = 0
         CTFontGetGlyphsForCharacters(font, &zero, &glyph, 1)
@@ -227,13 +273,18 @@ final class Box {
         }
         // A descendant with a different font inherits the computed length.
         func resolvedSpacing(_ property: String) -> Double {
-            guard let value = style[property], let pixels = lengths.resolve(value, basis: size) else { return 0 }
+            guard let value = style[property], let pixels = lengths.resolve(value, basis: size) else {
+                return 0
+            }
             computed[property] = "\(pixels)px"
             return pixels
         }
-        spacing = TextSpacing(letter: resolvedSpacing("letter-spacing"), word: resolvedSpacing("word-spacing"))
+        spacing = TextSpacing(
+            letter: resolvedSpacing("letter-spacing"),
+            word: resolvedSpacing("word-spacing")
+        )
         self.style = computed
-        color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0,0,0,1)
+        color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         if let source = node.imageSource { image = engine.images[source] }
     }
 }
@@ -242,8 +293,8 @@ extension Array where Element == DrawCommand {
     func textBaseline(last: Bool = false) -> Double? {
         for index in indices {
             switch self[last ? count - index - 1 : index] {
-            case let .text(_, _, _, point, _): return point.y
-            case let .opacityGroup(_, _, children):
+            case .text(_, _, _, let point, _): return point.y
+            case .opacityGroup(_, _, let children):
                 if let baseline = children.textBaseline(last: last) { return baseline }
             default: continue
             }
@@ -264,7 +315,13 @@ final class Engine {
 
     func clearMatches() { matched.removeAll(keepingCapacity: true) }
 
-    init(viewport: CGSize, sheet: StyleSheet, images: [String: DecodedImage], fonts: FontBook, scale: Double = 1) {
+    init(
+        viewport: CGSize,
+        sheet: StyleSheet,
+        images: [String: DecodedImage],
+        fonts: FontBook,
+        scale: Double = 1
+    ) {
         self.viewport = viewport
         self.scale = Self.validScale(scale)
         self.sheet = sheet
@@ -291,13 +348,16 @@ final class Engine {
     func build(_ node: Node, parent: Box? = nil) -> Box {
         if parent == nil { inlineOutlines.removeAll(keepingCapacity: true) }
         let inherited = parent?.style ?? [:]
-        var style: [String:String]
+        var style: [String: String]
         if node.tag == "#text" {
             style = [:]
             for property in [
-                "font-family", "font-size", "font-weight", "font-style", "color", "letter-spacing", "word-spacing", "line-height",
-                "white-space-collapse", "text-wrap-mode", "text-wrap-style", "text-transform", "text-decoration",
-                "text-decoration-line", "overflow-wrap", "word-break", "cursor", "pointer-events", "visibility",
+                "font-family", "font-size", "font-weight", "font-style", "color", "letter-spacing",
+                "word-spacing", "line-height",
+                "white-space-collapse", "text-wrap-mode", "text-wrap-style", "text-transform",
+                "text-decoration",
+                "text-decoration-line", "overflow-wrap", "word-break", "cursor", "pointer-events",
+                "visibility",
             ] {
                 style[property] = inherited[property]
             }
@@ -307,11 +367,11 @@ final class Engine {
             matched[id] = rules
             style = sheet.style(for: rules, inheriting: inherited)
         }
-        if ["td","th"].contains(node.tag) {
+        if ["td", "th"].contains(node.tag) {
             var ancestor = node.parent
             while let current = ancestor, current.tag != "table" { ancestor = current.parent }
             let padding = Double(ancestor?["cellpadding"] ?? "") ?? 1
-            for key in ["padding-left","padding-top","padding-right","padding-bottom"] {
+            for key in ["padding-left", "padding-top", "padding-right", "padding-bottom"] {
                 style[key] = style[key] ?? "\(padding)px"
             }
         }
@@ -321,10 +381,17 @@ final class Engine {
         }
         let responsiveFont = ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
             guard let value = style[key]?.lowercased() else { return false }
-            return value.contains("vw") || value.contains("vh") || value.contains("vmin") || value.contains("vmax")
+            return value.contains("vw") || value.contains("vh") || value.contains("vmin")
+                || value.contains("vmax")
         }
-        if let size = style["font-size"], let pixels = CSSLength(fontSize: parent?.fontSize ?? 16, viewport: viewport, rootFontSize:parent?.rootFontSize ?? 16)
-            .resolve(size, basis: parent?.fontSize ?? 16) {
+        if let size = style["font-size"],
+            let pixels = CSSLength(
+                fontSize: parent?.fontSize ?? 16,
+                viewport: viewport,
+                rootFontSize: parent?.rootFontSize ?? 16
+            )
+            .resolve(size, basis: parent?.fontSize ?? 16)
+        {
             style["font-size"] = "\(pixels)px"
         }
         let box = Box(node: node, style: style, parent: parent, engine: self)
@@ -343,7 +410,10 @@ final class Engine {
                 box.children.append(generated)
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
             }
-            for child in node.children where !["#comment","head","meta","link","style","script","template","title","base"].contains(child.tag) && child["hidden"] == nil {
+            for child in node.children
+            where !["#comment", "head", "meta", "link", "style", "script", "template", "title", "base"]
+                .contains(child.tag) && child["hidden"] == nil
+            {
                 let item = build(child, parent: box)
                 if item.display != "none" { box.children.append(item) }
             }
@@ -369,8 +439,14 @@ final class Engine {
         // originating element without exposing generated content to DOM APIs.
         generated.parent = node
         let box = Box(
-            node: generated, style: style, parent: parent, engine: self, isGenerated: true)
-        box.hasViewportTypography = ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
+            node: generated,
+            style: style,
+            parent: parent,
+            engine: self,
+            isGenerated: true
+        )
+        box.hasViewportTypography = ["font-size", "line-height", "letter-spacing", "word-spacing"].contains {
+            key in
             let value = style[key]?.lowercased() ?? ""
             return ["vw", "vh", "vmin", "vmax"].contains { value.contains($0) }
         }
@@ -414,10 +490,14 @@ final class Engine {
         } else {
             var row = 0.0
             for item in box.children where !item.outOfFlow {
-                let childWidth = box.display.contains("flex") && item.node.tag == "#text"
+                let childWidth =
+                    box.display.contains("flex") && item.node.tag == "#text"
                     ? flexTextWidth(item)
-                    : intrinsic(item, width: avail, percentagesAreAuto: percentagesAreAuto) + item.margin.horizontal
-                if item.node.tag == "br" || (!item.display.hasPrefix("inline") && !box.display.contains("flex")) {
+                    : intrinsic(item, width: avail, percentagesAreAuto: percentagesAreAuto)
+                        + item.margin.horizontal
+                if item.node.tag == "br"
+                    || (!item.display.hasPrefix("inline") && !box.display.contains("flex"))
+                {
                     preferred = max(preferred, row, childWidth)
                     row = 0
                 } else {
@@ -426,34 +506,48 @@ final class Engine {
             }
             preferred = max(preferred, row)
             if box.display.contains("flex") {
-                preferred += (box.value("column-gap",avail) ?? 0) * Double(max(0,box.flow.count - 1))
+                preferred += (box.value("column-gap", avail) ?? 0) * Double(max(0, box.flow.count - 1))
             }
         }
-        return max(box.dimension("min-width",width) ?? 0,
-                   min(preferred + box.extras.width, box.dimension("max-width",width) ?? width))
+        return max(
+            box.dimension("min-width", width) ?? 0,
+            min(preferred + box.extras.width, box.dimension("max-width", width) ?? width)
+        )
     }
 
-    func layout(_ box: Box, width: Double, height: Double? = nil,
-                forcedWidth: Double? = nil, forcedHeight: Double? = nil) {
+    func layout(
+        _ box: Box,
+        width: Double,
+        height: Double? = nil,
+        forcedWidth: Double? = nil,
+        forcedHeight: Double? = nil
+    ) {
         prepare(box, width: width)
         box.emptyMargins = AdjoiningMargins()
         box.lines.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         let extra = box.extras
-        let available = max(0,width - box.margin.horizontal)
-        let preferred = box["width"] == "max-content" ? intrinsic(box,width:1_000_000) : nil
-        let shrinkToFit = box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
+        let available = max(0, width - box.margin.horizontal)
+        let preferred = box["width"] == "max-content" ? intrinsic(box, width: 1_000_000) : nil
+        let shrinkToFit =
+            box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
             || box.select != nil || box.node.tag == "img"
-        var outer = forcedWidth ?? preferred ?? box.dimension("width", width)
+        var outer =
+            forcedWidth ?? preferred ?? box.dimension("width", width)
             ?? (shrinkToFit ? intrinsic(box, width: available) : available)
         if forcedWidth == nil {
-            outer = max(box.dimension("min-width",width) ?? 0, min(outer, box.dimension("max-width",width) ?? outer))
+            outer = max(
+                box.dimension("min-width", width) ?? 0,
+                min(outer, box.dimension("max-width", width) ?? outer)
+            )
         }
         let w = max(0, outer - extra.width)
-        var fixed = forcedHeight ?? box.dimension("height",height ?? 0)
+        var fixed = forcedHeight ?? box.dimension("height", height ?? 0)
         if box["height"].hasSuffix("%") && height == nil && forcedHeight == nil { fixed = nil }
-        if fixed == nil, let ratio = Double(box["aspect-ratio"]), ratio > 0 { fixed = w / ratio + extra.height }
-        let h = fixed.map { max(0,$0 - extra.height) }
+        if fixed == nil, let ratio = Double(box["aspect-ratio"]), ratio > 0 {
+            fixed = w / ratio + extra.height
+        }
+        let h = fixed.map { max(0, $0 - extra.height) }
         var natural = 0.0
         if box.node.tag == "#text" {
             natural = inline([box], in: box, y: 0, width: w)
@@ -476,10 +570,12 @@ final class Engine {
         }
         var used = h ?? natural
         if forcedHeight == nil {
-            used = max((box.dimension("min-height",height ?? 0) ?? 0) - extra.height,
-                       min(used, (box.dimension("max-height",height ?? 0) ?? .infinity) - extra.height))
+            used = max(
+                (box.dimension("min-height", height ?? 0) ?? 0) - extra.height,
+                min(used, (box.dimension("max-height", height ?? 0) ?? .infinity) - extra.height)
+            )
         }
-        used = max(0,used)
+        used = max(0, used)
         box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
         for child in box.children where child.outOfFlow {
             position(child, in: box, size: CGSize(width: w, height: used))
@@ -492,18 +588,27 @@ final class Engine {
         let h = fixed ? viewport.height : size.height + box.padding.vertical
         prepare(child, width: w)
         let margin = child.margin
-        let left = child.value("left", w), right = child.value("right", w)
-        let top = child.value("top", h), bottom = child.value("bottom", h)
-        let width = child.dimension("width",w) ?? (left != nil && right != nil
-            ? w - (left ?? 0) - (right ?? 0) - margin.horizontal : intrinsic(child,width:w))
+        let left = child.value("left", w)
+        let right = child.value("right", w)
+        let top = child.value("top", h)
+        let bottom = child.value("bottom", h)
+        let width =
+            child.dimension("width", w)
+            ?? (left != nil && right != nil
+                ? w - (left ?? 0) - (right ?? 0) - margin.horizontal : intrinsic(child, width: w))
         let autoHeight = child["height"].isEmpty || child["height"] == "auto"
-        let height = top != nil && bottom != nil && autoHeight ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
-        let constrained = max(child.dimension("min-width",w) ?? 0,min(width,child.dimension("max-width",w) ?? width))
-        layout(child, width:w, height:h, forcedWidth: constrained, forcedHeight:height)
+        let height =
+            top != nil && bottom != nil && autoHeight ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
+        let constrained = max(
+            child.dimension("min-width", w) ?? 0,
+            min(width, child.dimension("max-width", w) ?? width)
+        )
+        layout(child, width: w, height: h, forcedWidth: constrained, forcedHeight: height)
         let fromRight: Double = right.map { w - $0 - Double(child.frame.width) - margin.right } ?? margin.left
-        let fromBottom: Double = bottom.map { h - $0 - Double(child.frame.height) - margin.bottom } ?? margin.top
+        let fromBottom: Double =
+            bottom.map { h - $0 - Double(child.frame.height) - margin.bottom } ?? margin.top
         let x = (left.map { $0 + margin.left } ?? fromRight) - (fixed ? 0 : box.padding.left)
         let y = (top.map { $0 + margin.top } ?? fromBottom) - (fixed ? 0 : box.padding.top)
-        child.frame.origin = CGPoint(x:x,y:y)
+        child.frame.origin = CGPoint(x: x, y: y)
     }
 }

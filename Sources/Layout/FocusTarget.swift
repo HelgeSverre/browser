@@ -72,7 +72,12 @@ struct InteractionGeometry {
     private var hits: [RecordedHit] = []
 
     mutating func record(
-        _ node: Node, bounds: CGRect, usesOwnBounds: Bool, cursor: String, pointerEvents: String, visibility: String
+        _ node: Node,
+        bounds: CGRect,
+        usesOwnBounds: Bool,
+        cursor: String,
+        pointerEvents: String,
+        visibility: String
     ) {
         guard !node.tag.hasPrefix("#") else { return }
         let id = ObjectIdentifier(node)
@@ -80,7 +85,7 @@ struct InteractionGeometry {
         guard node.canReceiveInteraction else { return }
         guard !bounds.isEmpty else { return }
         if rendered.updateValue(Rendered(rect: bounds, usesOwnBounds: usesOwnBounds), forKey: id) == nil,
-           painted.insert(id).inserted
+            painted.insert(id).inserted
         {
             paintOrder.append(id)
         }
@@ -101,7 +106,11 @@ struct InteractionGeometry {
     }
 
     mutating func recordHit(
-        _ node: Node, bounds: CGRect, clippingTo clip: CGRect, cursor: String, pointerEvents: String
+        _ node: Node,
+        bounds: CGRect,
+        clippingTo clip: CGRect,
+        cursor: String,
+        pointerEvents: String
     ) {
         guard !node.tag.hasPrefix("#") else { return }
         let rect = bounds.intersection(clip)
@@ -120,7 +129,13 @@ struct InteractionGeometry {
             if let href {
                 links[id] = rects.map { LinkRegion(nodeID: id, rect: $0, href: href, target: target) }
             }
-            let focus = FocusTarget(id: id, href: href, target: target, rects: rects, tabIndex: node.parsedTabIndex)
+            let focus = FocusTarget(
+                id: id,
+                href: href,
+                target: target,
+                rects: rects,
+                tabIndex: node.parsedTabIndex
+            )
             result.programmaticFocusTargets.append(focus)
             if focus.tabIndex.map({ $0 >= 0 }) ?? node.naturallyFocusable {
                 result.focusTargets.append(focus)
@@ -132,12 +147,17 @@ struct InteractionGeometry {
         result.hitRegions = hits.compactMap { hit in
             let id = ObjectIdentifier(hit.node)
             let style = styles[id]
-            guard !isHidden(hit.node), (style?.pointerEvents ?? hit.pointerEvents).lowercased() != "none" else { return nil }
+            guard !isHidden(hit.node), (style?.pointerEvents ?? hit.pointerEvents).lowercased() != "none"
+            else { return nil }
             guard let action = action(for: hit.node) else { return nil }
             let cursor = style?.cursor ?? hit.cursor
             return HitRegion(
-                nodeID: id, rect: hit.rect, linkID: action.linkID, focusID: action.focusID,
-                cursor: cursor.isEmpty ? (action.linkID == nil ? "auto" : "pointer") : cursor)
+                nodeID: id,
+                rect: hit.rect,
+                linkID: action.linkID,
+                focusID: action.focusID,
+                cursor: cursor.isEmpty ? (action.linkID == nil ? "auto" : "pointer") : cursor
+            )
         }
         // HTML §6.6.3. Positive tabindex groups come before ordinarily
         // focusable elements. Swift's stable sort preserves tree order in ties.
@@ -185,8 +205,8 @@ struct InteractionGeometry {
     }
 }
 
-private extension Array where Element == CGRect {
-    mutating func appendFragment(_ rect: CGRect) {
+extension Array where Element == CGRect {
+    fileprivate mutating func appendFragment(_ rect: CGRect) {
         if let previous = last, previous.minY == rect.minY, previous.height == rect.height,
             previous.maxX >= rect.minX, rect.maxX >= previous.minX
         {

@@ -14,11 +14,14 @@ struct UserActionInvalidationTests {
         let engine = LayoutEngine(
             document,
             css: """
-            body { margin: 0 }
-            button:hover + p { margin-top: 9px }
-            main:has(> button:focus)::before { content: '+'; display: block; height: 7px }
-            """,
-            viewport: CGSize(width: 120, height: 80), images: [:], fonts: [:])
+                body { margin: 0 }
+                button:hover + p { margin-top: 9px }
+                main:has(> button:focus)::before { content: '+'; display: block; height: 7px }
+                """,
+            viewport: CGSize(width: 120, height: 80),
+            images: [:],
+            fonts: [:]
+        )
 
         unrelated.userActionState.insert(.hover)
         #expect(!engine.updateUserActions(.hover))
@@ -32,7 +35,7 @@ struct UserActionInvalidationTests {
         control.userActionState.insert([.focus, .focusWithin])
         #expect(engine.updateUserActions([.focus, .focusWithin]))
         let text = engine.paint(scroll: 0).displayList.commands.compactMap { command -> String? in
-            if case let .text(value, _, _, _, _) = command { return value }
+            if case .text(let value, _, _, _, _) = command { return value }
             return nil
         }
         #expect(text.contains("+"))
@@ -45,7 +48,10 @@ struct UserActionInvalidationTests {
         let engine = LayoutEngine(
             document,
             css: "p { height: 8px } @media (min-width:100px) { button:hover + p { height: 24px } }",
-            viewport: CGSize(width: 80, height: 80), images: [:], fonts: [:])
+            viewport: CGSize(width: 80, height: 80),
+            images: [:],
+            fonts: [:]
+        )
 
         control.userActionState.insert(.hover)
         #expect(!engine.updateUserActions(.hover))

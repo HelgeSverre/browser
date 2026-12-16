@@ -49,13 +49,14 @@ public final class Node: DOMEventTarget {
     /// The image used as the replaced content of an HTML element.
     package var imageSource: String? {
         guard namespace == .html else { return nil }
-        let source: String? = switch tag {
-        case "img": self["src"]
-        case "input" where self["type"]?.lowercased() == "image": self["src"]
-        case "object": objectImageSource
-        case "video": self["poster"]
-        default: nil
-        }
+        let source: String? =
+            switch tag {
+            case "img": self["src"]
+            case "input" where self["type"]?.lowercased() == "image": self["src"]
+            case "object": objectImageSource
+            case "video": self["poster"]
+            default: nil
+            }
         return source?.isEmpty == false ? source : nil
     }
 
@@ -74,7 +75,7 @@ public final class Node: DOMEventTarget {
         guard child.tag != "#document" else { return false }
         if tag == "#document" {
             guard child.tag != "#text",
-                  child.tag == "#comment" || !children.contains(where: { !$0.tag.hasPrefix("#") })
+                child.tag == "#comment" || !children.contains(where: { !$0.tag.hasPrefix("#") })
             else { return false }
         } else if tag.hasPrefix("#") {
             return false
@@ -128,12 +129,14 @@ public final class Node: DOMEventTarget {
         case 65...90, 97...122:
             guard !name.utf8.contains(where: invalidNameByte) else { return nil }
         case 58, 95, 128...255:
-            guard name.utf8.dropFirst().allSatisfy({ byte in
-                switch byte {
-                case 45, 46, 48...58, 65...90, 95, 97...122, 128...255: true
-                default: false
-                }
-            }) else { return nil }
+            guard
+                name.utf8.dropFirst().allSatisfy({ byte in
+                    switch byte {
+                    case 45, 46, 48...58, 65...90, 95, 97...122, 128...255: true
+                    default: false
+                    }
+                })
+            else { return nil }
         default: return nil
         }
         return Node(tag: name.asciiLowercased)
@@ -148,7 +151,9 @@ public final class Node: DOMEventTarget {
 
     @discardableResult
     package func setAttribute(_ name: String, value: String) -> Bool {
-        guard !name.isEmpty, !name.utf8.contains(where: { $0 == 61 || Self.invalidNameByte($0) }) else { return false }
+        guard !name.isEmpty, !name.utf8.contains(where: { $0 == 61 || Self.invalidNameByte($0) }) else {
+            return false
+        }
         attributes[name.asciiLowercased] = value
         return true
     }
@@ -195,8 +200,8 @@ public final class Node: DOMEventTarget {
     }
 }
 
-private extension String {
-    var asciiLowercased: String {
+extension String {
+    fileprivate var asciiLowercased: String {
         guard utf8.contains(where: { (65...90).contains($0) }) else { return self }
         return String(decoding: utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
     }

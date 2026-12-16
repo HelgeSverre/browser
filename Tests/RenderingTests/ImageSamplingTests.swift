@@ -1,5 +1,6 @@
 import CoreGraphics
 import Testing
+
 @testable import Rendering
 
 @Suite("Premultiplied image sampling")
@@ -13,9 +14,13 @@ struct ImageSamplingTests {
         #expect(Array(half.pixels) == [63, 63, 0, 127])
 
         // A 1:2:1 filter in each direction gives the center four times the corner's weight.
-        let odd = try rgbaImage(width: 3, height: 3, pixels: [
-            clear, clear, clear, clear, red, clear, clear, clear, green,
-        ].flatMap { $0 })
+        let odd = try rgbaImage(
+            width: 3,
+            height: 3,
+            pixels: [
+                clear, clear, clear, clear, red, clear, clear, clear, green,
+            ].flatMap { $0 }
+        )
         let reduced = try #require(ImageSampling.resize(odd, width: 1, height: 1))
         #expect(Array(reduced.pixels) == [63, 15, 0, 79])
     }

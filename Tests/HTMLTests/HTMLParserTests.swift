@@ -6,7 +6,9 @@ import Testing
 struct HTMLParserTests {
     @Test("builds the document, head, body and lowercased attributes")
     func buildsDocumentStructure() throws {
-        let document = HTMLParser.parse("<!doctype html><HTML lang=EN><head><title>A &amp; B</title></head><body><main ID=app>Hello <strong>world</strong></main></body></HTML>")
+        let document = HTMLParser.parse(
+            "<!doctype html><HTML lang=EN><head><title>A &amp; B</title></head><body><main ID=app>Hello <strong>world</strong></main></body></HTML>"
+        )
 
         #expect(document.tag == "#document")
         #expect(document.children.count == 1)
@@ -22,7 +24,9 @@ struct HTMLParserTests {
 
     @Test("decodes named and numeric character references")
     func decodesCharacterReferences() throws {
-        let document = HTMLParser.parse("<p title='&quot; &copy; &#x1F642;'>A&nbsp;B &#169; &#x1f642; &NotEqualTilde;</p>")
+        let document = HTMLParser.parse(
+            "<p title='&quot; &copy; &#x1F642;'>A&nbsp;B &#169; &#x1f642; &NotEqualTilde;</p>"
+        )
         let paragraph = try #require(document.descendants.first(where: { $0.tag == "p" }))
 
         #expect(paragraph["title"] == "\" © 🙂")
@@ -31,7 +35,9 @@ struct HTMLParserTests {
 
     @Test("preserves script data and decodes RCDATA")
     func handlesRawTextAndRCDATA() throws {
-        let document = HTMLParser.parse("<title>a &amp; b</title><script>const x = '&amp;';</script><textarea>&lt;ok&gt;</textarea>")
+        let document = HTMLParser.parse(
+            "<title>a &amp; b</title><script>const x = '&amp;';</script><textarea>&lt;ok&gt;</textarea>"
+        )
 
         let title = try #require(document.descendants.first(where: { $0.tag == "title" }))
         let script = try #require(document.descendants.first(where: { $0.tag == "script" }))
@@ -129,7 +135,9 @@ struct HTMLParserTests {
 }
 
 @Test func nestedTableScope() throws {
-    let doc = HTMLParser.parse("<table><tr><td><table><tr><td>x</td></tr></table></td><td>y</td></tr></table>")
+    let doc = HTMLParser.parse(
+        "<table><tr><td><table><tr><td>x</td></tr></table></td><td>y</td></tr></table>"
+    )
     let tables = doc.descendants.filter { $0.tag == "table" }
     #expect(tables.count == 2)
     let inner = try #require(tables.last)

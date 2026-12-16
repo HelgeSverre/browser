@@ -1,10 +1,11 @@
+import CSS
 import CoreGraphics
 import CoreText
-import CSS
 import DOM
 import Foundation
 import HTML
 import Testing
+
 @testable import Layout
 
 @Suite("CSS and HTML table layout")
@@ -21,7 +22,9 @@ struct TableTests {
         left.append(Node(tag: "#text", data: "left"))
         let right = Node(tag: "td")
         right.append(Node(tag: "#text", data: "right"))
-        row.append(left); row.append(right); table.append(row)
+        row.append(left)
+        row.append(right)
+        table.append(row)
 
         let engine = makeEngine()
         let tableBox = engine.build(table)
@@ -41,12 +44,17 @@ struct TableTests {
         spanRows.append(Node(tag: "#text", data: "a"))
         let spanColumns = Node(tag: "td", attributes: ["colspan": "2"])
         spanColumns.append(Node(tag: "#text", data: "wide"))
-        first.append(spanRows); first.append(spanColumns)
+        first.append(spanRows)
+        first.append(spanColumns)
         let second = Node(tag: "tr")
-        let middle = Node(tag: "td"); middle.append(Node(tag: "#text", data: "b"))
-        let end = Node(tag: "td"); end.append(Node(tag: "#text", data: "c"))
-        second.append(middle); second.append(end)
-        table.append(first); table.append(second)
+        let middle = Node(tag: "td")
+        middle.append(Node(tag: "#text", data: "b"))
+        let end = Node(tag: "td")
+        end.append(Node(tag: "#text", data: "c"))
+        second.append(middle)
+        second.append(end)
+        table.append(first)
+        table.append(second)
 
         let engine = makeEngine()
         let tableBox = engine.build(table)
@@ -68,7 +76,9 @@ struct TableTests {
         let row = Node(tag: "tr")
         let cell = Node(tag: "td", attributes: ["colspan": "2"])
         cell.append(Node(tag: "#text", data: String(repeating: "unbreakable", count: 40)))
-        row.append(cell); table.append(columns); table.append(row)
+        row.append(cell)
+        table.append(columns)
+        table.append(row)
 
         let engine = makeEngine()
         let tableBox = engine.build(table)
@@ -82,11 +92,14 @@ struct TableTests {
         let table = Node(tag: "table")
         let footer = Node(tag: "tfoot")
         let footerRow = Node(tag: "tr")
-        footerRow.append(Node(tag: "td", data: "")); footer.append(footerRow)
+        footerRow.append(Node(tag: "td", data: ""))
+        footer.append(footerRow)
         let header = Node(tag: "thead")
         let headerRow = Node(tag: "tr")
-        headerRow.append(Node(tag: "th", data: "")); header.append(headerRow)
-        table.append(footer); table.append(header)
+        headerRow.append(Node(tag: "th", data: ""))
+        header.append(headerRow)
+        table.append(footer)
+        table.append(header)
         let engine = makeEngine()
         let tableBox = engine.build(table)
         _ = engine.table(tableBox, width: 100)
@@ -98,10 +111,13 @@ struct TableTests {
     func constrainsPercentageCells() {
         let table = Node(tag: "table", attributes: ["width": "300"])
         let row = Node(tag: "tr")
-        let label = Node(tag: "td"); label.append(Node(tag: "#text", data: "Menu"))
+        let label = Node(tag: "td")
+        label.append(Node(tag: "#text", data: "Menu"))
         let spacer = Node(tag: "td", attributes: ["width": "100%"])
         spacer.append(Node(tag: "#text", data: " "))
-        row.append(label); row.append(spacer); table.append(row)
+        row.append(label)
+        row.append(spacer)
+        table.append(row)
 
         let engine = makeEngine()
         let tableBox = engine.build(table)
@@ -113,16 +129,25 @@ struct TableTests {
         #expect(cells[0].frame.width + cells[1].frame.width == 300)
     }
 
-    @Test("automatic table columns preserve an unwrapped cell's minimum width", arguments: [320.0, 520.0], [false, true])
+    @Test(
+        "automatic table columns preserve an unwrapped cell's minimum width",
+        arguments: [320.0, 520.0],
+        [false, true]
+    )
     func preservesUnwrappedMinimumWidth(width: Double, nonbreakingSpace: Bool) {
         let label = nonbreakingSpace ? "unbroken\u{a0}label" : "unbroken label"
         let table = Node(tag: "table", attributes: ["width": "\(width)"])
         let row = Node(tag: "tr")
-        let fixedPhrase = Node(tag: "td", attributes: nonbreakingSpace ? [:] : ["style": "white-space: nowrap"])
+        let fixedPhrase = Node(
+            tag: "td",
+            attributes: nonbreakingSpace ? [:] : ["style": "white-space: nowrap"]
+        )
         fixedPhrase.append(Node(tag: "#text", data: label))
         let prose = Node(tag: "td")
         prose.append(Node(tag: "#text", data: String(repeating: "short words ", count: 24)))
-        row.append(fixedPhrase); row.append(prose); table.append(row)
+        row.append(fixedPhrase)
+        row.append(prose)
+        table.append(row)
 
         let engine = makeEngine()
         let tableBox = engine.build(table)
@@ -143,7 +168,9 @@ struct TableTests {
         first.append(Node(tag: "#text", data: prose))
         let second = Node(tag: "td")
         second.append(Node(tag: "#text", data: "side"))
-        row.append(first); row.append(second); table.append(row)
+        row.append(first)
+        row.append(second)
+        table.append(row)
 
         let engine = makeEngine()
         let tableBox = engine.build(table)
@@ -164,8 +191,15 @@ struct TableTests {
         let bottom = Node(tag: "td", attributes: ["valign": "bottom"])
         bottom.append(Node(tag: "#text", data: "bottom"))
         let tall = Node(tag: "td")
-        tall.append(Node(tag: "#text", data: "tall")); tall.append(Node(tag: "br")); tall.append(Node(tag: "#text", data: "row")); tall.append(Node(tag: "br")); tall.append(Node(tag: "#text", data: "content"))
-        row.append(middle); row.append(bottom); row.append(tall); table.append(row)
+        tall.append(Node(tag: "#text", data: "tall"))
+        tall.append(Node(tag: "br"))
+        tall.append(Node(tag: "#text", data: "row"))
+        tall.append(Node(tag: "br"))
+        tall.append(Node(tag: "#text", data: "content"))
+        row.append(middle)
+        row.append(bottom)
+        row.append(tall)
+        table.append(row)
 
         let engine = makeEngine()
         let tableBox = engine.build(table)
@@ -177,7 +211,10 @@ struct TableTests {
         #expect(bottomTextY > middleTextY)
     }
 
-    @Test("Table rows align text baselines and preserve padding above and below them", arguments: [240.0, 480.0])
+    @Test(
+        "Table rows align text baselines and preserve padding above and below them",
+        arguments: [240.0, 480.0]
+    )
     func alignsCellBaselines(width: Double) {
         let table = Node(tag: "table", attributes: ["width": "\(width)"])
         let row = Node(tag: "tr")
@@ -195,23 +232,38 @@ struct TableTests {
         let cells = box.children[0].children
         let baseline = contentBaseline(in: cells[1])
         #expect(abs(contentBaseline(in: cells[0]) - baseline) < 0.001)
-        #expect(Double(cells[1].frame.height) - baseline >= cells[1].padding.bottom + CTFontGetDescent(cells[1].font).rounded())
+        #expect(
+            Double(cells[1].frame.height) - baseline >= cells[1].padding.bottom
+                + CTFontGetDescent(cells[1].font).rounded()
+        )
         #expect(cells[0].frame.width > cells[1].frame.width * 2)
     }
 
     @Test("Auto table tracks use a percentage-sized image's natural width", arguments: [320.0, 480.0])
     func measuresPercentageSizedReplacedContent(width: Double) throws {
-        let image = try #require(CGContext(
-            data: nil, width: 160, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )?.makeImage())
+        let image = try #require(
+            CGContext(
+                data: nil,
+                width: 160,
+                height: 40,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )?.makeImage()
+        )
         func widths(_ style: String) throws -> (cell: Double, image: Double) {
-            let document = HTMLParser.parse("""
+            let document = HTMLParser.parse(
+                """
                 <!doctype html><table><tr><td><span><img src="sample"></span></td><td>word</td></tr></table>
-                """)
+                """
+            )
             let layout = LayoutEngine.render(
-                document, css: "table { width: 100% } td { padding: 0 } img { \(style) }",
-                viewport: CGSize(width: width, height: 120), images: ["sample": image])
+                document,
+                css: "table { width: 100% } td { padding: 0 } img { \(style) }",
+                viewport: CGSize(width: width, height: 120),
+                images: ["sample": image]
+            )
             func measuredWidth(_ tag: String) throws -> Double {
                 let node = try #require(document.descendants.first { $0.tag == tag })
                 return try #require(layout.frames[ObjectIdentifier(node)]).width
@@ -225,19 +277,23 @@ struct TableTests {
         #expect(abs(percentage.image - percentage.cell) < 0.02)
     }
 
-    @Test("table fixup keeps cells, links and following blocks in flow",
-          arguments: ["table", "block", "table-row", "inline", "table-row-group"])
+    @Test(
+        "table fixup keeps cells, links and following blocks in flow",
+        arguments: ["table", "block", "table-row", "inline", "table-row-group"]
+    )
     func fixesUpTableDescendants(_ display: String) throws {
         let cells = """
             <a id="first" href="#one">left</a>
             <a id="second" href="#two">right</a>
             """
         let content = display == "table" || display == "table-row-group" ? "<div>\(cells)</div>" : cells
-        let document = HTMLParser.parse("""
+        let document = HTMLParser.parse(
+            """
             <!doctype html><section>
                 \(content)
             </section><p id="after">after</p>
-            """)
+            """
+        )
         let css = """
             body { margin: 0 }
             section { display: \(display); width: 100%; border-spacing: 0 }
@@ -265,14 +321,16 @@ struct TableTests {
         Engine(
             viewport: CGSize(width: 400, height: 300),
             sheet: StyleSheet(author: "", userAgent: userAgentCSS, viewportWidth: 400),
-            images: [:], fonts: FontBook(fonts: [:]))
+            images: [:],
+            fonts: FontBook(fonts: [:])
+        )
     }
 
     private func headerRowBox(in table: Box) -> Box { table.children[1].children[0] }
     private func footerRowBox(in table: Box) -> Box { table.children[0].children[0] }
     private func textOrigin(in box: Box) -> Double {
         for command in box.lines {
-            if case let .text(_, _, _, origin, _) = command { return origin.y }
+            if case .text(_, _, _, let origin, _) = command { return origin.y }
         }
         return 0
     }

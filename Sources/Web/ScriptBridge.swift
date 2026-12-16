@@ -29,12 +29,15 @@ final class ScriptBridge {
     let window = JSObject()
     var readyState: ReadyState = .loading
     var listeners: [Listener: (target: DOMEventTarget, token: DOMEventListenerToken)] = [:]
-    var eventHandlers: [EventHandler: (target: DOMEventTarget, token: DOMEventListenerToken, value: JSValue)] = [:]
+    var eventHandlers:
+        [EventHandler: (target: DOMEventTarget, token: DOMEventListenerToken, value: JSValue)] = [:]
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
     var reportException: () -> Void = {}
     let eventObjects = NSMapTable<DOMEvent, JSObject>(
-        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .weakMemory)
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .weakMemory
+    )
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     let location: DocumentLocation
@@ -44,8 +47,12 @@ final class ScriptBridge {
     var writes: [String] = []
 
     init(
-        document: Node, url: URL, policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant,
-        focus: DocumentFocus, viewportWidth: Double
+        document: Node,
+        url: URL,
+        policy: ScriptPolicy,
+        now: @escaping @Sendable () -> ContinuousClock.Instant,
+        focus: DocumentFocus,
+        viewportWidth: Double
     ) {
         self.policy = policy
         timers = DocumentTimers(now: now)
@@ -78,26 +85,36 @@ final class ScriptBridge {
         host.defineAccessor("defaultView", getter: { [weak window] in window.map(JSValue.object) ?? .null })
         host.defineAccessor("readyState", getter: { [weak self] in .string(self?.readyState.rawValue ?? "") })
         host.defineAccessor(
-            "title", getter: { .string(document.documentTitle ?? "") },
+            "title",
+            getter: { .string(document.documentTitle ?? "") },
             setter: { [weak self] value in
                 document.setDocumentTitle(value.description)
                 self?.titleChanged = true
-            })
+            }
+        )
         host.defineAccessor(
-            "cookie", getter: { [weak self] in .string(self?.cookies?.value ?? "") },
+            "cookie",
+            getter: { [weak self] in .string(self?.cookies?.value ?? "") },
             setter: { [weak self] value in
                 guard let self else { return }
                 writes.append(value.description)
                 cookies?.set(value.description)
-            })
-        host.defineAccessor("documentElement", getter: { [weak self] in
-            self?.wrap(document.children.first { !$0.tag.hasPrefix("#") }) ?? .null
-        })
+            }
+        )
+        host.defineAccessor(
+            "documentElement",
+            getter: { [weak self] in
+                self?.wrap(document.children.first { !$0.tag.hasPrefix("#") }) ?? .null
+            }
+        )
         for name in ["head", "body"] {
-            host.defineAccessor(name, getter: { [weak self] in
-                let root = document.children.first { $0.tag == "html" }
-                return self?.wrap(root?.children.first { $0.tag == name }) ?? .null
-            })
+            host.defineAccessor(
+                name,
+                getter: { [weak self] in
+                    let root = document.children.first { $0.tag == "html" }
+                    return self?.wrap(root?.children.first { $0.tag == name }) ?? .null
+                }
+            )
         }
         host.defineHostFunction("getElementById") { [weak self] args in
             guard let id = args.first?.description,
@@ -108,7 +125,9 @@ final class ScriptBridge {
     }
 
     func defineMethod(
-        _ name: String, on object: JSObject, body: @escaping ([JSValue]) throws -> JSValue
+        _ name: String,
+        on object: JSObject,
+        body: @escaping ([JSValue]) throws -> JSValue
     ) {
         object.defineHostFunction(name, body: body)
         if object === window, let function = object[name] {
@@ -222,25 +241,32 @@ final class ScriptBridge {
         if !node.tag.hasPrefix("#") { installSelectors(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
         object.defineAccessor(
-            "textContent", getter: { .string(node.textContent) },
+            "textContent",
+            getter: { .string(node.textContent) },
             setter: { [weak self] value in
                 let text = value.description
                 if node.children.count == 1, let child = node.children.first,
-                    child.tag == "#text", child.data == text { return }
+                    child.tag == "#text", child.data == text
+                {
+                    return
+                }
                 node.textContent = text
                 self?.needsLayout = true
-            })
+            }
+        )
         guard !node.tag.hasPrefix("#") else { return .object(object) }
         installElementFocus(on: object, node: node)
         for (key, attribute) in [("id", "id"), ("className", "class")] {
             object.defineAccessor(
-                key, getter: { .string(node[attribute] ?? "") },
+                key,
+                getter: { .string(node[attribute] ?? "") },
                 setter: { [weak self] value in
                     let text = value.description
                     guard node.attributes[attribute] != text else { return }
                     node.setAttribute(attribute, value: text)
                     self?.needsLayout = true
-                })
+                }
+            )
         }
         return .object(object)
     }

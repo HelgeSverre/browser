@@ -110,7 +110,8 @@ extension JSInterpreter {
             {
                 function.defineOwn(
                     "name",
-                    JSProperty(slot: .data(.string(key.functionName)), writable: false, enumerable: false))
+                    JSProperty(slot: .data(.string(key.functionName)), writable: false, enumerable: false)
+                )
             }
             try createDataProperty(object, key, value)
         case .private(let name):
@@ -142,11 +143,16 @@ extension JSInterpreter {
         let classScope = makeScope(parent: scope)
         if !node.privateNames.isEmpty {
             classScope.privateNames = Dictionary(
-                uniqueKeysWithValues: node.privateNames.map { ($0, JSPrivateName($0)) })
+                uniqueKeysWithValues: node.privateNames.map { ($0, JSPrivateName($0)) }
+            )
         }
         if let name = node.name {
             classScope.bindings[name] = JSScope.Binding(
-                value: .undefined, initialized: false, mutable: false, lexical: true)
+                value: .undefined,
+                initialized: false,
+                mutable: false,
+                lexical: true
+            )
         }
 
         var prototypeParent: JSObject? = objectPrototype
@@ -172,8 +178,11 @@ extension JSInterpreter {
         constructor.defineOwn(
             "name",
             JSProperty(
-                slot: .data(.string(node.name ?? node.inferredName ?? "")), writable: false, enumerable: false
-            ))
+                slot: .data(.string(node.name ?? node.inferredName ?? "")),
+                writable: false,
+                enumerable: false
+            )
+        )
         constructor.defineOwn("prototype", .constant(.object(prototype)))
         prototype.defineOwn("constructor", .hidden(.object(constructor)))
 
@@ -208,7 +217,10 @@ extension JSInterpreter {
                 switch member.kind {
                 case .field:
                     let field = JSClassElements.Field(
-                        key: .private(name), initializer: function, namesFunction: false)
+                        key: .private(name),
+                        initializer: function,
+                        namesFunction: false
+                    )
                     if member.isStatic { staticFields.append(field) } else { elements.fields.append(field) }
                 case .method, .getter, .setter:
                     guard let function else { continue }
@@ -216,8 +228,11 @@ extension JSInterpreter {
                     function.defineOwn(
                         "name",
                         JSProperty(
-                            slot: .data(.string(prefix + "#" + privateName)), writable: false,
-                            enumerable: false))
+                            slot: .data(.string(prefix + "#" + privateName)),
+                            writable: false,
+                            enumerable: false
+                        )
+                    )
                     var property = JSProperty(slot: .data(.object(function)), writable: false)
                     if member.kind != .method {
                         property.slot =
@@ -231,7 +246,9 @@ extension JSInterpreter {
                             case .accessor(let newGetter, let newSetter) = property.slot
                         {
                             list[index].1.slot = .accessor(
-                                getter: newGetter ?? getter, setter: newSetter ?? setter)
+                                getter: newGetter ?? getter,
+                                setter: newSetter ?? setter
+                            )
                         } else {
                             list.append((name, property))
                         }
@@ -256,7 +273,10 @@ extension JSInterpreter {
             }
             if member.kind == .field {
                 let field = JSClassElements.Field(
-                    key: .property(key), initializer: function, namesFunction: namesFunction)
+                    key: .property(key),
+                    initializer: function,
+                    namesFunction: namesFunction
+                )
                 if member.isStatic { staticFields.append(field) } else { elements.fields.append(field) }
                 continue
             }
@@ -265,7 +285,11 @@ extension JSInterpreter {
             function.defineOwn(
                 "name",
                 JSProperty(
-                    slot: .data(.string(prefix + key.functionName)), writable: false, enumerable: false))
+                    slot: .data(.string(prefix + key.functionName)),
+                    writable: false,
+                    enumerable: false
+                )
+            )
             switch member.kind {
             case .getter, .setter:
                 var getter: JSObject?
@@ -277,14 +301,21 @@ extension JSInterpreter {
                 target.defineOwn(
                     key,
                     JSProperty(
-                        slot: .accessor(getter: getter, setter: setter), writable: false, enumerable: false))
+                        slot: .accessor(getter: getter, setter: setter),
+                        writable: false,
+                        enumerable: false
+                    )
+                )
             default: target.defineOwn(key, .hidden(.object(function)))
             }
         }
 
         if let name = node.name {
             classScope.bindings[name] = JSScope.Binding(
-                value: .object(constructor), mutable: false, lexical: true)
+                value: .object(constructor),
+                mutable: false,
+                lexical: true
+            )
         }
         if !elements.fields.isEmpty || !elements.privateMethods.isEmpty {
             constructor.classElements = elements

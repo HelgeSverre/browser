@@ -62,15 +62,24 @@ final class DocumentTimers {
     }
 
     private func enqueue(
-        _ id: Int32, _ callback: JSCallback, delay: Int32, arguments: [JSValue], repeats: Bool
+        _ id: Int32,
+        _ callback: JSCallback,
+        delay: Int32,
+        arguments: [JSValue],
+        repeats: Bool
     ) {
         // HTML timer initialization steps 4–6 apply the same nesting rule
         // to repeating timers and to timers installed from another callback.
         let milliseconds = max(nesting > 5 ? 4 : 0, delay)
         let deadline = now().advanced(by: .milliseconds(milliseconds))
         let task = Entry(
-            id: id, callback: callback, arguments: arguments, interval: repeats ? milliseconds : nil,
-            deadline: deadline, level: min(nesting + 1, 6))
+            id: id,
+            callback: callback,
+            arguments: arguments,
+            interval: repeats ? milliseconds : nil,
+            deadline: deadline,
+            level: min(nesting + 1, 6)
+        )
         // Earliest first on removal. Insert before ties so equal deadlines are FIFO.
         let index = pending.firstIndex { $0.deadline <= deadline } ?? pending.endIndex
         pending.insert(task, at: index)
@@ -85,7 +94,11 @@ extension ScriptBridge {
                 let callback = try context.callback(from: arguments.first ?? .undefined)
                 let delay = try context.int32(arguments.dropFirst().first ?? .undefined)
                 let id = try timers.schedule(
-                    callback, delay: delay, arguments: Array(arguments.dropFirst(2)), repeats: repeats)
+                    callback,
+                    delay: delay,
+                    arguments: Array(arguments.dropFirst(2)),
+                    repeats: repeats
+                )
                 return .number(Double(id))
             }
         }
