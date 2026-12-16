@@ -674,6 +674,33 @@ struct JavaScriptTests {
         #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
     }
 
+    @Test("a cycle pass drops a primitive WeakMap value with its unreachable key")
+    func cyclePassDropsWeakMapPrimitive() throws {
+        let context = JSContext()
+        weak var value: JSSymbol?
+        do {
+            let result = try context.evaluate(
+                """
+                var registry = new WeakMap();
+                (() => {
+                    const key = {}, value = Symbol();
+                    key.self = key;
+                    registry.set(key, value);
+                    return value;
+                })()
+                """
+            )
+            guard case .symbol(let symbol) = result else {
+                Issue.record("expected a symbol")
+                return
+            }
+            value = symbol
+        }
+        #expect(value != nil)
+        context.collectCycles()
+        #expect(value == nil)
+    }
+
     @Test("a single cycle pass frees a module's closures and self-referential metadata")
     func cyclePassReclaimsModuleMetadata() throws {
         let context = JSContext()
@@ -740,7 +767,12 @@ struct JavaScriptTests {
         try context.evaluate(
             """
             var registry = new WeakMap(), first = {};
-            (() => { const second = {}; registry.set(first, { second }); registry.set(second, { label: 'entry' }) })()
+            (() => {
+                const second = {}, nested = new WeakMap();
+                registry.set(first, { second });
+                registry.set(second, { nested });
+                nested.set(first, { label: 'entry' });
+            })()
             """
         )
         let pending = try context.makePromise()
@@ -756,7 +788,8 @@ struct JavaScriptTests {
         #expect(try context.property("label", of: ring).description == "returned")
         #expect(try context.property("label", of: shared[0]).description == "shared")
         #expect(try context.invoke(bound).description == "bound!")
-        #expect(try context.evaluate("registry.get(registry.get(first).second).label").description == "entry")
+        let entry = try context.evaluate("registry.get(registry.get(first).second).nested.get(first).label")
+        #expect(entry.description == "entry")
         try context.invoke(settle, arguments: [.string("settled")])
         try context.resolve(pending, with: context.evaluate("({ label: 'host promise' })"))
         try context.performMicrotaskCheckpoint()

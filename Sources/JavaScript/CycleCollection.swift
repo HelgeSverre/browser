@@ -38,9 +38,9 @@ struct JSReferenceGraph {
     private var targets: [Int] = []
     /// Where each holder's targets start. One trailing entry closes the last range.
     private var firstTarget: [Int] = []
-    /// The values of weak collections. Each is retained by `owner` and reachable through it only
-    /// while `key` is reachable too.
-    private var keyedValues: [(owner: Int, key: Int, value: Int)] = []
+    /// Weak entries grouped by collection. Even a value outside the graph (such as a primitive)
+    /// must be dropped when its key dies.
+    private var weakEntries: [Int: [(key: Int, value: Int?)]] = [:]
 
     init() {
         // A holder nothing else references measures the retains the pass itself adds.
@@ -66,8 +66,13 @@ struct JSReferenceGraph {
         targets.append(position)
     }
 
+    private func position(of value: JSValue?) -> Int? {
+        guard case .object(let object) = value else { return nil }
+        return positions[ObjectIdentifier(object)]
+    }
+
     mutating func visit(_ value: JSValue?) {
-        if case .object(let object) = value { visit(object) }
+        if let position = position(of: value) { targets.append(position) }
     }
 
     mutating func visit(_ property: JSProperty) {
@@ -82,15 +87,12 @@ struct JSReferenceGraph {
 
     /// Reports a value the holder being visited stores for a key it does not retain.
     mutating func visit(_ value: JSValue, heldFor key: AnyObject?) {
-        guard case .object(let object) = value, let position = positions[ObjectIdentifier(object)] else {
-            return
-        }
         // A key outside the graph can never be shown unreachable, so the value is held outright.
         guard let key, let keyPosition = positions[ObjectIdentifier(key)] else {
-            targets.append(position)
+            visit(value)
             return
         }
-        keyedValues.append((owner: firstTarget.count - 1, key: keyPosition, value: position))
+        weakEntries[firstTarget.count - 1, default: []].append((keyPosition, position(of: value)))
     }
 
     /// Reports a reference to an internal record, enrolling it the first time it is seen.
@@ -117,37 +119,42 @@ struct JSReferenceGraph {
         let examined = holders.count - 1
         var incoming = [Int](repeating: 0, count: holders.count)
         for target in targets { incoming[target] += 1 }
-        for entry in keyedValues { incoming[entry.value] += 1 }
+        for entries in weakEntries.values {
+            for case (_, let value?) in entries { incoming[value] += 1 }
+        }
 
         var reachable = [Bool](repeating: false, count: holders.count)
         reachable[0] = true
         var pending: [Int] = []
+        func mark(_ target: Int) {
+            guard !reachable[target] else { return }
+            reachable[target] = true
+            pending.append(target)
+        }
         for position in holders.indices.dropFirst() {
             let outside = retainCounts[position] - retainCounts[0] - incoming[position]
             guard outside >= 0 else {
                 assertionFailure("a holder reported more references than its target retains")
                 return JSCycleCollection(examined: examined, reclaimed: 0)
             }
-            if outside > 0 {
-                reachable[position] = true
-                pending.append(position)
-            }
+            if outside > 0 { mark(position) }
         }
-        // A keyed value can make further keys reachable, so repeat until nothing new is found.
-        repeat {
-            while let position = pending.popLast() {
-                let reported = targets[firstTarget[position]..<firstTarget[position + 1]]
-                for target in reported where !reachable[target] {
-                    reachable[target] = true
-                    pending.append(target)
+        // Visit each collection once. If a key is still missing, only that key needs to revisit
+        // its values, even when those values lead to more collections or keys.
+        var waitingForKey: [Int: [Int]] = [:]
+        while let position = pending.popLast() {
+            for target in targets[firstTarget[position]..<firstTarget[position + 1]] { mark(target) }
+            guard !weakEntries.isEmpty else { continue }
+            for value in waitingForKey.removeValue(forKey: position) ?? [] { mark(value) }
+            for entry in weakEntries[position] ?? [] {
+                guard let value = entry.value, !reachable[value] else { continue }
+                if reachable[entry.key] {
+                    mark(value)
+                } else {
+                    waitingForKey[entry.key, default: []].append(value)
                 }
             }
-            for entry in keyedValues
-            where reachable[entry.owner] && reachable[entry.key] && !reachable[entry.value] {
-                reachable[entry.value] = true
-                pending.append(entry.value)
-            }
-        } while !pending.isEmpty
+        }
 
         var reclaimed = 0
         for (position, holder) in holders.enumerated() where !reachable[position] {
@@ -155,8 +162,11 @@ struct JSReferenceGraph {
             reclaimed += 1
         }
         // An entry whose key is being freed would otherwise retain its value until a later pass.
-        for entry in keyedValues where !reachable[entry.key] {
-            (holders[entry.owner] as? JSWeakCollection)?.removeEntry(for: holders[entry.key])
+        for (owner, entries) in weakEntries {
+            let collection = holders[owner] as? JSWeakCollection
+            for entry in entries where !reachable[entry.key] {
+                collection?.removeEntry(for: holders[entry.key])
+            }
         }
         return JSCycleCollection(examined: examined, reclaimed: reclaimed)
     }
