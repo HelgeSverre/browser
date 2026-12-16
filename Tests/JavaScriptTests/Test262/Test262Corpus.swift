@@ -45,34 +45,15 @@ struct Test262Corpus {
         (path as NSString).deletingLastPathComponent
     }
 
-    /// The newest Unicode version whose identifier data every development and CI host provides. The
-    /// engine classifies identifier characters with the data of the operating system.
-    static let hostIndependentUnicodeVersion = 16
-
-    /// The Unicode version in the name of an identifier test such as `start-unicode-16.0.0.js`.
-    static func unicodeVersion(ofIdentifierTest path: String) -> Int? {
-        let name = (path as NSString).lastPathComponent
-        guard path.hasPrefix("language/identifiers/"), let marker = name.range(of: "-unicode-") else {
-            return nil
-        }
-        return Int(name[marker.upperBound...].prefix { $0.isNumber })
-    }
-
     func run(_ path: String) throws -> [Result] {
         let data = try Data(contentsOf: testDirectory.appending(path: path))
         let source = String(decoding: data, as: UTF8.self)
         let metadata = Test262Metadata(source: source)
         let runner = Test262Runner(harnessDirectory: harnessDirectory)
         return Test262Runner.modes(for: metadata).map { mode in
-            let outcome: Test262Outcome
-            if let version = Test262Corpus.unicodeVersion(ofIdentifierTest: path),
-                version > Test262Corpus.hostIndependentUnicodeVersion
-            {
-                outcome = .skip("host: Unicode \(version) identifier data depends on the operating system")
-            } else {
-                outcome = runner.run(source: source, metadata: metadata, mode: mode)
-            }
-            return Result(scenario: Scenario(path: path, mode: mode), outcome: outcome)
+            Result(
+                scenario: Scenario(path: path, mode: mode),
+                outcome: runner.run(source: source, metadata: metadata, mode: mode))
         }
     }
 

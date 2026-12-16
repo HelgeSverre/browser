@@ -165,10 +165,6 @@ struct Test262ConformanceTests {
         #expect(outcome("features: [Atomics]", "Atomics;") == .skip("feature: Atomics"))
         #expect(outcome("flags: [module]", "export default 1;") == .skip("flag: module"))
         #expect(outcome("includes: [missing.js]", "") == .skip("include: missing.js"))
-        #expect(
-            Test262Corpus.unicodeVersion(ofIdentifierTest: "language/identifiers/part-unicode-17.0.0.js")
-                == 17)
-        #expect(Test262Corpus.unicodeVersion(ofIdentifierTest: "language/literals/unicode-17.0.0.js") == nil)
         #expect(outcome("includes: [compareArray.js]", "assert.compareArray([1, 2], [1, 2]);") == .pass)
         #expect(category(outcome("flags: [raw]", "assert(true);")) == "exception: ReferenceError")
         #expect(category(outcome("", "while (true) {}")) == "limit")
