@@ -9,6 +9,7 @@ struct MutationObserverTests {
         let text = Node(tag: "#text", data: "before")
         child.append(text)
         let observer = CapturingMutationObserver()
+        defer { observer.records.removeAll() }
         let options = DOMMutationObserverOptions(
             childList: true,
             attributes: true,
@@ -23,6 +24,7 @@ struct MutationObserverTests {
         root.append(child)
         child.setAttribute("tone", value: "warm")
         child.setAttribute("ignored", value: "value")
+        _ = text.observeMutations(observer, options: .init(characterData: true))
         text.data = "after"
 
         #expect(observer.records.map(\.type) == [.childList, .attributes, .characterData])
@@ -43,6 +45,7 @@ struct MutationObserverTests {
         branch.append(text)
         root.append(branch)
         let observer = CapturingMutationObserver()
+        defer { observer.records.removeAll() }
         _ = root.observeMutations(
             observer,
             options: .init(childList: true, characterData: true, subtree: true)
@@ -68,7 +71,7 @@ private final class CapturingMutationObserver: DOMMutationObserver {
         deliveryRequests += 1
     }
 
-    func retainTransientMutationNode(_ node: Node) {
+    func registerTransientMutationNode(_ node: Node) {
         transientNodes.append(node)
     }
 }

@@ -6,48 +6,61 @@ import JavaScript
 /// DOM nodes collect mutations without knowing about JavaScript; this adapter
 /// batches them into the document realm's regular microtask queue.
 final class MutationObserverInstaller {
-    private final class State: DOMMutationObserver {
-        weak var installer: MutationObserverInstaller?
-        weak var object: JSObject?
+    // The receiver can be reused after disconnect. Only live registrations
+    // and queued notifications retain its active state and JavaScript object.
+    private final class Observer {
         let callback: JSCallback
         let creationOrder: Int
-        var records: [DOMMutation] = []
-        var registrations: [DOMMutationRegistration] = []
-        var transientNodes: [ObjectIdentifier: Node] = [:]
+        weak var state: State?
 
-        init(
-            installer: MutationObserverInstaller,
-            object: JSObject,
-            callback: JSCallback,
-            creationOrder: Int
-        ) {
-            self.installer = installer
-            self.object = object
+        init(callback: JSCallback, creationOrder: Int) {
             self.callback = callback
             self.creationOrder = creationOrder
         }
+    }
 
-        deinit { disconnect() }
+    private final class State: DOMMutationObserver {
+        weak var installer: MutationObserverInstaller?
+        let object: JSObject
+        let observer: Observer
+        var records: [DOMMutation] = []
+        let registrations = NSHashTable<DOMMutationRegistration>(options: [
+            .weakMemory, .objectPointerPersonality,
+        ])
+        let transientNodes = NSHashTable<Node>(options: [.weakMemory, .objectPointerPersonality])
+
+        init(installer: MutationObserverInstaller, object: JSObject, observer: Observer) {
+            self.installer = installer
+            self.object = object
+            self.observer = observer
+        }
 
         func enqueueMutation(_ mutation: DOMMutation) {
             records.append(mutation)
             installer?.schedule(self)
         }
 
-        func retainTransientMutationNode(_ node: Node) {
-            transientNodes[ObjectIdentifier(node)] = node
+        func registerTransientMutationNode(_ node: Node) {
+            transientNodes.add(node)
+            installer?.schedule(self)
         }
 
         func observe(_ node: Node, options: DOMMutationObserverOptions) {
             let result = node.observeMutations(self, options: options)
-            if result.created { registrations.append(result.registration) }
+            if result.created {
+                registrations.add(result.registration)
+            } else {
+                for node in transientNodes.allObjects {
+                    node.removeTransientMutationRegistrations(for: self, source: result.registration)
+                }
+            }
         }
 
         func disconnect() {
-            for registration in registrations {
+            for registration in registrations.allObjects {
                 registration.target?.removeMutationRegistration(registration)
             }
-            registrations.removeAll()
+            registrations.removeAllObjects()
             removeTransientRegistrations()
             records.removeAll()
         }
@@ -60,28 +73,28 @@ final class MutationObserverInstaller {
         func deliver() throws {
             let pending = takeRecords()
             removeTransientRegistrations()
-            guard !pending.isEmpty, let object else { return }
+            guard !pending.isEmpty else { return }
             guard let installer else { return }
             let records = try pending.map(installer.makeRecord)
             let values = try installer.context.makeArray(records)
             _ = try installer.context.invoke(
-                callback,
+                observer.callback,
                 this: .object(object),
                 arguments: [values, .object(object)]
             )
         }
 
         private func removeTransientRegistrations() {
-            for node in transientNodes.values {
+            for node in transientNodes.allObjects {
                 node.removeTransientMutationRegistrations(for: self)
             }
-            transientNodes.removeAll()
+            transientNodes.removeAllObjects()
         }
     }
 
     let context: JSContext
     private weak var bridge: ScriptBridge?
-    private let states = NSMapTable<JSObject, State>(
+    private let observers = NSMapTable<JSObject, Observer>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
     )
@@ -100,13 +113,8 @@ final class MutationObserverInstaller {
             guard let self else { throw JSError.host("MutationObserver realm is unavailable") }
             let callback = try self.context.callback(from: Self.argument(at: 0, in: arguments))
             defer { self.nextCreationOrder += 1 }
-            self.states.setObject(
-                State(
-                    installer: self,
-                    object: object,
-                    callback: callback,
-                    creationOrder: self.nextCreationOrder
-                ),
+            self.observers.setObject(
+                Observer(callback: callback, creationOrder: self.nextCreationOrder),
                 forKey: object
             )
         }
@@ -133,15 +141,22 @@ final class MutationObserverInstaller {
     }
 
     func close() {
+        let live = observers.objectEnumerator()?.allObjects ?? []
+        for case let observer as Observer in live {
+            observer.state?.disconnect()
+        }
         pending.removeAll()
         microtaskQueued = false
-        states.removeAllObjects()
+        observers.removeAllObjects()
     }
 
     private func state(for receiver: JSValue, member: String) throws -> State {
-        guard case .object(let object) = receiver, let state = states.object(forKey: object) else {
+        guard case .object(let object) = receiver, let observer = observers.object(forKey: object) else {
             throw JSError.type("MutationObserver.prototype.\(member) requires a MutationObserver receiver")
         }
+        if let state = observer.state { return state }
+        let state = State(installer: self, object: object, observer: observer)
+        observer.state = state
         return state
     }
 
@@ -150,19 +165,23 @@ final class MutationObserverInstaller {
         guard !microtaskQueued else { return }
         microtaskQueued = true
         do {
-            try context.enqueueMicrotask { [weak self] in try self?.deliverPending() }
+            try context.enqueueMicrotask { [weak self] in self?.deliverPending() }
         } catch {
             microtaskQueued = false
             pending.removeAll()
         }
     }
 
-    private func deliverPending() throws {
+    private func deliverPending() {
         microtaskQueued = false
-        let observers = pending.values.sorted { $0.creationOrder < $1.creationOrder }
+        let observers = pending.values.sorted { $0.observer.creationOrder < $1.observer.creationOrder }
         pending.removeAll()
         for observer in observers {
-            try observer.deliver()
+            do {
+                try observer.deliver()
+            } catch {
+                bridge?.reportException()
+            }
         }
     }
 

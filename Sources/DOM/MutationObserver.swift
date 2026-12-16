@@ -86,13 +86,12 @@ package struct DOMMutationObserverOptions {
 /// types so mutation hooks remain useful to other embeddings.
 package protocol DOMMutationObserver: AnyObject {
     func enqueueMutation(_ mutation: DOMMutation)
-    func retainTransientMutationNode(_ node: Node)
+    func registerTransientMutationNode(_ node: Node)
 }
 
-/// A registration is owned by its target node and refers weakly to its observer.
-/// This keeps disconnected subtrees collectible when no script retains them.
+/// A live target keeps its observer alive. The observer's node list is weak.
 package final class DOMMutationRegistration {
-    weak var observer: (any DOMMutationObserver)?
+    let observer: any DOMMutationObserver
     package weak var target: Node?
     var options: DOMMutationObserverOptions
     let source: DOMMutationRegistration?
@@ -110,11 +109,6 @@ package final class DOMMutationRegistration {
     }
 
     var isTransient: Bool { source != nil }
-
-    func belongs(to candidate: any DOMMutationObserver) -> Bool {
-        guard let observer else { return false }
-        return ObjectIdentifier(observer) == ObjectIdentifier(candidate)
-    }
 }
 
 extension Node {
@@ -123,9 +117,8 @@ extension Node {
         _ observer: any DOMMutationObserver,
         options: DOMMutationObserverOptions
     ) -> (registration: DOMMutationRegistration, created: Bool) {
-        pruneMutationRegistrations()
         if let registration = mutationRegistrations.first(where: {
-            !$0.isTransient && $0.belongs(to: observer)
+            !$0.isTransient && $0.observer === observer
         }) {
             registration.options = options
             return (registration, false)
@@ -139,12 +132,13 @@ extension Node {
         mutationRegistrations.removeAll { $0 === registration }
     }
 
-    package func removeMutationRegistrations(for observer: any DOMMutationObserver) {
-        mutationRegistrations.removeAll { $0.observer == nil || $0.belongs(to: observer) }
-    }
-
-    package func removeTransientMutationRegistrations(for observer: any DOMMutationObserver) {
-        mutationRegistrations.removeAll { $0.isTransient && ($0.observer == nil || $0.belongs(to: observer)) }
+    package func removeTransientMutationRegistrations(
+        for observer: any DOMMutationObserver,
+        source: DOMMutationRegistration? = nil
+    ) {
+        mutationRegistrations.removeAll {
+            $0.isTransient && $0.observer === observer && (source == nil || $0.source === source)
+        }
     }
 
     /// Preserves ancestor subtree registrations across a removal until their
@@ -152,9 +146,8 @@ extension Node {
     package func installTransientMutationRegistrations(from parent: Node) {
         var ancestor: Node? = parent
         while let current = ancestor {
-            current.pruneMutationRegistrations()
             for registration in current.mutationRegistrations where registration.options.subtree {
-                guard let observer = registration.observer else { continue }
+                let observer = registration.observer
                 let source = registration.source ?? registration
                 guard !mutationRegistrations.contains(where: { $0.isTransient && $0.source === source })
                 else {
@@ -168,7 +161,7 @@ extension Node {
                         source: source
                     )
                 )
-                observer.retainTransientMutationNode(self)
+                observer.registerTransientMutationNode(self)
             }
             ancestor = current.parent
         }
@@ -179,21 +172,22 @@ extension Node {
         var indexes: [ObjectIdentifier: Int] = [:]
         var ancestor: Node? = mutation.target
         while let current = ancestor {
-            current.pruneMutationRegistrations()
             for registration in current.mutationRegistrations {
-                guard let observer = registration.observer,
-                    mutationMatches(mutation, at: current, options: registration.options)
-                else { continue }
+                guard mutationMatches(mutation, at: current, options: registration.options) else { continue }
+                let observer = registration.observer
                 let id = ObjectIdentifier(observer)
-                guard indexes[id] == nil else { continue }
                 let oldValue: String? =
                     switch mutation.type {
                     case .attributes where registration.options.attributeOldValue: mutation.oldValue
                     case .characterData where registration.options.characterDataOldValue: mutation.oldValue
                     default: nil
                     }
-                indexes[id] = interested.count
-                interested.append((observer, oldValue))
+                if let index = indexes[id] {
+                    if let oldValue { interested[index].oldValue = oldValue }
+                } else {
+                    indexes[id] = interested.count
+                    interested.append((observer, oldValue))
+                }
             }
             ancestor = current.parent
         }
@@ -217,9 +211,5 @@ extension Node {
         case .characterData:
             return options.characterData
         }
-    }
-
-    private func pruneMutationRegistrations() {
-        mutationRegistrations.removeAll { $0.observer == nil }
     }
 }
