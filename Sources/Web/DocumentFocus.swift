@@ -19,6 +19,7 @@ final class DocumentFocus {
     private(set) var focused: Node?
     private(set) var isVisible = false
     var isRendered: ((Node) -> Bool)?
+    var didChange: (() -> Void)?
 
     init(document: Node) {
         self.document = document
@@ -127,6 +128,7 @@ final class DocumentFocus {
             updateState(for: target)
         }
         generation += 1
+        didChange?()
         recordChange(preventScroll: preventScroll)
     }
 

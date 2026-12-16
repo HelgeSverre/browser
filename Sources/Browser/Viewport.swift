@@ -503,13 +503,11 @@ final class Viewport: NSView {
             super.keyDown(with: event)
             return
         }
-        if event.isARepeat, command == .activate { return }
         switch command {
         case .scroll(let request):
             scroll(to: scrollRange.offset(for: request, from: scroll))
         case .focus(let direction):
             moveFocus(direction)
-        case .activate: break
         case .back: onBack()
         case .forward: onForward()
         }
@@ -617,18 +615,6 @@ final class Viewport: NSView {
         revealFocus = true
         updateFocusOverlay(in: frame)
         enqueue(.focus(target.id))
-    }
-
-    private func activateFocus(with event: NSEvent) {
-        guard let id = focusedTargetID, let frame = frameData,
-              let target = frame.programmaticFocusTargets.first(where: { $0.id == id }) else { return }
-        if frame.hasScripts {
-            var mouse = MouseEventDetails()
-            mouse.modifiers = event.webModifiers
-            enqueue(.activate(id, mouse))
-        } else if let href = target.href {
-            followLink(href, target: target.target, disposition: nil)
-        }
     }
 
     private func updateFocusOverlay(in frame: Frame) {

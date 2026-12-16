@@ -309,6 +309,7 @@ public final class Page {
             outcome = try interaction.handle(input.action)
             focus = interaction.focus.takeChange()
         }
+        outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         return TaskUpdate(
             needsLayout: scripts?.needsLayout == true, userActions: outcome.changes,

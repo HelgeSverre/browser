@@ -31,7 +31,7 @@ enum KeyboardNavigation {
 
     enum Command: Equatable {
         case focus(FocusDirection)
-        case activate, back, forward
+        case back, forward
         case scroll(ScrollCommand)
     }
 
@@ -51,7 +51,6 @@ enum KeyboardNavigation {
         let shifted = modifiers.contains(.shift)
         switch key {
         case kVK_Tab: return .focus(shifted ? .backward : .forward)
-        case kVK_Return, kVK_ANSI_KeypadEnter: return shifted ? nil : .activate
         case kVK_Space: return .scroll(shifted ? .pageUp : .pageDown)
         case kVK_PageUp: return .scroll(.pageUp)
         case kVK_PageDown: return .scroll(.pageDown)

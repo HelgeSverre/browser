@@ -107,9 +107,13 @@ import Testing
         let interaction = DocumentInteraction(document: document)
         var clicks: [String] = []
         var cancelKeyDown = false
+        var moveFocusDuringKeyDown: (() -> Void)?
+        var blurDuringKeyUp: (() -> Void)?
         _ = button.addEventListener("keydown") { event in
             if cancelKeyDown { event.preventDefault() }
+            moveFocusDuringKeyDown?()
         }
+        _ = button.addEventListener("keyup") { _ in blurDuringKeyUp?() }
         _ = button.addEventListener("click") { _ in clicks.append("button") }
         _ = checkbox.addEventListener("click") { _ in clicks.append("checkbox") }
         _ = plain.addEventListener("click") { _ in clicks.append("plain") }
@@ -125,10 +129,13 @@ import Testing
         let down = try interaction.handle(.key(space, down: true))
         #expect(down.handledKeyboardActivation)
         #expect(button.userActionState.contains(.active))
+        let unrelatedKeyUp = try interaction.handle(.key(KeyboardEventDetails(key: "ArrowDown", code: "ArrowDown"), down: false))
+        #expect(!unrelatedKeyUp.changes.contains(.active))
+        #expect(button.userActionState.contains(.active))
         var repeatedSpace = space
         repeatedSpace.isRepeat = true
         let repeated = try interaction.handle(.key(repeatedSpace, down: true))
-        #expect(repeated.handledKeyboardActivation)
+        #expect(!repeated.handledKeyboardActivation)
         #expect(button.userActionState.contains(.active))
         let up = try interaction.handle(.key(space, down: false))
         #expect(!button.userActionState.contains(.active))
@@ -150,7 +157,7 @@ import Testing
 
         interaction.focus.focus(plain, visible: true)
         let plainResult = try interaction.handle(.key(enter, down: true))
-        #expect(plainResult.handledKeyboardActivation)
+        #expect(!plainResult.handledKeyboardActivation)
         #expect(clicks == ["button", "checkbox"])
 
         interaction.focus.focus(button, visible: true)
@@ -162,5 +169,33 @@ import Testing
         #expect(pressed.changes.contains(.active))
         _ = try interaction.handle(.key(space, down: false))
         #expect(clicks == ["button", "checkbox"])
+
+        interaction.focus.focus(button, visible: true)
+        moveFocusDuringKeyDown = { interaction.focus.focus(plain, visible: true) }
+        let shiftedDuringKeyDown = try interaction.handle(.key(space, down: true))
+        #expect(!shiftedDuringKeyDown.handledKeyboardActivation)
+        #expect(interaction.focus.focused === plain)
+        #expect(!button.userActionState.contains(.active))
+        moveFocusDuringKeyDown = nil
+
+        interaction.focus.focus(button, visible: true)
+        _ = try interaction.handle(.key(space, down: true))
+        #expect(button.userActionState.contains(.active))
+        blurDuringKeyUp = { interaction.focus.focus(nil, visible: false) }
+        let blurredDuringKeyUp = try interaction.handle(.key(space, down: false))
+        #expect(!button.userActionState.contains(.active))
+        #expect(blurredDuringKeyUp.changes.contains(.active))
+        #expect(clicks == ["button", "checkbox"])
+        blurDuringKeyUp = nil
+
+        interaction.focus.focus(button, visible: true)
+        #expect(button.setAttribute("disabled", value: ""))
+        _ = try interaction.handle(.key(space, down: true))
+        #expect(!button.userActionState.contains(.active))
+        #expect(button.removeAttribute("disabled"))
+        #expect(body.remove(button))
+        _ = try interaction.handle(.key(space, down: true))
+        #expect(!button.userActionState.contains(.active))
+        #expect(body.append(button))
     }
 }
