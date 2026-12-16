@@ -1,0 +1,1281 @@
+import Foundation
+
+/// A JavaScript exception in flight.
+struct JSThrow: Error, @unchecked Sendable {
+    let value: JSValue
+}
+
+/// A partial property descriptor, as passed to `Object.defineProperty`.
+struct JSPropertyDescriptor {
+    var value: JSValue?
+    var getter: JSObject?
+    var hasGetter = false
+    var setter: JSObject?
+    var hasSetter = false
+    var writable: Bool?
+    var enumerable: Bool?
+    var configurable: Bool?
+
+    var isAccessor: Bool { hasGetter || hasSetter }
+    var isData: Bool { value != nil || writable != nil }
+
+    static func data(_ value: JSValue) -> JSPropertyDescriptor {
+        JSPropertyDescriptor(value: value, writable: true, enumerable: true, configurable: true)
+    }
+}
+
+enum JSPrimitiveHint {
+    case none
+    case number
+    case string
+}
+
+extension Array where Element == JSValue {
+    /// The argument at `index`, or `undefined` when the caller passed fewer arguments.
+    func at(_ index: Int) -> JSValue { index < count ? self[index] : .undefined }
+}
+
+/// The well-known symbols of a realm.
+struct JSWellKnownSymbols {
+    let iterator = JSSymbol("Symbol.iterator")
+    let asyncIterator = JSSymbol("Symbol.asyncIterator")
+    let hasInstance = JSSymbol("Symbol.hasInstance")
+    let toPrimitive = JSSymbol("Symbol.toPrimitive")
+    let toStringTag = JSSymbol("Symbol.toStringTag")
+    let unscopables = JSSymbol("Symbol.unscopables")
+    let isConcatSpreadable = JSSymbol("Symbol.isConcatSpreadable")
+    let species = JSSymbol("Symbol.species")
+    let match = JSSymbol("Symbol.match")
+    let matchAll = JSSymbol("Symbol.matchAll")
+    let replace = JSSymbol("Symbol.replace")
+    let search = JSSymbol("Symbol.search")
+    let split = JSSymbol("Symbol.split")
+}
+
+/// The realm and execution state behind a `JSContext`.
+final class JSInterpreter {
+    static let maximumStatementDepth = 128
+    static let maximumExpressionDepth = 32
+    /// Nested calls made by intrinsics. Each consumes native stack without evaluating an expression.
+    static let maximumNativeDepth = 32
+    /// Strings larger than this many UTF-8 bytes raise a RangeError.
+    static let maximumStringLength = 1 << 28
+
+    let limits: JSExecutionLimits
+    var stepsRemaining = 0
+    var activations = 0
+    var callDepth = 0
+    var nativeDepth = 0
+    var statementDepth = 0
+    var expressionDepth = 0
+    /// Whether the running code is strict mode code.
+    var strict = false
+
+    let objectPrototype: JSObject
+    let functionPrototype: JSObject
+    let arrayPrototype: JSObject
+    let stringPrototype: JSObject
+    let numberPrototype: JSObject
+    let booleanPrototype: JSObject
+    let symbolPrototype: JSObject
+    let symbols = JSWellKnownSymbols()
+    /// The global symbol registry behind `Symbol.for`.
+    var symbolRegistry: [String: JSSymbol] = [:]
+    let errorPrototype: JSObject
+    var nativeErrorPrototypes: [String: JSObject] = [:]
+    let globalObject: JSObject
+    /// The object environment record of the global object. `var` and function declarations live here.
+    let globalObjectScope: JSScope
+    /// The declarative environment record for global `let` and `const` bindings.
+    let globalScope: JSScope
+    var evalFunction: JSObject?
+    /// `%ThrowTypeError%`.
+    var throwTypeError: JSObject?
+    /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
+    var arrayValues: JSObject?
+    /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
+    var arrayIteratorPrototypeObject = JSObject(prototype: nil)
+    var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
+
+    private struct WeakObject { weak var object: JSObject? }
+    private struct WeakScope { weak var scope: JSScope? }
+    private var trackedObjects: [WeakObject] = []
+    private var trackedScopes: [WeakScope] = []
+    private var objectCompactionThreshold = 4096
+    private var scopeCompactionThreshold = 4096
+
+    init(limits: JSExecutionLimits) {
+        self.limits = limits
+        objectPrototype = JSObject(prototype: nil)
+        functionPrototype = JSObject(prototype: objectPrototype, kind: .function)
+        arrayPrototype = JSObject(prototype: objectPrototype, kind: .array)
+        stringPrototype = JSObject(prototype: objectPrototype, kind: .string)
+        numberPrototype = JSObject(prototype: objectPrototype, kind: .number)
+        booleanPrototype = JSObject(prototype: objectPrototype, kind: .boolean)
+        symbolPrototype = JSObject(prototype: objectPrototype)
+        errorPrototype = JSObject(prototype: objectPrototype)
+        globalObject = JSObject(prototype: objectPrototype)
+        globalObjectScope = JSScope(parent: nil)
+        globalScope = JSScope(parent: globalObjectScope)
+
+        stringPrototype.primitive = .string("")
+        numberPrototype.primitive = .number(0)
+        booleanPrototype.primitive = .boolean(false)
+        globalObjectScope.object = globalObject
+        globalObjectScope.isVarScope = true
+        globalObjectScope.thisValue = .object(globalObject)
+        for object in [
+            objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
+            booleanPrototype, symbolPrototype, errorPrototype, globalObject,
+        ] {
+            trackedObjects.append(WeakObject(object: object))
+        }
+        trackedScopes = [WeakScope(scope: globalObjectScope), WeakScope(scope: globalScope)]
+        installIntrinsics()
+    }
+
+    // MARK: Allocation
+
+    func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
+        let object = JSObject(prototype: prototype, kind: kind)
+        trackedObjects.append(WeakObject(object: object))
+        if trackedObjects.count > objectCompactionThreshold {
+            trackedObjects.removeAll { $0.object == nil }
+            objectCompactionThreshold = max(4096, trackedObjects.count * 2)
+        }
+        return object
+    }
+
+    func makeObject() -> JSObject { makeObject(prototype: objectPrototype) }
+
+    func makeScope(parent: JSScope?) -> JSScope {
+        let scope = JSScope(parent: parent)
+        trackedScopes.append(WeakScope(scope: scope))
+        if trackedScopes.count > scopeCompactionThreshold {
+            trackedScopes.removeAll { $0.scope == nil }
+            scopeCompactionThreshold = max(4096, trackedScopes.count * 2)
+        }
+        return scope
+    }
+
+    func makeArray(_ values: [JSValue] = []) -> JSObject {
+        let array = makeObject(prototype: arrayPrototype, kind: .array)
+        array.elements = values
+        array.arrayLength = values.count
+        return array
+    }
+
+    func makeError(_ type: String, _ message: String) -> JSObject {
+        let error = makeObject(prototype: nativeErrorPrototypes[type] ?? errorPrototype, kind: .error)
+        error.defineOwn("message", .hidden(.string(message)))
+        return error
+    }
+
+    /// Breaks every reference cycle in the realm. The context cannot evaluate code afterwards, and
+    /// values obtained from it lose their properties.
+    func releaseObjectGraph() {
+        for entry in trackedObjects { entry.object?.releaseReferences() }
+        for entry in trackedScopes { entry.scope?.releaseReferences() }
+        trackedObjects = []
+        trackedScopes = []
+        nativeErrorPrototypes = [:]
+        hostFunctions = [:]
+        symbolRegistry = [:]
+        evalFunction = nil
+        throwTypeError = nil
+        arrayValues = nil
+    }
+
+    // MARK: Entry points
+
+    func parse(
+        _ source: String,
+        strict: Bool = false,
+        context: JSParser.EvalContext = JSParser.EvalContext()
+    ) throws -> JSProgramNode {
+        guard source.utf8.count <= limits.maximumSourceLength else {
+            throw JSError.budgetExceeded("source is larger than maximumSourceLength")
+        }
+        let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex()
+        return try JSParser(
+            tokens: tokens, maximumTokens: limits.maximumTokens, strict: strict, context: context
+        )
+        .parseProgram()
+    }
+
+    /// Runs a script in the global scope. Uncaught exceptions surface as `JSThrow` or `JSError`.
+    func run(_ program: JSProgramNode) throws -> JSValue {
+        if activations == 0 { stepsRemaining = limits.maximumSteps }
+        activations += 1
+        let savedStrict = strict
+        strict = program.strict
+        defer {
+            activations -= 1
+            strict = savedStrict
+        }
+        try instantiateGlobalDeclarations(of: program)
+        if case .normal(let value) = try executeList(program.body, in: globalScope) {
+            return value ?? .undefined
+        }
+        return .undefined
+    }
+
+    /// Converts an internal failure into the public error type.
+    func hostError(for error: Error) -> Error {
+        if let failure = error as? JSSyntaxFailure { return JSError.syntax(failure.message) }
+        guard let thrown = error as? JSThrow else { return error }
+        if case .object(let object) = thrown.value, object.kind == .error,
+            case .string(let name)? = try? get(object, "name"),
+            case .string(let message)? = try? get(object, "message")
+        {
+            switch name {
+            case "SyntaxError": return JSError.syntax(message)
+            case "ReferenceError": return JSError.reference(message)
+            case "TypeError": return JSError.type(message)
+            case "RangeError": return JSError.range(message)
+            default: break
+            }
+        }
+        let text = (try? toString(thrown.value)) ?? thrown.value.description
+        return JSError.host("uncaught JavaScript throw: \(text)")
+    }
+
+    /// The JavaScript value a `catch` clause receives for a native failure, or nil if it is not catchable.
+    func catchValue(for error: Error) -> JSValue? {
+        if let thrown = error as? JSThrow { return thrown.value }
+        if let failure = error as? JSSyntaxFailure {
+            return .object(makeError("SyntaxError", failure.message))
+        }
+        switch error as? JSError {
+        case .syntax(let message): return .object(makeError("SyntaxError", message))
+        case .reference(let message): return .object(makeError("ReferenceError", message))
+        case .type(let message): return .object(makeError("TypeError", message))
+        case .range(let message): return .object(makeError("RangeError", message))
+        default: return nil
+        }
+    }
+
+    func step() throws {
+        guard stepsRemaining > 0 else { throw JSError.budgetExceeded("maximumSteps reached") }
+        stepsRemaining -= 1
+    }
+
+    // MARK: Property access
+
+    func prototype(of object: JSObject) -> JSObject? {
+        guard object.usesIntrinsicPrototype else { return object.prototype }
+        return object.callable == nil ? objectPrototype : functionPrototype
+    }
+
+    func get(_ object: JSObject, _ key: String) throws -> JSValue {
+        try get(object, .string(key), receiver: .object(object))
+    }
+
+    func get(_ object: JSObject, _ key: JSPropertyKey) throws -> JSValue {
+        try get(object, key, receiver: .object(object))
+    }
+
+    func get(_ object: JSObject, _ key: String, receiver: JSValue) throws -> JSValue {
+        try get(object, .string(key), receiver: receiver)
+    }
+
+    func get(_ object: JSObject, _ key: JSPropertyKey, receiver: JSValue) throws -> JSValue {
+        var current: JSObject? = object
+        while let holder = current {
+            if let property = holder.ownProperty(key) {
+                switch property.slot {
+                case .data(let value): return value
+                case .accessor(let getter, _):
+                    guard let getter else { return .undefined }
+                    return try call(.object(getter), this: receiver, [])
+                case .host(let accessor): return accessor.getter()
+                }
+            }
+            current = prototype(of: holder)
+        }
+        return .undefined
+    }
+
+    /// `GetV`: reads a property of any value that is not `undefined` or `null`.
+    func getValue(_ base: JSValue, _ key: String) throws -> JSValue {
+        try getValue(base, JSPropertyKey.string(key))
+    }
+
+    func getValue(_ base: JSValue, _ key: JSPropertyKey) throws -> JSValue {
+        switch base {
+        case .object(let object): return try get(object, key, receiver: base)
+        case .string(let text):
+            if case .string(let name) = key {
+                if name == "length" { return .number(Double(text.utf16.count)) }
+                if let index = JSObject.arrayIndex(name), let unit = JSText.unit(text, at: index) {
+                    return .string(unit)
+                }
+            }
+            return try get(stringPrototype, key, receiver: base)
+        case .number: return try get(numberPrototype, key, receiver: base)
+        case .boolean: return try get(booleanPrototype, key, receiver: base)
+        case .symbol: return try get(symbolPrototype, key, receiver: base)
+        case .undefined, .null:
+            throw JSError.type("cannot read property '\(key)' of \(base.description)")
+        }
+    }
+
+    func hasProperty(_ object: JSObject, _ key: String) -> Bool {
+        hasProperty(object, JSPropertyKey.string(key))
+    }
+
+    func hasProperty(_ object: JSObject, _ key: JSPropertyKey) -> Bool {
+        var current: JSObject? = object
+        while let holder = current {
+            if holder.ownProperty(key) != nil { return true }
+            current = prototype(of: holder)
+        }
+        return false
+    }
+
+    /// `OrdinarySet`. Returns false when the assignment is rejected.
+    func set(_ object: JSObject, _ key: String, _ value: JSValue, receiver: JSValue) throws -> Bool {
+        try set(object, JSPropertyKey.string(key), value, receiver: receiver)
+    }
+
+    func set(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
+        var current: JSObject? = object
+        search: while let holder = current {
+            if let property = holder.ownProperty(key) {
+                switch property.slot {
+                case .accessor(_, let setter):
+                    guard let setter else { return false }
+                    _ = try call(.object(setter), this: receiver, [value])
+                    return true
+                case .host(let accessor):
+                    guard let setter = accessor.setter else { return false }
+                    setter(value)
+                    return true
+                case .data:
+                    guard property.writable else { return false }
+                    break search
+                }
+            }
+            current = prototype(of: holder)
+        }
+        guard case .object(let target) = receiver else { return false }
+        if let existing = target.ownProperty(key) {
+            guard case .data = existing.slot, existing.writable else { return false }
+            return try defineOwnProperty(target, key, JSPropertyDescriptor(value: value))
+        }
+        return try defineOwnProperty(target, key, .data(value))
+    }
+
+    /// Assigns a property and applies the strict mode rule for rejected assignments.
+    func put(_ base: JSValue, _ key: String, _ value: JSValue) throws {
+        try put(base, JSPropertyKey.string(key), value)
+    }
+
+    func put(_ base: JSValue, _ key: JSPropertyKey, _ value: JSValue) throws {
+        let accepted: Bool
+        switch base {
+        case .object(let object): accepted = try set(object, key, value, receiver: base)
+        case .undefined, .null: throw JSError.type("cannot set property '\(key)' of \(base.description)")
+        default: accepted = try set(try toObject(base), key, value, receiver: base)
+        }
+        if !accepted, strict { throw JSError.type("cannot assign to read-only property '\(key)'") }
+    }
+
+    func deleteProperty(_ object: JSObject, _ key: String) -> Bool {
+        deleteProperty(object, JSPropertyKey.string(key))
+    }
+
+    func deleteProperty(_ object: JSObject, _ key: JSPropertyKey) -> Bool {
+        guard let property = object.ownProperty(key) else { return true }
+        guard property.configurable else { return false }
+        object.removeOwn(key)
+        return true
+    }
+
+    /// `[[DefineOwnProperty]]` for ordinary objects and arrays.
+    func defineOwnProperty(_ object: JSObject, _ key: String, _ descriptor: JSPropertyDescriptor) throws
+        -> Bool
+    {
+        try defineOwnProperty(object, JSPropertyKey.string(key), descriptor)
+    }
+
+    func defineOwnProperty(_ object: JSObject, _ key: JSPropertyKey, _ descriptor: JSPropertyDescriptor)
+        throws -> Bool
+    {
+        if object.kind == .array, case .string(let name) = key {
+            if name == "length" { return try defineArrayLength(object, descriptor) }
+            if let index = JSObject.arrayIndex(name), index >= object.arrayLength, !object.lengthWritable {
+                return false
+            }
+        }
+        guard let current = object.ownProperty(key) else {
+            guard object.extensible else { return false }
+            var created: JSProperty
+            if descriptor.isAccessor {
+                created = JSProperty(
+                    slot: .accessor(getter: descriptor.getter, setter: descriptor.setter), writable: false)
+            } else {
+                created = JSProperty(
+                    slot: .data(descriptor.value ?? .undefined), writable: descriptor.writable ?? false)
+            }
+            created.enumerable = descriptor.enumerable ?? false
+            created.configurable = descriptor.configurable ?? false
+            object.defineOwn(key, created)
+            return true
+        }
+
+        var currentValue: JSValue?
+        var currentGetter: JSObject?
+        var currentSetter: JSObject?
+        switch current.slot {
+        case .data(let value): currentValue = value
+        case .accessor(let getter, let setter): (currentGetter, currentSetter) = (getter, setter)
+        case .host(let accessor): currentValue = accessor.getter()
+        }
+        let currentIsAccessor = current.isAccessor
+
+        if !current.configurable {
+            if descriptor.configurable == true { return false }
+            if let enumerable = descriptor.enumerable, enumerable != current.enumerable { return false }
+            if descriptor.isAccessor != currentIsAccessor, descriptor.isAccessor || descriptor.isData {
+                return false
+            }
+            if currentIsAccessor {
+                if descriptor.hasGetter, descriptor.getter !== currentGetter { return false }
+                if descriptor.hasSetter, descriptor.setter !== currentSetter { return false }
+            } else if !current.writable {
+                if descriptor.writable == true { return false }
+                if let value = descriptor.value, let currentValue,
+                    !JSInterpreter.sameValue(value, currentValue)
+                {
+                    return false
+                }
+            }
+        }
+
+        var updated = current
+        if descriptor.isAccessor {
+            updated.slot = .accessor(
+                getter: descriptor.hasGetter ? descriptor.getter : currentGetter,
+                setter: descriptor.hasSetter ? descriptor.setter : currentSetter)
+            updated.writable = false
+        } else if descriptor.isData, currentIsAccessor {
+            updated.slot = .data(descriptor.value ?? .undefined)
+            updated.writable = descriptor.writable ?? false
+        } else if !currentIsAccessor {
+            if let value = descriptor.value { updated.slot = .data(value) }
+            if let writable = descriptor.writable { updated.writable = writable }
+        }
+        if let enumerable = descriptor.enumerable { updated.enumerable = enumerable }
+        if let configurable = descriptor.configurable { updated.configurable = configurable }
+
+        // The characters and length of a String object are fixed and are not stored.
+        if object.kind == .string, case .string(let name) = key, object.storage[name] == nil { return true }
+        object.defineOwn(key, updated)
+        return true
+    }
+
+    private func defineArrayLength(_ array: JSObject, _ descriptor: JSPropertyDescriptor) throws -> Bool {
+        var newLength = array.arrayLength
+        if let value = descriptor.value {
+            let number = try toNumber(value)
+            let length = JSNumber.toUint32(number)
+            guard Double(length) == number else { throw JSError.range("invalid array length") }
+            newLength = Int(length)
+        }
+        if descriptor.isAccessor || descriptor.configurable == true || descriptor.enumerable == true {
+            return false
+        }
+        if !array.lengthWritable {
+            return descriptor.writable != true && newLength == array.arrayLength
+        }
+        let truncated = array.setArrayLength(newLength)
+        if descriptor.writable == false { array.lengthWritable = false }
+        return truncated
+    }
+
+    /// `CreateDataPropertyOrThrow`.
+    func createDataProperty(_ object: JSObject, _ key: String, _ value: JSValue) throws {
+        try createDataProperty(object, JSPropertyKey.string(key), value)
+    }
+
+    func createDataProperty(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue) throws {
+        guard try defineOwnProperty(object, key, .data(value)) else {
+            throw JSError.type("cannot define property '\(key)'")
+        }
+    }
+
+    // MARK: Type conversion
+
+    static func toBoolean(_ value: JSValue) -> Bool {
+        switch value {
+        case .undefined, .null: false
+        case .boolean(let value): value
+        case .number(let value): !value.isNaN && value != 0
+        case .string(let value): !value.isEmpty
+        case .object, .symbol: true
+        }
+    }
+
+    func toPrimitive(_ value: JSValue, hint: JSPrimitiveHint = .none) throws -> JSValue {
+        guard case .object(let object) = value else { return value }
+        let exotic = try get(object, .symbol(symbols.toPrimitive))
+        if !JSInterpreter.isNullish(exotic) {
+            guard JSInterpreter.isCallable(exotic) else {
+                throw JSError.type("Symbol.toPrimitive is not a function")
+            }
+            let name = hint == .string ? "string" : hint == .number ? "number" : "default"
+            let result = try call(exotic, this: value, [.string(name)])
+            if case .object = result { throw JSError.type("cannot convert an object to a primitive value") }
+            return result
+        }
+        return try ordinaryToPrimitive(object, hint: hint)
+    }
+
+    func ordinaryToPrimitive(_ object: JSObject, hint: JSPrimitiveHint) throws -> JSValue {
+        for name in hint == .string ? ["toString", "valueOf"] : ["valueOf", "toString"] {
+            let method = try get(object, name)
+            guard JSInterpreter.isCallable(method) else { continue }
+            let result = try call(method, this: .object(object), [])
+            if case .object = result { continue }
+            return result
+        }
+        throw JSError.type("cannot convert an object to a primitive value")
+    }
+
+    func toNumber(_ value: JSValue) throws -> Double {
+        switch value {
+        case .undefined: return .nan
+        case .null: return 0
+        case .boolean(let value): return value ? 1 : 0
+        case .number(let value): return value
+        case .string(let value): return JSNumber.parse(value)
+        case .object: return try toNumber(try toPrimitive(value, hint: .number))
+        case .symbol: throw JSError.type("cannot convert a Symbol to a number")
+        }
+    }
+
+    func toString(_ value: JSValue) throws -> String {
+        switch value {
+        case .string(let value): return value
+        case .object: return try toString(try toPrimitive(value, hint: .string))
+        case .symbol: throw JSError.type("cannot convert a Symbol to a string")
+        default: return value.description
+        }
+    }
+
+    func toPropertyKey(_ value: JSValue) throws -> JSPropertyKey {
+        switch value {
+        case .string(let value): return .string(value)
+        case .symbol(let symbol): return .symbol(symbol)
+        case .number(let value):
+            // Small non-negative integers are the common case for element access.
+            if value >= 0, value < 1e15, value.rounded(.down) == value { return .string(String(Int(value))) }
+            return .string(JSNumber.string(from: value))
+        case .object:
+            let primitive = try toPrimitive(value, hint: .string)
+            if case .symbol(let symbol) = primitive { return .symbol(symbol) }
+            return .string(try toString(primitive))
+        default: return .string(try toString(value))
+        }
+    }
+
+    func toObject(_ value: JSValue) throws -> JSObject {
+        switch value {
+        case .object(let object): return object
+        case .undefined, .null: throw JSError.type("cannot convert \(value.description) to an object")
+        case .boolean: return makeWrapper(value, prototype: booleanPrototype, kind: .boolean)
+        case .number: return makeWrapper(value, prototype: numberPrototype, kind: .number)
+        case .string: return makeWrapper(value, prototype: stringPrototype, kind: .string)
+        case .symbol: return makeWrapper(value, prototype: symbolPrototype, kind: .symbol)
+        }
+    }
+
+    func makeWrapper(_ value: JSValue, prototype: JSObject, kind: JSObject.Kind) -> JSObject {
+        let wrapper = makeObject(prototype: prototype, kind: kind)
+        wrapper.primitive = value
+        return wrapper
+    }
+
+    func toInt32(_ value: JSValue) throws -> Int32 { JSNumber.toInt32(try toNumber(value)) }
+    func toUint32(_ value: JSValue) throws -> UInt32 { JSNumber.toUint32(try toNumber(value)) }
+
+    func toIntegerOrInfinity(_ value: JSValue) throws -> Double {
+        JSNumber.toIntegerOrInfinity(try toNumber(value))
+    }
+
+    /// `ToLength`, clamped to 2^53 - 1.
+    func toLength(_ value: JSValue) throws -> Double {
+        min(max(try toIntegerOrInfinity(value), 0), 9_007_199_254_740_991)
+    }
+
+    func lengthOfArrayLike(_ object: JSObject) throws -> Double {
+        if object.kind == .array { return Double(object.arrayLength) }
+        return try toLength(try get(object, "length"))
+    }
+
+    /// Resolves a relative index argument, such as the bounds given to `slice`, against `length`.
+    func relativeIndex(_ value: JSValue, length: Double, fallback: Double) throws -> Double {
+        if case .undefined = value { return fallback }
+        let relative = try toIntegerOrInfinity(value)
+        return relative < 0 ? max(length + relative, 0) : min(relative, length)
+    }
+
+    static func isCallable(_ value: JSValue) -> Bool {
+        if case .object(let object) = value { return object.callable != nil }
+        return false
+    }
+
+    static func isConstructor(_ object: JSObject) -> Bool {
+        switch object.callable {
+        case .user(let node, _): return node.kind != .normal || (!node.isArrow && !node.isMethod)
+        case .builtin(_, let constructs): return constructs
+        case .bound(let target, _, _): return isConstructor(target)
+        case .native, .host: return true
+        case nil: return false
+        }
+    }
+
+    static func typeName(of value: JSValue) -> String {
+        switch value {
+        case .undefined: "undefined"
+        case .null: "object"
+        case .boolean: "boolean"
+        case .number: "number"
+        case .string: "string"
+        case .symbol: "symbol"
+        case .object(let object): object.callable == nil ? "object" : "function"
+        }
+    }
+
+    // MARK: Comparison
+
+    static func isStrictlyEqual(_ left: JSValue, _ right: JSValue) -> Bool {
+        switch (left, right) {
+        case (.undefined, .undefined), (.null, .null): return true
+        case (.boolean(let a), .boolean(let b)): return a == b
+        case (.number(let a), .number(let b)): return a == b
+        case (.string(let a), .string(let b)): return JSText.equal(a, b)
+        case (.object(let a), .object(let b)): return a === b
+        case (.symbol(let a), .symbol(let b)): return a === b
+        default: return false
+        }
+    }
+
+    static func sameValueZero(_ left: JSValue, _ right: JSValue) -> Bool {
+        if case (.number(let a), .number(let b)) = (left, right), a.isNaN, b.isNaN { return true }
+        return isStrictlyEqual(left, right)
+    }
+
+    static func sameValue(_ left: JSValue, _ right: JSValue) -> Bool {
+        if case (.number(let a), .number(let b)) = (left, right) {
+            if a.isNaN && b.isNaN { return true }
+            if a == 0 && b == 0 { return a.sign == b.sign }
+        }
+        return isStrictlyEqual(left, right)
+    }
+
+    func isLooselyEqual(_ left: JSValue, _ right: JSValue) throws -> Bool {
+        switch (left, right) {
+        case (.undefined, .null), (.null, .undefined): return true
+        case (.number, .string), (.string, .number): return try toNumber(left) == toNumber(right)
+        case (.boolean, _): return try isLooselyEqual(.number(try toNumber(left)), right)
+        case (_, .boolean): return try isLooselyEqual(left, .number(try toNumber(right)))
+        case (.object, .number), (.object, .string), (.object, .symbol):
+            return try isLooselyEqual(try toPrimitive(left), right)
+        case (.number, .object), (.string, .object), (.symbol, .object):
+            return try isLooselyEqual(left, try toPrimitive(right))
+        default: return JSInterpreter.isStrictlyEqual(left, right)
+        }
+    }
+
+    /// `IsLessThan` on values that are already primitive. Returns nil when either operand is NaN.
+    func isLessThan(_ left: JSValue, _ right: JSValue) throws -> Bool? {
+        if case (.string(let a), .string(let b)) = (left, right) { return JSText.precedes(a, b) }
+        let a = try toNumber(left)
+        let b = try toNumber(right)
+        if a.isNaN || b.isNaN { return nil }
+        return a < b
+    }
+
+    func instanceOf(_ value: JSValue, _ target: JSValue) throws -> Bool {
+        guard case .object(let constructor) = target else {
+            throw JSError.type("the right-hand side of 'instanceof' is not an object")
+        }
+        let method = try get(constructor, .symbol(symbols.hasInstance))
+        if !JSInterpreter.isNullish(method) {
+            return JSInterpreter.toBoolean(try call(method, this: target, [value]))
+        }
+        guard constructor.callable != nil else {
+            throw JSError.type("the right-hand side of 'instanceof' is not callable")
+        }
+        return try ordinaryHasInstance(constructor, value)
+    }
+
+    func ordinaryHasInstance(_ constructor: JSObject, _ value: JSValue) throws -> Bool {
+        guard constructor.callable != nil else { return false }
+        if case .bound(let target, _, _) = constructor.callable {
+            return try instanceOf(value, .object(target))
+        }
+        guard case .object(let object) = value else { return false }
+        guard case .object(let expected) = try get(constructor, "prototype") else {
+            throw JSError.type("the 'prototype' of the right-hand side of 'instanceof' is not an object")
+        }
+        var current = prototype(of: object)
+        while let candidate = current {
+            if candidate === expected { return true }
+            current = prototype(of: candidate)
+        }
+        return false
+    }
+
+    // MARK: Operators
+
+    func concatenate(_ left: String, _ right: String) throws -> JSValue {
+        guard left.utf8.count + right.utf8.count <= JSInterpreter.maximumStringLength else {
+            throw JSError.range("invalid string length")
+        }
+        return .string(left + right)
+    }
+
+    func applyBinary(_ operation: String, _ left: JSValue, _ right: JSValue) throws -> JSValue {
+        switch operation {
+        case "+":
+            let a = try toPrimitive(left)
+            let b = try toPrimitive(right)
+            if case .string(let text) = a { return try concatenate(text, try toString(b)) }
+            if case .string(let text) = b { return try concatenate(try toString(a), text) }
+            return .number(try toNumber(a) + toNumber(b))
+        case "-": return .number(try toNumber(left) - toNumber(right))
+        case "*": return .number(try toNumber(left) * toNumber(right))
+        case "/": return .number(try toNumber(left) / toNumber(right))
+        case "%":
+            let dividend = try toNumber(left)
+            return .number(dividend.truncatingRemainder(dividingBy: try toNumber(right)))
+        case "**":
+            let base = try toNumber(left)
+            return .number(JSNumber.power(base, try toNumber(right)))
+        case "==": return .boolean(try isLooselyEqual(left, right))
+        case "!=": return .boolean(!(try isLooselyEqual(left, right)))
+        case "===": return .boolean(JSInterpreter.isStrictlyEqual(left, right))
+        case "!==": return .boolean(!JSInterpreter.isStrictlyEqual(left, right))
+        case "<", ">", "<=", ">=":
+            let a = try toPrimitive(left, hint: .number)
+            let b = try toPrimitive(right, hint: .number)
+            switch operation {
+            case "<": return .boolean(try isLessThan(a, b) ?? false)
+            case ">": return .boolean(try isLessThan(b, a) ?? false)
+            case "<=": return .boolean(try isLessThan(b, a).map { !$0 } ?? false)
+            default: return .boolean(try isLessThan(a, b).map { !$0 } ?? false)
+            }
+        case "&":
+            let a = try toInt32(left)
+            return .number(Double(a & (try toInt32(right))))
+        case "|":
+            let a = try toInt32(left)
+            return .number(Double(a | (try toInt32(right))))
+        case "^":
+            let a = try toInt32(left)
+            return .number(Double(a ^ (try toInt32(right))))
+        case "<<":
+            let a = try toInt32(left)
+            return .number(Double(a << Int32(try toUint32(right) & 31)))
+        case ">>":
+            let a = try toInt32(left)
+            return .number(Double(a >> Int32(try toUint32(right) & 31)))
+        case ">>>":
+            let a = try toUint32(left)
+            return .number(Double(a >> (try toUint32(right) & 31)))
+        case "instanceof": return .boolean(try instanceOf(left, right))
+        case "in":
+            guard case .object(let object) = right else {
+                throw JSError.type("the right-hand side of 'in' is not an object")
+            }
+            return .boolean(hasProperty(object, try toPropertyKey(left)))
+        default: throw JSError.syntax("unsupported binary operator '\(operation)'")
+        }
+    }
+
+    // MARK: Calls
+
+    func call(_ function: JSValue, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+        guard case .object(let object) = function, let callable = object.callable else {
+            throw JSError.type("value is not a function")
+        }
+        if case .user(let node, let closure) = callable {
+            guard node.kind == .normal else {
+                throw JSError.type("a class constructor cannot be invoked without 'new'")
+            }
+            return try callUser(node, closure: closure, function: object, this: this, arguments)
+        }
+        guard nativeDepth < JSInterpreter.maximumNativeDepth else {
+            throw JSError.range("native call nesting is too deep")
+        }
+        nativeDepth += 1
+        defer { nativeDepth -= 1 }
+        switch callable {
+        case .native(let body):
+            do { return try body(arguments) } catch let error as JSError { throw error } catch let error
+                as JSThrow
+            { throw error } catch { throw JSError.host(String(describing: error)) }
+        case .host(let name): return try callHost(name, arguments: arguments)
+        case .builtin(let body, _): return try body(self, this, arguments, nil)
+        case .bound(let target, let boundThis, let boundArguments):
+            return try call(.object(target), this: boundThis, boundArguments + arguments)
+        case .user: return .undefined
+        }
+    }
+
+    private func callHost(_ name: String, arguments: [JSValue]) throws -> JSValue {
+        guard let body = hostFunctions[name] else {
+            throw JSError.reference("host function '\(name)' is unavailable")
+        }
+        do { return try body(arguments) } catch let error as JSError { throw error } catch {
+            throw JSError.host(String(describing: error))
+        }
+    }
+
+    func construct(_ constructor: JSObject, _ arguments: [JSValue], newTarget: JSObject? = nil) throws
+        -> JSValue
+    {
+        let target = newTarget ?? constructor
+        switch constructor.callable {
+        case .user(let node, let closure) where JSInterpreter.isConstructor(constructor):
+            if node.kind == .derivedConstructor {
+                if node.isDefaultConstructor {
+                    // The default derived constructor forwards its arguments without iterating them.
+                    guard let parent = self.prototype(of: constructor), JSInterpreter.isConstructor(parent)
+                    else { throw JSError.type("the superclass is not a constructor") }
+                    guard callDepth < limits.maximumCallDepth else {
+                        throw JSError.range("maximumCallDepth reached")
+                    }
+                    callDepth += 1
+                    defer { callDepth -= 1 }
+                    let result = try construct(parent, arguments, newTarget: target)
+                    if case .object(let object) = result { try initializeInstance(object, of: constructor) }
+                    return result
+                }
+                let (result, scope) = try runUser(
+                    node, closure: closure, function: constructor, this: nil, arguments, newTarget: target)
+                if case .object = result { return result }
+                guard case .undefined = result else {
+                    throw JSError.type("a derived constructor may only return an object or undefined")
+                }
+                guard let this = scope.thisValue else {
+                    throw JSError.reference("'super' must be called before a derived constructor returns")
+                }
+                return this
+            }
+            var prototype = objectPrototype
+            if case .object(let declared) = try get(target, "prototype") { prototype = declared }
+            let object = makeObject(prototype: prototype)
+            try initializeInstance(object, of: constructor)
+            let (result, _) = try runUser(
+                node, closure: closure, function: constructor, this: .object(object), arguments,
+                newTarget: target)
+            if case .object = result { return result }
+            return .object(object)
+        case .builtin(let body, constructs: true):
+            guard nativeDepth < JSInterpreter.maximumNativeDepth else {
+                throw JSError.range("native call nesting is too deep")
+            }
+            nativeDepth += 1
+            defer { nativeDepth -= 1 }
+            return try body(self, .undefined, arguments, target)
+        case .bound(let boundTarget, _, let boundArguments):
+            return try construct(
+                boundTarget, boundArguments + arguments,
+                newTarget: target === constructor ? boundTarget : target)
+        case .native, .host: return try call(.object(constructor), this: .undefined, arguments)
+        default: throw JSError.type("value is not a constructor")
+        }
+    }
+
+    /// The prototype for an object created by an intrinsic constructor.
+    func prototype(forNew newTarget: JSObject?, default fallback: JSObject) throws -> JSObject {
+        guard let newTarget, case .object(let prototype) = try get(newTarget, "prototype") else {
+            return fallback
+        }
+        return prototype
+    }
+
+    func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
+        let function = makeObject(prototype: functionPrototype, kind: .function)
+        var closure = scope
+        if node.bindsOwnName, let name = node.name {
+            closure = makeScope(parent: scope)
+            closure.bindings[name] = JSScope.Binding(
+                value: .object(function), mutable: false, throwsOnAssignment: false)
+        }
+        function.callable = .user(node, closure)
+        function.defineOwn(
+            "length",
+            JSProperty(
+                slot: .data(.number(Double(node.formals == nil ? node.parameters.count : node.length))),
+                writable: false, enumerable: false))
+        function.defineOwn(
+            "name",
+            JSProperty(
+                slot: .data(.string(node.name ?? node.inferredName ?? "")), writable: false, enumerable: false
+            ))
+        if !node.isArrow, !node.isMethod {
+            let prototype = makeObject()
+            prototype.defineOwn("constructor", .hidden(.object(function)))
+            function.defineOwn(
+                "prototype",
+                JSProperty(slot: .data(.object(prototype)), enumerable: false, configurable: false))
+        }
+        return function
+    }
+
+    func callUser(
+        _ node: JSFunctionNode,
+        closure: JSScope,
+        function: JSObject,
+        this: JSValue,
+        _ arguments: [JSValue]
+    ) throws -> JSValue {
+        try runUser(node, closure: closure, function: function, this: this, arguments, newTarget: nil).0
+    }
+
+    /// Calls a function defined by a script. A nil `this` leaves it unbound until `super` returns.
+    /// The second result is the function environment, which holds the final `this` value.
+    func runUser(
+        _ node: JSFunctionNode,
+        closure: JSScope,
+        function: JSObject,
+        this: JSValue?,
+        _ arguments: [JSValue],
+        newTarget: JSObject?
+    ) throws -> (JSValue, JSScope) {
+        guard callDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
+        callDepth += 1
+        let savedStrict = strict
+        defer {
+            callDepth -= 1
+            strict = savedStrict
+        }
+
+        let functionScope = makeScope(parent: closure)
+        var scope = functionScope
+        scope.isVarScope = true
+        if !node.isArrow {
+            scope.function = function
+            scope.newTarget = newTarget
+            switch this {
+            case nil: scope.awaitsSuper = true
+            case .undefined?, .null?: scope.thisValue = node.strict ? this : .object(globalObject)
+            case .object?: scope.thisValue = this
+            case .some(let value): scope.thisValue = node.strict ? value : .object(try toObject(value))
+            }
+        }
+        strict = node.strict
+        // The environment of the parameters. With parameter expressions in non-strict code it is nested
+        // in the function environment, which then only receives variables declared by `eval`.
+        if node.formals == nil {
+            for (index, parameter) in node.parameters.enumerated() {
+                scope.declare(parameter, arguments.at(index))
+            }
+        } else {
+            if !node.strict { scope = makeScope(parent: scope) }
+            // Parameters are in their temporal dead zone until their own initializer has run.
+            for name in node.parameters {
+                scope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false)
+            }
+        }
+        if node.usesArguments, !node.isArrow, !node.parameters.contains("arguments") {
+            let object = makeObject(prototype: objectPrototype, kind: .arguments)
+            for (index, value) in arguments.enumerated() {
+                object.defineOwn(String(index), JSProperty(slot: .data(value)))
+            }
+            object.defineOwn("length", .hidden(.number(Double(arguments.count))))
+            if let arrayValues {
+                object.defineOwn(.symbol(symbols.iterator), .hidden(.object(arrayValues)))
+            }
+            if node.strict || node.formals != nil {
+                object.defineOwn(
+                    "callee",
+                    JSProperty(
+                        slot: .accessor(getter: throwTypeError, setter: throwTypeError), writable: false,
+                        enumerable: false, configurable: false))
+            } else {
+                object.defineOwn("callee", .hidden(.object(function)))
+                object.parameterScope = scope
+                for (index, parameter) in node.parameters.enumerated() where index < arguments.count {
+                    object.mappedParameters[String(index)] = parameter
+                }
+                // A repeated name mirrors only its last parameter.
+                for (index, parameter) in node.parameters.enumerated()
+                where node.parameters[(index + 1)...].contains(parameter) {
+                    object.mappedParameters[String(index)] = nil
+                }
+            }
+            scope.declare("arguments", .object(object))
+        }
+        var bodyScope = scope
+        if let formals = node.formals {
+            for (index, formal) in formals.enumerated() {
+                if formal.isRest {
+                    let rest = makeArray(Array(arguments.dropFirst(index)))
+                    try bind(formal.element.pattern, to: .object(rest), mode: .parameter, in: scope)
+                } else {
+                    try bind(formal.element, mode: .parameter, in: scope) { arguments.at(index) }
+                }
+            }
+            // The body gets its own variable environment so that closures in initializers do not see it.
+            bodyScope = makeScope(parent: scope)
+            bodyScope.isVarScope = true
+            for name in node.varNames {
+                bodyScope.declare(name, scope.bindings[name]?.value ?? .undefined)
+            }
+        } else {
+            for name in node.varNames where scope.bindings[name] == nil { scope.declare(name, .undefined) }
+        }
+        instantiate(node.declarations, in: bodyScope)
+
+        for statement in node.body {
+            if case .returned(let value) = try execute(statement, in: bodyScope) {
+                return (value, functionScope)
+            }
+        }
+        return (.undefined, functionScope)
+    }
+
+    // MARK: Declarations
+
+    func instantiate(_ declarations: JSDeclarations, in scope: JSScope) {
+        for lexical in declarations.lexicals {
+            scope.bindings[lexical.name] = JSScope.Binding(
+                value: .undefined, initialized: false, mutable: !lexical.isConstant, lexical: true)
+        }
+        for node in declarations.functions {
+            guard let name = node.name else { continue }
+            scope.declare(name, .object(makeFunction(node, scope: scope)))
+        }
+    }
+
+    /// `GlobalDeclarationInstantiation`.
+    private func instantiateGlobalDeclarations(of program: JSProgramNode) throws {
+        let functionNames = program.declarations.functions.compactMap(\.name)
+        for lexical in program.declarations.lexicals {
+            let existing = globalObject.ownProperty(lexical.name)
+            if globalScope.bindings[lexical.name] != nil
+                || (existing != nil && existing?.configurable == false)
+            {
+                throw JSThrow(
+                    value: .object(makeError("SyntaxError", "'\(lexical.name)' has already been declared")))
+            }
+        }
+        for name in program.varNames + functionNames where globalScope.bindings[name] != nil {
+            throw JSThrow(value: .object(makeError("SyntaxError", "'\(name)' has already been declared")))
+        }
+        for name in functionNames where !canDeclareGlobalFunction(name) {
+            throw JSError.type("cannot declare global function '\(name)'")
+        }
+        for name in program.varNames where globalObject.ownProperty(name) == nil && !globalObject.extensible {
+            throw JSError.type("cannot declare global variable '\(name)'")
+        }
+        for lexical in program.declarations.lexicals {
+            globalScope.bindings[lexical.name] = JSScope.Binding(
+                value: .undefined, initialized: false, mutable: !lexical.isConstant)
+        }
+        for node in program.declarations.functions {
+            guard let name = node.name else { continue }
+            createGlobalFunctionBinding(name, makeFunction(node, scope: globalScope), deletable: false)
+        }
+        for name in program.varNames where globalObject.ownProperty(name) == nil {
+            globalObject.defineOwn(name, JSProperty(slot: .data(.undefined), configurable: false))
+        }
+    }
+
+    /// `CanDeclareGlobalFunction`.
+    private func canDeclareGlobalFunction(_ name: String) -> Bool {
+        guard let existing = globalObject.ownProperty(name) else { return globalObject.extensible }
+        if existing.configurable { return true }
+        if case .data = existing.slot { return existing.writable && existing.enumerable }
+        return false
+    }
+
+    /// `CreateGlobalFunctionBinding`.
+    private func createGlobalFunctionBinding(_ name: String, _ function: JSObject, deletable: Bool) {
+        if let existing = globalObject.ownProperty(name), !existing.configurable {
+            // A non-configurable global keeps its attributes and takes the new function as its value.
+            var updated = existing
+            updated.slot = .data(.object(function))
+            globalObject.defineOwn(name, updated)
+        } else {
+            globalObject.defineOwn(name, JSProperty(slot: .data(.object(function)), configurable: deletable))
+        }
+    }
+
+    // MARK: Identifier resolution
+
+    /// Finds the scope that binds `name`, or nil when the reference is unresolvable.
+    func lookup(_ name: String, in scope: JSScope) -> JSScope? {
+        var current: JSScope? = scope
+        while let candidate = current {
+            if let object = candidate.object {
+                if hasProperty(object, name) { return candidate }
+            } else if candidate.bindings[name] != nil {
+                return candidate
+            }
+            current = candidate.parent
+        }
+        return nil
+    }
+
+    func readBinding(_ name: String, in holder: JSScope) throws -> JSValue {
+        if let object = holder.object { return try get(object, name) }
+        guard let binding = holder.bindings[name] else { return .undefined }
+        guard binding.initialized else {
+            throw JSError.reference("cannot access '\(name)' before initialization")
+        }
+        return binding.value
+    }
+
+    func readIdentifier(_ name: String, in scope: JSScope) throws -> JSValue {
+        guard let holder = lookup(name, in: scope) else {
+            throw JSError.reference("'\(name)' is not defined")
+        }
+        return try readBinding(name, in: holder)
+    }
+
+    /// `PutValue` for an identifier reference that was resolved to `holder` before its value was computed.
+    func writeBinding(_ name: String, _ value: JSValue, in holder: JSScope?) throws {
+        guard let holder else {
+            guard !strict else { throw JSError.reference("'\(name)' is not defined") }
+            _ = try set(globalObject, name, value, receiver: .object(globalObject))
+            return
+        }
+        if let object = holder.object {
+            // In strict code the binding must still exist when the assignment happens.
+            if strict, !hasProperty(object, name) { throw JSError.reference("'\(name)' is not defined") }
+            let accepted = try set(object, name, value, receiver: .object(object))
+            if !accepted, strict { throw JSError.type("cannot assign to read-only property '\(name)'") }
+            return
+        }
+        guard let binding = holder.bindings[name] else { return }
+        guard binding.initialized else {
+            throw JSError.reference("cannot access '\(name)' before initialization")
+        }
+        guard binding.mutable else {
+            if binding.throwsOnAssignment || strict {
+                throw JSError.type("assignment to constant variable '\(name)'")
+            }
+            return
+        }
+        holder.bindings[name]?.value = value
+    }
+
+    func thisValue(in scope: JSScope) throws -> JSValue {
+        var current: JSScope? = scope
+        while let candidate = current {
+            if let value = candidate.thisValue { return value }
+            if candidate.awaitsSuper {
+                throw JSError.reference("'super' must be called before 'this' is used")
+            }
+            current = candidate.parent
+        }
+        return .undefined
+    }
+
+    func varScope(of scope: JSScope) -> JSScope {
+        var current = scope
+        while !current.isVarScope, let parent = current.parent { current = parent }
+        return current
+    }
+
+    // MARK: Eval
+
+    /// `PerformEval`. `callerScope` is set for a direct call.
+    func performEval(_ argument: JSValue, callerScope: JSScope?) throws -> JSValue {
+        guard case .string(let source) = argument else { return argument }
+        let isDirect = callerScope != nil
+        let program: JSProgramNode
+        do {
+            var context = JSParser.EvalContext()
+            if let callerScope, let function = functionScope(of: callerScope)?.function {
+                context.allowsNewTarget = true
+                context.allowsSuperProperty = function.homeObject != nil
+                if case .user(let node, _) = function.callable {
+                    context.allowsSuperCall = node.kind == .derivedConstructor
+                    context.forbidsArguments = node.forbidsArguments
+                }
+            }
+            var enclosing = callerScope
+            while let scope = enclosing {
+                if let names = scope.privateNames { context.privateNames.formUnion(names.keys) }
+                enclosing = scope.parent
+            }
+            program = try parse(source, strict: isDirect && strict, context: context)
+        } catch let failure as JSSyntaxFailure {
+            throw JSThrow(value: .object(makeError("SyntaxError", failure.message)))
+        }
+        let outer = callerScope ?? globalScope
+        let scope = makeScope(parent: outer)
+        let variables: JSScope
+        if program.strict {
+            scope.isVarScope = true
+            variables = scope
+        } else {
+            variables = varScope(of: outer)
+        }
+        // `EvalDeclarationInstantiation`.
+        let functionNames = program.declarations.functions.compactMap(\.name)
+        if !program.strict {
+            let declared = program.varNames + functionNames
+            var current: JSScope? = outer
+            while let candidate = current, candidate !== variables {
+                if candidate.object == nil, !candidate.isCatchParameter,
+                    let name = declared.first(where: { candidate.bindings[$0] != nil })
+                {
+                    throw JSThrow(
+                        value: .object(makeError("SyntaxError", "'\(name)' has already been declared")))
+                }
+                current = candidate.parent
+            }
+            if let name = declared.first(where: { variables.bindings[$0]?.lexical == true }) {
+                throw JSThrow(value: .object(makeError("SyntaxError", "'\(name)' has already been declared")))
+            }
+        }
+        let isGlobal = variables === globalObjectScope
+        if isGlobal {
+            for name in functionNames where !canDeclareGlobalFunction(name) {
+                throw JSError.type("cannot declare global function '\(name)'")
+            }
+            for name in program.varNames
+            where globalObject.ownProperty(name) == nil && !globalObject.extensible {
+                throw JSError.type("cannot declare global variable '\(name)'")
+            }
+        }
+        instantiate(JSDeclarations(lexicals: program.declarations.lexicals), in: scope)
+        for node in program.declarations.functions {
+            guard let name = node.name else { continue }
+            let function = makeFunction(node, scope: scope)
+            if isGlobal {
+                createGlobalFunctionBinding(name, function, deletable: true)
+            } else if let object = variables.object {
+                object.defineOwn(name, JSProperty(slot: .data(.object(function))))
+            } else if variables.bindings[name] != nil {
+                variables.bindings[name]?.value = .object(function)
+            } else {
+                variables.bindings[name] = JSScope.Binding(
+                    value: .object(function), deletable: !program.strict)
+            }
+        }
+        if let object = variables.object {
+            for name in program.varNames where object.ownProperty(name) == nil {
+                object.defineOwn(name, JSProperty(slot: .data(.undefined)))
+            }
+        } else {
+            for name in program.varNames where variables.bindings[name] == nil {
+                variables.bindings[name] = JSScope.Binding(value: .undefined, deletable: !program.strict)
+            }
+        }
+        let savedStrict = strict
+        strict = program.strict
+        defer { strict = savedStrict }
+        if case .normal(let value) = try executeList(program.body, in: scope) { return value ?? .undefined }
+        return .undefined
+    }
+}

@@ -1,0 +1,172 @@
+import Foundation
+
+@testable import JavaScript
+
+enum Test262Mode: String, CaseIterable, Sendable {
+    case sloppy
+    case strict
+}
+
+enum Test262Outcome: Equatable, Sendable {
+    case pass
+    /// The test needs something the engine does not claim to support. The reason names it.
+    case skip(String)
+    /// The engine ran the test and produced the wrong result. The category groups similar failures.
+    case fail(category: String, detail: String)
+}
+
+/// Runs Test262 test files against the interpreter by the rules of Test262's INTERPRETING.md.
+struct Test262Runner {
+    /// Features from Test262's `features.txt` that the engine implements. A test that names any other
+    /// feature is skipped and reported, never counted as a pass.
+    static let supportedFeatures: Set<String> = [
+        "let", "const", "arrow-function", "template", "optional-chaining", "coalesce-expression",
+        "logical-assignment-operators", "exponentiation", "numeric-separator-literal",
+        "optional-catch-binding", "globalThis", "computed-property-names", "json-superset",
+        "string-trimming", "Object.is", "Array.prototype.includes", "String.prototype.includes",
+        "String.prototype.endsWith", "Symbol", "Symbol.toPrimitive", "Symbol.hasInstance",
+        "Symbol.toStringTag", "Symbol.prototype.description", "Symbol.asyncIterator", "Symbol.match",
+        "Symbol.matchAll", "Symbol.replace", "Symbol.search", "Symbol.split", "Symbol.species",
+        "Symbol.isConcatSpreadable",
+        "Symbol.iterator", "destructuring-binding", "destructuring-assignment", "default-parameters",
+        "rest-parameters", "object-rest", "object-spread", "class", "new.target", "super", "Reflect",
+        "Reflect.construct", "Map", "Set", "WeakMap", "WeakSet", "symbols-as-weakmap-keys",
+        "class-fields-public", "class-fields-private", "class-methods-private",
+        "class-static-fields-public", "class-static-fields-private", "class-static-methods-private",
+        "class-static-block", "class-fields-private-in", "hashbang",
+        "error-cause", "Error.isError", "u180e",
+    ]
+
+    /// Flags that require host behaviour the engine does not have: module loading, an event loop
+    /// and shared memory agents.
+    static let unsupportedFlags: Set<String> = ["module", "async", "CanBlockIsFalse", "CanBlockIsTrue"]
+
+    /// The engine's default limits. A test that exhausts them is a failure in the `limit` category.
+    static let limits = JSExecutionLimits()
+
+    let harnessDirectory: URL
+
+    /// The modes a test runs in. `onlyStrict`, `noStrict` and `raw` restrict it to one.
+    static func modes(for metadata: Test262Metadata) -> [Test262Mode] {
+        if metadata.flags.contains("onlyStrict") { return [.strict] }
+        if metadata.flags.contains("noStrict") || metadata.flags.contains("raw") { return [.sloppy] }
+        return Test262Mode.allCases
+    }
+
+    func run(source: String, metadata: Test262Metadata, mode: Test262Mode) -> Test262Outcome {
+        if let flag = metadata.flags.sorted().first(where: Test262Runner.unsupportedFlags.contains) {
+            return .skip("flag: \(flag)")
+        }
+        if let feature = metadata.features.first(where: { !Test262Runner.supportedFeatures.contains($0) }) {
+            return .skip("feature: \(feature)")
+        }
+
+        let context = JSContext(limits: Test262Runner.limits)
+        let interpreter = context.interpreter
+        defer { interpreter.releaseObjectGraph() }
+        interpreter.installTest262Host()
+
+        if !metadata.flags.contains("raw") {
+            for name in ["assert.js", "sta.js"] + metadata.includes {
+                guard
+                    let include = try? String(
+                        contentsOf: harnessDirectory.appending(path: name), encoding: .utf8)
+                else { return .skip("include: \(name)") }
+                do {
+                    _ = try interpreter.run(try interpreter.parse(include))
+                } catch {
+                    return .fail(
+                        category: "harness", detail: "\(name): \(describe(error, interpreter).detail)")
+                }
+            }
+        }
+
+        // INTERPRETING.md: strict mode runs prepend the directive to the unmodified source.
+        let text = mode == .strict ? "\"use strict\";\n" + source : source
+        let program: JSProgramNode
+        do {
+            program = try interpreter.parse(text)
+        } catch let failure as JSSyntaxFailure {
+            if failure.unsupported {
+                return .fail(category: "unsupported-syntax", detail: failure.message)
+            }
+            if let negative = metadata.negative, negative.phase == "parse" {
+                return negative.type == "SyntaxError"
+                    ? .pass
+                    : .fail(category: "wrong-error", detail: "expected \(negative.type), got SyntaxError")
+            }
+            return .fail(category: "syntax-error", detail: failure.message)
+        } catch {
+            return .fail(category: "limit", detail: String(describing: error))
+        }
+        if let negative = metadata.negative, negative.phase == "parse" {
+            return .fail(category: "missing-early-error", detail: "expected \(negative.type) while parsing")
+        }
+        if let negative = metadata.negative, negative.phase == "resolution" {
+            return .skip("negative phase: resolution")
+        }
+
+        do {
+            _ = try interpreter.run(program)
+        } catch {
+            let thrown = describe(error, interpreter)
+            if thrown.isLimit { return .fail(category: "limit", detail: thrown.detail) }
+            if let negative = metadata.negative {
+                return thrown.type == negative.type
+                    ? .pass
+                    : .fail(
+                        category: "wrong-error", detail: "expected \(negative.type), got \(thrown.detail)")
+            }
+            let category = thrown.type == "Test262Error" ? "assertion" : "exception: \(thrown.type)"
+            return .fail(category: category, detail: thrown.detail)
+        }
+        if let negative = metadata.negative {
+            return .fail(category: "missing-runtime-error", detail: "expected \(negative.type) to be thrown")
+        }
+        return .pass
+    }
+
+    private struct Thrown {
+        var type: String
+        var detail: String
+        var isLimit = false
+    }
+
+    /// Names the constructor of an uncaught exception, as the negative `type` check requires.
+    private func describe(_ error: Error, _ interpreter: JSInterpreter) -> Thrown {
+        let limitMarkers = ["is too deep", "maximumCallDepth reached"]
+        if let failure = error as? JSSyntaxFailure {
+            return Thrown(type: "SyntaxError", detail: "SyntaxError: \(failure.message)")
+        }
+        if let engineError = error as? JSError {
+            let detail = engineError.description
+            switch engineError {
+            case .syntax: return Thrown(type: "SyntaxError", detail: detail)
+            case .reference: return Thrown(type: "ReferenceError", detail: detail)
+            case .type: return Thrown(type: "TypeError", detail: detail)
+            case .range(let message):
+                return Thrown(
+                    type: "RangeError", detail: detail,
+                    isLimit: limitMarkers.contains(where: message.contains))
+            case .budgetExceeded: return Thrown(type: "budget", detail: detail, isLimit: true)
+            case .host: return Thrown(type: "HostError", detail: detail)
+            }
+        }
+        guard let thrown = error as? JSThrow else {
+            return Thrown(type: "unknown", detail: String(describing: error))
+        }
+        guard case .object(let object) = thrown.value else {
+            return Thrown(type: "primitive", detail: "threw \(thrown.value.description)")
+        }
+        var type = "object"
+        if case .object(let constructor)? = try? interpreter.get(object, "constructor"),
+            case .string(let name)? = try? interpreter.get(constructor, "name")
+        {
+            type = name
+        }
+        var message = ""
+        if case .string(let text)? = try? interpreter.get(object, "message") { message = text }
+        let isLimit = type == "RangeError" && limitMarkers.contains(where: message.contains)
+        return Thrown(type: type, detail: "\(type): \(message)", isLimit: isLimit)
+    }
+}

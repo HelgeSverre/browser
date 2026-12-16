@@ -1,371 +1,811 @@
 import Foundation
 
-final class JSEvaluator {
-    private static let maximumStatementDepth = 128
-    private static let maximumExpressionDepth = 32
-    private static let shiftCountMask: Int32 = 0x1F
+/// The completion record of a statement. A JavaScript `throw` travels as a Swift error instead.
+enum JSCompletion {
+    case normal(JSValue?)
+    case breakTo(String?, JSValue?)
+    case continueTo(String?, JSValue?)
+    case returned(JSValue)
+}
 
-    private enum LoopIterationOutcome {
-        case completed(JSValue)
-        case continued
-        case broken
-    }
+/// Raised inside an optional chain when its base is `undefined` or `null`.
+private struct JSOptionalChainExit: Error {}
 
-    private enum ArrayHigherOrderMethod: String {
-        case map, filter, find, some, every, forEach
-    }
+private enum JSLoopStep {
+    case proceed
+    case exit(JSCompletion)
+}
 
-    private unowned let context: JSContext
-    private var stepsRemaining: Int
-    private var callDepth = 0
-    private var statementDepth = 0
-    private var expressionDepth = 0
+extension JSInterpreter {
+    // MARK: Statements
 
-    init(context: JSContext, stepsRemaining: Int) {
-        self.context = context
-        self.stepsRemaining = stepsRemaining
-    }
-
-    func evaluate(_ statement: JSStatement, in scope: JSScope) throws -> JSValue {
-        do { return try execute(statement, in: scope) } catch let signal as JSSignal {
-            switch signal {
-            case .returned(let value): return value
-            case .thrown(let value): throw JSError.host("uncaught JavaScript throw: \(value.description)")
-            case .broken, .continued: throw JSError.syntax("loop control outside a loop")
+    func executeList(_ statements: [JSStatement], in scope: JSScope) throws -> JSCompletion {
+        var value: JSValue?
+        for statement in statements {
+            switch try execute(statement, in: scope) {
+            case .normal(let result): value = result ?? value
+            case .breakTo(let label, let result): return .breakTo(label, result ?? value)
+            case .continueTo(let label, let result): return .continueTo(label, result ?? value)
+            case .returned(let result): return .returned(result)
             }
         }
+        return .normal(value)
     }
 
-    private func step() throws {
-        guard stepsRemaining > 0 else { throw JSError.budgetExceeded("maximumSteps reached") }
-        stepsRemaining -= 1
+    func execute(_ statement: JSStatement, in scope: JSScope) throws -> JSCompletion {
+        try execute(statement, in: scope, labels: [])
     }
 
-    private func execute(_ statement: JSStatement, in scope: JSScope) throws -> JSValue {
+    private func execute(_ statement: JSStatement, in scope: JSScope, labels: [String]) throws -> JSCompletion
+    {
         try step()
-        guard statementDepth < Self.maximumStatementDepth else {
+        guard statementDepth < JSInterpreter.maximumStatementDepth else {
             throw JSError.range("statement nesting is too deep")
         }
         statementDepth += 1
         defer { statementDepth -= 1 }
+
         switch statement {
-        case .empty: return .undefined
-        case .expression(let expression): return try evaluate(expression, in: scope)
-        case .block(let statements):
-            var value: JSValue = .undefined
-            for statement in statements { value = try execute(statement, in: scope) }
-            return value
-        case .variable(let name, let initializer):
-            let value = try initializer.map { try evaluate($0, in: scope) } ?? .undefined
-            scope.define(name, value: value)
-            return .undefined
-        case .function(let name, let parameters, let body):
-            scope.define(
-                name,
-                value: .object(
-                    JSObject(callable: .user(parameters: parameters, body: body, closure: scope))))
-            return .undefined
+        case .empty, .debugger, .function: break
+        case .classDeclaration(let node):
+            guard let name = node.name else { break }
+            scope.bindings[name] = JSScope.Binding(value: try evaluateClass(node, in: scope), lexical: true)
+        case .expression(let expression): return .normal(try evaluate(expression, in: scope))
+        case .block(let block): return try executeBlock(block, in: scope)
+        case .variable(let kind, let declarators):
+            try declare(kind, declarators, in: scope)
         case .return(let expression):
-            throw JSSignal.returned(try expression.map { try evaluate($0, in: scope) } ?? .undefined)
-        case .if(let condition, let thenBranch, let elseBranch):
-            return try JSConversions.truthy(evaluate(condition, in: scope))
-                ? execute(thenBranch, in: scope)
-                : (try elseBranch.map { try execute($0, in: scope) } ?? .undefined)
+            return .returned(try expression.map { try evaluate($0, in: scope) } ?? .undefined)
+        case .if:
+            // An `else if` chain runs as a loop so that its length does not consume statement depth.
+            var current = statement
+            while case .if(let condition, let consequent, let alternative) = current {
+                if JSInterpreter.toBoolean(try evaluate(condition, in: scope)) {
+                    return completionValue(try execute(consequent, in: scope))
+                }
+                guard let alternative else { return .normal(.undefined) }
+                current = alternative
+                if case .if = current { try step() }
+            }
+            return completionValue(try execute(current, in: scope))
         case .while(let condition, let body):
             var value: JSValue = .undefined
-            while try JSConversions.truthy(evaluate(condition, in: scope)) {
-                switch try executeLoopBody(body, in: scope) {
-                case .completed(let result): value = result
-                case .continued: continue
-                case .broken: return value
+            while JSInterpreter.toBoolean(try evaluate(condition, in: scope)) {
+                if case .exit(let completion) = loopStep(try execute(body, in: scope), labels, &value) {
+                    return completion
                 }
             }
-            return value
-        case .for(let initializer, let condition, let increment, let body):
-            if let initializer { _ = try execute(initializer, in: scope) }
+            return .normal(value)
+        case .doWhile(let body, let condition):
             var value: JSValue = .undefined
-            while try condition.map({ try JSConversions.truthy(evaluate($0, in: scope)) }) ?? true {
-                switch try executeLoopBody(body, in: scope) {
-                case .completed(let result): value = result
-                case .continued: break
-                case .broken: return value
+            repeat {
+                if case .exit(let completion) = loopStep(try execute(body, in: scope), labels, &value) {
+                    return completion
                 }
-                if let increment { _ = try evaluate(increment, in: scope) }
+            } while JSInterpreter.toBoolean(try evaluate(condition, in: scope))
+            return .normal(value)
+        case .for(let initializer, let test, let update, let body, let perIteration):
+            return try executeFor(initializer, test, update, body, perIteration, in: scope, labels: labels)
+        case .forIn(let kind, let target, let object, let body, let isOf):
+            return try executeForIn(kind, target, object, body, isOf: isOf, in: scope, labels: labels)
+        case .break(let label): return .breakTo(label, nil)
+        case .continue(let label): return .continueTo(label, nil)
+        case .throw(let expression): throw JSThrow(value: try evaluate(expression, in: scope))
+        case .try(let block, let parameter, let handler, let finalizer):
+            return try executeTry(block, parameter, handler, finalizer, in: scope)
+        case .switch(let discriminant, let cases, let declarations):
+            return try executeSwitch(discriminant, cases, declarations, in: scope)
+        case .labeled(let label, let body):
+            let completion = try execute(body, in: scope, labels: labels + [label])
+            if case .breakTo(let target, let value) = completion, target == label {
+                return .normal(value ?? .undefined)
             }
-            return value
-        case .break: throw JSSignal.broken
-        case .continue: throw JSSignal.continued
-        case .throw(let expression): throw JSSignal.thrown(try evaluate(expression, in: scope))
+            return completion
+        case .with(let object, let body):
+            let target = try toObject(try evaluate(object, in: scope))
+            let inner = makeScope(parent: scope)
+            inner.object = target
+            inner.isWith = true
+            return completionValue(try execute(body, in: inner))
+        }
+        return .normal(nil)
+    }
+
+    /// `UpdateEmpty(completion, undefined)`.
+    private func completionValue(_ completion: JSCompletion) -> JSCompletion {
+        switch completion {
+        case .normal(let value): return .normal(value ?? .undefined)
+        case .breakTo(let label, let value): return .breakTo(label, value ?? .undefined)
+        case .continueTo(let label, let value): return .continueTo(label, value ?? .undefined)
+        case .returned: return completion
         }
     }
 
-    private func executeLoopBody(_ body: JSStatement, in scope: JSScope) throws -> LoopIterationOutcome {
+    /// Applies the completion of a loop body. `value` is the completion value of the loop so far.
+    private func loopStep(_ completion: JSCompletion, _ labels: [String], _ value: inout JSValue)
+        -> JSLoopStep
+    {
+        switch completion {
+        case .normal(let result):
+            if let result { value = result }
+            return .proceed
+        case .continueTo(let label, let result):
+            if let result { value = result }
+            if let label, !labels.contains(label) { return .exit(.continueTo(label, value)) }
+            return .proceed
+        case .breakTo(let label, let result):
+            if let result { value = result }
+            return .exit(label == nil ? .normal(value) : .breakTo(label, value))
+        case .returned: return .exit(completion)
+        }
+    }
+
+    private func executeBlock(_ block: JSBlockNode, in scope: JSScope) throws -> JSCompletion {
+        guard !block.declarations.isEmpty else { return try executeList(block.statements, in: scope) }
+        let inner = makeScope(parent: scope)
+        instantiate(block.declarations, in: inner)
+        for node in block.declarations.functions where node.hoistsToVarScope {
+            // Annex B.3.3: the function also becomes the value of the enclosing `var`.
+            guard let name = node.name, let value = inner.bindings[name]?.value else { continue }
+            let variables = varScope(of: scope)
+            if let object = variables.object {
+                _ = try set(object, name, value, receiver: .object(object))
+            } else {
+                variables.declare(name, value)
+            }
+        }
+        return try executeList(block.statements, in: inner)
+    }
+
+    private func declare(_ kind: JSVariableKind, _ declarators: [JSVariableDeclarator], in scope: JSScope)
+        throws
+    {
+        for declarator in declarators {
+            if let pattern = declarator.pattern {
+                let value = try declarator.initializer.map { try evaluate($0, in: scope) } ?? .undefined
+                try bind(
+                    pattern, to: value, mode: kind == .var ? .variable : .lexical(mutable: kind == .let),
+                    in: scope)
+                continue
+            }
+            switch kind {
+            case .var:
+                guard let initializer = declarator.initializer else { continue }
+                let holder = lookup(declarator.name, in: scope)
+                let value = try evaluate(initializer, in: scope)
+                try writeBinding(declarator.name, value, in: holder)
+            case .let, .const:
+                let value = try declarator.initializer.map { try evaluate($0, in: scope) } ?? .undefined
+                scope.bindings[declarator.name] = JSScope.Binding(
+                    value: value, mutable: kind == .let, lexical: true)
+            }
+        }
+    }
+
+    private func copyBindings(of scope: JSScope) -> JSScope {
+        let copy = makeScope(parent: scope.parent)
+        copy.bindings = scope.bindings
+        return copy
+    }
+
+    private func executeFor(
+        _ initializer: JSStatement?,
+        _ test: JSExpression?,
+        _ update: JSExpression?,
+        _ body: JSStatement,
+        _ perIteration: [JSLexicalName],
+        in scope: JSScope,
+        labels: [String]
+    ) throws -> JSCompletion {
+        var loopScope = scope
+        if !perIteration.isEmpty {
+            loopScope = makeScope(parent: scope)
+            instantiate(JSDeclarations(lexicals: perIteration), in: loopScope)
+        }
+        if let initializer { _ = try execute(initializer, in: loopScope) }
+        // Each iteration gets a fresh copy of the loop's lexical bindings for closures to capture.
+        if !perIteration.isEmpty { loopScope = copyBindings(of: loopScope) }
+        var value: JSValue = .undefined
+        while try test.map({ JSInterpreter.toBoolean(try evaluate($0, in: loopScope)) }) ?? true {
+            if case .exit(let completion) = loopStep(try execute(body, in: loopScope), labels, &value) {
+                return completion
+            }
+            if !perIteration.isEmpty { loopScope = copyBindings(of: loopScope) }
+            if let update { _ = try evaluate(update, in: loopScope) }
+        }
+        return .normal(value)
+    }
+
+    private func executeForIn(
+        _ kind: JSVariableKind?,
+        _ target: JSPattern,
+        _ objectExpression: JSExpression,
+        _ body: JSStatement,
+        isOf: Bool,
+        in scope: JSScope,
+        labels: [String]
+    ) throws -> JSCompletion {
+        let isLexical = kind == .let || kind == .const
+        let names = isLexical ? target.boundNames : []
+        var headScope = scope
+        if isLexical {
+            // The object expression sees the loop bindings in their temporal dead zone.
+            headScope = makeScope(parent: scope)
+            for name in names {
+                headScope.bindings[name] = JSScope.Binding(
+                    value: .undefined, initialized: false, lexical: true)
+            }
+        }
+        let subject = try evaluate(objectExpression, in: headScope)
+        var value: JSValue = .undefined
+
+        /// Binds the loop variable for one iteration and runs the body.
+        func iteration(_ item: JSValue) throws -> JSLoopStep {
+            var bodyScope = scope
+            if isLexical {
+                bodyScope = makeScope(parent: scope)
+                for name in names {
+                    bodyScope.bindings[name] = JSScope.Binding(
+                        value: .undefined, initialized: false, lexical: true)
+                }
+                try bind(target, to: item, mode: .lexical(mutable: kind == .let), in: bodyScope)
+            } else {
+                try bind(target, to: item, mode: kind == .var ? .variable : .assign, in: scope)
+            }
+            return loopStep(try execute(body, in: bodyScope), labels, &value)
+        }
+
+        if isOf {
+            let record = try getIterator(subject)
+            while let item = try iteratorStep(record) {
+                let step: JSLoopStep
+                do {
+                    step = try iteration(item)
+                } catch {
+                    if catchValue(for: error) != nil { try iteratorClose(record, afterThrow: true) }
+                    throw error
+                }
+                if case .exit(let completion) = step {
+                    try iteratorClose(record)
+                    return completion
+                }
+            }
+            return .normal(value)
+        }
+
+        if JSInterpreter.isNullish(subject) { return .normal(.undefined) }
+        var visited: Set<String> = []
+        var current: JSObject? = try toObject(subject)
+        while let holder = current {
+            for key in holder.ownKeys() {
+                try step()
+                // A key is visited once, and only if it still exists when its turn comes.
+                guard visited.insert(key).inserted, let property = holder.ownProperty(key),
+                    property.enumerable
+                else { continue }
+                if case .exit(let completion) = try iteration(.string(key)) { return completion }
+            }
+            current = prototype(of: holder)
+        }
+        return .normal(value)
+    }
+
+    private func executeTry(
+        _ block: JSBlockNode,
+        _ parameter: JSPattern?,
+        _ handler: JSBlockNode?,
+        _ finalizer: JSBlockNode?,
+        in scope: JSScope
+    ) throws -> JSCompletion {
+        var completion = JSCompletion.normal(nil)
+        var pending: Error?
         do {
-            return .completed(try execute(body, in: scope))
-        } catch let signal as JSSignal {
-            switch signal {
-            case .broken: return .broken
-            case .continued: return .continued
-            case .returned, .thrown: throw signal
+            completion = try executeBlock(block, in: scope)
+        } catch {
+            // Exhausted budgets and host failures are not observable by the script.
+            guard let thrown = catchValue(for: error) else { throw error }
+            if let handler {
+                let handlerScope = makeScope(parent: scope)
+                do {
+                    if let parameter {
+                        handlerScope.isCatchParameter = parameter.isIdentifier
+                        for name in parameter.boundNames {
+                            handlerScope.bindings[name] = JSScope.Binding(
+                                value: .undefined, initialized: false)
+                        }
+                        try bind(parameter, to: thrown, mode: .parameter, in: handlerScope)
+                    }
+                    completion = try executeBlock(handler, in: handlerScope)
+                } catch { pending = error }
+            } else {
+                pending = error
             }
         }
+        if let finalizer {
+            if let pending, catchValue(for: pending) == nil { throw pending }
+            let final = try executeBlock(finalizer, in: scope)
+            if case .normal = final {} else { return completionValue(final) }
+        }
+        if let pending { throw pending }
+        return completionValue(completion)
     }
 
-    private func evaluate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
+    private func executeSwitch(
+        _ discriminant: JSExpression,
+        _ cases: [JSSwitchCase],
+        _ declarations: JSDeclarations,
+        in scope: JSScope
+    ) throws -> JSCompletion {
+        let subject = try evaluate(discriminant, in: scope)
+        var inner = scope
+        if !declarations.isEmpty {
+            inner = makeScope(parent: scope)
+            instantiate(declarations, in: inner)
+        }
+        var start = cases.firstIndex { $0.test == nil }
+        for (index, clause) in cases.enumerated() {
+            guard let test = clause.test else { continue }
+            if JSInterpreter.isStrictlyEqual(subject, try evaluate(test, in: inner)) {
+                start = index
+                break
+            }
+        }
+        guard let start else { return .normal(.undefined) }
+        var value: JSValue = .undefined
+        for clause in cases[start...] {
+            switch try executeList(clause.body, in: inner) {
+            case .normal(let result): value = result ?? value
+            case .breakTo(let label, let result):
+                return label == nil ? .normal(result ?? value) : .breakTo(label, result ?? value)
+            case .continueTo(let label, let result): return .continueTo(label, result ?? value)
+            case .returned(let result): return .returned(result)
+            }
+        }
+        return .normal(value)
+    }
+
+    // MARK: Expressions
+
+    func evaluate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
         try step()
-        guard expressionDepth < Self.maximumExpressionDepth else {
+        guard expressionDepth < JSInterpreter.maximumExpressionDepth else {
             throw JSError.range("expression nesting is too deep")
         }
         expressionDepth += 1
         defer { expressionDepth -= 1 }
+
         switch expression {
         case .literal(let value): return value
-        case .identifier(let name):
-            guard let value = scope.get(name) else { throw JSError.reference("'\(name)' is not defined") }
-            return value
-        case .array(let expressions):
-            return .object(JSObject(elements: try expressions.map { try evaluate($0, in: scope) }))
-        case .object(let entries):
-            let object = JSObject()
-            for (name, expression) in entries { object.set(name, try evaluate(expression, in: scope)) }
-            return .object(object)
+        case .identifier(let name): return try readIdentifier(name, in: scope)
+        case .this: return try thisValue(in: scope)
+        case .class(let node): return try evaluateClass(node, in: scope)
+        case .superMember(let key):
+            let reference = try superReference(key, in: scope)
+            return try getSuper(reference, try toPropertyKey(reference.key))
+        case .superCall(let arguments): return try callSuper(arguments, in: scope)
+        case .newTarget: return functionScope(of: scope)?.newTarget.map(JSValue.object) ?? .undefined
+        case .privateMember(let object, let name):
+            let base = try evaluate(object, in: scope)
+            return try privateGet(base, try privateName(name, in: scope))
+        case .optionalPrivateMember(let object, let name):
+            let base = try evaluate(object, in: scope)
+            if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
+            return try privateGet(base, try privateName(name, in: scope))
+        case .privateIn(let name, let object):
+            guard case .object(let target) = try evaluate(object, in: scope) else {
+                throw JSError.type("the right-hand side of 'in' is not an object")
+            }
+            return .boolean(target.privateElements[try privateName(name, in: scope)] != nil)
+        case .array(let elements): return try evaluateArray(elements, in: scope)
+        case .object(let properties): return try evaluateObject(properties, in: scope)
         case .template(let strings, let expressions):
             var result = strings.first ?? ""
             for (index, expression) in expressions.enumerated() {
-                result += try evaluate(expression, in: scope).description
+                result += try toString(try evaluate(expression, in: scope))
                 result += strings[index + 1]
-            }
-            return .string(result)
-        case .conditional(let condition, let thenExpression, let elseExpression):
-            return try JSConversions.truthy(evaluate(condition, in: scope))
-                ? evaluate(thenExpression, in: scope)
-                : evaluate(elseExpression, in: scope)
-        case .function(let parameters, let body):
-            return .object(JSObject(callable: .user(parameters: parameters, body: body, closure: scope)))
-        case .unary(let operation, let expression):
-            let value = try evaluate(expression, in: scope)
-            switch operation {
-            case "!": return .boolean(!JSConversions.truthy(value))
-            case "-": return .number(-JSConversions.number(value))
-            case "+": return .number(JSConversions.number(value))
-            case "~": return .number(Double(~JSConversions.int32(value)))
-            case "void": return .undefined
-            case "typeof": return .string(typeName(of: value))
-            default: throw JSError.syntax("unsupported unary operator '\(operation)'")
-            }
-        case .binary(let left, let operation, let right):
-            let leftValue = try evaluate(left, in: scope)
-            if operation == "&&" {
-                return JSConversions.truthy(leftValue) ? try evaluate(right, in: scope) : leftValue
-            }
-            if operation == "||" {
-                return JSConversions.truthy(leftValue) ? leftValue : try evaluate(right, in: scope)
-            }
-            if operation == "??" {
-                switch leftValue {
-                case .undefined, .null: return try evaluate(right, in: scope)
-                default: return leftValue
+                guard result.utf8.count <= JSInterpreter.maximumStringLength else {
+                    throw JSError.range("invalid string length")
                 }
             }
-            return try binary(leftValue, operation, try evaluate(right, in: scope))
-        case .assignment(let target, let operation, let expression):
-            let assigned = try evaluate(expression, in: scope)
-            let value: JSValue
-            if operation == "=" {
-                value = assigned
-            } else {
-                let existing = try referenceValue(target, in: scope)
-                value = try binary(existing, String(operation.dropLast()), assigned)
+            return .string(result)
+        case .taggedTemplate(let tag, let site, let expressions):
+            let (function, receiver) = try evaluateCallee(tag, in: scope)
+            let strings = templateObject(for: site)
+            let values = try expressions.map { try evaluate($0, in: scope) }
+            guard JSInterpreter.isCallable(function) else {
+                throw JSError.type("\(JSInterpreter.describe(tag)) is not a function")
             }
-            try assign(target, value: value, in: scope)
+            return try call(function, this: receiver, [.object(strings)] + values)
+        case .conditional(let condition, let consequent, let alternative):
+            return JSInterpreter.toBoolean(try evaluate(condition, in: scope))
+                ? try evaluate(consequent, in: scope) : try evaluate(alternative, in: scope)
+        case .function(let node): return .object(makeFunction(node, scope: scope))
+        case .unary(let operation, let operand): return try evaluateUnary(operation, operand, in: scope)
+        case .binary(let left, let operation, let right):
+            let leftValue = try evaluate(left, in: scope)
+            switch operation {
+            case "&&": return JSInterpreter.toBoolean(leftValue) ? try evaluate(right, in: scope) : leftValue
+            case "||": return JSInterpreter.toBoolean(leftValue) ? leftValue : try evaluate(right, in: scope)
+            case "??": return JSInterpreter.isNullish(leftValue) ? try evaluate(right, in: scope) : leftValue
+            default: return try applyBinary(operation, leftValue, try evaluate(right, in: scope))
+            }
+        case .sequence(let expressions):
+            var value: JSValue = .undefined
+            for expression in expressions { value = try evaluate(expression, in: scope) }
             return value
+        case .assignment(let target, let operation, let value):
+            return try evaluateAssignment(target, operation, value, in: scope)
         case .update(let target, let delta, let prefix):
-            let existing = try referenceValue(target, in: scope)
-            let updated = JSValue.number(JSConversions.number(existing) + delta)
-            try assign(target, value: updated, in: scope)
-            return prefix ? updated : existing
+            return try evaluateUpdate(target, delta: delta, prefix: prefix, in: scope)
         case .member(let object, let key):
-            return try readProperty(of: object, key: key, optional: false, in: scope)
+            let base = try evaluate(object, in: scope)
+            let keyValue = try evaluate(key, in: scope)
+            return try getValue(base, try propertyKey(keyValue, of: base))
         case .optionalMember(let object, let key):
-            return try readProperty(of: object, key: key, optional: true, in: scope)
+            let base = try evaluate(object, in: scope)
+            if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
+            return try getValue(base, try toPropertyKey(try evaluate(key, in: scope)))
+        case .optionalChain(let chain):
+            do { return try evaluate(chain, in: scope) } catch is JSOptionalChainExit { return .undefined }
         case .optionalCall(let callee, let arguments):
-            let function = try evaluate(callee, in: scope)
-            if case .undefined = function { return .undefined }
-            if case .null = function { return .undefined }
-            return try evaluateAndCall(function, arguments: arguments, in: scope)
+            let (function, receiver) = try evaluateCallee(callee, in: scope)
+            if JSInterpreter.isNullish(function) { throw JSOptionalChainExit() }
+            return try call(function, this: receiver, try evaluateList(arguments, in: scope))
         case .call(let callee, let arguments):
-            if let result = try evaluateArrayHigherOrderCall(callee, arguments: arguments, in: scope) {
-                return result
+            let (function, receiver) = try evaluateCallee(callee, in: scope)
+            let values = try evaluateList(arguments, in: scope)
+            if case .identifier("eval") = callee, case .object(let object) = function, object === evalFunction
+            {
+                return try performEval(values.at(0), callerScope: scope)
             }
-            let function = try evaluate(callee, in: scope)
-            return try evaluateAndCall(function, arguments: arguments, in: scope)
-        }
-    }
-
-    private func readProperty(
-        of object: JSExpression,
-        key: JSExpression,
-        optional: Bool,
-        in scope: JSScope
-    ) throws -> JSValue {
-        let objectValue = try evaluate(object, in: scope)
-        if optional {
-            if case .undefined = objectValue { return .undefined }
-            if case .null = objectValue { return .undefined }
-        }
-        let property = propertyKey(try evaluate(key, in: scope))
-        switch objectValue {
-        case .object(let object): return object.get(property) ?? .undefined
-        case .string(let string): return JSStringBuiltins.get(property, on: string) ?? .undefined
-        default:
-            throw JSError.type("cannot read a property of \(objectValue.description)")
-        }
-    }
-
-    private func evaluateAndCall(
-        _ function: JSValue,
-        arguments: [JSExpression],
-        in scope: JSScope
-    ) throws -> JSValue {
-        let values = try arguments.map { try evaluate($0, in: scope) }
-        return try call(function, arguments: values)
-    }
-
-    private func binary(_ left: JSValue, _ operation: String, _ right: JSValue) throws -> JSValue {
-        switch operation {
-        case "+":
-            if case .string = left { return .string(left.description + right.description) }
-            if case .string = right { return .string(left.description + right.description) }
-            return .number(JSConversions.number(left) + JSConversions.number(right))
-        case "-": return .number(JSConversions.number(left) - JSConversions.number(right))
-        case "*": return .number(JSConversions.number(left) * JSConversions.number(right))
-        case "/": return .number(JSConversions.number(left) / JSConversions.number(right))
-        case "%":
-            return .number(
-                JSConversions.number(left).truncatingRemainder(dividingBy: JSConversions.number(right)))
-        case "==": return .boolean(JSConversions.equal(left, right, strict: false))
-        case "!=": return .boolean(!JSConversions.equal(left, right, strict: false))
-        case "===": return .boolean(JSConversions.equal(left, right, strict: true))
-        case "!==": return .boolean(!JSConversions.equal(left, right, strict: true))
-        case "<": return .boolean(JSConversions.number(left) < JSConversions.number(right))
-        case "<=": return .boolean(JSConversions.number(left) <= JSConversions.number(right))
-        case ">": return .boolean(JSConversions.number(left) > JSConversions.number(right))
-        case ">=": return .boolean(JSConversions.number(left) >= JSConversions.number(right))
-        case "&": return .number(Double(JSConversions.int32(left) & JSConversions.int32(right)))
-        case "|": return .number(Double(JSConversions.int32(left) | JSConversions.int32(right)))
-        case "^": return .number(Double(JSConversions.int32(left) ^ JSConversions.int32(right)))
-        case "<<":
-            return .number(Double(JSConversions.int32(left) << (JSConversions.int32(right) & Self.shiftCountMask)))
-        case ">>":
-            return .number(Double(JSConversions.int32(left) >> (JSConversions.int32(right) & Self.shiftCountMask)))
-        case ">>>":
-            return .number(Double(JSConversions.uint32(left) >> (JSConversions.int32(right) & Self.shiftCountMask)))
-        default: throw JSError.syntax("unsupported binary operator '\(operation)'")
-        }
-    }
-
-    private func evaluateArrayHigherOrderCall(
-        _ callee: JSExpression,
-        arguments: [JSExpression],
-        in scope: JSScope
-    ) throws -> JSValue? {
-        guard case .member(let receiverExpression, let keyExpression) = callee,
-            case .literal(.string(let methodName)) = keyExpression,
-            let method = ArrayHigherOrderMethod(rawValue: methodName),
-            case .object(let receiver) = try evaluate(receiverExpression, in: scope),
-            let elements = receiver.elements,
-            let callbackExpression = arguments.first
-        else { return nil }
-        let callback = try evaluate(callbackExpression, in: scope)
-        var output: [JSValue] = []
-        for (index, value) in elements.enumerated() {
-            let result = try call(callback, arguments: [value, .number(Double(index)), .object(receiver)])
-            switch method {
-            case .map: output.append(result)
-            case .filter: if JSConversions.truthy(result) { output.append(value) }
-            case .find: if JSConversions.truthy(result) { return value }
-            case .some: if JSConversions.truthy(result) { return .boolean(true) }
-            case .every: if !JSConversions.truthy(result) { return .boolean(false) }
-            case .forEach: break
+            guard JSInterpreter.isCallable(function) else {
+                throw JSError.type("\(JSInterpreter.describe(callee)) is not a function")
             }
-        }
-        switch method {
-        case .map, .filter: return .object(JSObject(elements: output))
-        case .find, .forEach: return .undefined
-        case .some: return .boolean(false)
-        case .every: return .boolean(true)
-        }
-    }
-
-    private func typeName(of value: JSValue) -> String {
-        switch value {
-        case .undefined: "undefined"
-        case .null: "object"
-        case .boolean: "boolean"
-        case .number: "number"
-        case .string: "string"
-        case .object(let object): object.callable == nil ? "object" : "function"
-        }
-    }
-
-    private func referenceValue(_ target: JSExpression, in scope: JSScope) throws -> JSValue {
-        switch target {
-        case .identifier(let name):
-            guard let value = scope.get(name) else { throw JSError.reference("'\(name)' is not defined") }
+            return try call(function, this: receiver, values)
+        case .new(let callee, let arguments):
+            let constructor = try evaluate(callee, in: scope)
+            let values = try evaluateList(arguments, in: scope)
+            guard case .object(let object) = constructor, JSInterpreter.isConstructor(object) else {
+                throw JSError.type("\(JSInterpreter.describe(callee)) is not a constructor")
+            }
+            return try construct(object, values)
+        case .spread: throw JSError.syntax("unexpected spread element")
+        case .destructure(let pattern, let source):
+            let value = try evaluate(source, in: scope)
+            try bind(pattern, to: value, mode: .assign, in: scope)
             return value
-        case .member: return try evaluate(target, in: scope)
-        default: throw JSError.reference("invalid assignment target")
         }
     }
 
-    private func assign(_ target: JSExpression, value: JSValue, in scope: JSScope) throws {
-        switch target {
+    /// `GetTemplateObject`: the frozen strings array of a tagged template, created once per site.
+    private func templateObject(for site: JSTemplateSite) -> JSObject {
+        if let object = site.object { return object }
+        let strings = makeArray(site.cooked.map { $0.map(JSValue.string) ?? .undefined })
+        let raw = makeArray(site.raw.map(JSValue.string))
+        for array in [raw, strings] {
+            array.sparsify(from: 0)
+            for key in array.storage.keys {
+                array.storage[key]?.writable = false
+                array.storage[key]?.configurable = false
+            }
+            array.lengthWritable = false
+            array.extensible = false
+        }
+        strings.defineOwn("raw", .constant(.object(raw)))
+        site.object = strings
+        return strings
+    }
+
+    static func isNullish(_ value: JSValue) -> Bool {
+        switch value {
+        case .undefined, .null: true
+        default: false
+        }
+    }
+
+    /// A short source-like name for diagnostics.
+    private static func describe(_ expression: JSExpression) -> String {
+        switch expression {
+        case .identifier(let name): return name
+        case .member(let object, .literal(.string(let name))): return "\(describe(object)).\(name)"
+        case .this: return "this"
+        default: return "value"
+        }
+    }
+
+    /// Converts a member key after checking that the base can have properties.
+    private func propertyKey(_ key: JSValue, of base: JSValue) throws -> JSPropertyKey {
+        if JSInterpreter.isNullish(base) {
+            let name = (try? toPropertyKey(key))?.description ?? "?"
+            throw JSError.type("cannot read property '\(name)' of \(base.description)")
+        }
+        return try toPropertyKey(key)
+    }
+
+    /// Evaluates the callee of a call and the `this` value its reference provides.
+    private func evaluateCallee(_ callee: JSExpression, in scope: JSScope) throws -> (JSValue, JSValue) {
+        switch callee {
+        case .member(let object, let key):
+            try step()
+            let base = try evaluate(object, in: scope)
+            let keyValue = try evaluate(key, in: scope)
+            return (try getValue(base, try propertyKey(keyValue, of: base)), base)
+        case .privateMember(let object, let name):
+            try step()
+            let base = try evaluate(object, in: scope)
+            return (try privateGet(base, try privateName(name, in: scope)), base)
+        case .optionalPrivateMember(let object, let name):
+            try step()
+            let base = try evaluate(object, in: scope)
+            if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
+            return (try privateGet(base, try privateName(name, in: scope)), base)
+        case .superMember(let key):
+            try step()
+            let reference = try superReference(key, in: scope)
+            return (try getSuper(reference, try toPropertyKey(reference.key)), reference.receiver)
+        case .optionalMember(let object, let key):
+            try step()
+            let base = try evaluate(object, in: scope)
+            if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
+            return (try getValue(base, try toPropertyKey(try evaluate(key, in: scope))), base)
         case .identifier(let name):
-            guard scope.assign(name, value: value) else {
+            try step()
+            guard let holder = lookup(name, in: scope) else {
                 throw JSError.reference("'\(name)' is not defined")
             }
-        case .member(let targetObject, let targetKey):
-            guard case .object(let object) = try evaluate(targetObject, in: scope) else {
-                throw JSError.type("cannot assign a property of a primitive")
+            let value = try readBinding(name, in: holder)
+            if holder.isWith, let object = holder.object { return (value, .object(object)) }
+            return (value, .undefined)
+        case .optionalChain(let chain):
+            // A parenthesized optional chain still provides the `this` value of its last member access.
+            do { return try evaluateCallee(chain, in: scope) } catch is JSOptionalChainExit {
+                return (.undefined, .undefined)
             }
-            object.set(propertyKey(try evaluate(targetKey, in: scope)), value)
-        default: throw JSError.reference("invalid assignment target")
+        default: return (try evaluate(callee, in: scope), .undefined)
         }
     }
 
-    private func propertyKey(_ value: JSValue) -> String { value.description }
-
-    private func call(_ value: JSValue, arguments: [JSValue]) throws -> JSValue {
-        guard case .object(let object) = value, let callable = object.callable else {
-            throw JSError.type("value is not callable")
+    private func evaluateArray(_ elements: [JSExpression?], in scope: JSScope) throws -> JSValue {
+        let array = makeArray()
+        var index = 0
+        for element in elements {
+            guard let element else {
+                index += 1
+                continue
+            }
+            if case .spread(let iterable) = element {
+                for value in try iterate(try evaluate(iterable, in: scope)) {
+                    array.defineOwn(String(index), JSProperty(slot: .data(value)))
+                    index += 1
+                }
+            } else {
+                array.defineOwn(String(index), JSProperty(slot: .data(try evaluate(element, in: scope))))
+                index += 1
+            }
         }
-        switch callable {
-        case .native(let function): return try function(arguments)
-        case .host(let name): return try context.callHost(name, arguments: arguments)
-        case .user(let parameters, let body, let closure):
-            guard callDepth < context.limits.maximumCallDepth else {
-                throw JSError.range("maximumCallDepth reached")
+        array.arrayLength = index
+        return .object(array)
+    }
+
+    private func evaluateObject(_ properties: [JSPropertyNode], in scope: JSScope) throws -> JSValue {
+        let object = makeObject()
+        for property in properties {
+            if property.kind == .spread {
+                try copyDataProperties(from: try evaluate(property.value, in: scope), to: object)
+                continue
             }
-            callDepth += 1
-            defer { callDepth -= 1 }
-            let functionScope = JSScope(parent: closure)
-            for (index, parameter) in parameters.enumerated() {
-                functionScope.define(
-                    parameter, value: index < arguments.count ? arguments[index] : .undefined)
+            let key: JSPropertyKey
+            var isComputed = false
+            switch property.key {
+            case .fixed(let name): key = .string(name)
+            case .computed(let expression):
+                key = try toPropertyKey(try evaluate(expression, in: scope))
+                isComputed = true
             }
-            functionScope.define("arguments", value: .object(JSObject(elements: arguments)))
-            do { return try execute(body, in: functionScope) } catch let signal as JSSignal {
-                if case .returned(let result) = signal { return result }
-                if case .thrown = signal { throw signal }
-                throw JSError.syntax("loop control escaped a function")
+            let value = try evaluate(property.value, in: scope)
+            if case .function(let node) = property.value, node.isMethod, case .object(let function) = value {
+                function.homeObject = object
             }
+            if isComputed, case .object(let function) = value, case .user(let node, _) = function.callable,
+                node.name == nil, case .function = property.value
+            {
+                // `SetFunctionName` for a key that is only known when the literal is evaluated.
+                let prefix = property.kind == .getter ? "get " : property.kind == .setter ? "set " : ""
+                function.defineOwn(
+                    "name",
+                    JSProperty(
+                        slot: .data(.string(prefix + key.functionName)), writable: false, enumerable: false))
+            }
+            switch property.kind {
+            case .value: object.defineOwn(key, JSProperty(slot: .data(value)))
+            case .prototype:
+                switch value {
+                case .object(let prototype): object.prototype = prototype
+                case .null: object.prototype = nil
+                default: break
+                }
+            case .spread: break
+            case .getter, .setter:
+                guard case .object(let function) = value else { continue }
+                var getter: JSObject?
+                var setter: JSObject?
+                if case .accessor(let existingGetter, let existingSetter) = object.ownProperty(key)?.slot {
+                    (getter, setter) = (existingGetter, existingSetter)
+                }
+                if property.kind == .getter { getter = function } else { setter = function }
+                object.defineOwn(
+                    key, JSProperty(slot: .accessor(getter: getter, setter: setter), writable: false))
+            }
+        }
+        return .object(object)
+    }
+
+    private func evaluateUnary(_ operation: String, _ operand: JSExpression, in scope: JSScope) throws
+        -> JSValue
+    {
+        switch operation {
+        case "typeof":
+            if case .identifier(let name) = operand, lookup(name, in: scope) == nil {
+                return .string("undefined")
+            }
+            return .string(JSInterpreter.typeName(of: try evaluate(operand, in: scope)))
+        case "delete": return .boolean(try evaluateDelete(operand, in: scope))
+        default: break
+        }
+        let value = try evaluate(operand, in: scope)
+        switch operation {
+        case "!": return .boolean(!JSInterpreter.toBoolean(value))
+        case "-": return .number(-(try toNumber(value)))
+        case "+": return .number(try toNumber(value))
+        case "~": return .number(Double(~(try toInt32(value))))
+        case "void": return .undefined
+        default: throw JSError.syntax("unsupported unary operator '\(operation)'")
         }
     }
-}
 
-enum JSSignal: Error, @unchecked Sendable {
-    case returned(JSValue)
-    case broken
-    case continued
-    case thrown(JSValue)
+    private func evaluateDelete(_ operand: JSExpression, in scope: JSScope) throws -> Bool {
+        switch operand {
+        case .member(let object, let key):
+            let base = try evaluate(object, in: scope)
+            let keyValue = try evaluate(key, in: scope)
+            let name = try propertyKey(keyValue, of: base)
+            let deleted = deleteProperty(try toObject(base), name)
+            if !deleted, strict { throw JSError.type("cannot delete property '\(name)'") }
+            return deleted
+        case .superMember(let key):
+            _ = try thisValue(in: scope)
+            _ = try evaluate(key, in: scope)
+            throw JSError.reference("a 'super' property cannot be deleted")
+        case .identifier(let name):
+            guard let holder = lookup(name, in: scope) else { return true }
+            guard let object = holder.object else {
+                guard holder.bindings[name]?.deletable == true else { return false }
+                holder.bindings[name] = nil
+                return true
+            }
+            return deleteProperty(object, name)
+        default:
+            _ = try evaluate(operand, in: scope)
+            return true
+        }
+    }
+
+    /// Computes the value a compound assignment stores, or nil when a logical assignment short-circuits.
+    private func combine(
+        _ existing: JSValue,
+        _ operation: String,
+        _ expression: JSExpression,
+        in scope: JSScope
+    ) throws -> JSValue? {
+        switch operation {
+        case "&&=": return JSInterpreter.toBoolean(existing) ? try evaluate(expression, in: scope) : nil
+        case "||=": return JSInterpreter.toBoolean(existing) ? nil : try evaluate(expression, in: scope)
+        case "??=": return JSInterpreter.isNullish(existing) ? try evaluate(expression, in: scope) : nil
+        default:
+            return try applyBinary(
+                String(operation.dropLast()), existing, try evaluate(expression, in: scope))
+        }
+    }
+
+    private func evaluateAssignment(
+        _ target: JSExpression,
+        _ operation: String,
+        _ expression: JSExpression,
+        in scope: JSScope
+    ) throws -> JSValue {
+        switch target {
+        case .identifier(let name):
+            let holder = lookup(name, in: scope)
+            if operation == "=" {
+                let value = try evaluate(expression, in: scope)
+                try writeBinding(name, value, in: holder)
+                return value
+            }
+            guard let holder else { throw JSError.reference("'\(name)' is not defined") }
+            let existing = try readBinding(name, in: holder)
+            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
+            try writeBinding(name, value, in: holder)
+            return value
+        case .member(let object, let key):
+            let base = try evaluate(object, in: scope)
+            let keyValue = try evaluate(key, in: scope)
+            if operation == "=" {
+                let value = try evaluate(expression, in: scope)
+                try put(base, try propertyKey(keyValue, of: base), value)
+                return value
+            }
+            let name = try propertyKey(keyValue, of: base)
+            let existing = try getValue(base, name)
+            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
+            try put(base, name, value)
+            return value
+        case .privateMember(let object, let name):
+            let base = try evaluate(object, in: scope)
+            let key = try privateName(name, in: scope)
+            if operation == "=" {
+                let value = try evaluate(expression, in: scope)
+                try privateSet(base, key, value)
+                return value
+            }
+            let existing = try privateGet(base, key)
+            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
+            try privateSet(base, key, value)
+            return value
+        case .superMember(let key):
+            let reference = try superReference(key, in: scope)
+            if operation == "=" {
+                let value = try evaluate(expression, in: scope)
+                try putSuper(reference, try toPropertyKey(reference.key), value)
+                return value
+            }
+            let name = try toPropertyKey(reference.key)
+            let existing = try getSuper(reference, name)
+            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
+            try putSuper(reference, name, value)
+            return value
+        default:
+            // Only a call expression in sloppy code reaches this point.
+            _ = try evaluate(target, in: scope)
+            throw JSError.reference("invalid assignment target")
+        }
+    }
+
+    private func evaluateUpdate(
+        _ target: JSExpression,
+        delta: Double,
+        prefix: Bool,
+        in scope: JSScope
+    ) throws -> JSValue {
+        switch target {
+        case .identifier(let name):
+            guard let holder = lookup(name, in: scope) else {
+                throw JSError.reference("'\(name)' is not defined")
+            }
+            let existing = try toNumber(try readBinding(name, in: holder))
+            try writeBinding(name, .number(existing + delta), in: holder)
+            return .number(prefix ? existing + delta : existing)
+        case .member(let object, let key):
+            let base = try evaluate(object, in: scope)
+            let keyValue = try evaluate(key, in: scope)
+            let name = try propertyKey(keyValue, of: base)
+            let existing = try toNumber(try getValue(base, name))
+            try put(base, name, .number(existing + delta))
+            return .number(prefix ? existing + delta : existing)
+        case .privateMember(let object, let name):
+            let base = try evaluate(object, in: scope)
+            let key = try privateName(name, in: scope)
+            let existing = try toNumber(try privateGet(base, key))
+            try privateSet(base, key, .number(existing + delta))
+            return .number(prefix ? existing + delta : existing)
+        case .superMember(let key):
+            let reference = try superReference(key, in: scope)
+            let name = try toPropertyKey(reference.key)
+            let existing = try toNumber(try getSuper(reference, name))
+            try putSuper(reference, name, .number(existing + delta))
+            return .number(prefix ? existing + delta : existing)
+        default:
+            _ = try evaluate(target, in: scope)
+            throw JSError.reference("invalid assignment target")
+        }
+    }
 }

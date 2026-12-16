@@ -1,0 +1,884 @@
+import Foundation
+
+extension JSInterpreter {
+    // MARK: Construction helpers
+
+    func makeBuiltin(
+        _ name: String,
+        _ length: Int,
+        constructs: Bool = false,
+        _ body: @escaping JSBuiltinBody
+    ) -> JSObject {
+        let function = makeObject(prototype: functionPrototype, kind: .function)
+        function.callable = .builtin(body, constructs: constructs)
+        function.defineOwn(
+            "length", JSProperty(slot: .data(.number(Double(length))), writable: false, enumerable: false))
+        function.defineOwn("name", JSProperty(slot: .data(.string(name)), writable: false, enumerable: false))
+        return function
+    }
+
+    func method(_ object: JSObject, _ name: String, _ length: Int, _ body: @escaping JSBuiltinBody) {
+        object.defineOwn(name, .hidden(.object(makeBuiltin(name, length, body))))
+    }
+
+    func getter(_ object: JSObject, _ name: String, _ body: @escaping JSBuiltinBody) -> JSObject {
+        makeBuiltin("get \(name)", 0, body)
+    }
+
+    /// Creates a constructor, links it to `prototype` and publishes it on the global object.
+    @discardableResult
+    func constructor(
+        _ name: String,
+        _ length: Int,
+        prototype: JSObject,
+        _ body: @escaping JSBuiltinBody
+    ) -> JSObject {
+        let function = makeBuiltin(name, length, constructs: true, body)
+        function.defineOwn("prototype", .constant(.object(prototype)))
+        prototype.defineOwn("constructor", .hidden(.object(function)))
+        globalObject.defineOwn(name, .hidden(.object(function)))
+        return function
+    }
+
+    func requireObject(_ value: JSValue, _ operation: String) throws -> JSObject {
+        guard case .object(let object) = value else { throw JSError.type("\(operation) requires an object") }
+        return object
+    }
+
+    func requireCallable(_ value: JSValue, _ operation: String) throws -> JSValue {
+        guard JSInterpreter.isCallable(value) else { throw JSError.type("\(operation) requires a function") }
+        return value
+    }
+
+    // MARK: Property descriptors
+
+    func toPropertyDescriptor(_ value: JSValue) throws -> JSPropertyDescriptor {
+        let object = try requireObject(value, "a property descriptor")
+        var descriptor = JSPropertyDescriptor()
+        if hasProperty(object, "enumerable") {
+            descriptor.enumerable = JSInterpreter.toBoolean(try get(object, "enumerable"))
+        }
+        if hasProperty(object, "configurable") {
+            descriptor.configurable = JSInterpreter.toBoolean(try get(object, "configurable"))
+        }
+        if hasProperty(object, "value") { descriptor.value = try get(object, "value") }
+        if hasProperty(object, "writable") {
+            descriptor.writable = JSInterpreter.toBoolean(try get(object, "writable"))
+        }
+        if hasProperty(object, "get") {
+            let getter = try get(object, "get")
+            descriptor.hasGetter = true
+            if case .undefined = getter {
+            } else {
+                descriptor.getter = try requireObject(try requireCallable(getter, "a getter"), "a getter")
+            }
+        }
+        if hasProperty(object, "set") {
+            let setter = try get(object, "set")
+            descriptor.hasSetter = true
+            if case .undefined = setter {
+            } else {
+                descriptor.setter = try requireObject(try requireCallable(setter, "a setter"), "a setter")
+            }
+        }
+        if descriptor.isAccessor, descriptor.isData {
+            throw JSError.type("a property descriptor cannot be both an accessor and a data descriptor")
+        }
+        return descriptor
+    }
+
+    func fromPropertyDescriptor(_ property: JSProperty) -> JSValue {
+        let result = makeObject()
+        switch property.slot {
+        case .data(let value):
+            result.defineOwn("value", JSProperty(slot: .data(value)))
+            result.defineOwn("writable", JSProperty(slot: .data(.boolean(property.writable))))
+        case .host(let accessor):
+            result.defineOwn("value", JSProperty(slot: .data(accessor.getter())))
+            result.defineOwn("writable", JSProperty(slot: .data(.boolean(accessor.setter != nil))))
+        case .accessor(let getter, let setter):
+            result.defineOwn("get", JSProperty(slot: .data(getter.map(JSValue.object) ?? .undefined)))
+            result.defineOwn("set", JSProperty(slot: .data(setter.map(JSValue.object) ?? .undefined)))
+        }
+        result.defineOwn("enumerable", JSProperty(slot: .data(.boolean(property.enumerable))))
+        result.defineOwn("configurable", JSProperty(slot: .data(.boolean(property.configurable))))
+        return .object(result)
+    }
+
+    /// `CreateListFromArrayLike`.
+    func list(fromArrayLike value: JSValue) throws -> [JSValue] {
+        let object = try requireObject(value, "an argument list")
+        if object.kind == .array, object.storage.isEmpty, object.elements.count == object.arrayLength {
+            return object.elements
+        }
+        let length = try lengthOfArrayLike(object)
+        var result: [JSValue] = []
+        var index = 0.0
+        while index < length {
+            try step()
+            result.append(try get(object, JSNumber.string(from: index)))
+            index += 1
+        }
+        return result
+    }
+
+    // MARK: Installation
+
+    func installIntrinsics() {
+        functionPrototype.callable = .builtin({ _, _, _, _ in .undefined }, constructs: false)
+        functionPrototype.defineOwn(
+            "length", JSProperty(slot: .data(.number(0)), writable: false, enumerable: false))
+        functionPrototype.defineOwn(
+            "name", JSProperty(slot: .data(.string("")), writable: false, enumerable: false))
+
+        // `%ThrowTypeError%` and the restricted function properties that share it.
+        let thrower = makeBuiltin("", 0) { _, _, _, _ in
+            throw JSError.type("'caller', 'callee' and 'arguments' are restricted function properties")
+        }
+        for name in ["length", "name"] { thrower.storage[name]?.configurable = false }
+        thrower.extensible = false
+        throwTypeError = thrower
+        for name in ["caller", "arguments"] {
+            functionPrototype.defineOwn(
+                name,
+                JSProperty(
+                    slot: .accessor(getter: thrower, setter: thrower), writable: false, enumerable: false))
+        }
+
+        installObject()
+        installFunction()
+        installErrors()
+        installArray()
+        installString()
+        installGlobals()
+        installNumberAndBoolean()
+        installMath()
+        installSymbol()
+        installIteration()
+        installReflect()
+        installJSON()
+        installKeyedCollections()
+        installDate()
+        installURIFunctions()
+    }
+
+    private func installGlobals() {
+        globalObject.defineOwn("globalThis", .hidden(.object(globalObject)))
+        globalObject.defineOwn("undefined", .constant(.undefined))
+        globalObject.defineOwn("NaN", .constant(.number(.nan)))
+        globalObject.defineOwn("Infinity", .constant(.number(.infinity)))
+
+        method(globalObject, "isNaN", 1) { interpreter, _, arguments, _ in
+            .boolean(try interpreter.toNumber(arguments.at(0)).isNaN)
+        }
+        method(globalObject, "isFinite", 1) { interpreter, _, arguments, _ in
+            .boolean(try interpreter.toNumber(arguments.at(0)).isFinite)
+        }
+        method(globalObject, "parseFloat", 1) { interpreter, _, arguments, _ in
+            .number(JSInterpreter.parseFloat(try interpreter.toString(arguments.at(0))))
+        }
+        method(globalObject, "parseInt", 2) { interpreter, _, arguments, _ in
+            let text = try interpreter.toString(arguments.at(0))
+            return .number(JSInterpreter.parseInt(text, radix: try interpreter.toInt32(arguments.at(1))))
+        }
+        let eval = makeBuiltin("eval", 1) { interpreter, _, arguments, _ in
+            try interpreter.performEval(arguments.at(0), callerScope: nil)
+        }
+        evalFunction = eval
+        globalObject.defineOwn("eval", .hidden(.object(eval)))
+    }
+
+    static func parseFloat(_ text: String) -> Double {
+        var scalars = Substring(text).unicodeScalars
+        while let first = scalars.first, JSNumber.isWhitespaceOrLineTerminator(first) {
+            scalars.removeFirst()
+        }
+        return JSNumber.decimalPrefix(Array(scalars), requireWhole: false) ?? .nan
+    }
+
+    static func parseInt(_ text: String, radix requested: Int32) -> Double {
+        var scalars = Array(JSNumber.trim(text))
+        var negative = false
+        if let first = scalars.first, first == "+" || first == "-" {
+            negative = first == "-"
+            scalars.removeFirst()
+        }
+        var radix = Int(requested)
+        var stripPrefix = true
+        if radix != 0 {
+            guard radix >= 2, radix <= 36 else { return .nan }
+            stripPrefix = radix == 16
+        } else {
+            radix = 10
+        }
+        if stripPrefix, scalars.count >= 2, scalars[0] == "0", scalars[1] == "x" || scalars[1] == "X" {
+            scalars.removeFirst(2)
+            radix = 16
+        }
+        var value = 0.0
+        var digits = 0
+        for scalar in scalars {
+            guard let digit = JSNumber.digitValue(scalar), digit < radix else { break }
+            value = value * Double(radix) + Double(digit)
+            digits += 1
+        }
+        guard digits > 0 else { return .nan }
+        return negative ? -value : value
+    }
+
+    // MARK: Object
+
+    private func installObject() {
+        let object = constructor("Object", 1, prototype: objectPrototype) {
+            interpreter, _, arguments, newTarget in
+            if let newTarget, newTarget.callable != nil,
+                case .object(let prototype) = try interpreter.get(newTarget, "prototype"),
+                prototype !== interpreter.objectPrototype
+            {
+                return .object(interpreter.makeObject(prototype: prototype))
+            }
+            if JSInterpreter.isNullish(arguments.at(0)) { return .object(interpreter.makeObject()) }
+            return .object(try interpreter.toObject(arguments.at(0)))
+        }
+
+        method(object, "getPrototypeOf", 1) { interpreter, _, arguments, _ in
+            let target = try interpreter.toObject(arguments.at(0))
+            return interpreter.prototype(of: target).map(JSValue.object) ?? .null
+        }
+        method(object, "setPrototypeOf", 2) { interpreter, _, arguments, _ in
+            let value = arguments.at(0)
+            if JSInterpreter.isNullish(value) {
+                throw JSError.type("Object.setPrototypeOf requires an object")
+            }
+            guard try interpreter.setPrototype(of: value, to: arguments.at(1)) else {
+                throw JSError.type("cannot set the prototype of this object")
+            }
+            return value
+        }
+        method(object, "create", 2) { interpreter, _, arguments, _ in
+            let result: JSObject
+            switch arguments.at(0) {
+            case .object(let prototype): result = interpreter.makeObject(prototype: prototype)
+            case .null: result = interpreter.makeObject(prototype: nil)
+            default: throw JSError.type("an object prototype may only be an object or null")
+            }
+            if case .undefined = arguments.at(1) {
+            } else {
+                try interpreter.defineProperties(result, arguments.at(1))
+            }
+            return .object(result)
+        }
+        method(object, "defineProperty", 3) { interpreter, _, arguments, _ in
+            let target = try interpreter.requireObject(arguments.at(0), "Object.defineProperty")
+            let key = try interpreter.toPropertyKey(arguments.at(1))
+            let descriptor = try interpreter.toPropertyDescriptor(arguments.at(2))
+            guard try interpreter.defineOwnProperty(target, key, descriptor) else {
+                throw JSError.type("cannot redefine property '\(key)'")
+            }
+            return arguments.at(0)
+        }
+        method(object, "defineProperties", 2) { interpreter, _, arguments, _ in
+            let target = try interpreter.requireObject(arguments.at(0), "Object.defineProperties")
+            try interpreter.defineProperties(target, arguments.at(1))
+            return arguments.at(0)
+        }
+        method(object, "getOwnPropertyDescriptor", 2) { interpreter, _, arguments, _ in
+            let target = try interpreter.toObject(arguments.at(0))
+            let key = try interpreter.toPropertyKey(arguments.at(1))
+            return target.ownProperty(key).map(interpreter.fromPropertyDescriptor) ?? .undefined
+        }
+        method(object, "getOwnPropertyNames", 1) { interpreter, _, arguments, _ in
+            let target = try interpreter.toObject(arguments.at(0))
+            return .object(interpreter.makeArray(target.ownKeys().map(JSValue.string)))
+        }
+        method(object, "getOwnPropertySymbols", 1) { interpreter, _, arguments, _ in
+            let target = try interpreter.toObject(arguments.at(0))
+            return .object(interpreter.makeArray(target.ownSymbols().map(JSValue.symbol)))
+        }
+        method(object, "keys", 1) { interpreter, _, arguments, _ in
+            let target = try interpreter.toObject(arguments.at(0))
+            return .object(
+                interpreter.makeArray(try interpreter.enumerableKeys(of: target).map(JSValue.string)))
+        }
+        method(object, "values", 1) { interpreter, _, arguments, _ in
+            let target = try interpreter.toObject(arguments.at(0))
+            let values = try interpreter.enumerableKeys(of: target).map { try interpreter.get(target, $0) }
+            return .object(interpreter.makeArray(values))
+        }
+        method(object, "entries", 1) { interpreter, _, arguments, _ in
+            let target = try interpreter.toObject(arguments.at(0))
+            let entries = try interpreter.enumerableKeys(of: target).map { key in
+                JSValue.object(interpreter.makeArray([.string(key), try interpreter.get(target, key)]))
+            }
+            return .object(interpreter.makeArray(entries))
+        }
+        method(object, "assign", 2) { interpreter, _, arguments, _ in
+            let target = try interpreter.toObject(arguments.at(0))
+            for source in arguments.dropFirst() where !JSInterpreter.isNullish(source) {
+                let from = try interpreter.toObject(source)
+                for key in from.allOwnKeys() {
+                    try interpreter.step()
+                    guard from.ownProperty(key)?.enumerable == true else { continue }
+                    try interpreter.put(.object(target), key, try interpreter.get(from, key))
+                }
+            }
+            return .object(target)
+        }
+        method(object, "is", 2) { _, _, arguments, _ in
+            .boolean(JSInterpreter.sameValue(arguments.at(0), arguments.at(1)))
+        }
+        method(object, "hasOwn", 2) { interpreter, _, arguments, _ in
+            let target = try interpreter.toObject(arguments.at(0))
+            return .boolean(target.ownProperty(try interpreter.toPropertyKey(arguments.at(1))) != nil)
+        }
+        method(object, "preventExtensions", 1) { _, _, arguments, _ in
+            if case .object(let target) = arguments.at(0) { target.extensible = false }
+            return arguments.at(0)
+        }
+        method(object, "isExtensible", 1) { _, _, arguments, _ in
+            if case .object(let target) = arguments.at(0) { return .boolean(target.extensible) }
+            return .boolean(false)
+        }
+        method(object, "freeze", 1) { interpreter, _, arguments, _ in
+            if case .object(let target) = arguments.at(0) {
+                try interpreter.setIntegrity(of: target, frozen: true)
+            }
+            return arguments.at(0)
+        }
+        method(object, "seal", 1) { interpreter, _, arguments, _ in
+            if case .object(let target) = arguments.at(0) {
+                try interpreter.setIntegrity(of: target, frozen: false)
+            }
+            return arguments.at(0)
+        }
+        method(object, "isFrozen", 1) { _, _, arguments, _ in
+            guard case .object(let target) = arguments.at(0) else { return .boolean(true) }
+            return .boolean(JSInterpreter.hasIntegrity(target, frozen: true))
+        }
+        method(object, "isSealed", 1) { _, _, arguments, _ in
+            guard case .object(let target) = arguments.at(0) else { return .boolean(true) }
+            return .boolean(JSInterpreter.hasIntegrity(target, frozen: false))
+        }
+
+        method(objectPrototype, "hasOwnProperty", 1) { interpreter, this, arguments, _ in
+            let key = try interpreter.toPropertyKey(arguments.at(0))
+            return .boolean(try interpreter.toObject(this).ownProperty(key) != nil)
+        }
+        method(objectPrototype, "isPrototypeOf", 1) { interpreter, this, arguments, _ in
+            guard case .object(let value) = arguments.at(0) else { return .boolean(false) }
+            let target = try interpreter.toObject(this)
+            var current = interpreter.prototype(of: value)
+            while let candidate = current {
+                if candidate === target { return .boolean(true) }
+                current = interpreter.prototype(of: candidate)
+            }
+            return .boolean(false)
+        }
+        method(objectPrototype, "propertyIsEnumerable", 1) { interpreter, this, arguments, _ in
+            let key = try interpreter.toPropertyKey(arguments.at(0))
+            return .boolean(try interpreter.toObject(this).ownProperty(key)?.enumerable ?? false)
+        }
+        // Annex B accessor helpers.
+        for (name, isGetter) in [("__defineGetter__", true), ("__defineSetter__", false)] {
+            method(objectPrototype, name, 2) { interpreter, this, arguments, _ in
+                let target = try interpreter.toObject(this)
+                guard case .object(let function) = arguments.at(1), JSInterpreter.isCallable(arguments.at(1))
+                else { throw JSError.type("Object.prototype.\(name) requires a function") }
+                var descriptor = JSPropertyDescriptor(enumerable: true, configurable: true)
+                if isGetter {
+                    (descriptor.getter, descriptor.hasGetter) = (function, true)
+                } else {
+                    (descriptor.setter, descriptor.hasSetter) = (function, true)
+                }
+                let key = try interpreter.toPropertyKey(arguments.at(0))
+                guard try interpreter.defineOwnProperty(target, key, descriptor) else {
+                    throw JSError.type("cannot redefine property '\(key)'")
+                }
+                return .undefined
+            }
+        }
+        for (name, isGetter) in [("__lookupGetter__", true), ("__lookupSetter__", false)] {
+            method(objectPrototype, name, 1) { interpreter, this, arguments, _ in
+                var current: JSObject? = try interpreter.toObject(this)
+                let key = try interpreter.toPropertyKey(arguments.at(0))
+                while let object = current {
+                    try interpreter.step()
+                    if let property = object.ownProperty(key) {
+                        guard case .accessor(let getter, let setter) = property.slot else {
+                            return .undefined
+                        }
+                        return (isGetter ? getter : setter).map(JSValue.object) ?? .undefined
+                    }
+                    current = interpreter.prototype(of: object)
+                }
+                return .undefined
+            }
+        }
+        method(objectPrototype, "valueOf", 0) { interpreter, this, _, _ in
+            .object(try interpreter.toObject(this))
+        }
+        method(objectPrototype, "toString", 0) { interpreter, this, _, _ in
+            .string(try interpreter.objectTag(of: this))
+        }
+        method(objectPrototype, "toLocaleString", 0) { interpreter, this, _, _ in
+            try interpreter.call(try interpreter.getValue(this, "toString"), this: this, [])
+        }
+        let protoGetter = getter(objectPrototype, "__proto__") { interpreter, this, _, _ in
+            interpreter.prototype(of: try interpreter.toObject(this)).map(JSValue.object) ?? .null
+        }
+        let protoSetter = makeBuiltin("set __proto__", 1) { interpreter, this, arguments, _ in
+            if JSInterpreter.isNullish(this) {
+                throw JSError.type("cannot set __proto__ of \(this.description)")
+            }
+            switch arguments.at(0) {
+            case .object, .null:
+                guard try interpreter.setPrototype(of: this, to: arguments.at(0)) else {
+                    throw JSError.type("cannot set the prototype of this object")
+                }
+            default: break
+            }
+            return .undefined
+        }
+        objectPrototype.defineOwn(
+            "__proto__",
+            JSProperty(
+                slot: .accessor(getter: protoGetter, setter: protoSetter), writable: false, enumerable: false)
+        )
+    }
+
+    /// Sets `[[Prototype]]`. Returns false when the object rejects the change.
+    func setPrototype(of value: JSValue, to prototype: JSValue) throws -> Bool {
+        let replacement: JSObject?
+        switch prototype {
+        case .object(let object): replacement = object
+        case .null: replacement = nil
+        default: throw JSError.type("an object prototype may only be an object or null")
+        }
+        guard case .object(let target) = value else { return true }
+        if self.prototype(of: target) === replacement { return true }
+        guard target.extensible else { return false }
+        var current = replacement
+        while let candidate = current {
+            if candidate === target { return false }
+            current = self.prototype(of: candidate)
+        }
+        target.usesIntrinsicPrototype = false
+        target.prototype = replacement
+        return true
+    }
+
+    func enumerableKeys(of object: JSObject) throws -> [String] {
+        var keys: [String] = []
+        for key in object.ownKeys() {
+            try step()
+            if object.ownProperty(key)?.enumerable == true { keys.append(key) }
+        }
+        return keys
+    }
+
+    func defineProperties(_ target: JSObject, _ properties: JSValue) throws {
+        let source = try toObject(properties)
+        var descriptors: [(JSPropertyKey, JSPropertyDescriptor)] = []
+        for key in source.allOwnKeys() {
+            try step()
+            guard source.ownProperty(key)?.enumerable == true else { continue }
+            descriptors.append((key, try toPropertyDescriptor(try get(source, key))))
+        }
+        for (key, descriptor) in descriptors {
+            guard try defineOwnProperty(target, key, descriptor) else {
+                throw JSError.type("cannot redefine property '\(key)'")
+            }
+        }
+    }
+
+    /// `SetIntegrityLevel`.
+    func setIntegrity(of object: JSObject, frozen: Bool) throws {
+        object.extensible = false
+        object.sparsify(from: 0)
+        if object.kind == .array, frozen { object.lengthWritable = false }
+        for key in object.storage.keys {
+            try step()
+            guard var property = object.storage[key] else { continue }
+            property.configurable = false
+            if frozen, case .data = property.slot { property.writable = false }
+            object.storage[key] = property
+        }
+        for symbol in object.symbolStorage.keys {
+            guard var property = object.symbolStorage[symbol] else { continue }
+            property.configurable = false
+            if frozen, case .data = property.slot { property.writable = false }
+            object.symbolStorage[symbol] = property
+        }
+    }
+
+    static func hasIntegrity(_ object: JSObject, frozen: Bool) -> Bool {
+        if object.extensible { return false }
+        for key in object.allOwnKeys() {
+            guard let property = object.ownProperty(key) else { continue }
+            if property.configurable { return false }
+            if frozen, case .data = property.slot, property.writable { return false }
+        }
+        return true
+    }
+
+    func objectTag(of value: JSValue) throws -> String {
+        switch value {
+        case .undefined: return "[object Undefined]"
+        case .null: return "[object Null]"
+        default: break
+        }
+        let object = try toObject(value)
+        if case .string(let tag) = try get(object, .symbol(symbols.toStringTag)) { return "[object \(tag)]" }
+        if object.callable != nil { return "[object Function]" }
+        switch object.kind {
+        case .array: return "[object Array]"
+        case .error: return "[object Error]"
+        case .boolean: return "[object Boolean]"
+        case .number: return "[object Number]"
+        case .string: return "[object String]"
+        case .arguments: return "[object Arguments]"
+        case .date: return "[object Date]"
+        case .function, .ordinary, .symbol: return "[object Object]"
+        }
+    }
+
+    // MARK: Function
+
+    private func installFunction() {
+        constructor("Function", 1, prototype: functionPrototype) { interpreter, _, arguments, newTarget in
+            let parameters = try arguments.dropLast().map { try interpreter.toString($0) }.joined(
+                separator: ",")
+            let body = try arguments.last.map { try interpreter.toString($0) } ?? ""
+            let source = "(\(parameters)\n) {\n\(body)\n}"
+            guard source.utf8.count <= interpreter.limits.maximumSourceLength else {
+                throw JSError.budgetExceeded("source is larger than maximumSourceLength")
+            }
+            do {
+                let tokens = try JSLexer(source: source, maximumTokens: interpreter.limits.maximumTokens)
+                    .lex()
+                let parser = JSParser(tokens: tokens, maximumTokens: interpreter.limits.maximumTokens)
+                let node = try parser.parseFunctionConstructorBody(name: "anonymous")
+                let function = interpreter.makeFunction(node, scope: interpreter.globalScope)
+                function.prototype = try interpreter.prototype(
+                    forNew: newTarget, default: interpreter.functionPrototype)
+                return .object(function)
+            } catch let failure as JSSyntaxFailure {
+                throw JSThrow(value: .object(interpreter.makeError("SyntaxError", failure.message)))
+            }
+        }
+
+        method(functionPrototype, "call", 1) { interpreter, this, arguments, _ in
+            try interpreter.call(
+                try interpreter.requireCallable(this, "Function.prototype.call"), this: arguments.at(0),
+                Array(arguments.dropFirst()))
+        }
+        method(functionPrototype, "apply", 2) { interpreter, this, arguments, _ in
+            let function = try interpreter.requireCallable(this, "Function.prototype.apply")
+            if JSInterpreter.isNullish(arguments.at(1)) {
+                return try interpreter.call(function, this: arguments.at(0), [])
+            }
+            return try interpreter.call(
+                function, this: arguments.at(0), try interpreter.list(fromArrayLike: arguments.at(1)))
+        }
+        method(functionPrototype, "bind", 1) { interpreter, this, arguments, _ in
+            guard case .object(let target) = this, target.callable != nil else {
+                throw JSError.type("Function.prototype.bind requires a function")
+            }
+            let bound = interpreter.makeObject(prototype: interpreter.prototype(of: target), kind: .function)
+            let boundArguments = Array(arguments.dropFirst())
+            bound.callable = .bound(target: target, thisValue: arguments.at(0), arguments: boundArguments)
+            var length = 0.0
+            if target.ownProperty("length") != nil,
+                case .number(let targetLength) = try interpreter.get(target, "length")
+            {
+                length = max(JSNumber.toIntegerOrInfinity(targetLength) - Double(boundArguments.count), 0)
+            }
+            var name = ""
+            if case .string(let targetName) = try interpreter.get(target, "name") { name = targetName }
+            bound.defineOwn(
+                "length", JSProperty(slot: .data(.number(length)), writable: false, enumerable: false))
+            bound.defineOwn(
+                "name", JSProperty(slot: .data(.string("bound \(name)")), writable: false, enumerable: false))
+            return .object(bound)
+        }
+        method(functionPrototype, "toString", 0) { interpreter, this, _, _ in
+            guard case .object(let function) = this, function.callable != nil else {
+                throw JSError.type("Function.prototype.toString requires a function")
+            }
+            var name = ""
+            if case .string(let value) = try interpreter.get(function, "name") { name = value }
+            return .string("function \(name)() { [native code] }")
+        }
+    }
+
+    // MARK: Errors
+
+    private func installErrors() {
+        let base = installError("Error", prototype: errorPrototype, parent: nil)
+        method(base, "isError", 1) { _, _, arguments, _ in
+            guard case .object(let object) = arguments.at(0) else { return .boolean(false) }
+            return .boolean(object.kind == .error)
+        }
+        method(errorPrototype, "toString", 0) { interpreter, this, _, _ in
+            let object = try interpreter.requireObject(this, "Error.prototype.toString")
+            let nameValue = try interpreter.get(object, "name")
+            let messageValue = try interpreter.get(object, "message")
+            var name = "Error"
+            if case .undefined = nameValue {} else { name = try interpreter.toString(nameValue) }
+            var message = ""
+            if case .undefined = messageValue {} else { message = try interpreter.toString(messageValue) }
+            if name.isEmpty { return .string(message) }
+            return .string(message.isEmpty ? name : "\(name): \(message)")
+        }
+        for name in ["TypeError", "ReferenceError", "SyntaxError", "RangeError", "EvalError", "URIError"] {
+            let prototype = makeObject(prototype: errorPrototype)
+            nativeErrorPrototypes[name] = prototype
+            installError(name, prototype: prototype, parent: base)
+        }
+    }
+
+    @discardableResult
+    private func installError(_ name: String, prototype: JSObject, parent: JSObject?) -> JSObject {
+        let function = constructor(name, 1, prototype: prototype) { interpreter, _, arguments, newTarget in
+            let error = interpreter.makeObject(
+                prototype: try interpreter.prototype(forNew: newTarget, default: prototype), kind: .error)
+            if case .undefined = arguments.at(0) {
+            } else {
+                error.defineOwn("message", .hidden(.string(try interpreter.toString(arguments.at(0)))))
+            }
+            if case .object(let options) = arguments.at(1), interpreter.hasProperty(options, "cause") {
+                error.defineOwn("cause", .hidden(try interpreter.get(options, "cause")))
+            }
+            return .object(error)
+        }
+        if let parent { function.prototype = parent }
+        prototype.defineOwn("name", .hidden(.string(name)))
+        prototype.defineOwn("message", .hidden(.string("")))
+        return function
+    }
+
+    // MARK: Number, Boolean and Math
+
+    private func thisNumber(_ value: JSValue, _ operation: String) throws -> Double {
+        if case .number(let number) = value { return number }
+        if case .object(let object) = value, object.kind == .number,
+            case .number(let number) = object.primitive
+        {
+            return number
+        }
+        throw JSError.type("\(operation) requires a number")
+    }
+
+    private func installNumberAndBoolean() {
+        let numberPrototype = numberPrototype
+        let number = constructor("Number", 1, prototype: numberPrototype) {
+            interpreter, _, arguments, newTarget in
+            let value = arguments.isEmpty ? 0 : try interpreter.toNumber(arguments[0])
+            guard let newTarget else { return .number(value) }
+            let prototype = try interpreter.prototype(forNew: newTarget, default: numberPrototype)
+            return .object(interpreter.makeWrapper(.number(value), prototype: prototype, kind: .number))
+        }
+        let constants: [(String, Double)] = [
+            ("NaN", .nan), ("POSITIVE_INFINITY", .infinity), ("NEGATIVE_INFINITY", -.infinity),
+            ("MAX_VALUE", .greatestFiniteMagnitude), ("MIN_VALUE", .leastNonzeroMagnitude),
+            ("EPSILON", .ulpOfOne), ("MAX_SAFE_INTEGER", 9_007_199_254_740_991),
+            ("MIN_SAFE_INTEGER", -9_007_199_254_740_991),
+        ]
+        for (name, value) in constants { number.defineOwn(name, .constant(.number(value))) }
+        func isInteger(_ value: JSValue) -> Double? {
+            guard case .number(let number) = value, number.isFinite, number.rounded(.towardZero) == number
+            else {
+                return nil
+            }
+            return number
+        }
+        method(number, "isNaN", 1) { _, _, arguments, _ in
+            if case .number(let value) = arguments.at(0) { return .boolean(value.isNaN) }
+            return .boolean(false)
+        }
+        method(number, "isFinite", 1) { _, _, arguments, _ in
+            if case .number(let value) = arguments.at(0) { return .boolean(value.isFinite) }
+            return .boolean(false)
+        }
+        method(number, "isInteger", 1) { _, _, arguments, _ in .boolean(isInteger(arguments.at(0)) != nil) }
+        method(number, "isSafeInteger", 1) { _, _, arguments, _ in
+            .boolean(isInteger(arguments.at(0)).map { abs($0) <= 9_007_199_254_740_991 } ?? false)
+        }
+        for name in ["parseFloat", "parseInt"] {
+            if let shared = globalObject.ownProperty(name) { number.defineOwn(name, shared) }
+        }
+
+        method(numberPrototype, "valueOf", 0) { interpreter, this, _, _ in
+            .number(try interpreter.thisNumber(this, "Number.prototype.valueOf"))
+        }
+        method(numberPrototype, "toString", 1) { interpreter, this, arguments, _ in
+            let value = try interpreter.thisNumber(this, "Number.prototype.toString")
+            var radix = 10.0
+            if case .undefined = arguments.at(0) {
+            } else {
+                radix = try interpreter.toIntegerOrInfinity(arguments.at(0))
+            }
+            guard radix >= 2, radix <= 36 else {
+                throw JSError.range("toString() radix must be between 2 and 36")
+            }
+            return .string(JSNumber.string(from: value, radix: Int(radix)))
+        }
+        method(numberPrototype, "toLocaleString", 0) { interpreter, this, _, _ in
+            .string(
+                JSNumber.string(from: try interpreter.thisNumber(this, "Number.prototype.toLocaleString")))
+        }
+        method(numberPrototype, "toFixed", 1) { interpreter, this, arguments, _ in
+            let value = try interpreter.thisNumber(this, "Number.prototype.toFixed")
+            let digits = try interpreter.toIntegerOrInfinity(arguments.at(0))
+            guard digits >= 0, digits <= 100 else {
+                throw JSError.range("toFixed() digits must be between 0 and 100")
+            }
+            guard value.isFinite, abs(value) < 1e21 else { return .string(JSNumber.string(from: value)) }
+            let (digitList, exponent) = JSNumber.rounded(
+                abs(value), significantDigits: nil, fraction: Int(digits))
+            var whole = exponent >= 0 ? String(decoding: digitList.prefix(exponent + 1), as: UTF8.self) : "0"
+            if exponent >= 0, digitList.count < exponent + 1 {
+                whole += String(repeating: "0", count: exponent + 1 - digitList.count)
+            }
+            var fraction = ""
+            if digits > 0 {
+                let leading = max(0, min(Int(digits), -exponent - 1))
+                fraction = String(repeating: "0", count: leading)
+                fraction += String(decoding: digitList.dropFirst(max(0, exponent + 1)), as: UTF8.self)
+                fraction += String(repeating: "0", count: max(0, Int(digits) - fraction.count))
+                fraction = "." + fraction.prefix(Int(digits))
+            }
+            return .string((value < 0 ? "-" : "") + whole + fraction)
+        }
+        func exponential(_ digitList: [UInt8], _ exponent: Int) -> String {
+            var text = String(decoding: digitList.prefix(1), as: UTF8.self)
+            if digitList.count > 1 { text += "." + String(decoding: digitList.dropFirst(), as: UTF8.self) }
+            return text + "e" + (exponent < 0 ? "-" : "+") + String(abs(exponent))
+        }
+        method(numberPrototype, "toExponential", 1) { interpreter, this, arguments, _ in
+            let value = try interpreter.thisNumber(this, "Number.prototype.toExponential")
+            let digits = try interpreter.toIntegerOrInfinity(arguments.at(0))
+            guard value.isFinite else { return .string(JSNumber.string(from: value)) }
+            guard digits >= 0, digits <= 100 else {
+                throw JSError.range("toExponential() digits must be between 0 and 100")
+            }
+            let digitList: [UInt8]
+            let exponent: Int
+            if case .undefined = arguments.at(0) {
+                (digitList, exponent) = JSNumber.shortestDigits(abs(value))
+            } else {
+                (digitList, exponent) = JSNumber.rounded(
+                    abs(value), significantDigits: Int(digits) + 1, fraction: nil)
+            }
+            return .string((value < 0 ? "-" : "") + exponential(digitList, exponent))
+        }
+        method(numberPrototype, "toPrecision", 1) { interpreter, this, arguments, _ in
+            let value = try interpreter.thisNumber(this, "Number.prototype.toPrecision")
+            if case .undefined = arguments.at(0) { return .string(JSNumber.string(from: value)) }
+            let precision = try interpreter.toIntegerOrInfinity(arguments.at(0))
+            guard value.isFinite else { return .string(JSNumber.string(from: value)) }
+            guard precision >= 1, precision <= 100 else {
+                throw JSError.range("toPrecision() precision must be between 1 and 100")
+            }
+            let count = Int(precision)
+            let (digitList, exponent) = JSNumber.rounded(abs(value), significantDigits: count, fraction: nil)
+            let sign = value < 0 ? "-" : ""
+            if exponent < -6 || exponent >= count { return .string(sign + exponential(digitList, exponent)) }
+            let text = String(decoding: digitList, as: UTF8.self)
+            if exponent == count - 1 { return .string(sign + text) }
+            if exponent >= 0 {
+                return .string(sign + text.prefix(exponent + 1) + "." + text.dropFirst(exponent + 1))
+            }
+            return .string(sign + "0." + String(repeating: "0", count: -(exponent + 1)) + text)
+        }
+
+        let booleanPrototype = booleanPrototype
+        constructor("Boolean", 1, prototype: booleanPrototype) { interpreter, _, arguments, newTarget in
+            let value = JSValue.boolean(JSInterpreter.toBoolean(arguments.at(0)))
+            guard let newTarget else { return value }
+            let prototype = try interpreter.prototype(forNew: newTarget, default: booleanPrototype)
+            return .object(interpreter.makeWrapper(value, prototype: prototype, kind: .boolean))
+        }
+        func thisBoolean(_ value: JSValue) throws -> Bool {
+            if case .boolean(let boolean) = value { return boolean }
+            if case .object(let object) = value, object.kind == .boolean,
+                case .boolean(let boolean) = object.primitive
+            {
+                return boolean
+            }
+            throw JSError.type("Boolean.prototype method requires a boolean")
+        }
+        method(booleanPrototype, "valueOf", 0) { _, this, _, _ in .boolean(try thisBoolean(this)) }
+        method(booleanPrototype, "toString", 0) { _, this, _, _ in
+            .string(try thisBoolean(this) ? "true" : "false")
+        }
+    }
+
+    private func installMath() {
+        let math = makeObject()
+        globalObject.defineOwn("Math", .hidden(.object(math)))
+        defineTag(math, "Math")
+        let constants: [(String, Double)] = [
+            ("E", M_E), ("LN10", M_LN10), ("LN2", M_LN2), ("LOG10E", M_LOG10E), ("LOG2E", M_LOG2E),
+            ("PI", Double.pi), ("SQRT1_2", 0.5.squareRoot()), ("SQRT2", 2.0.squareRoot()),
+        ]
+        for (name, value) in constants { math.defineOwn(name, .constant(.number(value))) }
+
+        let unary: [(String, (Double) -> Double)] = [
+            ("abs", { abs($0) }), ("floor", { $0.rounded(.down) }), ("ceil", { $0.rounded(.up) }),
+            ("trunc", { $0.rounded(.towardZero) }), ("sqrt", { $0.squareRoot() }), ("cbrt", cbrt),
+            ("sin", sin), ("cos", cos), ("tan", tan), ("asin", asin), ("acos", acos), ("atan", atan),
+            ("exp", exp), ("log", log), ("log2", log2), ("log10", log10), ("expm1", expm1), ("log1p", log1p),
+            ("sinh", sinh), ("cosh", cosh), ("tanh", tanh), ("asinh", asinh), ("acosh", acosh),
+            ("atanh", atanh), ("fround", { Double(Float($0)) }),
+            ("clz32", { Double(JSNumber.toUint32($0).leadingZeroBitCount) }),
+            ("sign", { $0.isNaN || $0 == 0 ? $0 : ($0 < 0 ? -1 : 1) }),
+            (
+                "round",
+                {
+                    guard $0.isFinite, $0 != 0 else { return $0 }
+                    let lower = $0.rounded(.down)
+                    let rounded = $0 - lower >= 0.5 ? lower + 1 : lower
+                    return rounded == 0 && $0 < 0 ? -0.0 : rounded
+                }
+            ),
+        ]
+        for (name, operation) in unary {
+            method(math, name, 1) { interpreter, _, arguments, _ in
+                .number(operation(try interpreter.toNumber(arguments.at(0))))
+            }
+        }
+        method(math, "pow", 2) { interpreter, _, arguments, _ in
+            let base = try interpreter.toNumber(arguments.at(0))
+            return .number(JSNumber.power(base, try interpreter.toNumber(arguments.at(1))))
+        }
+        method(math, "atan2", 2) { interpreter, _, arguments, _ in
+            let y = try interpreter.toNumber(arguments.at(0))
+            return .number(atan2(y, try interpreter.toNumber(arguments.at(1))))
+        }
+        method(math, "imul", 2) { interpreter, _, arguments, _ in
+            let left = try interpreter.toUint32(arguments.at(0))
+            let right = try interpreter.toUint32(arguments.at(1))
+            return .number(Double(Int32(bitPattern: left &* right)))
+        }
+        method(math, "random", 0) { _, _, _, _ in .number(Double.random(in: 0..<1)) }
+        method(math, "hypot", 2) { interpreter, _, arguments, _ in
+            let numbers = try arguments.map { try interpreter.toNumber($0) }
+            if numbers.contains(where: \.isInfinite) { return .number(.infinity) }
+            return .number(numbers.reduce(0) { $0 + $1 * $1 }.squareRoot())
+        }
+        func extreme(_ name: String, identity: Double, prefersFirst: @escaping (Double, Double) -> Bool) {
+            method(math, name, 2) { interpreter, _, arguments, _ in
+                let numbers = try arguments.map { try interpreter.toNumber($0) }
+                var result = identity
+                for number in numbers {
+                    if number.isNaN { return .number(.nan) }
+                    if prefersFirst(number, result) { result = number }
+                }
+                return .number(result)
+            }
+        }
+        extreme("max", identity: -.infinity) { $0 > $1 || ($0 == 0 && $1 == 0 && $0.sign == .plus) }
+        extreme("min", identity: .infinity) { $0 < $1 || ($0 == 0 && $1 == 0 && $0.sign == .minus) }
+    }
+}

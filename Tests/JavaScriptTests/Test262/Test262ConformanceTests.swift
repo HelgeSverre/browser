@@ -1,0 +1,176 @@
+import Foundation
+import Testing
+
+@testable import JavaScript
+
+/// Collects results from the concurrent runs of the corpus.
+private final class ResultCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var results: [Test262Corpus.Result] = []
+    private var errors: [String] = []
+
+    func add(_ batch: [Test262Corpus.Result]) { lock.withLock { results.append(contentsOf: batch) } }
+    func fail(_ message: String) { lock.withLock { errors.append(message) } }
+    var collected: ([Test262Corpus.Result], [String]) { lock.withLock { (results, errors) } }
+}
+
+@Suite("Pinned Test262 corpus")
+struct Test262ConformanceTests {
+    private let corpus = Test262Corpus.pinned
+
+    /// Runs every pinned test in each of its modes. `TEST262_FILTER` restricts the run to paths that
+    /// contain its value and prints each outcome.
+    private func runCorpus(filter: String?) throws -> [Test262Corpus.Result] {
+        let paths = try corpus.testPaths().filter { filter == nil || $0.contains(filter ?? "") }
+        let collector = ResultCollector()
+        let corpus = corpus
+        DispatchQueue.concurrentPerform(iterations: paths.count) { index in
+            do { collector.add(try corpus.run(paths[index])) } catch {
+                collector.fail("\(paths[index]): \(error)")
+            }
+        }
+        let (results, errors) = collector.collected
+        for error in errors { Issue.record("could not run \(error)") }
+        return results.sorted {
+            ($0.scenario.path, $0.scenario.mode.rawValue) < ($1.scenario.path, $1.scenario.mode.rawValue)
+        }
+    }
+
+    @Test("every scenario passes, is skipped for a stated reason, or is a recorded failure")
+    func corpusMatchesRecordedExpectations() throws {
+        let environment = ProcessInfo.processInfo.environment
+        let filter = environment["TEST262_FILTER"]
+        let results = try runCorpus(filter: filter)
+        #expect(!results.isEmpty)
+
+        if let filter {
+            for result in results {
+                print("\(result.scenario.path) [\(result.scenario.mode.rawValue)] \(result.outcome)")
+            }
+            print("TEST262_FILTER=\(filter): expectations and status are not checked")
+            return
+        }
+        if environment["TEST262_RECORD"] != nil {
+            try Test262Corpus.expectations(for: results).write(
+                to: corpus.expectationsFile, atomically: true, encoding: .utf8)
+            try Test262Corpus.status(for: results).write(
+                to: corpus.statusFile, atomically: true, encoding: .utf8)
+            return
+        }
+
+        let expected = try corpus.expectedFailures()
+        var reported = 0
+        func report(_ message: String) {
+            reported += 1
+            if reported <= 40 { Issue.record(Comment(rawValue: message)) }
+        }
+        var failing: Set<Test262Corpus.Scenario> = []
+        for result in results {
+            let name = "\(result.scenario.path) [\(result.scenario.mode.rawValue)]"
+            guard case .fail(let category, let detail) = result.outcome else { continue }
+            failing.insert(result.scenario)
+            if expected[result.scenario] == nil {
+                report("regression: \(name) fails with \(category): \(detail)")
+            }
+        }
+        for scenario in expected.keys.sorted(by: { ($0.path, $0.mode.rawValue) < ($1.path, $1.mode.rawValue) }
+        )
+        where !failing.contains(scenario) {
+            report("\(scenario.path) [\(scenario.mode.rawValue)] no longer fails. Record the improvement.")
+        }
+        if reported > 40 { Issue.record("\(reported - 40) further differences are not shown") }
+
+        let status = try String(contentsOf: corpus.statusFile, encoding: .utf8)
+        #expect(status == Test262Corpus.status(for: results), "STATUS.md is out of date")
+    }
+
+    @Test("pinned files match their recorded SHA-256 digests")
+    func corpusIsUnmodified() throws {
+        #expect(try corpus.checksumMismatches() == [])
+    }
+
+    @Test("front matter yields flags, includes, features and the negative expectation")
+    func metadataParsing() {
+        let metadata = Test262Metadata(
+            source: """
+                // Copyright
+                /*---
+                description: >
+                    phase: not a key
+                    - not an item
+                esid: sec-example
+                flags: [onlyStrict, async]
+                includes:
+                  - compareArray.js
+                  - propertyHelper.js
+                features: [let, "Symbol.iterator"]
+                negative:
+                  phase: parse
+                  type: SyntaxError
+                ---*/
+                $DONOTEVALUATE();
+                """)
+        #expect(metadata.flags == ["onlyStrict", "async"])
+        #expect(metadata.includes == ["compareArray.js", "propertyHelper.js"])
+        #expect(metadata.features == ["let", "Symbol.iterator"])
+        #expect(metadata.negative == Test262Metadata.Negative(phase: "parse", type: "SyntaxError"))
+        #expect(Test262Metadata(source: "var x;") == Test262Metadata())
+    }
+
+    @Test("flags select the modes a test runs in")
+    func modeSelection() {
+        func modes(_ flags: String) -> [Test262Mode] {
+            Test262Runner.modes(for: Test262Metadata(source: "/*---\nflags: [\(flags)]\n---*/"))
+        }
+        #expect(modes("") == [.sloppy, .strict])
+        #expect(modes("onlyStrict") == [.strict])
+        #expect(modes("noStrict") == [.sloppy])
+        #expect(modes("raw") == [.sloppy])
+    }
+
+    @Test("outcomes follow the negative phase, error type, mode and feature rules")
+    func outcomes() {
+        let runner = Test262Runner(harnessDirectory: corpus.harnessDirectory)
+        func outcome(_ frontMatter: String, _ body: String, _ mode: Test262Mode = .sloppy) -> Test262Outcome {
+            let source = "/*---\n\(frontMatter)\n---*/\n\(body)"
+            return runner.run(source: source, metadata: Test262Metadata(source: source), mode: mode)
+        }
+        func category(_ outcome: Test262Outcome) -> String? {
+            if case .fail(let category, _) = outcome { return category }
+            return nil
+        }
+        let parseError = "negative:\n  phase: parse\n  type: SyntaxError"
+        let runtimeError = "negative:\n  phase: runtime\n  type: ReferenceError"
+
+        #expect(outcome("", "assert.sameValue(1 + 1, 2);") == .pass)
+        #expect(category(outcome("", "assert.sameValue(1 + 1, 3);")) == "assertion")
+        #expect(category(outcome("", "null.x;")) == "exception: TypeError")
+        #expect(category(outcome("", "var = 1;")) == "syntax-error")
+
+        // A parse-phase negative test passes only when nothing ran and the parser rejected the source.
+        #expect(outcome(parseError, "$DONOTEVALUATE(); var = 1;") == .pass)
+        #expect(category(outcome(parseError, "var x = 1;")) == "missing-early-error")
+        #expect(category(outcome(parseError, "export default 1;")) == "unsupported-syntax")
+        #expect(category(outcome(parseError, "throw new SyntaxError();")) == "missing-early-error")
+
+        #expect(outcome(runtimeError, "missing;") == .pass)
+        #expect(category(outcome(runtimeError, "null.x;")) == "wrong-error")
+        #expect(category(outcome(runtimeError, "var x;")) == "missing-runtime-error")
+
+        // The same source differs by mode: sloppy code creates a global, strict code throws.
+        #expect(outcome("", "undeclared = 1;", .sloppy) == .pass)
+        #expect(category(outcome("", "undeclared = 1;", .strict)) == "exception: ReferenceError")
+        #expect(outcome(parseError, "with ({}) {}", .strict) == .pass)
+
+        #expect(outcome("features: [Atomics]", "Atomics;") == .skip("feature: Atomics"))
+        #expect(outcome("flags: [module]", "export default 1;") == .skip("flag: module"))
+        #expect(outcome("includes: [missing.js]", "") == .skip("include: missing.js"))
+        #expect(
+            Test262Corpus.unicodeVersion(ofIdentifierTest: "language/identifiers/part-unicode-17.0.0.js")
+                == 17)
+        #expect(Test262Corpus.unicodeVersion(ofIdentifierTest: "language/literals/unicode-17.0.0.js") == nil)
+        #expect(outcome("includes: [compareArray.js]", "assert.compareArray([1, 2], [1, 2]);") == .pass)
+        #expect(category(outcome("flags: [raw]", "assert(true);")) == "exception: ReferenceError")
+        #expect(category(outcome("", "while (true) {}")) == "limit")
+    }
+}
