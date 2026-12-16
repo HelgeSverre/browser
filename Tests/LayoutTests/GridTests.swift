@@ -2,12 +2,26 @@ import CSS
 import CoreGraphics
 import DOM
 import Foundation
+import HTML
 import Testing
 
 @testable import Layout
 
 @Suite("CSS Grid layout")
 struct GridTests {
+    @Test("grid ignores preserved whitespace-only anonymous items")
+    func ignoresPreservedWhitespaceOnlyItems() throws {
+        let document = HTMLParser.parse("<code><span>A</span>\n\t<span>B</span>\n\n<span>C</span>D</code>")
+        let result = LayoutEngine.render(
+            document,
+            css: "body{margin:0}code{display:grid;white-space:pre;font:10px/10px Menlo}",
+            viewport: CGSize(width: 100, height: 100)
+        )
+        let code = try #require(document.descendants.first { $0.tag == "code" })
+
+        #expect(result.frames[ObjectIdentifier(code)]?.height == 40)
+    }
+
     @Test("fixed and flexible columns share the available inline space")
     func sizesFlexibleTracks() {
         let engine = makeEngine()

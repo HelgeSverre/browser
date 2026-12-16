@@ -229,10 +229,13 @@ extension Box {
         display == "inline" && !isReplaced && !isTable && node.tag != "#text" && node.tag != "br"
     }
 
+    var isWhitespaceOnlyText: Bool {
+        node.tag == "#text"
+            && node.data.utf8.allSatisfy({ $0 == 32 || $0 == 9 || $0 == 10 || $0 == 13 || $0 == 12 })
+    }
+
     var isCollapsibleWhitespace: Bool {
-        guard node.tag == "#text",
-            node.data.utf8.allSatisfy({ $0 == 32 || $0 == 9 || $0 == 10 || $0 == 13 || $0 == 12 })
-        else { return false }
+        guard isWhitespaceOnlyText else { return false }
         let mode = InlineWhitespace(collapse: self["white-space-collapse"], wrapMode: self["text-wrap-mode"])
         return mode.collapses && (!mode.preservesNewlines || !node.data.contains("\n"))
     }

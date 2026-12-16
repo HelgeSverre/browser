@@ -11,7 +11,12 @@ extension Engine {
     func grid(_ box: Box, width: Double, height: Double?) -> Double {
         let columnGap = gridGap(box, axis: .column, basis: width)
         let rowGap = gridGap(box, axis: .row, basis: height ?? width)
-        let items = Array(box.flow.lazy.filter { $0.display != "contents" }.prefix(Self.gridTrackLimit))
+        // Whitespace-only text nodes do not generate anonymous grid items,
+        // including when their inherited white-space mode preserves them.
+        let items = Array(
+            box.flow.lazy.filter { $0.display != "contents" && !$0.isWhitespaceOnlyText }
+                .prefix(Self.gridTrackLimit)
+        )
         let areas = gridAreas(box["grid-template-areas"])
         var columnAxis = gridAxis(
             .column,
