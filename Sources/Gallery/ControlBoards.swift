@@ -1,0 +1,508 @@
+import AppKit
+import Interface
+
+@MainActor
+extension Canvas {
+    /// Moves the cursor down to a position, when it is above it.
+    func advance(to y: CGFloat) { space(max(0, y - cursor)) }
+
+    /// A section heading at a column that is not the first.
+    func heading(_ text: String, x: CGFloat, y: CGFloat) {
+        place(Label(text, style: .labelStrong, tone: .tertiary), x: x - 2, y: y)
+    }
+
+    /// Places a list on a raised surface as a popover shows it, and returns the surface.
+    @discardableResult
+    func surface(
+        _ content: NSView,
+        kind: PanelSurface.Kind = .menu,
+        x: CGFloat,
+        y: CGFloat,
+        width: CGFloat? = nil
+    ) -> PanelSurface {
+        let surface = PanelSurface(kind, content: content)
+        let size = surface.fittingSize
+        surface.setFrameSize(NSSize(width: width ?? size.width, height: size.height))
+        place(surface, x: x, y: y)
+        return surface
+    }
+}
+
+@MainActor
+extension Board {
+    /// Text fields, toggles, the segmented control, the slider, the dropdown and the tooltip.
+    static func controls(_ canvas: Canvas) {
+        canvas.title(canvas.interfaceTheme.scheme == .dark ? "Dark" : "Light")
+
+        canvas.section("Text fields: rest, focused, invalid")
+        let fieldWidth = ((canvas.contentWidth - 32) / 3).rounded(.down)
+        let rest = TextField(placeholder: "Start page", label: "Home page")
+        let focused = TextField("search.example/?q=%s", label: "Search engine address")
+        focused.showsFocus = true
+        let invalid = TextField("/Volumes/Missing", label: "Download folder")
+        invalid.invalidMessage = "This folder does not exist."
+        let top = canvas.cursor
+        for (index, field) in [rest, focused, invalid].enumerated() {
+            let x = Canvas.margin + CGFloat(index) * (fieldWidth + 16)
+            canvas.place(Label(field.label, style: .label, tone: .secondary), x: x - 2, y: top)
+            field.setFrameSize(NSSize(width: fieldWidth, height: field.fittingSize.height))
+            canvas.place(field, x: x, y: top + 22)
+        }
+        canvas.space(22 + invalid.frame.height + 22)
+        // Four points in from the left edge, at mid height of the 32 point field.
+        for (name, field) in [("rest", rest), ("focused", focused), ("invalid", invalid)] {
+            canvas.probe("field.\(name)", field, at: NSPoint(x: 4, y: 16), measuresSize: false) {
+                $0.palette.field
+            }
+        }
+        canvas.probe("field.invalid.ring", invalid, at: NSPoint(x: 0, y: 16), measuresSize: false) {
+            $0.palette.danger
+        }
+
+        canvas.section("Segmented control: selected, disabled")
+        let segments = SegmentedControl(
+            ["Light", "Dark", "Match system"],
+            label: "Colour mode",
+            selectedIndex: 1
+        )
+        let quiet = SegmentedControl(["Top", "Side", "Bottom"], label: "Position")
+        quiet.isEnabled = false
+        canvas.row([segments, quiet], gap: 24)
+        canvas.probe("segmented.track", segments, at: NSPoint(x: 6, y: 15), measuresSize: false) {
+            $0.palette.field
+        }
+
+        canvas.section("Switch, checkbox, radio, slider")
+        func rule() -> Separator {
+            let rule = Separator(.vertical)
+            rule.setFrameSize(NSSize(width: 1, height: 20))
+            return rule
+        }
+        let on = Switch(label: "Switch, on", isOn: true)
+        let off = Switch(label: "Switch, off")
+        let checked = Checkbox("Checkbox, checked", isChecked: true)
+        let unchecked = Checkbox("Checkbox, unchecked")
+        let selected = Radio("Radio, selected", isSelected: true)
+        let unselected = Radio("Radio, not selected")
+        let slider = Slider(label: "Page zoom", value: 0.6)
+        canvas.row(
+            [
+                on, off, rule(), checked, unchecked, rule(), selected, unselected, rule(), slider,
+                Label("Page zoom 110%", style: .label, tone: .secondary),
+            ],
+            gap: 14
+        )
+        canvas.probe("switch.on", on, at: NSPoint(x: 6, y: 11)) { $0.palette.accent }
+        canvas.probe("switch.on.knob", on, at: NSPoint(x: 25, y: 11), measuresSize: false) {
+            $0.palette.onAccent
+        }
+        canvas.probe("switch.off", off, at: NSPoint(x: 30, y: 11)) { $0.palette.track }
+        canvas.probe("switch.off.knob", off, at: NSPoint(x: 11, y: 11), measuresSize: false) { _ in .white }
+        canvas.probe("checkbox.checked", checked, at: NSPoint(x: 3, y: 4)) { $0.palette.accent }
+        canvas.probe("checkbox.unchecked", unchecked, at: NSPoint(x: 9, y: 9)) { $0.palette.field }
+        canvas.probe("radio.selected", selected, at: NSPoint(x: 3, y: 9)) { $0.palette.accent }
+        canvas.probe("radio.selected.dot", selected, at: NSPoint(x: 9, y: 9), measuresSize: false) {
+            $0.palette.onAccent
+        }
+        canvas.probe("radio.unselected", unselected, at: NSPoint(x: 9, y: 9)) { $0.palette.field }
+        canvas.probe("slider.fill", slider, at: NSPoint(x: 30, y: 9), measuresSize: false) {
+            $0.palette.accent
+        }
+        canvas.probe("slider.track", slider, at: NSPoint(x: 160, y: 9), measuresSize: false) {
+            $0.palette.track
+        }
+        canvas.probe("slider.thumb", slider, at: NSPoint(x: 106, y: 9), measuresSize: false) { _ in .white }
+
+        canvas.section("Toggle states: hover, focused, disabled; with a title")
+        func toggles(_ interaction: InteractionOverride) -> [NSView] {
+            let views: [KitControl] = [
+                Switch(label: "Switch", isOn: true), Switch(label: "Switch"),
+                Checkbox("Checkbox", isChecked: true), Checkbox("Checkbox"),
+                Radio("Radio", isSelected: true), Radio("Radio"),
+            ]
+            for view in views { view.interactionOverride = interaction }
+            return views
+        }
+        let low = Slider(label: "Volume", value: 0.25)
+        low.interactionOverride = .disabled
+        low.setFrameSize(NSSize(width: 100, height: 18))
+        canvas.row(toggles(.hovered) + [rule()] + toggles(.focused), gap: 12, below: 14)
+        canvas.row(toggles(.disabled) + [rule(), low], gap: 12, below: 14)
+        let titled = Checkbox("Open links in a new tab", isChecked: true, showsTitle: true)
+        let first = Radio("In the same group", isSelected: true, showsTitle: true)
+        let second = Radio("At the end of the strip", showsTitle: true)
+        canvas.row([titled, rule(), first, second], gap: 16)
+
+        canvas.section("Dropdown: rest, open, disabled")
+        let positions = ["Top", "Side panel", "Bottom", "Hidden"]
+        let closed = Dropdown(positions, label: "Bookmarks position")
+        let open = Dropdown(positions, label: "Bookmarks position")
+        open.showsOpen = true
+        let fixed = Dropdown(positions, label: "Bookmarks position", selectedIndex: 3)
+        fixed.isEnabled = false
+        canvas.row([closed, open, fixed], gap: 16)
+        canvas.probe("dropdown.rest", closed, at: NSPoint(x: 4, y: 15), measuresSize: false) {
+            $0.palette.field
+        }
+        canvas.probe("dropdown.open.ring", open, at: NSPoint(x: 0, y: 15), measuresSize: false) {
+            $0.palette.accent
+        }
+
+        canvas.section("Tooltip")
+        let tip = canvas.surface(
+            TooltipView("Reload", shortcut: "⌘R"),
+            kind: .tooltip,
+            x: Canvas.margin,
+            y: canvas.cursor
+        )
+        canvas.probe("tooltip", tip, at: NSPoint(x: 4, y: 4), measuresSize: false) { $0.palette.raised }
+        canvas.space(tip.frame.height + 28)
+    }
+
+    /// Menus, a dropdown's list, address suggestions and a folder's list on their raised surfaces.
+    static func menus(_ canvas: Canvas) {
+        canvas.title(canvas.interfaceTheme.scheme == .dark ? "Dark" : "Light")
+        let column = ((canvas.contentWidth - 24) / 2).rounded(.down)
+        let right = Canvas.margin + column + 24
+        let top = canvas.cursor
+
+        func row(_ title: String, _ shortcut: String? = nil, opens: Bool = false) -> ListItem {
+            .row(ListRow(id: title, title: title, trailing: shortcut, showsDisclosure: opens))
+        }
+
+        canvas.heading("Window menu", x: Canvas.margin, y: top)
+        let window = ListPanel(
+            [
+                row("New tab", "⌘T"), row("New window", "⌘N"), row("New tab group", "⌥⌘G"), .separator,
+                row("Bookmarks", opens: true), row("History", "⌘Y"), row("Downloads", "⌥⌘L"), .separator,
+                row("Find in page", "⌘F"), row("Zoom", "100%", opens: true), .separator,
+                row("Settings", "⌘,"),
+            ],
+            label: "Window menu",
+            semantics: .menu
+        )
+        window.highlightedID = "Bookmarks"
+        let windowSurface = canvas.surface(window, x: Canvas.margin, y: top + 24, width: column)
+        canvas.probe("menu.surface", windowSurface, at: NSPoint(x: 3, y: 20), measuresSize: false) {
+            $0.palette.raised
+        }
+        // The highlighted row is the fifth: three rows and a separator come before it.
+        canvas.probe(
+            "menu.highlight",
+            windowSurface,
+            at: NSPoint(x: 10, y: 6 + 3 * 28 + 9 + 14),
+            measuresSize: false
+        ) { $0.palette.accent }
+        canvas.probe("menu.ring", windowSurface, at: NSPoint(x: 0, y: 40), measuresSize: false) {
+            $0.palette.outline
+        }
+
+        canvas.heading("Tab context menu", x: right, y: top)
+        let tab = ListPanel(
+            [
+                row("Reload tab", "⌘R"), row("Duplicate tab"), row("Pin tab"),
+                row("Add to group", opens: true), row("Move to new window"), .separator,
+                row("Close tab", "⌘W"),
+                .row(ListRow(id: "others", title: "Close other tabs", isEnabled: false)),
+            ],
+            label: "Tab menu",
+            semantics: .menu
+        )
+        let tabSurface = canvas.surface(tab, x: right, y: top + 24, width: column)
+
+        var y = tabSurface.frame.maxY + 20
+        canvas.heading("Dropdown, open", x: right, y: y)
+        y += 24
+        let positions = ["Top", "Side panel", "Bottom", "Hidden"]
+        let dropdown = Dropdown(positions, label: "Bookmarks position")
+        dropdown.showsOpen = true
+        dropdown.setFrameSize(NSSize(width: column, height: dropdown.fittingSize.height))
+        canvas.place(dropdown, x: right, y: y)
+        y += dropdown.frame.height + 8
+        let options = ListPanel(
+            positions.enumerated().map { index, title in
+                .row(ListRow(id: index, title: title, check: index == 0 ? .on : .off))
+            },
+            label: "Bookmarks position"
+        )
+        options.highlightedID = 0
+        let optionSurface = canvas.surface(options, x: right, y: y, width: column)
+        canvas.probe("dropdown.option", optionSurface, at: NSPoint(x: 10, y: 6 + 4), measuresSize: false) {
+            $0.palette.accent
+        }
+
+        canvas.advance(to: max(windowSurface.frame.maxY, optionSurface.frame.maxY) + 24)
+
+        canvas.section("Address field, focused, with suggestions")
+        let chrome = FieldChrome(radius: Radius.field)
+        chrome.isFocused = true
+        chrome.setFrameSize(NSSize(width: canvas.contentWidth, height: 34))
+        canvas.place(chrome, x: Canvas.margin, y: canvas.cursor)
+        let glass = IconView(.search, side: 15)
+        canvas.place(glass, x: Canvas.margin + 10, y: canvas.cursor + 10)
+        let typed = Label("grid", style: .body)
+        canvas.place(typed, x: Canvas.margin + 33 - 2, y: canvas.cursor + 9)
+        canvas.probe("address.field", chrome, at: NSPoint(x: 5, y: 5), measuresSize: false) {
+            $0.palette.field
+        }
+        canvas.space(34 + 8)
+        let suggestions = ListPanel(
+            [
+                .row(
+                    ListRow(
+                        id: 0,
+                        title: "Grid layout draft",
+                        leading: .icon(.tabs),
+                        detail: "example.org/css/grid-layout",
+                        trailing: "Open tab"
+                    )
+                ),
+                .row(
+                    ListRow(
+                        id: 1,
+                        title: "Grid layout",
+                        leading: .icon(.bookmark),
+                        detail: "example.org/css/grid",
+                        trailing: "Bookmark"
+                    )
+                ),
+                .row(
+                    ListRow(
+                        id: 2,
+                        title: "grid template areas",
+                        leading: .icon(.search),
+                        detail: "Search the web",
+                        trailing: "Search"
+                    )
+                ),
+            ],
+            label: "Suggestions",
+            density: .suggestion
+        )
+        suggestions.highlightedID = 0
+        let suggestionSurface = canvas.surface(
+            suggestions,
+            x: Canvas.margin,
+            y: canvas.cursor,
+            width: canvas.contentWidth
+        )
+        canvas.probe(
+            "suggestion.highlight",
+            suggestionSurface,
+            at: NSPoint(x: 10, y: 6 + 5),
+            measuresSize: false
+        ) { $0.palette.accent }
+        canvas.space(suggestionSurface.frame.height + 28)
+
+        canvas.section("Folder list, with the hover highlight")
+        let folder = ListPanel(
+            [
+                .row(ListRow(id: 0, title: "Grid layout", leading: .letter("Grid layout", .blue))),
+                .row(ListRow(id: 1, title: "Fetch standard", leading: .letter("Fetch standard", .orange))),
+                .row(ListRow(id: 2, title: "Test results", leading: .letter("Test results", .green))),
+                .separator,
+                .row(ListRow(id: 3, title: "Drafts", leading: .icon(.folder), showsDisclosure: true)),
+                .separator,
+                .row(ListRow(id: 4, title: "Open all in a tab group")),
+            ],
+            label: "Standards",
+            highlight: .hover,
+            semantics: .menu
+        )
+        folder.highlightedID = 1
+        let folderSurface = canvas.surface(folder, x: Canvas.margin, y: canvas.cursor, width: 248)
+        canvas.probe("folder.hover", folderSurface, at: NSPoint(x: 10, y: 6 + 28 + 5), measuresSize: false) {
+            $0.palette.hover
+        }
+        canvas.space(folderSurface.frame.height + 36)
+    }
+
+    /// The rows of a settings page: section headings, cards, rows and the controls they carry.
+    static func settings(_ canvas: Canvas) {
+        let theme = canvas.interfaceTheme
+        // A settings page sits on the page colour in the dark scheme and on the tile colour in the light one.
+        func page(_ theme: Theme) -> RGBA { theme.scheme == .dark ? theme.palette.page : theme.palette.tile }
+        let backdrop = Swatch(fill: page)
+        canvas.place(backdrop, x: 0, y: 0)
+
+        canvas.place(Label("Appearance", style: .title), x: Canvas.margin - 2, y: canvas.cursor)
+        canvas.space(28 * 1.3 + 22)
+
+        func section(_ title: String, _ rows: [SettingsRow]) -> Card {
+            let header = SectionHeader(title)
+            header.setFrameSize(NSSize(width: canvas.contentWidth, height: header.fittingSize.height))
+            canvas.place(header, x: Canvas.margin, y: canvas.cursor)
+            canvas.space(header.frame.height + 10)
+            let card = Card(rows: rows)
+            card.label = title
+            card.setFrameSize(
+                NSSize(width: canvas.contentWidth, height: card.height(forWidth: canvas.contentWidth))
+            )
+            canvas.place(card, x: Canvas.margin, y: canvas.cursor)
+            canvas.space(card.frame.height + 28)
+            return card
+        }
+
+        let mode = SegmentedControl(
+            ["Light", "Dark", "Match system"],
+            label: "Colour mode",
+            selectedIndex: theme.scheme == .dark ? 1 : 0
+        )
+        let accent = SwatchPicker(label: "Accent colour", selected: theme.accent)
+        let themeCard = section(
+            "Theme",
+            [
+                SettingsRow(
+                    "Colour mode",
+                    help: "Applies to the window, menus and built-in pages.",
+                    accessory: mode
+                ),
+                SettingsRow(
+                    "Accent colour",
+                    help: "Used for focus rings, selection and primary buttons.",
+                    accessory: accent
+                ),
+            ]
+        )
+        canvas.probe("card", themeCard, at: NSPoint(x: 6, y: 30), measuresSize: false) { $0.palette.card }
+        canvas.probe("card.ring", themeCard, at: NSPoint(x: 0, y: 30), measuresSize: false) {
+            $0.palette.border
+        }
+        canvas.probe("card.rule", themeCard, at: NSPoint(x: 40, y: 60), measuresSize: false) {
+            $0.palette.border
+        }
+        // Six points into the selected segment: the first in the light scheme, the second in the dark one.
+        let light = SegmentedControl(["Light"], label: "Light").fittingSize.width
+        canvas.probe(
+            "segment.selected",
+            mode,
+            at: NSPoint(x: theme.scheme == .dark ? light + 6 : 8, y: 15),
+            measuresSize: false
+        ) { $0.palette.surface }
+        canvas.probe("swatch.selected", accent, at: NSPoint(x: 10, y: 10), measuresSize: false) {
+            Theme.resolve(scheme: $0.scheme, accent: theme.accent).palette.accent
+        }
+        canvas.probe("swatch.orange", accent, at: NSPoint(x: 42, y: 10), measuresSize: false) {
+            $0.hue(.orange).solid
+        }
+
+        let full = Switch(label: "Show the full address", isOn: true)
+        _ = section(
+            "Toolbar",
+            [
+                SettingsRow(
+                    "Bookmarks position",
+                    help: "Show bookmarks under the toolbar, in the side panel or along the bottom.",
+                    accessory: Dropdown(
+                        ["Top", "Side panel", "Bottom", "Hidden"],
+                        label: "Bookmarks position"
+                    )
+                ),
+                SettingsRow(
+                    "Show the full address",
+                    help: "Off shows only the site name until the field has focus.",
+                    accessory: full
+                ),
+                SettingsRow(
+                    "Compact tabs",
+                    help: "Shrink tabs to their icon when the tab strip is full.",
+                    accessory: Switch(label: "Compact tabs")
+                ),
+            ]
+        )
+        canvas.probe("settings.switch", full, at: NSPoint(x: 6, y: 11), measuresSize: false) {
+            $0.palette.accent
+        }
+
+        _ = section(
+            "Tab groups",
+            [
+                SettingsRow(
+                    "Show group labels",
+                    help: "Off shows a coloured line only.",
+                    accessory: Switch(label: "Show group labels", isOn: true)
+                ),
+                SettingsRow(
+                    "New tab opens",
+                    help: "Where a tab opened from a grouped tab goes.",
+                    accessory: Dropdown(
+                        ["In the same group", "At the end of the strip"],
+                        label: "New tab opens"
+                    )
+                ),
+            ]
+        )
+
+        let header = SectionHeader("Group colour: the six hues")
+        header.setFrameSize(NSSize(width: canvas.contentWidth, height: header.fittingSize.height))
+        canvas.place(header, x: Canvas.margin, y: canvas.cursor)
+        canvas.space(header.frame.height + 12)
+        canvas.row([SwatchPicker(label: "Group colour", selected: .green, colors: .hue)], below: 8)
+
+        backdrop.setFrameSize(NSSize(width: canvas.bounds.width, height: canvas.cursor + Canvas.margin + 400))
+    }
+
+    /// A tree with folders, the tiles of a start page and the block shown when a list is empty.
+    static func pages(_ canvas: Canvas) {
+        canvas.title(canvas.interfaceTheme.scheme == .dark ? "Dark" : "Light")
+
+        canvas.section("Tree: an open folder, the selected row, closed folders, links")
+        let add = IconButton(.plus, label: "Add folder", size: .small)
+        let header = SectionHeader("Bookmarks", accessory: add)
+        header.setFrameSize(NSSize(width: 204, height: header.fittingSize.height))
+        canvas.place(header, x: Canvas.margin + 8, y: canvas.cursor)
+        canvas.space(header.frame.height + 8)
+        func link(_ title: String, _ hue: Hue) -> TreeNode {
+            TreeNode(id: title, title: title, leading: .letter(title, hue))
+        }
+        let tree = TreeView(
+            [
+                .folder(
+                    id: "Standards",
+                    title: "Standards",
+                    children: [
+                        link("Grid layout", .blue), link("Fetch standard", .orange),
+                        link("Test results", .green),
+                    ]
+                ),
+                .folder(id: "Reference", title: "Reference", children: [link("Glossary", .teal)]),
+                .folder(id: "Reading list", title: "Reading list", children: []),
+                link("Docs", .purple), link("Mail", .pink), link("Calendar", .teal),
+            ],
+            label: "Bookmarks",
+            expanded: ["Standards"]
+        )
+        tree.selectedID = "Fetch standard"
+        tree.setFrameSize(NSSize(width: 220, height: tree.fittingSize.height))
+        canvas.place(tree, x: Canvas.margin, y: canvas.cursor)
+        // The selected row is the third; each row is 28 high with 2 between.
+        canvas.probe("tree.selected", tree, at: NSPoint(x: 5, y: 2 * 30 + 14), measuresSize: false) {
+            $0.palette.hover
+        }
+        canvas.space(tree.frame.height + 24)
+
+        canvas.section("Tiles: rest, hover, focused")
+        let names: [(String, Hue, InteractionOverride)] = [
+            ("Docs", .blue, []), ("Mail", .orange, .hovered), ("Calendar", .green, .focused),
+            ("Code", .purple, []),
+        ]
+        let tiles = names.map { name, hue, interaction in
+            let tile = Tile(name, leading: .letter(name, hue))
+            tile.interactionOverride = interaction
+            return tile
+        }
+        canvas.row(tiles, gap: 12)
+        canvas.probe("tile.rest", tiles[0], at: NSPoint(x: 8, y: 42)) { $0.palette.tile }
+        canvas.probe("tile.hover", tiles[1], at: NSPoint(x: 8, y: 42)) { $0.palette.hover }
+
+        canvas.section("Empty state")
+        let empty = EmptyState(
+            title: "No favorites yet",
+            message:
+                "Pages you open often show up here. To pin one yourself, use the star in the address field.",
+            action: "Import bookmarks"
+        )
+        empty.setFrameSize(NSSize(width: 560, height: empty.height(forWidth: 560)))
+        canvas.row([empty])
+    }
+}

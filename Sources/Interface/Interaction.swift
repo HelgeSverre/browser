@@ -147,13 +147,16 @@ public class KitControl: NSControl, ThemeFollowing {
     private var storedAction: Selector?
     private var storedEnabled = true
     private var tracking: NSTrackingArea?
-    private var glow: GlowView?
+    // The ring exists from the start: a view added during a display pass joins the layer tree a pass late.
+    private let glow = GlowView()
 
     public override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         focusRingType = .none
+        glow.isHidden = true
+        addSubview(glow)
     }
 
     // A control clips by default and ignores the setter, which would cut off the focus glow.
@@ -218,18 +221,15 @@ public class KitControl: NSControl, ThemeFollowing {
 
     /// Shows or hides the glow outside the control's edge. The glow is a view of its own, because
     /// AppKit owns the sublayers of a view that has subviews.
-    func setGlow(_ color: RGBA?, cornerRadius: CGFloat) {
+    /// `rect` is the part of the control the glow surrounds; nil means all of it.
+    func setGlow(_ color: RGBA?, cornerRadius: CGFloat, around rect: NSRect? = nil) {
         guard let color else {
-            glow?.isHidden = true
+            glow.isHidden = true
             return
         }
-        let ring = glow ?? GlowView()
-        if glow == nil {
-            addSubview(ring, positioned: .below, relativeTo: nil)
-            glow = ring
-        }
+        let ring = glow
         ring.isHidden = false
-        ring.frame = bounds.insetBy(dx: -focusGlowWidth, dy: -focusGlowWidth)
+        ring.frame = (rect ?? bounds).insetBy(dx: -focusGlowWidth, dy: -focusGlowWidth)
         ring.layer?.cornerRadius = cornerRadius + focusGlowWidth
         ring.layer?.borderWidth = focusGlowWidth
         ring.layer?.borderColor = color.cgColor

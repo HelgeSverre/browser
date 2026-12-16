@@ -136,6 +136,10 @@ struct Board: Sendable {
         Board(name: "tokens", build: tokens),
         Board(name: "buttons", build: buttons),
         Board(name: "tabs", build: tabs),
+        Board(name: "controls", build: controls),
+        Board(name: "menus", build: menus),
+        Board(name: "settings", build: settings),
+        Board(name: "pages", build: pages),
     ]
 }
 

@@ -1,0 +1,284 @@
+import AppKit
+
+/// A kit surface shown in a borderless child window of the window its anchor is in.
+///
+/// A passive panel never takes keyboard focus: the parent's field keeps it and forwards keys.
+/// An interactive panel becomes key and takes text input while the parent stays the main window;
+/// it closes when it stops being key, and then gives focus back to the view that had it.
+///
+/// Both kinds copy the anchor's theme and appearance, because a child window has no ancestor in
+/// the window it was opened from.
+@MainActor
+public final class PopoverPanel: NSObject {
+    public enum Mode: Sendable, CaseIterable {
+        case passive, interactive
+    }
+
+    public let mode: Mode
+    /// The panel's content view. It carries the theme copied from the anchor.
+    public let root = ThemeRoot()
+    public let surface: PanelSurface
+    /// The window the surface is shown in.
+    public var window: NSPanel { panel }
+
+    /// The view that takes keyboard focus when an interactive panel opens.
+    public weak var initialFirstResponder: NSView?
+
+    /// What the panel holds, read by assistive technology. When nil the content's own label is used.
+    public var label: String? {
+        get { surface.label }
+        set { surface.label = newValue }
+    }
+
+    /// A stable name by which automation finds the panel's content group in the accessibility tree.
+    public var automationIdentifier: String? {
+        get { surface.automationIdentifier }
+        set { surface.automationIdentifier = newValue }
+    }
+
+    /// Called once each time the panel closes, however it was closed.
+    public var onDismiss: (() -> Void)?
+
+    public private(set) var isShown = false
+    /// The edge the panel opened on, after any flip.
+    public private(set) var edge = PopoverEdge.below
+
+    private let panel: Window
+    private weak var parent: NSWindow?
+    private weak var anchor: NSView?
+    private weak var savedResponder: NSResponder?
+    private var themeObservation: ThemeObservation?
+    private var clickMonitor: Any?
+    private var closingEventNumber: Int?
+
+    public init(content: NSView, mode: Mode, kind: PanelSurface.Kind = .menu) {
+        self.mode = mode
+        surface = PanelSurface(kind, content: content)
+        panel = Window(
+            contentRect: .zero,
+            styleMask: mode == .passive ? [.borderless, .nonactivatingPanel] : [.borderless],
+            backing: .buffered,
+            defer: true
+        )
+        super.init()
+        panel.allowsKey = mode == .interactive
+        panel.isReleasedWhenClosed = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        // The surface draws the kit's own shadow.
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.contentView = root
+        panel.onEscape = { [weak self] in self?.dismiss() }
+        root.addSubview(surface)
+    }
+
+    /// Opens the panel beside `anchor`, or moves it there when it is open. `rect` is the part of the
+    /// anchor to open from, in the anchor's coordinates. `width` replaces the content's own width.
+    public func show(
+        relativeTo anchor: NSView,
+        rect: NSRect? = nil,
+        edge: PopoverEdge = .below,
+        alignment: PopoverAlignment = .start,
+        gap: CGFloat = Space.x4,
+        width: CGFloat? = nil
+    ) {
+        guard let parent = anchor.window else { return }
+        adopt(from: anchor)
+        var size = surface.fittingSize
+        if let width { size.width = width }
+        let anchorRect = parent.convertToScreen(anchor.convert(rect ?? anchor.bounds, to: nil))
+        let screen =
+            (parent.screen ?? NSScreen.main)?.visibleFrame ?? anchorRect.insetBy(dx: -4000, dy: -4000)
+        let placement = PopoverPlacement.frame(
+            size: size,
+            anchor: anchorRect,
+            edge: edge,
+            alignment: alignment,
+            gap: gap,
+            within: screen
+        )
+        self.edge = placement.edge
+        let margins = PanelSurface.shadowMargins(PanelSurfaceStyle.resolve(surface.kind, root.theme).shadow)
+        let frame = NSRect(
+            x: placement.frame.minX - margins.left,
+            y: placement.frame.minY - margins.bottom,
+            width: size.width + margins.left + margins.right,
+            height: size.height + margins.top + margins.bottom
+        )
+        panel.setFrame(frame, display: false)
+        root.frame = NSRect(origin: .zero, size: frame.size)
+        surface.frame = NSRect(x: margins.left, y: margins.bottom, width: size.width, height: size.height)
+        root.layoutSubtreeIfNeeded()
+
+        guard !isShown else { return }
+        isShown = true
+        closingEventNumber = nil
+        self.parent = parent
+        self.anchor = anchor
+        observe(parent: parent, anchor: anchor)
+        if mode == .interactive { savedResponder = Self.restorableResponder(of: parent) }
+        parent.addChildWindow(panel, ordered: .above)
+        if mode == .interactive {
+            panel.makeKey()
+            if let initialFirstResponder { panel.makeFirstResponder(initialFirstResponder) }
+        }
+    }
+
+    /// Opens the panel, or closes it when it is open. A press on the anchor that has just closed
+    /// the panel by taking key status away does not open it again.
+    public func toggle(
+        relativeTo anchor: NSView,
+        rect: NSRect? = nil,
+        edge: PopoverEdge = .below,
+        alignment: PopoverAlignment = .start,
+        gap: CGFloat = Space.x4,
+        width: CGFloat? = nil
+    ) {
+        if isShown {
+            dismiss()
+        } else if !wasClosed(by: NSApp.currentEvent) {
+            show(relativeTo: anchor, rect: rect, edge: edge, alignment: alignment, gap: gap, width: width)
+        }
+    }
+
+    /// Whether `event` is the release of the press that closed the panel. A press on the anchor of
+    /// an interactive panel closes it by taking key status away, before the anchor sees the press.
+    public func wasClosed(by event: NSEvent?) -> Bool {
+        guard let closingEventNumber, let event, event.type == .leftMouseUp else { return false }
+        return event.eventNumber == closingEventNumber
+    }
+
+    /// Closes the panel. An interactive panel gives keyboard focus back to the view that had it.
+    public func dismiss() {
+        guard isShown else { return }
+        isShown = false
+        if let event = NSApp.currentEvent, event.type == .leftMouseDown {
+            closingEventNumber = event.eventNumber
+        }
+        NotificationCenter.default.removeObserver(self)
+        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+        clickMonitor = nil
+        themeObservation?.cancel()
+        themeObservation = nil
+        let parent = parent
+        // When another window took key status, it keeps it.
+        let wasKey = panel.isKeyWindow
+        parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+        if mode == .interactive, let parent {
+            if let savedResponder, (savedResponder as? NSView)?.window === parent || savedResponder === parent
+            {
+                parent.makeFirstResponder(savedResponder)
+            }
+            if wasKey { parent.makeKey() }
+        }
+        savedResponder = nil
+        self.parent = nil
+        anchor = nil
+        onDismiss?()
+    }
+
+    // MARK: Theme
+
+    private func adopt(from anchor: NSView) {
+        // The window's appearance reaches the field editor and other system views in the panel.
+        panel.appearance = anchor.effectiveAppearance
+        root.adopt(anchor.interfaceTheme)
+    }
+
+    // MARK: Dismissal
+
+    private func observe(parent: NSWindow, anchor: NSView) {
+        let center = NotificationCenter.default
+        switch mode {
+        case .passive:
+            for name in [NSWindow.didResignKeyNotification, NSWindow.didMoveNotification] {
+                center.addObserver(self, selector: #selector(close(_:)), name: name, object: parent)
+            }
+        case .interactive:
+            // Showing the panel makes the parent resign key, so only the panel's own status counts.
+            center.addObserver(
+                self,
+                selector: #selector(close(_:)),
+                name: NSWindow.didResignKeyNotification,
+                object: panel
+            )
+        }
+        center.addObserver(
+            self,
+            selector: #selector(close(_:)),
+            name: NSWindow.didResizeNotification,
+            object: parent
+        )
+        center.addObserver(
+            self,
+            selector: #selector(close(_:)),
+            name: NSWindow.willCloseNotification,
+            object: parent
+        )
+
+        var ancestor: NSView? = anchor
+        while let view = ancestor, !(view is ThemeRoot) { ancestor = view.superview }
+        themeObservation = (ancestor as? ThemeRoot)?.observe { [weak self, weak anchor] _ in
+            guard let self, let anchor, self.isShown else { return }
+            self.adopt(from: anchor)
+        }
+
+        clickMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] event in
+            self?.pointerWentDown(event)
+            return event
+        }
+    }
+
+    @objc private func close(_ notification: Notification) { dismiss() }
+
+    private func pointerWentDown(_ event: NSEvent) {
+        guard isShown else { return }
+        // A press in a panel opened from this one, such as a submenu, belongs to this panel.
+        var window = event.window
+        while let current = window, current !== panel { window = current.parent }
+        if window === panel {
+            if event.window === panel, !surface.frame.contains(event.locationInWindow) { dismiss() }
+            return
+        }
+        // A press on the anchor is left to its owner, which closes or toggles the panel.
+        if let anchor, event.window === anchor.window,
+            anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
+        {
+            return
+        }
+        dismiss()
+    }
+
+    /// The parent's first responder in a form that can be made first responder again: a field
+    /// editor stands for the field it edits.
+    private static func restorableResponder(of window: NSWindow) -> NSResponder? {
+        if let editor = window.firstResponder as? NSText, editor.isFieldEditor,
+            let field = editor.delegate as? NSView
+        {
+            return field
+        }
+        return window.firstResponder
+    }
+
+    /// The borderless window. A borderless window refuses key status unless it is told otherwise.
+    private final class Window: NSPanel {
+        var allowsKey = false
+        var onEscape: (() -> Void)?
+
+        override var canBecomeKey: Bool { allowsKey }
+        override var canBecomeMain: Bool { false }
+
+        override func sendEvent(_ event: NSEvent) {
+            // Escape closes the panel whatever view has focus in it.
+            if event.type == .keyDown, event.keyCode == 53 {
+                onEscape?()
+            } else {
+                super.sendEvent(event)
+            }
+        }
+    }
+}
