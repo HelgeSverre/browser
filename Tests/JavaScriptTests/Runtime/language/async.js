@@ -180,4 +180,27 @@ describe("async functions", () => {
             error => expect(error.name).toBe("TypeError")
         );
     });
+
+    test("optional chains preserve awaited ordering and method receivers", () => {
+        let keys = 0;
+        const object = {
+            value: 3,
+            method(delta) { return this.value + delta; }
+        };
+        async function access() {
+            return (await Promise.resolve(object))?.[await Promise.resolve("value")];
+        }
+        async function skip() {
+            return null?.[await Promise.resolve(++keys)];
+        }
+        async function call() {
+            return (await Promise.resolve(object))?.method(await Promise.resolve(4));
+        }
+        return Promise.all([access(), skip(), call()]).then(values => {
+            expect(values[0]).toBe(3);
+            expect(values[1]).toBe(undefined);
+            expect(values[2]).toBe(7);
+            expect(keys).toBe(0);
+        });
+    });
 });
