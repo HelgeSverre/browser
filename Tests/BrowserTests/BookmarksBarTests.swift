@@ -3,6 +3,7 @@ import Interface
 import Networking
 import Profile
 import Testing
+import Workspace
 
 @testable import Browser
 
@@ -75,6 +76,178 @@ struct BookmarksBarLayoutTests {
             #expect(BookmarkLook.opensNewTab(event) == newTab)
         }
         #expect(!BookmarkLook.opensNewTab(nil))
+    }
+}
+
+/// A tree for the drop rules. The bar holds a link, a folder and a link; the folder holds a link and
+/// a folder of one link; the other root holds one link.
+struct DropTree {
+    var tree = BookmarkTree()
+    private var ids: [String: BookmarkID] = [:]
+
+    init() throws {
+        ids = ["bar": tree.bar, "other": tree.other]
+        try add("First", to: "bar")
+        try add("Folder", to: "bar", isFolder: true)
+        try add("Inner", to: "Folder")
+        try add("Nested", to: "Folder", isFolder: true)
+        try add("Deep", to: "Nested")
+        try add("Last", to: "bar")
+        try add("Later", to: "other")
+    }
+
+    private mutating func add(_ title: String, to parent: String, isFolder: Bool = false) throws {
+        let url = try #require(URL(string: "https://example.com/\(title)"))
+        let node = isFolder ? Bookmark(folder: title) : Bookmark(title: title, url: url)
+        ids[title] = node.id
+        try tree.add(node, to: self[parent], at: nil)
+    }
+
+    subscript(name: String) -> BookmarkID { ids[name]! }
+}
+
+/// A place a piece is held at, and where the drop rules must put it.
+struct Landing: Sendable, CustomTestStringConvertible {
+    var x: CGFloat = 200
+    var y: CGFloat = 0
+    /// The bookmark that is moved; nil for a link that is new to the tree.
+    var dragging: String?
+    /// The folder that takes the piece; nil where the piece cannot go.
+    var folder: String?
+    var index = 0
+    /// The centre of the line that marks the place; nil when the folder itself is marked.
+    var line: CGFloat?
+    var depth = 0
+
+    var testDescription: String { "\(dragging ?? "a new link") at \(x), \(y)" }
+
+    func expected(in made: DropTree) -> BookmarkDrop.Target? {
+        folder.map {
+            BookmarkDrop.Target(
+                folder: made[$0],
+                index: index,
+                mark: line.map { .line(at: $0, depth: depth) } ?? .folder(made[$0])
+            )
+        }
+    }
+}
+
+@Suite("Bookmark drops on the bar")
+struct BookmarkBarDropTests {
+    /// Three items of 60 with gaps of 2 from 10, and "Other bookmarks" from 300.
+    private func bar(_ made: DropTree, shown: Int = 3, overflow: ClosedRange<CGFloat>? = nil)
+        -> BookmarkDrop.Bar
+    {
+        let items = ["First", "Folder", "Last"].prefix(shown).enumerated().map { index, name in
+            let start = 10 + CGFloat(index) * 62
+            return BookmarkDrop.Bar.Item(id: made[name], span: start...(start + 60))
+        }
+        return BookmarkDrop.Bar(items: items, overflow: overflow, other: 300...380)
+    }
+
+    @Test(arguments: [
+        // A new link goes before an item up to its middle, at 40, and after it from there.
+        Landing(x: 0, folder: "bar", index: 0, line: 9),
+        Landing(x: 39.5, folder: "bar", index: 0, line: 9),
+        Landing(x: 40.5, folder: "bar", index: 1, line: 71),
+        // The folder is 72 to 132. Its first and last quarter belong to the spaces beside it.
+        Landing(x: 86.5, folder: "bar", index: 1, line: 71),
+        Landing(x: 87, folder: "Folder", index: 2),
+        Landing(x: 117, folder: "Folder", index: 2),
+        Landing(x: 117.5, folder: "bar", index: 2, line: 133),
+        Landing(x: 163, folder: "bar", index: 2, line: 133),
+        Landing(x: 165, folder: "bar", index: 3, line: 195),
+        Landing(x: 299, folder: "bar", index: 3, line: 195),
+        Landing(x: 300, folder: "other", index: 1),
+        // A bookmark of the bar that moves toward the end leaves its place first.
+        Landing(x: 117.5, dragging: "First", folder: "bar", index: 1, line: 133),
+        Landing(x: 165, dragging: "First", folder: "bar", index: 2, line: 195),
+        Landing(x: 0, dragging: "Last", folder: "bar", index: 0, line: 9),
+        Landing(x: 165, dragging: "Folder", folder: "bar", index: 2, line: 195),
+        Landing(x: 100, dragging: "First", folder: "Folder", index: 2),
+        Landing(x: 300, dragging: "First", folder: "other", index: 1),
+        // From inside the folder it goes to the folder's end, or out to the bar.
+        Landing(x: 100, dragging: "Inner", folder: "Folder", index: 1),
+        Landing(x: 0, dragging: "Inner", folder: "bar", index: 0, line: 9),
+        // The spaces on either side of a bookmark, and the end of the folder it is last in, would
+        // leave it where it is.
+        Landing(x: 0, dragging: "First"),
+        Landing(x: 40.5, dragging: "First"),
+        Landing(x: 117.5, dragging: "Last"),
+        Landing(x: 165, dragging: "Last"),
+        Landing(x: 40.5, dragging: "Folder"),
+        Landing(x: 117.5, dragging: "Folder"),
+        Landing(x: 100, dragging: "Nested"),
+        Landing(x: 300, dragging: "Later"),
+        // A folder does not go into itself.
+        Landing(x: 100, dragging: "Folder"),
+    ])
+    func aPieceHeldOverTheBarLandsBesideTheNearerItemOrInTheFolderUnderIt(_ held: Landing) throws {
+        let made = try DropTree()
+        let target = BookmarkDrop.target(
+            at: held.x,
+            in: bar(made),
+            dragging: held.dragging.map { made[$0] },
+            tree: made.tree
+        )
+        #expect(target == held.expected(in: made))
+    }
+
+    @Test(arguments: [
+        // One item is shown and the button from 72 holds the other two.
+        Landing(x: 71, folder: "bar", index: 1, line: 71),
+        Landing(x: 72, folder: "bar", index: 3),
+        Landing(x: 299, folder: "bar", index: 3),
+        Landing(x: 300, folder: "other", index: 1),
+        Landing(x: 80, dragging: "First", folder: "bar", index: 2),
+        Landing(x: 80, dragging: "Folder", folder: "bar", index: 2),
+        Landing(x: 80, dragging: "Last"),
+    ])
+    func theOverflowButtonTakesAPieceAtTheEndOfTheBar(_ held: Landing) throws {
+        let made = try DropTree()
+        let target = BookmarkDrop.target(
+            at: held.x,
+            in: bar(made, shown: 1, overflow: 72...96),
+            dragging: held.dragging.map { made[$0] },
+            tree: made.tree
+        )
+        var expected = held.expected(in: made)
+        // The bar root is marked on the button.
+        if held.line == nil, held.folder == "bar" {
+            expected = BookmarkDrop.Target(folder: made["bar"], index: held.index, mark: .folder(made["bar"]))
+        }
+        #expect(target == expected)
+    }
+
+    @Test func anEmptyBarTakesALinkAtItsStart() {
+        let tree = BookmarkTree()
+        #expect(
+            BookmarkDrop.target(at: 400, in: BookmarkDrop.Bar(), dragging: nil, tree: tree)
+                == BookmarkDrop.Target(folder: tree.bar, index: 0, mark: .line(at: 10, depth: 0))
+        )
+    }
+
+    @Test func everyPlaceTheRulesGiveIsAMoveTheTreeAccepts() throws {
+        let made = try DropTree()
+        for name in ["First", "Folder", "Inner", "Nested", "Deep", "Last", "Later"] {
+            for x in stride(from: CGFloat(0), through: 400, by: 3.5) {
+                guard
+                    let target = BookmarkDrop.target(
+                        at: x,
+                        in: bar(made),
+                        dragging: made[name],
+                        tree: made.tree
+                    )
+                else { continue }
+                var moved = made.tree
+                try moved.move(made[name], to: target.folder, at: target.index)
+                // The piece ends where the rules said, and somewhere it was not.
+                #expect(
+                    moved.children(of: target.folder).map(\.id).firstIndex(of: made[name]) == target.index
+                )
+                #expect(moved != made.tree, "\(name) at \(x)")
+            }
+        }
     }
 }
 
@@ -600,7 +773,7 @@ extension ViewportTests {
 
         #expect(bar.items.isEmpty && !bar.empty.isHidden && bar.other.isHidden && bar.overflow.isHidden)
         #expect(shown() == ["bookmarks-empty"])
-        #expect(bar.empty.message.text == "No bookmarks yet. Press ⌘D to save this page.")
+        #expect(bar.empty.message.text == "No bookmarks yet. Press ⌘D to save this page, or drag a tab here.")
         #expect(bar.empty.action.title == "Import bookmarks")
         var imports = 0
         bar.onImport = { imports += 1 }
@@ -858,6 +1031,262 @@ extension ViewportTests {
             </DL><p>
         </DL><p>
         """
+
+    /// An event source that hands over `events` one at a time and then runs out, as a followed
+    /// press reads them. Before each event `observe` is called with the number handed over so far.
+    func handing(_ events: [NSEvent], observe: @escaping (Int) -> Void = { _ in }) -> () -> NSEvent? {
+        var index = 0
+        return {
+            observe(index)
+            defer { index += 1 }
+            return index < events.count ? events[index] : nil
+        }
+    }
+
+    func escapeKeyDown(in window: NSWindow?) throws -> NSEvent {
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window?.windowNumber ?? 0,
+                context: nil,
+                characters: "\u{1B}",
+                charactersIgnoringModifiers: "\u{1B}",
+                isARepeat: false,
+                keyCode: 53
+            )
+        )
+    }
+
+    @Test func aBarItemDraggedPastTheThresholdIsDroppedWhereTheRulesSay() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, _, ids) = try windowWithBookmarks(in: browser)
+        let bar = window.bookmarks.bar
+        let store = browser.profile.bookmarks
+        var opened = 0
+        bar.onOpen = { _, _ in opened += 1 }
+        var drops: [BookmarkDrop.Target] = []
+        let forward = bar.onDrop
+        bar.onDrop = { id, target in
+            drops.append(target)
+            forward(id, target)
+        }
+        let alpha = try #require(bar.item(for: ids["Alpha"]))
+        let beta = try #require(bar.item(for: ids["Beta"])).frame
+        let reading = try #require(bar.item(for: ids["Reading"])).frame
+        let start = CGPoint(x: alpha.frame.midX, y: alpha.frame.midY)
+        // Past the middle of the second item, and on the middle of the folder.
+        let afterBeta = CGPoint(x: beta.maxX - 2, y: start.y)
+        let onReading = CGPoint(x: reading.midX, y: start.y)
+        let before = store.value
+        let expected = try #require(
+            BookmarkDrop.target(at: afterBeta.x, in: bar.dropGeometry, dragging: ids["Alpha"], tree: before)
+        )
+        let listed = children(of: bar).map { element($0).identifier }
+
+        var dragged: [Int: BookmarkID?] = [:]
+        var marks: [Int: NSRect?] = [:]
+        var shapes: [Int: BookmarkDropIndicator.Shape] = [:]
+        var pressed: [Int: Bool] = [:]
+        var dimmed: [Int: CGFloat] = [:]
+        bar.nextPointerEvent = handing([
+            try press(.leftMouseDragged, in: bar, at: CGPoint(x: start.x + 3, y: start.y)),
+            try press(.leftMouseDragged, in: bar, at: afterBeta),
+            try press(.leftMouseDragged, in: bar, at: onReading),
+            try press(.leftMouseDragged, in: bar, at: afterBeta),
+            try press(.leftMouseUp, in: bar, at: afterBeta),
+        ]) { handed in
+            dragged[handed] = bar.dragged
+            marks[handed] = bar.dropIndicator.isHidden ? nil : bar.dropIndicator.frame
+            shapes[handed] = bar.dropIndicator.shape
+            pressed[handed] = alpha.button.interaction.contains(.pressed)
+            dimmed[handed] = alpha.alphaValue
+            // The mark is not one of the bar's elements.
+            #expect(self.children(of: bar).map { self.element($0).identifier } == listed)
+        }
+        bar.mouseDown(with: try press(.leftMouseDown, in: bar, at: start))
+
+        // Three points is a press, which the item shows; past that the item is dragged.
+        #expect(dragged == [0: nil, 1: nil, 2: ids["Alpha"], 3: ids["Alpha"], 4: ids["Alpha"]])
+        #expect(pressed == [0: true, 1: true, 2: false, 3: false, 4: false])
+        #expect(dimmed[1] == 1 && dimmed[2] == BookmarksBar.draggedAlpha)
+        // A line two points wide in the middle of the space after the second item, as high as
+        // the items; then a frame on the folder; then the line again.
+        let line = NSRect(x: beta.maxX, y: beta.minY, width: 2, height: beta.height)
+        #expect(reading.minX - beta.maxX == 2)
+        #expect(marks == [0: nil, 1: nil, 2: line, 3: reading, 4: line])
+        #expect(shapes[2] == .line && shapes[3] == .frame(radius: ItemButtonStyle.radius))
+
+        // The release made exactly the move the rules gave for where the piece was held.
+        #expect(drops == [expected])
+        var moved = before
+        try moved.move(ids["Alpha"], to: expected.folder, at: expected.index)
+        #expect(store.value == moved)
+        #expect(barTitles(of: browser) == ["Beta", "Alpha", "Reading"])
+        #expect(opened == 0 && !bar.folders.isOpen)
+        #expect(bar.dropIndicator.isHidden && bar.dropTarget == nil)
+        #expect(bar.item(for: ids["Alpha"])?.alphaValue == 1)
+        #expect(children(of: bar).map { element($0).label } == ["Beta", "Alpha", "Reading"])
+
+        // Dropped on the folder, the item goes to the folder's end.
+        let item = try #require(bar.item(for: ids["Beta"]))
+        let folder = try #require(bar.item(for: ids["Reading"])).frame
+        let onFolder = CGPoint(x: folder.midX, y: folder.midY)
+        bar.nextPointerEvent = handing([
+            try press(.leftMouseDragged, in: bar, at: onFolder),
+            try press(.leftMouseUp, in: bar, at: onFolder),
+        ])
+        bar.mouseDown(
+            with: try press(.leftMouseDown, in: bar, at: CGPoint(x: item.frame.midX, y: item.frame.midY))
+        )
+        #expect(barTitles(of: browser) == ["Alpha", "Reading"])
+        #expect(titles(in: ids["Reading"], of: browser) == ["Gamma", "Delta", "Work", "Beta"])
+    }
+
+    @Test func aPressOnABarItemThatStaysWithinTheThresholdOpensItAndEscapeGivesADragUp() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, _, ids) = try windowWithBookmarks(in: browser)
+        let bar = window.bookmarks.bar
+        let store = browser.profile.bookmarks
+        var opened: [String] = []
+        bar.onOpen = { url, inNewTab in opened.append("\(url.path)\(inNewTab ? " in a new tab" : "")") }
+        var drops = 0
+        bar.onDrop = { _, _ in drops += 1 }
+        let before = store.value
+        func center(_ title: String) throws -> CGPoint {
+            let frame = try #require(bar.item(for: ids[title])).frame
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+        func follow(_ title: String, _ later: [NSEvent], observe: @escaping (Int) -> Void = { _ in }) throws {
+            bar.nextPointerEvent = handing(later, observe: observe)
+            bar.mouseDown(with: try press(.leftMouseDown, in: bar, at: try center(title)))
+        }
+
+        let alpha = try center("Alpha")
+        let near = CGPoint(x: alpha.x + 3, y: alpha.y + 2)
+        try follow(
+            "Alpha",
+            [try press(.leftMouseDragged, in: bar, at: near), try press(.leftMouseUp, in: bar, at: near)]
+        )
+        #expect(opened == ["/start"])
+        // The release decides between this tab and a new one.
+        try follow("Beta", [try press(.leftMouseUp, in: bar, at: try center("Beta"), modifiers: .command)])
+        #expect(opened == ["/start", "/control in a new tab"])
+        // A folder opens its list, and a second press closes it.
+        let reading = try center("Reading")
+        try follow("Reading", [try press(.leftMouseUp, in: bar, at: reading)])
+        #expect(bar.folders.source == .folder(ids["Reading"]))
+        try follow("Reading", [try press(.leftMouseUp, in: bar, at: reading)])
+        #expect(!bar.folders.isOpen)
+        #expect(opened.count == 2 && drops == 0 && store.value == before)
+
+        // Escape ends the drag: nothing is shown, and the release that follows drops nothing.
+        var marked: [Int: Bool] = [:]
+        try follow(
+            "Alpha",
+            [
+                try press(.leftMouseDragged, in: bar, at: reading),
+                try escapeKeyDown(in: bar.window),
+                try press(.leftMouseDragged, in: bar, at: reading),
+                try press(.leftMouseUp, in: bar, at: reading),
+            ]
+        ) { marked[$0] = !bar.dropIndicator.isHidden && bar.dragged != nil }
+        #expect(marked == [0: false, 1: true, 2: false, 3: false])
+        #expect(opened.count == 2 && drops == 0 && store.value == before)
+        #expect(bar.item(for: ids["Alpha"])?.alphaValue == 1)
+        // The events running out before a release drops nothing either.
+        try follow("Alpha", [try press(.leftMouseDragged, in: bar, at: reading)])
+        #expect(drops == 0 && store.value == before && bar.dropIndicator.isHidden && bar.dragged == nil)
+    }
+
+    @Test func aTabDraggedOntoTheBarLeavesOneLinkThereAndStaysInTheStrip() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tab, ids) = try windowWithBookmarks(in: browser)
+        await load("/next", in: tab)
+        // The second tab shows the start page, which the shell draws.
+        let drawn = window.openTab(beside: tab, selected: false)
+        let strip = window.tabStrip
+        let bar = window.bookmarks.bar
+        let store = browser.profile.bookmarks
+        var moves = 0
+        strip.onMove = { _ in moves += 1 }
+        let order = window.strip.tabs.map(\.id)
+        let beta = try #require(bar.item(for: ids["Beta"])).frame
+        // Before the middle of the second item.
+        let held = CGPoint(x: beta.minX + 2, y: bar.bounds.midY)
+        let before = store.value
+        let expected = try #require(
+            BookmarkDrop.target(at: held.x, in: bar.dropGeometry, dragging: nil, tree: before)
+        )
+        #expect(expected.folder == before.bar && expected.index == 1)
+
+        func drag(_ id: TabID, then later: (CGPoint) throws -> [NSEvent]) throws -> [Int: NSRect?] {
+            let frame = try #require(strip.frame(of: id))
+            let start = CGPoint(x: frame.midX, y: frame.midY)
+            var marks: [Int: NSRect?] = [:]
+            strip.nextPointerEvent = handing(
+                [try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y))]
+                    + (try later(start))
+            ) { marks[$0] = bar.dropIndicator.isHidden ? nil : bar.dropIndicator.frame }
+            strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: start))
+            #expect(!strip.isDragging)
+            return marks
+        }
+
+        // Held over the bar, the line shows where the link would go; the release puts it there.
+        // The tab had been dragged past the other tab first, and still ends where it began.
+        var marks = try drag(tab.id) { start in
+            [
+                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 4000, y: start.y)),
+                try press(.leftMouseDragged, in: bar, at: held),
+                try press(.leftMouseUp, in: bar, at: held),
+            ]
+        }
+        let line = NSRect(x: beta.minX - 2, y: beta.minY, width: 2, height: beta.height)
+        #expect(marks == [0: nil, 1: nil, 2: nil, 3: line])
+        var added = before
+        let link = try #require(store.value.children(of: before.bar).first { before.node($0.id) == nil })
+        #expect(link.url == tab.current && link.title == tab.title && link.url?.path == "/next")
+        try added.add(link, to: expected.folder, at: expected.index)
+        #expect(store.value == added)
+        #expect(barTitles(of: browser) == ["Alpha", tab.title, "Beta", "Reading"])
+        #expect(window.strip.tabs.map(\.id) == order && moves == 0)
+        #expect(bar.dropIndicator.isHidden)
+
+        // Brought back into the strip, the tab is the strip's again and no link is made.
+        marks = try drag(tab.id) { start in
+            [
+                try press(.leftMouseDragged, in: bar, at: held),
+                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
+                try press(.leftMouseUp, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
+            ]
+        }
+        #expect(marks == [0: nil, 1: nil, 2: line, 3: nil])
+        // Escape over the bar gives the drag up.
+        marks = try drag(tab.id) { _ in
+            [
+                try press(.leftMouseDragged, in: bar, at: held),
+                try escapeKeyDown(in: bar.window),
+                try press(.leftMouseUp, in: bar, at: held),
+            ]
+        }
+        #expect(marks == [0: nil, 1: nil, 2: line, 3: nil])
+        // A page the shell draws has no bookmark, so the bar does not take its tab.
+        marks = try drag(drawn.id) { start in
+            // Straight down from where it was pressed, so the strip has no other place for it.
+            let below = CGPoint(x: bar.convert(start, from: strip).x, y: held.y)
+            return [
+                try press(.leftMouseDragged, in: bar, at: below), try press(.leftMouseUp, in: bar, at: below),
+            ]
+        }
+        #expect(marks == [0: nil, 1: nil, 2: nil])
+        #expect(store.value == added && window.strip.tabs.map(\.id) == order && moves == 0)
+    }
 
     private func temporaryFile(_ text: String) throws -> URL {
         let file = FileManager.default.temporaryDirectory.appending(path: "export-\(UUID().uuidString).html")

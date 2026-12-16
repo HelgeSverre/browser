@@ -247,7 +247,7 @@ final class BookmarkTextLink: NSView {
 /// What the bar shows while it has no bookmarks: how to add one, and the import action.
 @MainActor
 final class BookmarksEmptyHint: NSView {
-    static let text = "No bookmarks yet. Press ⌘D to save this page."
+    static let text = "No bookmarks yet. Press ⌘D to save this page, or drag a tab here."
 
     let message = Label(BookmarksEmptyHint.text, style: .label, tone: .secondary)
     let action = BookmarkTextLink("Import bookmarks")
@@ -325,6 +325,12 @@ final class BookmarksBar: NSView {
     }
     /// Open a folder's links as a tab group, from the last row of its list.
     var onOpenAll: (BookmarkID) -> Void = { _ in }
+    /// An item was dragged and dropped at a place of the tree.
+    var onDrop: (BookmarkID, BookmarkDrop.Target) -> Void = { _, _ in }
+    /// Where a followed press on an item reads what comes next. Tests supply their own.
+    lazy var nextPointerEvent: () -> NSEvent? = { [weak self] in
+        self?.window?.nextEvent(matching: BookmarkDrag.events)
+    }
 
     private let store: Store<BookmarkTree>
     private var observation: Profile.Observation?
@@ -337,6 +343,14 @@ final class BookmarksBar: NSView {
     let empty = BookmarksEmptyHint()
     let folders: BookmarkFolderMenu
     private let rule = Separator()
+    /// Shows where a dragged piece would land.
+    let dropIndicator = BookmarkDropIndicator()
+    /// The item being dragged along the bar.
+    private(set) var dragged: BookmarkID?
+    /// Where a release now would put the piece held over the bar.
+    private(set) var dropTarget: BookmarkDrop.Target? {
+        didSet { if dropTarget != oldValue { needsLayout = true } }
+    }
 
     init(bookmarks store: Store<BookmarkTree>) {
         self.store = store
@@ -408,10 +422,15 @@ final class BookmarksBar: NSView {
         layoutSubtreeIfNeeded()
     }
 
-    private func press(_ bookmark: Bookmark, _ view: BookmarkBarItem) {
+    /// Open a link, in a new tab when the press ended with Command held, or toggle a folder's list.
+    private func press(
+        _ bookmark: Bookmark,
+        _ view: BookmarkBarItem,
+        with event: NSEvent? = NSApp.currentEvent
+    ) {
         if let url = bookmark.url {
             folders.close()
-            onOpen(url, BookmarkLook.opensNewTab(NSApp.currentEvent))
+            onOpen(url, BookmarkLook.opensNewTab(event))
         } else {
             toggle(.folder(bookmark.id), from: view, alignment: .start)
         }
@@ -487,16 +506,128 @@ final class BookmarksBar: NSView {
         }
         overflow.isHidden = shown == items.count
         overflow.frame = NSRect(x: x, y: y, width: side, height: side)
+        placeDropIndicator(y: y, height: height)
     }
 
     // MARK: Pointer
 
+    /// Presses on an item come to the bar, which follows them to their release: a press that
+    /// travels becomes a drag. The items still track the pointer for their hover look.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        var view: NSView? = hit
+        while let current = view, current !== self {
+            if current is BookmarkBarItem, current !== other { return self }
+            view = current.superview
+        }
+        return hit
+    }
+
+    private func shownItem(at point: NSPoint) -> (bookmark: Bookmark, view: BookmarkBarItem)? {
+        items.prefix(visibleCount).first { $0.view.frame.contains(point) }
+    }
+
+    /// A press on an item opens it on release, or drags it once the pointer has travelled.
+    override func mouseDown(with event: NSEvent) {
+        guard let item = shownItem(at: convert(event.locationInWindow, from: nil)) else {
+            super.mouseDown(with: event)
+            return
+        }
+        Tooltip.shared.hide()
+        let id = item.bookmark.id
+        item.view.button.interactionOverride = [.hovered, .pressed]
+        let release = BookmarkDrag.follow(
+            event,
+            next: nextPointerEvent,
+            begin: { [self] in
+                guard store.value.node(id) != nil else { return false }
+                folders.close()
+                self.item(for: id)?.button.interactionOverride = nil
+                dragged = id
+                needsLayout = true
+                return true
+            },
+            move: { [self] in indicateDrop(at: convert($0.locationInWindow, from: nil), dragging: id) },
+            end: { [self] drops in
+                let target = dropTarget
+                dragged = nil
+                indicateDrop(at: nil)
+                if drops, let target { onDrop(id, target) }
+            }
+        )
+        item.view.button.interactionOverride = nil
+        if let release { press(item.bookmark, item.view, with: release) }
+    }
+
     /// A right click or a control-click, which the window hands here from the items too.
     override func rightMouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        let hit = items.prefix(visibleCount).first { $0.view.frame.contains(point) }
-        onContextMenu(hit?.bookmark.id, event)
+        onContextMenu(shownItem(at: point)?.bookmark.id, event)
     }
+
+    // MARK: Drops
+
+    /// What the bar shows now, as the drop rules read it.
+    var dropGeometry: BookmarkDrop.Bar {
+        layoutSubtreeIfNeeded()
+        func span(_ view: NSView) -> ClosedRange<CGFloat> { view.frame.minX...view.frame.maxX }
+        return BookmarkDrop.Bar(
+            items: items.prefix(visibleCount).map {
+                BookmarkDrop.Bar.Item(id: $0.bookmark.id, span: span($0.view))
+            },
+            overflow: overflow.isHidden ? nil : span(overflow),
+            other: other.isHidden ? nil : span(other)
+        )
+    }
+
+    /// Shows where a piece held at a point of the bar would land, and returns that place. Nil, and
+    /// nothing shown, for no point, a point off the bar and a place the piece cannot go.
+    ///
+    /// - Parameter dragging: The bookmark that is moved, or nil for a link that is new to the tree.
+    @discardableResult
+    func indicateDrop(at point: NSPoint?, dragging: BookmarkID? = nil) -> BookmarkDrop.Target? {
+        if let point, bounds.contains(point) {
+            dropTarget = BookmarkDrop.target(
+                at: point.x,
+                in: dropGeometry,
+                dragging: dragging,
+                tree: store.value
+            )
+        } else {
+            dropTarget = nil
+        }
+        layoutSubtreeIfNeeded()
+        return dropTarget
+    }
+
+    /// The dragged item is dimmed where it was, and the mark shows where it would go: a line in
+    /// the space between two items, or a frame around the button that takes it.
+    private func placeDropIndicator(y: CGFloat, height: CGFloat) {
+        for item in items { item.view.alphaValue = item.bookmark.id == dragged ? Self.draggedAlpha : 1 }
+        let tree = store.value
+        switch dropTarget?.mark {
+        case .line(let x, _):
+            let width = BookmarkDropIndicator.lineWidth
+            dropIndicator.show(
+                .line,
+                at: NSRect(x: x - width / 2, y: y, width: width, height: height),
+                in: self
+            )
+        case .folder(let id):
+            let button: NSView? =
+                switch id {
+                case tree.other: other
+                case tree.bar: overflow
+                default: item(for: id)
+                }
+            guard let button, !button.isHidden else { return dropIndicator.hide() }
+            dropIndicator.show(.frame(radius: ItemButtonStyle.radius), at: button.frame, in: self)
+        case nil: dropIndicator.hide()
+        }
+    }
+
+    /// How much of a dragged item shows where it was.
+    static let draggedAlpha: CGFloat = 0.5
 
     // MARK: Accessibility
 

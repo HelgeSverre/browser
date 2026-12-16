@@ -59,6 +59,17 @@ final class TabStripView: NSView {
         self?.window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged, .otherMouseUp, .keyDown])
     }
 
+    /// A place outside the strip that takes a dragged tab, such as the bookmarks bar.
+    struct OutsideDrop {
+        /// Shows where a tab held at a point of the window would go and returns whether it is taken
+        /// there. No point ends the showing.
+        var hover: (TabID, NSPoint?) -> Bool = { _, _ in false }
+        /// The tab was released at a point that `hover` took. The tab stays where it was.
+        var drop: (TabID, NSPoint) -> Void = { _, _ in }
+    }
+
+    var outsideDrop = OutsideDrop()
+
     /// How far the pointer travels before a press becomes a drag.
     static let dragThreshold: CGFloat = 4
     private static let slideDuration = 0.15
@@ -568,12 +579,15 @@ final class TabStripView: NSView {
         let grab = start.x - origin
         var isGivenUp = false
         var wasDragged = false
+        var isTakenOutside = false
+        defer { _ = isTaken(piece, outsideAt: nil) }
         while let event = nextPointerEvent() {
             let point = convert(event.locationInWindow, from: nil)
             switch event.type {
             case .leftMouseUp:
                 guard drag != nil else { return isGivenUp || wasDragged ? nil : point }
-                endDrag(commit: true)
+                endDrag(commit: !isTakenOutside)
+                if isTakenOutside, case .tab(let id) = piece { outsideDrop.drop(id, event.locationInWindow) }
                 return nil
             case .leftMouseDragged where !isGivenUp:
                 if drag == nil {
@@ -585,16 +599,29 @@ final class TabStripView: NSView {
                     }
                     wasDragged = true
                 }
-                moveDrag(to: point.x)
+                // A tab held over a place that takes it waits in the strip where it was held last.
+                isTakenOutside = isTaken(
+                    piece,
+                    outsideAt: bounds.contains(point) ? nil : event.locationInWindow
+                )
+                if !isTakenOutside { moveDrag(to: point.x) }
             case .keyDown where event.keyCode == Self.escapeKey:
                 endDrag(commit: false)
                 isGivenUp = true
+                isTakenOutside = isTaken(piece, outsideAt: nil)
             default: continue
             }
         }
         // The events ran out before a release: nothing is dropped.
         endDrag(commit: false)
         return nil
+    }
+
+    /// Whether a place outside the strip takes the dragged tab at a point of the window. Groups
+    /// stay in the strip.
+    private func isTaken(_ piece: Drag.Piece, outsideAt point: NSPoint?) -> Bool {
+        guard case .tab(let id) = piece else { return false }
+        return outsideDrop.hover(id, point)
     }
 
     private func beginDrag(_ piece: Drag.Piece, grab: CGFloat) -> Bool {
