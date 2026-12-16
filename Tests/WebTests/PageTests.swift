@@ -209,7 +209,13 @@ import Web
     @Test func editingStyleRulesKeepsLiveReferencesAndOriginalText() async throws {
         let page = Page(
             html: """
-                <style>aside { color: red } @media all { p { height: 37px } }</style><p></p>
+                <style>
+                  aside { color: red }
+                  @layer base, theme;
+                  @property --size { syntax: "*"; inherits: false; initial-value: 37px; }
+                  @layer theme { @media all { p { height: var(--size, 21px) } } }
+                  @layer base { p { height: 12px } }
+                </style><p></p>
                 <script>
                   const node = document.querySelector("style");
                   const source = node.textContent;
@@ -218,6 +224,7 @@ import Web
                   const rule = rules[0];
                   const declaration = rule.style;
                   const computed = getComputedStyle(document.querySelector("p"));
+                  const initialHeight = computed.height;
                   rule.selectorText = "p";
                   rule.selectorText = "[";
                   const start = computed.color;
@@ -233,7 +240,7 @@ import Web
                   let errors = [];
                   try { sheet.insertRule("p{}aside{}"); } catch (e) { errors.push(e instanceof DOMException, e.name); }
                   try { sheet.deleteRule(100); } catch (e) { errors.push(e.name, e.code); }
-                  document.title = [start, insertedColor, stable, end, computed.height,
+                  document.title = [start, insertedColor, stable, end, initialHeight, computed.height,
                     rule.cssText, source === node.textContent, errors.join(",")].join("|");
                 </script>
                 """,
@@ -242,7 +249,7 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
         #expect(
-            page.title == "rgb(255, 0, 0)|rgb(0, 128, 0)|true|rgb(0, 0, 255)|37px|"
+            page.title == "rgb(255, 0, 0)|rgb(0, 128, 0)|true|rgb(0, 0, 255)|37px|37px|"
                 + "p { color: blue; width: 35px; }|true|true,SyntaxError,IndexSizeError,1"
         )
         let result = page.layout(viewport: CGSize(width: 320, height: 160))

@@ -433,17 +433,20 @@ private struct LayerRegistry {
     private var named: [Name: Int] = [:]
     private var nextID = 0
 
+    static func validName(_ name: String, in parent: Layer) -> Bool {
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count + parent.path.count <= 64
+            && parts.allSatisfy { !$0.isEmpty && !$0.contains(where: { $0.isWhitespace || $0 == "," }) }
+    }
+
     mutating func resolve(_ name: String, in parent: Layer) -> Layer? {
         var path = parent.path
         if name.isEmpty {
             path.append(nextID)
             nextID += 1
         } else {
-            let parts = name.split(separator: ".", omittingEmptySubsequences: false)
-            guard parts.count + path.count <= 64,
-                parts.allSatisfy({ !$0.isEmpty && !$0.contains(where: { $0.isWhitespace || $0 == "," }) })
-            else { return nil }
-            for part in parts {
+            guard Self.validName(name, in: parent) else { return nil }
+            for part in name.split(separator: ".") {
                 let key = Name(parent: path.last, value: String(part))
                 if let id = named[key] {
                     path.append(id)
@@ -571,9 +574,17 @@ private struct CSSParser {
             if source[boundary] == ";" {
                 // Statements and blocks establish order at their first appearance.
                 if isLayer {
-                    for part in suffix.split(separator: ",") {
-                        let name = part.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !name.isEmpty { _ = layers.resolve(name, in: layer) }
+                    let names = splitTopLevel(String(suffix), separator: ",")
+                    guard !names.isEmpty, !suffix.hasSuffix(","),
+                        names.allSatisfy({
+                            !$0.isEmpty && LayerRegistry.validName($0, in: layer)
+                        })
+                    else { continue }
+                    if purpose == .cssOM {
+                        let statement = "@layer " + names.joined(separator: ", ") + ";"
+                        parsed.styleRules.append(CSSRule(kind: .other, selectorText: statement, style: nil))
+                    } else {
+                        for name in names { _ = layers.resolve(name, in: layer) }
                     }
                 } else if !prelude.hasPrefix("@") {
                     guard let open = nextBlockBoundary(in: source, from: index),
@@ -619,7 +630,7 @@ private struct CSSParser {
                 )
             } else if keyword == "@font-", prelude.lowercased() == "@font-face" {
                 if let face = FontFaceRule(body: body, media: media) { parsed.fontFaces.append(face) }
-            } else if let propertyName = registeredPropertyName(in: prelude) {
+            } else if let propertyName = Self.registeredPropertyName(in: prelude) {
                 if let registration = Self.propertyRegistration(in: body) {
                     parsed.registrations.append(
                         RegisteredPropertyRule(name: propertyName, registration: registration, media: media)
@@ -644,7 +655,7 @@ private struct CSSParser {
         return parsed
     }
 
-    private func registeredPropertyName(in prelude: String) -> String? {
+    private static func registeredPropertyName(in prelude: String) -> String? {
         let text = prelude.trimmingCharacters(in: .whitespacesAndNewlines)
         guard
             text.count > 9,
@@ -708,7 +719,10 @@ private struct CSSParser {
             case "@page": kind = .page
             case "@media": kind = .media
             case "@supports": kind = .supports
-            case "@layer": kind = .layer
+            case "@layer": kind = .other
+            case "@property"
+            where registeredPropertyName(in: prelude) != nil && propertyRegistration(in: body) != nil:
+                kind = .other
             case "@keyframes": kind = .keyframes
             default: return nil
             }

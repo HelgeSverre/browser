@@ -3,7 +3,8 @@ import Foundation
 /// Top-level author rules. Group contents stay intact when a sibling is edited.
 package struct CSSRule: Sendable {
     package enum Kind: Int, Sendable {
-        case layer = 0
+        /// Modern at-rules have no legacy CSSRule.type constant.
+        case other = 0
         case style = 1
         case media = 4
         case fontFace = 5
