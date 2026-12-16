@@ -187,6 +187,19 @@ struct InlineTests {
         #expect(padded.width > unstyled.width + 16)
     }
 
+    @Test(arguments: [137, 152])
+    func prettyWrappingCanRebalanceBothBreaksBeforeAnOrphan(width: Int) throws {
+        func lines(_ wrap: String) -> [[String]] {
+            let runs = render("aaaaa bbbbb cc dddddd eeeeee fff",
+                              style: "font:16px Menlo; text-wrap:\(wrap)", width: width).runs
+            return Dictionary(grouping: runs, by: \.origin.y).sorted { $0.key < $1.key }
+                .map { $0.value.map(\.text).filter { $0 != " " } }
+        }
+
+        #expect(lines("wrap") == [["aaaaa", "bbbbb", "cc"], ["dddddd", "eeeeee"], ["fff"]])
+        #expect(lines("pretty") == [["aaaaa", "bbbbb"], ["cc", "dddddd"], ["eeeeee", "fff"]])
+    }
+
     private typealias Run = (text: String, font: CTFont, origin: CGPoint)
 
     private func render(

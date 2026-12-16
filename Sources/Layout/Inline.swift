@@ -255,7 +255,7 @@ private struct InlineLineAccumulator {
     let width: Double
     let prefersEvenEnding: Bool
     var items: [InlineItem] = []
-    private var pending: InlineLine?
+    private var pending: [InlineLine] = []
     private var openGroups: [(group: InlineContext.Group, start: Int)] = []
     /// The measured advance of `items`. Keeping this incrementally avoids
     /// rescanning and reshaping every preceding run when adding a word.
@@ -323,20 +323,18 @@ private struct InlineLineAccumulator {
     enum LineBreak { case soft, forced, end }
 
     mutating func flush(_ reason: LineBreak) {
-        // Keep at most one completed line available for the final break decision.
-        if var previous = pending {
-            pending = nil
-            if reason != .soft { improveEnding(after: &previous) }
-            swap(&items, &previous.items)
-            swap(&used, &previous.width)
-            paintCurrentLine()
-            items = previous.items
-            used = previous.width
-        }
         if reason == .soft && prefersEvenEnding {
-            pending = InlineLine(items: items, width: used)
+            pending.append(InlineLine(items: items, width: used))
             items = []
             used = 0
+            if pending.count > 2 {
+                paint(pending.removeFirst())
+            }
+        } else if !pending.isEmpty {
+            if !items.isEmpty { pending.append(InlineLine(items: items, width: used)) }
+            improveEnding()
+            for line in pending { paint(line) }
+            pending.removeAll(keepingCapacity: true)
         } else if reason == .forced || !items.isEmpty {
             paintCurrentLine()
         }
@@ -360,23 +358,41 @@ private struct InlineLineAccumulator {
         }
     }
 
-    private mutating func improveEnding(after previous: inout InlineLine) {
-        // CSS Text leaves the choice of breaks to the user agent. Move a word
-        // only if both resulting lines occupy at least a third of the measure.
+    private mutating func improveEnding() {
+        // CSS Text leaves the break choice to the user agent. Repair a short
+        // final word, then rebalance the preceding pair only if it helps.
+        let final = pending.count - 1
         let minimum = width / 3
-        guard items.count == 1, used < minimum, case let .text(_, box, _, _) = items[0],
-              engine.whitespaceMode(of: box).collapses, previous.items.count >= 3,
-              previous.items.allSatisfy({ $0.box === box }),
-              case .text(" ", _, _, _) = previous.items[previous.items.count - 2],
-              let word = previous.items.last, case .text = word else { return }
-        let space = previous.items[previous.items.count - 2]
-        let wordWidth = measure(word)
-        let advance = measure(space) + wordWidth
-        guard previous.width - advance >= minimum, used + advance <= width else { return }
-        previous.items.removeLast(2)
-        previous.width -= advance
-        items.insert(contentsOf: [word, space], at: 0)
-        used += advance
+        guard final > 0, pending[final].width < minimum, pending[final].items.count == 1,
+              case .text(_, let box, _, _) = pending[final].items[0],
+              engine.whitespaceMode(of: box).collapses else { return }
+
+        for index in stride(from: final, through: 1, by: -1) {
+            let source = pending[index - 1]
+            let destination = pending[index]
+            guard source.items.count >= 3,
+                  source.items.allSatisfy({ $0.box === box }),
+                  let word = source.items.last, case .text = word,
+                  case .text(" ", _, _, _) = source.items[source.items.count - 2] else { break }
+
+            let space = source.items[source.items.count - 2]
+            let advance = measure(space) + measure(word)
+            let before = source.width - advance
+            let after = destination.width + advance
+            guard before >= minimum, after <= width else { break }
+            if index != final, abs(before - after) >= abs(source.width - destination.width) { break }
+
+            pending[index - 1].items.removeLast(2)
+            pending[index - 1].width = before
+            pending[index].items.insert(contentsOf: [word, space], at: 0)
+            pending[index].width = after
+        }
+    }
+
+    private mutating func paint(_ line: InlineLine) {
+        items = line.items
+        used = line.width
+        paintCurrentLine()
     }
 
     private mutating func paintCurrentLine() {
