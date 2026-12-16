@@ -141,6 +141,7 @@ public final class JSObject: CustomStringConvertible {
         case date
         case promise
         case regExp
+        case arrayBuffer
     }
 
     var kind: Kind
@@ -165,6 +166,8 @@ public final class JSObject: CustomStringConvertible {
     var dateValue: Double?
     var regExp: JSRegExpState?
     var regExpIteration: JSRegExpIteration?
+    /// Owned bytes and detachment state for an ArrayBuffer object.
+    var arrayBuffer: JSArrayBuffer?
     /// Set on a class constructor that has fields or private methods.
     var classElements: JSClassElements?
     private var nextSequence = 0
@@ -473,6 +476,7 @@ public final class JSObject: CustomStringConvertible {
         parameterScope = nil
         iteration = nil
         regExpIteration = nil
+        arrayBuffer = nil
         collection?.removeAll()
         collection = nil
         weakCollection?.removeAll()

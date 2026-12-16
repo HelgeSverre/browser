@@ -86,6 +86,54 @@ struct JavaScriptTests {
         )
     }
 
+    @Test("ArrayBuffer validates byte lengths, copies slices, and releases detached storage")
+    func arrayBuffers() throws {
+        let context = JSContext()
+        #expect(try context.evaluate("new ArrayBuffer().byteLength").description == "0")
+        #expect(try context.evaluate("new ArrayBuffer(3.9).byteLength").description == "3")
+        #expect(
+            try context.evaluate("Object.prototype.toString.call(new ArrayBuffer(1))").description
+                == "[object ArrayBuffer]"
+        )
+        #expect(try context.evaluate("ArrayBuffer.isView(new ArrayBuffer(1))").description == "false")
+        #expect(throws: JSError.self) { try context.evaluate("ArrayBuffer(1)") }
+        #expect(throws: JSError.self) { try context.evaluate("new ArrayBuffer(-1)") }
+        #expect(throws: JSError.self) { try context.evaluate("new ArrayBuffer(Infinity)") }
+        #expect(throws: JSError.self) { try context.evaluate("new ArrayBuffer(2 ** 53)") }
+
+        let source = try context.interpreter.makeArrayBuffer(copying: [1, 2, 3, 4])
+        context.setGlobal("source", value: .object(source))
+        guard case .object(let sliced) = try context.evaluate("source.slice(1, -1)") else {
+            Issue.record("ArrayBuffer.prototype.slice did not return an object")
+            return
+        }
+        try context.interpreter.replaceArrayBufferBytes(.object(source), with: [9], at: 1)
+        #expect(try context.interpreter.copiedArrayBufferBytes(.object(sliced)) == [2, 3])
+
+        try context.interpreter.detachArrayBuffer(.object(source))
+        #expect(try context.evaluate("source.byteLength").description == "0")
+        #expect(try context.evaluate("source.detached").description == "true")
+        #expect(throws: JSError.self) { try context.evaluate("source.slice(0)") }
+        #expect(throws: JSError.self) {
+            try context.interpreter.copiedArrayBufferBytes(.object(source))
+        }
+    }
+
+    @Test("ArrayBuffer slices use the receiving realm and invalidate released source storage")
+    func arrayBufferCrossRealmLifetime() throws {
+        let source = JSContext()
+        let target = JSContext()
+        let buffer = try source.evaluate("new ArrayBuffer(4)")
+        target.setGlobal("buffer", value: buffer)
+        #expect(
+            try target.evaluate("ArrayBuffer.prototype.slice.call(buffer, 1).byteLength").description == "3"
+        )
+        source.invalidate()
+        #expect(throws: JSError.self) {
+            try target.evaluate("ArrayBuffer.prototype.slice.call(buffer, 0)")
+        }
+    }
+
     @Test("parser accepts ordinary nested expressions within its safety limit")
     func practicalParserNesting() throws {
         let context = JSContext()
