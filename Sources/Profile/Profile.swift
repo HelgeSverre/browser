@@ -18,6 +18,7 @@ public enum ProfileLocation: Sendable, Equatable {
     public let bookmarks: Store<BookmarkTree>
     public let favorites: Store<Favorites>
     public let settings: Store<Settings>
+    public var history: Store<BrowsingHistory> { store("history", default: BrowsingHistory()) }
     let files: ProfileFiles?
     private let scheduler: any WriteScheduler
     private var stores: [String: any FlushableStore]
@@ -29,7 +30,8 @@ public enum ProfileLocation: Sendable, Equatable {
         let files: ProfileFiles? =
             switch location {
             case .memory: nil
-            case .directory(let url): ProfileFiles(directory: url)
+            // Retention and clearing apply to every copy of the browsing history.
+            case .directory(let url): ProfileFiles(directory: url, unarchived: ["history"])
             }
         let bookmarks = Self.open("bookmarks", default: BookmarkTree(), migrations: [], files, scheduler)
         let favorites = Self.open("favorites", default: Favorites(), migrations: [], files, scheduler)

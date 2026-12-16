@@ -291,7 +291,9 @@ extension ViewportTests {
         }
         let menus = MenuCommands.mainMenu()
         #expect(
-            menus.main.items.map(\.title) == ["Browser", "File", "Edit", "Go", "Bookmarks", "Tab", "Window"]
+            menus.main.items.map(\.title) == [
+                "Browser", "File", "Edit", "Go", "History", "Bookmarks", "Tab", "Window",
+            ]
         )
         let keys = menus.main.items.flatMap { $0.submenu?.items ?? [] }
             .filter { !$0.keyEquivalent.isEmpty }

@@ -25,6 +25,8 @@ final class ProfileFiles: @unchecked Sendable {
     /// Another open descriptor holds `profile.lock`, so this profile reads its files and never changes them.
     let isReadOnly: Bool
     private let lockDescriptor: Int32
+    /// Files whose old contents must never be kept in backups or quarantined copies.
+    private let unarchived: Set<String>
     private let lock = NSLock()
     private var states: [String: FileState] = [:]
 
@@ -35,7 +37,8 @@ final class ProfileFiles: @unchecked Sendable {
     }
 
     /// Creates the directory when missing and takes the profile lock without waiting.
-    init(directory: URL) {
+    init(directory: URL, unarchived: Set<String> = []) {
+        self.unarchived = unarchived
         self.directory = directory
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let path = directory.appending(path: "profile.lock").path(percentEncoded: false)
@@ -84,6 +87,9 @@ final class ProfileFiles: @unchecked Sendable {
         case .newer(let value):
             return Loaded(value: value, failure: .newerVersion)
         case .unreadable:
+            if unarchived.contains(name) {
+                return Loaded(value: nil, failure: .corrupt)
+            }
             if !isReadOnly {
                 quarantine(file, name: name)
             }
@@ -180,7 +186,7 @@ final class ProfileFiles: @unchecked Sendable {
         let staged = directory.appending(path: name + ".json.tmp")
         do {
             try Self.writeDurably(data, to: staged)
-            if manager.fileExists(atPath: file.path(percentEncoded: false)) {
+            if !unarchived.contains(name), manager.fileExists(atPath: file.path(percentEncoded: false)) {
                 try? manager.removeItem(at: backup)
                 do {
                     try manager.linkItem(at: file, to: backup)

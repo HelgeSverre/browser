@@ -14,6 +14,7 @@ final class AddressSuggestions {
     struct Sources {
         var openTabs: [Suggestions.TabCandidate] = []
         var bookmarks: [Suggestions.BookmarkCandidate] = []
+        var history: [BrowsingHistory.Visit] = []
         var searchTemplate: String?
     }
 
@@ -74,7 +75,8 @@ final class AddressSuggestions {
             text,
             destination: AddressInput.resolve(text, searchTemplate: sources.searchTemplate),
             openTabs: sources.openTabs,
-            bookmarks: sources.bookmarks
+            bookmarks: sources.bookmarks,
+            history: sources.history
         )
         guard !ranked.isEmpty else { return close() }
         list.highlightedID = nil
@@ -141,6 +143,7 @@ extension Suggestion.Kind {
         switch self {
         case .openTab: .tabs
         case .bookmark: .bookmark
+        case .history: .history
         case .typedAddress: .forward
         case .search: .search
         }
@@ -151,6 +154,7 @@ extension Suggestion.Kind {
         switch self {
         case .openTab: "Open tab"
         case .bookmark: "Bookmark"
+        case .history: "History"
         case .typedAddress: "Address"
         case .search: "Search"
         }
@@ -161,7 +165,7 @@ extension Suggestion.Kind {
 }
 
 extension BrowserWindow {
-    /// Feed the address field's suggestions from the tabs of `windows` and the profile's bookmarks,
+    /// Feed the address field from the tabs of `windows`, bookmarks and history,
     /// and open the one the user chooses.
     func connectSuggestions(among windows: @escaping @MainActor () -> [BrowserWindow], profile: UserProfile) {
         address.suggestions.sources = { [weak self] in
@@ -178,6 +182,7 @@ extension BrowserWindow {
                     return Suggestions.TabCandidate(id: tab.id, title: tab.title, url: url)
                 },
                 bookmarks: Self.links(in: profile.bookmarks.value),
+                history: profile.history.value.visits.filter { $0.url != self.selectedTab?.current },
                 searchTemplate: profile.settings.value.searchTemplate
             )
         }

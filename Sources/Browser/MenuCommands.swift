@@ -8,6 +8,7 @@ struct MenuCommand {
         case file = "File"
         case edit = "Edit"
         case go = "Go"
+        case history = "History"
         case bookmarks = "Bookmarks"
         case tab = "Tab"
         case window = "Window"
@@ -38,6 +39,7 @@ enum MenuCommands {
         about + Browser.commands + BrowserWindow.commands + BrowserWindow.bookmarkCommands
         + BrowserWindow.favoriteCommands
         + BrowserWindow.tabCommands
+        + BrowserWindow.historyCommands
         + BrowserWindow.tabGroupCommands + BrowserWindow.tabSearchCommands + standard
 
     private static let about = [
@@ -70,7 +72,7 @@ enum MenuCommands {
     /// The window's own commands as one menu, for the toolbar's menu button.
     static func actionsMenu() -> NSMenu {
         let menu = NSMenu()
-        for group in [MenuCommand.Menu.file, .go, .tab, .window] {
+        for group in [MenuCommand.Menu.file, .go, .history, .tab, .window] {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             for command in all where command.menu == group && !command.isHiddenAlternate {
                 guard let action = command.action else {
@@ -92,6 +94,7 @@ enum MenuCommands {
             main.addItem(withTitle: menu.rawValue, action: nil, keyEquivalent: "").submenu = submenu
             if menu == .window { windowMenu = submenu }
             if menu == .bookmarks { submenu.delegate = BookmarksMenu.shared }
+            if menu == .history { submenu.delegate = HistoryMenu.shared }
             for command in all where command.menu == menu {
                 guard let action = command.action else {
                     submenu.addItem(.separator())

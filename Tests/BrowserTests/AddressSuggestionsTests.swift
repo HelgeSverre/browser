@@ -510,4 +510,25 @@ extension ViewportTests {
         #expect(address.hitTest(inBar) !== address)
         #expect(element.accessibilityValue() as? String == full)
     }
+
+    @Test func aClosedTabStillAppearsInAddressSuggestionsFromHistory() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let stage = try await stage(in: browser)
+        stage.behind.close()
+        try type("first", in: stage.window)
+        #expect(
+            summary(stage.window.address.suggestions) == [
+                "typedAddress: first | https://first",
+                "history: First | example.test/start",
+            ]
+        )
+        let suggestions = stage.window.address.suggestions
+        let row = try #require(children(of: suggestions.list).last as? NSAccessibilityProtocol)
+        #expect(row.accessibilityHelp() == "History")
+        browser.profile.history.clearHistory()
+        #expect(!suggestions.isOpen)
+        try type("first", in: stage.window)
+        #expect(suggestions.rows.map(\.kind) == [.typedAddress])
+    }
 }

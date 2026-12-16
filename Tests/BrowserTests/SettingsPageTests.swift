@@ -26,7 +26,9 @@ extension ViewportTests {
         )
         window.isReleasedWhenClosed = false
         let root = ThemeBridge.installRoot(in: window)
-        let made = InternalPageView.make(.settings(section), settings: store, show: show)
+        let history = HistoryController(store: UserProfile().history)
+        history.store.record(url: URL(string: "https://example.test/")!, title: "Page")
+        let made = InternalPageView.make(.settings(section), settings: store, history: history, show: show)
         let page = try #require(made as? SettingsPage)
         page.frame = root.bounds
         root.addSubview(page)
@@ -39,7 +41,9 @@ extension ViewportTests {
     private func installedPage(for tab: BrowserTab, settings store: Store<Settings>) throws -> SettingsPage {
         let window = try #require(tab.host as? BrowserWindow)
         let page = try #require(tab.page)
-        let made = InternalPageView.make(page, settings: store) { [weak tab] in tab?.show($0) }
+        let made = InternalPageView.make(page, settings: store, history: window.history) { [weak tab] in
+            tab?.show($0)
+        }
         let view = try #require(made as? SettingsPage)
         let container = try #require(window.content(of: tab).superview as? PageContainer)
         container.add(view)
@@ -290,14 +294,10 @@ extension ViewportTests {
         // The page for the new section marks it, and the arrow keys step to its neighbours.
         let tabs = try installedPage(for: tab, settings: browser.profile.settings)
         #expect(try value("settings-nav", in: tabs) == "Tabs")
-        #expect(tabs.navigation.items.map(\.state.isSelected) == [false, true, false])
+        #expect(tabs.navigation.items.filter(\.state.isSelected).map(\.section) == [.tabs])
         tabs.navigation.keyDown(with: try arrow(kVK_DownArrow))
         #expect(tab.page == .settings(.bookmarks))
         let bookmarks = try installedPage(for: tab, settings: browser.profile.settings)
-        for key in [kVK_DownArrow, kVK_RightArrow] {
-            bookmarks.navigation.keyDown(with: try arrow(key))
-            #expect(tab.page == .settings(.bookmarks))
-        }
         bookmarks.navigation.keyDown(with: try arrow(kVK_LeftArrow))
         #expect(tab.page == .settings(.tabs))
 
@@ -314,8 +314,8 @@ extension ViewportTests {
             (.appearance, kVK_UpArrow, nil), (.appearance, kVK_LeftArrow, nil),
             (.appearance, kVK_DownArrow, .tabs), (.appearance, kVK_RightArrow, .tabs),
             (.tabs, kVK_UpArrow, .appearance), (.tabs, kVK_LeftArrow, .appearance),
-            (.tabs, kVK_RightArrow, .bookmarks), (.bookmarks, kVK_DownArrow, nil),
-            (.bookmarks, kVK_RightArrow, nil),
+            (.tabs, kVK_RightArrow, .bookmarks), (.bookmarks, kVK_DownArrow, .history),
+            (.history, kVK_RightArrow, nil),
         ]
         for (section, key, next) in cases {
             var shown: [InternalPage] = []
@@ -372,6 +372,7 @@ extension ViewportTests {
             "  RadioButton settings-nav-appearance 'Appearance' = \(selected[0])",
             "  RadioButton settings-nav-tabs 'Tabs' = \(selected[1])",
             "  RadioButton settings-nav-bookmarks 'Bookmarks' = \(selected[2])",
+            "  RadioButton settings-nav-history 'History' = \(selected[3])",
             "ScrollArea settings-content '\(section.title)'",
             "  StaticText = \(section.title)",
         ]
@@ -416,6 +417,13 @@ extension ViewportTests {
                     "    Group 'Show the full address'",
                     "      CheckBox/Switch setting-full-address 'Show the full address' = 1",
                 ]
+            case .history:
+                [
+                    "  StaticText 'Saved visits' = Saved visits",
+                    "  Group 'Saved visits'",
+                    "    Group 'Browsing history'",
+                    "      Button setting-clear-history 'Clear History…'",
+                ]
             }
         #expect(outline(of: page) == navigation + content)
 
@@ -452,6 +460,7 @@ extension ViewportTests {
             case .appearance: ["setting-color-mode", "setting-accent"]
             case .tabs: ["setting-compact-tabs", "setting-group-labels", "setting-new-tab-group"]
             case .bookmarks: ["setting-bookmarks-position", "setting-full-address"]
+            case .history: ["setting-clear-history"]
             }
         #expect(visited == ["settings-nav"] + controls)
         // Every control joins the loop whatever the full keyboard access setting.
@@ -484,7 +493,7 @@ extension ViewportTests {
         let wide = try hostedPage(.tabs, settings: store, width: 1600).page
         #expect(wide.navigation.frame.origin == NSPoint(x: 40, y: 40))
         #expect(wide.navigation.frame.width == 200)
-        #expect(wide.navigation.items.map(\.frame.width) == [200, 200, 200])
+        #expect(wide.navigation.items.allSatisfy { $0.frame.width == 200 })
         let cards = wide.controls.compactMap { $0.superview?.superview as? Card }
         #expect(!cards.isEmpty && cards.allSatisfy { $0.frame.width == 720 })
         #expect(cards.allSatisfy { $0.convert($0.bounds, to: wide).minX == 40 + 200 + 40 })
@@ -497,6 +506,75 @@ extension ViewportTests {
         let narrowCards = narrow.controls.compactMap { $0.superview?.superview as? Card }
         #expect(narrowCards.allSatisfy { $0.frame.width == 600 - 2 * 40 })
         #expect(narrowCards.allSatisfy { $0.convert($0.bounds, to: narrow).minY > items[0].maxY })
+    }
+
+    @Test func theHistoryMenuReopensAVisitAndSettingsClearsOnlyAfterConfirmation() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let menu = try #require(MenuCommands.mainMenu().main.item(withTitle: "History")?.submenu)
+        let delegate = try #require(menu.delegate as? HistoryMenu)
+        let show = try #require(menu.item(withTitle: "History"))
+        let clear = try #require(menu.item(withTitle: "Clear History…"))
+        #expect(show.keyEquivalent == "y")
+        #expect(MenuCommands.actionsMenu().item(withTitle: "History")?.action == show.action)
+        #expect(!window.validateMenuItem(clear))
+
+        let history = browser.profile.history
+        tab.open(URL(string: "https://example.test/unreachable")!)
+        await tab.loading?.value
+        tab.open(URL(string: "https://example.test/cancelled")!)
+        tab.show(.settings(.tabs))
+        #expect(history.value.visits.isEmpty)
+        tab.open(URL(string: "https://example.test/start")!)
+        await tab.loading?.value
+        tab.open(URL(string: "https://example.test/control")!)
+        await tab.loading?.value
+        #expect(history.value.visits.map(\.title) == ["Control", "First"])
+        delegate.fill(menu, from: window)
+        #expect(menu.items.suffix(2).map(\.title) == ["Control", "First"])
+        #expect(window.validateMenuItem(clear))
+        let first = try #require(menu.item(withTitle: "First"))
+        #expect(first.accessibilityIdentifier() == "history-visit-2")
+        #expect(first.accessibilityHelp()?.contains("https://example.test/start") == true)
+        menu.performActionForItem(at: menu.index(of: first))
+        await tab.loading?.value
+        #expect(tab.current?.path == "/start")
+
+        let settings = window.openTab(beside: tab, showing: .settings(.tabs))
+        window.select(tab)
+        let showHistory = try #require(show.action)
+        #expect(NSApp.sendAction(showHistory, to: window, from: show))
+        #expect(window.selectedTab === settings)
+        #expect(settings.page == .settings(.history))
+        let page = try #require(window.content(of: settings) as? SettingsPage)
+        let button = try #require(try element("setting-clear-history", in: page) as? Button)
+        #expect(button.isAccessibilityEnabled())
+        #expect(button.superview?.accessibilityHelp()?.contains("3 visits") == true)
+
+        var answer: (@MainActor (Bool) -> Void)?
+        window.history.confirm = { [weak window] parent, done in
+            #expect(parent === window?.window)
+            answer = done
+        }
+        let clearHistory = try #require(clear.action)
+        #expect(NSApp.sendAction(clearHistory, to: window, from: clear))
+        #expect(history.value.visits.count == 3)
+        let cancel = try #require(answer)
+        cancel(false)
+        #expect(history.value.visits.count == 3)
+        answer = nil
+        try press("setting-clear-history", in: page)
+        let confirm = try #require(answer)
+        confirm(true)
+        #expect(history.value.visits.isEmpty)
+        #expect(!button.isAccessibilityEnabled())
+        #expect(!window.validateMenuItem(clear))
+        delegate.fill(menu, from: window)
+        #expect(menu.item(withTitle: "First") == nil)
+        #expect(tab.current?.path == "/start")
+        #expect(tab.canGoBack)
     }
 
     // MARK: Theme acceptance
@@ -654,7 +732,7 @@ extension ViewportTests {
         #expect(window.window?.firstResponder === page.navigation)
 
         // Choosing a section replaces the page, and the keyboard stays in the sections.
-        #expect((page.navigation.items.last?.accessibilityPerformPress()) == true)
+        try press("settings-nav-bookmarks", in: page)
         let bookmarks = try #require(window.content(of: tab) as? SettingsPage)
         #expect(bookmarks !== page && bookmarks.section == .bookmarks)
         #expect(page.superview == nil)
