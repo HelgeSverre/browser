@@ -344,6 +344,10 @@ final class JSInterpreter {
         try enqueueJob(.callback(callback, receiver, arguments))
     }
 
+    func enqueueHostMicrotask(_ operation: @escaping () throws -> Void) throws {
+        try enqueueJob(.hostMicrotask(operation))
+    }
+
     func enqueuePromiseReaction(_ reaction: JSPromiseReaction, argument: JSValue) throws {
         try enqueueJob(.promiseReaction(reaction, argument))
     }

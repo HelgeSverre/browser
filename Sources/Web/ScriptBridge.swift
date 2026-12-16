@@ -54,6 +54,7 @@ final class ScriptBridge {
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .weakMemory
     )
+    private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     let ruleInterfaces: RuleInterfaces
@@ -87,7 +88,6 @@ final class ScriptBridge {
         location = DocumentLocation(url: url)
         ruleInterfaces = RuleInterfaces(context)
         textEncoding = TextEncodingInstaller(context: context)
-        textEncoding = TextEncodingInstaller(context: context)
         let host = JSObject()
         document.documentWindow = windowTarget
         objects[ObjectIdentifier(document)] = host
@@ -95,6 +95,7 @@ final class ScriptBridge {
         objects[ObjectIdentifier(windowTarget)] = window
         window["document"] = .object(host)
         DOMException.install(in: context)
+        _ = mutationObservers
         for name in ["window", "self", "frames", "parent", "top"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
         }
@@ -220,6 +221,7 @@ final class ScriptBridge {
         continuation = nil
         timers.cancelAll()
         fetches.cancelAll()
+        mutationObservers.close()
         context.invalidate()
         eventObjects.removeAllObjects()
         objects.removeAll()
@@ -271,10 +273,6 @@ final class ScriptBridge {
             if node.tag == "style" {
                 self?.authorSheets.resetRules(in: node)
                 self?.styleSheetObjects[ObjectIdentifier(node)] = nil
-            } else if node.children.count == 1, let child = node.children.first,
-                child.tag == "#text", child.data == text
-            {
-                return
             }
             node.textContent = text
             self?.needsLayout = true
@@ -293,7 +291,6 @@ final class ScriptBridge {
                 getter: { .string(node[attribute] ?? "") },
                 setter: { [weak self] value in
                     let text = value.description
-                    guard node.attributes[attribute] != text else { return }
                     node.setAttribute(attribute, value: text)
                     self?.needsLayout = true
                 }
