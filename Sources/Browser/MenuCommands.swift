@@ -36,16 +36,18 @@ struct MenuCommand {
 /// its own file; this file names the lists and holds the items that only AppKit answers.
 @MainActor
 enum MenuCommands {
-    static let all =
+    private static let shared =
         about + Browser.commands + BrowserWindow.commands + BrowserWindow.developerCommands
         + BrowserWindow.bookmarkCommands
         + BrowserWindow.favoriteCommands
         + BrowserWindow.tabCommands
         + BrowserWindow.historyCommands
-        + BrowserWindow.zoomCommands
         + BrowserWindow.findCommands
         + BrowserWindow.tabGroupCommands + BrowserWindow.tabSearchCommands
         + BrowserWindow.downloadCommands + standard
+
+    // Zoom belongs to View in the menu bar. The toolbar groups it with the slider instead.
+    static let all = shared + BrowserWindow.zoomCommands
 
     private static let about = [
         MenuCommand(
@@ -79,7 +81,7 @@ enum MenuCommands {
         let menu = NSMenu()
         for group in [MenuCommand.Menu.file, .view, .go, .history, .tab, .window] {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
-            for command in all where command.menu == group && !command.isHiddenAlternate {
+            for command in shared where command.menu == group && !command.isHiddenAlternate {
                 guard let action = command.action else {
                     menu.addItem(.separator())
                     continue
