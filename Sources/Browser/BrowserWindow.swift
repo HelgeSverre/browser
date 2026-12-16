@@ -560,6 +560,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change) {
         guard tabs[tab.id] === tab else { return }
         if change == .title || change == .load { refreshStrip() }
+        if change == .load { developer.network.updateRecording(for: tab) }
         if change == .page { showContent(of: tab) }
         if change == .title || change == .history { browser?.windowSession.record(self) }
         guard tab === shown else { return }

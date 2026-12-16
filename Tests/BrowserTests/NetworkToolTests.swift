@@ -1027,6 +1027,84 @@ extension ViewportTests {
         }
     }
 
+    private func waitForShop(in tab: BrowserTab) async throws {
+        while tab.title != "Shop ready" {
+            try Task.checkCancellation()
+            await tab.viewport.pageTasks?.value
+            await Task.yield()
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anOpenNetworkToolRecordsTheFirstNavigationFromANativePage() async throws {
+        let browser = shopBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, first) = try await webWindow(browser)
+        let view = showNetwork(in: window)
+        let panel = window.developer.view
+        first.viewport.networkLog.preserveLog = true
+        try await load("/plain", in: first)
+        let earlier = first.viewport.networkLog.snapshot
+        try #require(earlier.count == 1)
+
+        let second = window.openTab()
+        let log = second.viewport.networkLog
+        #expect(!log.isRecording && !log.preserveLog && log.snapshot.isEmpty)
+        #expect(panel.tool == .console && !panel.networkIsAvailable && view.isEmpty)
+        second.addressText = "https://example.test/shop"
+        second.go()
+        #expect(panel.tool == .console && !panel.networkIsAvailable && view.isEmpty)
+        await second.loading?.value
+        try #require(second.load == .idle)
+        try await waitForShop(in: second)
+        #expect(panel.tool == .network && log.isRecording)
+        #expect(view.table.rows.first?.cells[0].text == "shop")
+        #expect(log.snapshot.first?.kind == .document)
+        #expect(
+            log.snapshot.filter { $0.kind == .fetch }.map(\.address) == [
+                "https://example.test/items.json", "https://example.test/missing.json",
+            ]
+        )
+        window.select(first)
+        #expect(first.viewport.networkLog.snapshot == earlier)
+        #expect(view.table.rows.map { $0.cells[0].text } == ["plain"])
+        window.select(second)
+        #expect(
+            view.table.rows.filter { $0.cells[2].text == "Fetch" }.map { $0.cells[0].text } == [
+                "items.json", "missing.json",
+            ]
+        )
+        #expect(!view.preserve.isChecked)
+    }
+
+    @Test(arguments: [true, false])
+    func abortingTheFirstWebNavigationLeavesTheNativePageUninspected(panelOpen: Bool) async throws {
+        let browser = shopBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, first) = try await webWindow(browser)
+        let view = showNetwork(in: window)
+        let tab = window.openTab()
+        let log = tab.viewport.networkLog
+        tab.addressText = "https://example.test/plain"
+        tab.go()
+        let pending = tab.loading
+        #expect(log.isRecording)
+        window.select(first)
+        tab.show(.start)
+        await pending?.value
+        #expect(!log.isRecording && tab.network == nil)
+
+        if panelOpen {
+            window.developer.view.tools.select(DeveloperPanelView.Tool.console.rawValue)
+        } else {
+            window.toggleConsole(nil)
+        }
+        window.select(tab)
+        #expect(view.isEmpty)
+        try await load("/plain", in: tab)
+        #expect(!log.isRecording && log.snapshot.isEmpty)
+    }
+
     @Test(arguments: [false, true], [false, true])
     func networkRecordingFollowsTheReceivingWindow(inspecting: Bool, lastTab: Bool) async throws {
         let browser = shopBrowser()
@@ -1081,10 +1159,7 @@ extension ViewportTests {
         tab.addressText = "https://example.test/shop"
         tab.go()
         await tab.loading?.value
-        while tab.title != "Shop ready" {
-            await tab.viewport.pageTasks?.value
-            await Task.yield()
-        }
+        try await waitForShop(in: tab)
         #expect(!log.isRecording && log.snapshot.isEmpty)
         #expect(tab.network != nil && panel.networkIsAvailable)
 
