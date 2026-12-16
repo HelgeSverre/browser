@@ -44,7 +44,7 @@ extension ScriptBridge {
                 trim: cssOMValue("white-space-trim", in: style)
             )
         }
-        let value = style[property] ?? cssOMInitialValues[property] ?? ""
+        let value = style[canonicalCSSProperty(property)] ?? cssOMInitialValues[property] ?? ""
         guard !property.hasPrefix("--"), property == "color" || property.hasSuffix("color") else {
             return value
         }

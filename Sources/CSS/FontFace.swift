@@ -6,7 +6,11 @@ package struct FontFaceRule: Sendable {
     package let source: String
     package let media: MediaQuery?
     package private(set) var unicodeRange: RangeSet<UInt32>?
-    package private(set) var weight = CSSFontWeight.normal...CSSFontWeight.normal
+    // An omitted or auto descriptor matches normal but does not constrain
+    // the variation coordinate in the chosen font (CSS Fonts §4.4).
+    package private(set) var weight: ClosedRange<Double>?
+    package private(set) var width: ClosedRange<Double>?
+    package var matchingWidth: ClosedRange<Double> { width ?? CSSFontWidth.normal...CSSFontWidth.normal }
     package private(set) var italic = false
 
     init?(body: String, media: MediaQuery?) {
@@ -21,14 +25,21 @@ package struct FontFaceRule: Sendable {
                 if let url = cssResourceURLs(in: value).first { source = url.value }
             case "unicode-range":
                 if let parsed = Self.parseUnicodeRanges(value) { unicodeRange = parsed.ranges }
-            case "font-weight":
+            case "font-weight", "font-width":
+                let isWidth = name == "font-width"
                 let tokens = splitWhitespace(value)
-                let weights = tokens.compactMap(CSSFontWeight.absolute)
-                if (1...2).contains(tokens.count), weights.count == tokens.count,
-                    let low = weights.min(), let high = weights.max()
-                {
-                    weight = low...high
+                let range: ClosedRange<Double>?
+                if value.lowercased() == "auto" {
+                    range = nil
+                } else {
+                    guard (1...2).contains(tokens.count) else { continue }
+                    let values = tokens.compactMap(isWidth ? CSSFontWidth.number : CSSFontWeight.absolute)
+                    guard values.count == tokens.count, let low = values.min(), let high = values.max() else {
+                        continue
+                    }
+                    range = low...high
                 }
+                if isWidth { width = range } else { weight = range }
             case "font-style":
                 switch value.lowercased() {
                 case "italic", "oblique": italic = true
@@ -47,7 +58,13 @@ package struct FontFaceRule: Sendable {
     static func descriptor(_ value: String, named name: String) -> String? {
         if name == "unicode-range" { return serializedUnicodeRange(value) }
         switch name {
-        case "font-family", "src", "font-style", "font-weight", "font-stretch", "font-width", "font-display",
+        case "font-width":
+            if value.lowercased() == "auto" { return "auto" }
+            let tokens = splitWhitespace(value)
+            let widths = tokens.compactMap(CSSFontWidth.specified)
+            guard (1...2).contains(tokens.count), widths.count == tokens.count else { return nil }
+            return widths.joined(separator: " ")
+        case "font-family", "src", "font-style", "font-weight", "font-display",
             "font-feature-settings", "font-variation-settings", "font-named-instance", "size-adjust",
             "ascent-override", "descent-override", "line-gap-override":
             return value.isEmpty ? nil : value

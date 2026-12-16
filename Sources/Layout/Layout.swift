@@ -419,6 +419,7 @@ final class Box {
             family: style["font-family"] ?? "Times",
             size: max(0.01, fontSize),
             weight: style["font-weight"].flatMap(Double.init) ?? CSSFontWeight.normal,
+            width: style["font-width"].flatMap { Double($0.dropLast()) } ?? CSSFontWidth.normal,
             italic: style["font-style"] == "italic"
         )
         let font = fontCascade.primary
@@ -702,7 +703,7 @@ final class Engine {
     }
 
     private static let textInheritedProperties = [
-        "font-family", "font-size", "font-weight", "font-style", "color", "letter-spacing",
+        "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
         "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
         "text-transform", "text-decoration", "text-decoration-line", "overflow-wrap", "word-break",
         "cursor", "pointer-events", "visibility",

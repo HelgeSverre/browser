@@ -121,6 +121,8 @@ public struct StyleSheet: Sendable {
     package func referencedResources(in nodes: [Node]) -> (images: Set<String>, fonts: [FontFaceRule]) {
         var imageValues: [String: Set<String>] = [:]
         var fontValues = Set<String>()
+        var widths: Set<Double> = [CSSFontWidth.normal]
+        var variableWidth = false
         var pending: [String: [(selector: Selector, declaration: Declaration)]] = [:]
 
         func collect(_ declarations: [Declaration], for selector: Selector? = nil) {
@@ -128,6 +130,12 @@ public struct StyleSheet: Sendable {
                 let name = declaration.name
                 if name == "font-family", !fontFaces.isEmpty {
                     fontValues.insert(declaration.value)
+                } else if name == "font-width", !fontFaces.isEmpty {
+                    if let width = CSSFontWidth.number(declaration.value) {
+                        widths.insert(width)
+                    } else if declaration.value.lowercased().contains("var(") {
+                        variableWidth = true
+                    }
                 } else if name == "background-image" || name.hasPrefix("--") {
                     let value = declaration.value
                     guard value.contains("(") else { continue }
@@ -178,10 +186,26 @@ public struct StyleSheet: Sendable {
 
         var families = Set<String>()
         for value in fontValues {
-            if value.lowercased().contains("var(") { return (images, fontFaces) }
+            if value.lowercased().contains("var(") {
+                families = Set(fontFaces.map { $0.family.lowercased() })
+                break
+            }
             families.formUnion(cssFontFamilies(value).map { $0.lowercased() })
         }
-        return (images, fontFaces.filter { families.contains($0.family.lowercased()) })
+        let faces = fontFaces.filter { families.contains($0.family.lowercased()) }
+        guard !variableWidth else { return (images, faces) }
+        // A media rule can become active on resize. Only unconditional
+        // alternatives can rule out a face for every future viewport.
+        let groups = Dictionary(grouping: faces.filter { $0.media == nil }) { $0.family.lowercased() }
+        let possible = groups.mapValues { group in
+            let ranges = group.map(\.matchingWidth)
+            return Set(widths.map { CSSFontWidth.match($0, in: ranges) })
+        }
+        let selected = faces.filter { face in
+            guard face.media == nil, let candidates = possible[face.family.lowercased()] else { return true }
+            return candidates.contains(where: face.matchingWidth.contains)
+        }
+        return (images, selected)
     }
 
     /// The specified declarations in ordinary style rules. This is separate
@@ -216,7 +240,7 @@ public struct StyleSheet: Sendable {
         in kind: CSSRule.Kind = .style
     ) -> String? {
         let custom = property.hasPrefix("--")
-        let name = custom ? property : property.lowercased()
+        let name = canonicalCSSProperty(property)
         let descriptor = kind == .fontFace
         guard descriptor || isSupportedProperty(name) else { return nil }
         let text = (custom || descriptor ? text : CSSComponentScanner.strippingComments(text))
@@ -378,6 +402,7 @@ public struct StyleSheet: Sendable {
         if !deferred.isEmpty {
             resolveVariables(deferred, in: &result, inheriting: parent)
         }
+        result["font-width"] = CSSFontWidth.computed(result["font-width"], inheriting: parent["font-width"])
         result["font-weight"] = CSSFontWeight.computed(
             result["font-weight"],
             inheriting: parent["font-weight"]
@@ -531,7 +556,7 @@ private let inheritedProperties: Set<String> = [
     "accent-color", "color", "cursor", "pointer-events", "direction", "font-family", "font-size",
     "font-style",
     "font-variant",
-    "font-weight", "font-stretch", "letter-spacing", "line-height", "text-align", "text-indent",
+    "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent",
     "text-transform", "visibility", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
     "word-spacing", "word-break", "overflow-wrap",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
@@ -1036,7 +1061,7 @@ private struct CSSParser {
                 .trimmingCharacters(in: .cssWhitespace)
             guard let unescaped = cssUnescapeIdentifier(rawName) else { continue }
             let custom = unescaped.hasPrefix("--")
-            let name = custom ? unescaped : unescaped.lowercased()
+            let name = canonicalCSSProperty(unescaped)
             guard isSupportedProperty(name) else {
                 unsupported?(name, offset + text[..<slice.startIndex].utf8.count)
                 continue
@@ -1234,7 +1259,7 @@ private struct CSSParser {
             return background(value, make: declaration)
         case "font":
             let properties = [
-                "font-style", "font-variant", "font-weight", "font-stretch", "font-size", "line-height",
+                "font-style", "font-variant", "font-weight", "font-width", "font-size", "line-height",
                 "font-family",
             ]
             let lower = value.lowercased()
@@ -1484,8 +1509,7 @@ private func font(_ value: String, make: (String, String) -> Declaration) -> [De
         case "italic", "oblique": style = token
         case "small-caps": variant = token
         case "bold", "bolder", "lighter": weight = token
-        case "ultra-condensed", "extra-condensed", "condensed", "semi-condensed",
-            "semi-expanded", "expanded", "extra-expanded", "ultra-expanded":
+        case let keyword where CSSFontWidth.keywords[keyword] != nil:
             stretch = token
         default:
             if CSSFontWeight.number(token) != nil {
@@ -1503,7 +1527,7 @@ private func font(_ value: String, make: (String, String) -> Declaration) -> [De
             guard !family.isEmpty else { return [] }
             return [
                 make("font-style", style), make("font-variant", variant), make("font-weight", weight),
-                make("font-stretch", stretch), make("font-size", token), make("line-height", lineHeight),
+                make("font-width", stretch), make("font-size", token), make("line-height", lineHeight),
                 make("font-family", family.joined(separator: " ")),
             ]
         }
@@ -1564,8 +1588,11 @@ func cssDescriptors(in body: String) -> [(name: String, value: String)] {
     CSSComponentScanner.declarationItems(in: body).compactMap { slice in
         let item = String(slice)
         guard let colon = firstTopLevelColon(item) else { return nil }
-        let name = CSSComponentScanner.strippingComments(String(item[..<colon]))
-            .trimmingCharacters(in: .cssWhitespace).lowercased()
+        let name = canonicalCSSProperty(
+            CSSComponentScanner.strippingComments(String(item[..<colon])).trimmingCharacters(
+                in: .cssWhitespace
+            )
+        )
         let raw = String(item[item.index(after: colon)...])
         let value = (name == "unicode-range" ? raw : CSSComponentScanner.strippingComments(raw))
             .trimmingCharacters(in: .cssWhitespace)
