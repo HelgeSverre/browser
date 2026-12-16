@@ -1024,7 +1024,10 @@ extension ViewportTests {
         let nested = try #require(bookmarks.bar.folders.levels.last)
         #expect(nested.folder == work)
         let openAll = try #require(children(of: nested.list).last as? NSAccessibilityProtocol)
-        #expect(openAll.accessibilityIdentifier() == "bookmark-open-all" && openAll.isAccessibilityEnabled())
+        #expect(
+            openAll.accessibilityIdentifier() == "bookmark-row-3-3.open-all"
+                && openAll.isAccessibilityEnabled()
+        )
         #expect(openAll.accessibilityPerformPress())
         #expect(!bookmarks.bar.folders.isOpen)
         #expect(window.strip.groups.map(\.name) == ["Reading", "Work"])

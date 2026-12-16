@@ -13,8 +13,9 @@ final class TabStripView: NSView {
 
     var onSelect: (TabID) -> Void = { _ in }
     var onClose: (TabID) -> Void = { _ in }
-    /// A right click or a control-click, on a tab or on empty space.
-    var onContextMenu: (TabID?, NSEvent) -> Void = { _, _ in }
+    /// A right click or a control-click, on a tab or on empty space. The event is nil when
+    /// assistive technology asks for a tab's menu.
+    var onContextMenu: (TabID?, NSEvent?) -> Void = { _, _ in }
     /// A press on a group's chip, or the press action of the group's accessibility element.
     var onToggleGroup: (GroupID) -> Void = { _ in }
     /// A right click or a control-click on a group's chip. The event is nil when assistive
@@ -230,6 +231,7 @@ final class TabStripView: NSView {
                 // The pointer goes through the strip; these serve assistive technology and automation.
                 item.onSelect = { [weak self] in self?.onSelect(id) }
                 item.onClose = { [weak self] in self?.onClose(id) }
+                item.onShowMenu = { [weak self] in self?.onContextMenu(id, nil) }
                 // The tab speaks for its tile and title; they are not elements of their own.
                 item.setAccessibilityChildren([])
             }

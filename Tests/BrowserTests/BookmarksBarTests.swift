@@ -1459,32 +1459,37 @@ extension ViewportTests {
         #expect((star as? NSAccessibilityProtocol)?.accessibilityValue() as? Int == 1)
         #expect((star as? NSAccessibilityProtocol)?.isAccessibilityEnabled() == true)
 
-        // A folder shows its menu: a list of rows named in order, with the group action last.
+        // A folder shows its menu, named after its button: a list of rows named by their places,
+        // as in the panel, with the group action last.
         #expect(controls[2].accessibilityPerformShowMenu())
         #expect(controls.map { $0.isAccessibilityExpanded() } == [false, false, true, false])
         let level = try #require(window.bookmarks.bar.folders.levels.first)
         let panel = try #require(level.panel.window.contentView)
         let surface = try #require(NSAccessibility.unignoredChildren(from: [panel]).first as? NSObject)
-        #expect(element(surface).role == .group && element(surface).label == "Reading")
+        #expect(element(surface) == Element(identifier: "bookmark-3.menu", role: .group, label: "Reading"))
         let list = try #require(children(of: surface).first)
-        #expect(element(list) == Element(identifier: "bookmark-folder-list", role: .menu, label: "Reading"))
+        #expect(element(list) == Element(identifier: "bookmark-3.menu.list", role: .menu, label: "Reading"))
         #expect(
             children(of: list).map(element) == [
-                Element(identifier: "bookmark-row-1", role: .menuItem, label: "Gamma"),
-                Element(identifier: "bookmark-row-2", role: .menuItem, label: "Delta"),
-                Element(identifier: "bookmark-row-3", role: .menuItem, label: "Work"),
-                Element(identifier: "bookmark-open-all", role: .menuItem, label: "Open all in a tab group"),
+                Element(identifier: "bookmark-row-3-1", role: .menuItem, label: "Gamma"),
+                Element(identifier: "bookmark-row-3-2", role: .menuItem, label: "Delta"),
+                Element(identifier: "bookmark-row-3-3", role: .menuItem, label: "Work"),
+                Element(identifier: "bookmark-3.open-all", role: .menuItem, label: "Open all in a tab group"),
             ]
         )
         let rows = children(of: list).compactMap { $0 as? NSAccessibilityProtocol }
         #expect(rows.map { $0.isAccessibilityEnabled() } == [true, true, true, true])
+        // A folder inside opens a list named after its row, so the two lists share no name.
         #expect(rows[2].accessibilityPerformPress())
         let nested = try #require(window.bookmarks.bar.folders.levels.last)
-        #expect(nested.list.accessibilityIdentifier() == "bookmark-folder-list")
-        #expect(nested.list.accessibilityLabel() == "Work")
+        #expect(nested.panel.automationIdentifier == "bookmark-row-3-3.menu")
+        #expect(
+            element(nested.list)
+                == Element(identifier: "bookmark-row-3-3.menu.list", role: .menu, label: "Work")
+        )
         #expect(
             children(of: nested.list).map { element($0).identifier } == [
-                "bookmark-row-1", "bookmark-open-all",
+                "bookmark-row-3-3-1", "bookmark-row-3-3.open-all",
             ]
         )
         // The other root is a folder like any other.
@@ -1501,7 +1506,7 @@ extension ViewportTests {
         #expect(
             element(group) == Element(identifier: "bookmark-editor", role: .group, label: "Edit Bookmark")
         )
-        let parts = descendants(of: group).filter { !element($0).identifier.isEmpty }
+        let parts = children(of: group)
         #expect(
             parts.map(element) == [
                 Element(identifier: "bookmark-title-field", role: .textField, label: "Title"),

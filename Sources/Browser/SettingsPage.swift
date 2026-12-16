@@ -165,10 +165,16 @@ final class SettingsPage: NSView {
         scroll.setAccessibilityLabel(section.title)
         addSubview(scroll)
 
+        title.automationIdentifier = "settings-title"
         groups = groups(of: section).map { name, rows in
             let card = Card(rows: rows)
             card.label = name
-            return (SectionHeader(name), card)
+            let header = SectionHeader(name)
+            // A group is named after its title, as a menu item is, and its heading after the group.
+            let identifier = "settings-group-" + KitMenu.slug(name)
+            card.automationIdentifier = identifier
+            header.automationIdentifier = identifier + "-heading"
+            return (header, card)
         }
         column.order = [title] + groups.flatMap { [$0.header, $0.card] as [NSView] }
         for view in column.order { column.addSubview(view) }
@@ -293,7 +299,9 @@ final class SettingsPage: NSView {
         control.automationIdentifier = identifier
         controls.append(keyView ?? control)
         updates.append(update)
-        return SettingsRow(title, help: help, accessory: control)
+        let row = SettingsRow(title, help: help, accessory: control)
+        row.automationIdentifier = identifier + "-row"
+        return row
     }
 
     private func toggle(
@@ -821,6 +829,8 @@ final class NavigationItem: NSView, ThemeFollowing {
     override func accessibilityLabel() -> String? { section.title }
     override func accessibilityValue() -> Any? { state.isSelected ? 1 : 0 }
     override func isAccessibilitySelected() -> Bool { state.isSelected }
+    /// A plain view would read as disabled, and every section can be chosen.
+    override func isAccessibilityEnabled() -> Bool { true }
     /// The name is the item's label, not a child of its own.
     override func accessibilityChildren() -> [Any]? { [] }
 

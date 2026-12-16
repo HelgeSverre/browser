@@ -39,11 +39,11 @@ enum BookmarksPanelLayout {
     }
 
     /// The tree's nodes for a bookmark tree: what the bar root holds, then the other root as a
-    /// folder when it holds anything. A row is named by its place, counted from one at each level.
+    /// folder when it holds anything. A row is named by its place, as `BookmarkLook` names it.
     static func nodes(of tree: BookmarkTree) -> [TreeNode] {
         func nodes(in folder: BookmarkID, path: String) -> [TreeNode] {
             tree.children(of: folder).enumerated().map { index, bookmark in
-                let place = "\(path)-\(index + 1)"
+                let place = BookmarkLook.place(index, in: path)
                 return TreeNode(
                     id: bookmark.id,
                     title: BookmarkLook.title(of: bookmark),
@@ -53,15 +53,15 @@ enum BookmarksPanelLayout {
                 )
             }
         }
-        var top = nodes(in: tree.bar, path: "bookmark-row")
-        let others = nodes(in: tree.other, path: "bookmark-row-other")
+        var top = nodes(in: tree.bar, path: BookmarkLook.barPlace)
+        let others = nodes(in: tree.other, path: BookmarkLook.otherPlace)
         if !others.isEmpty {
             top.append(
                 .folder(
                     id: tree.other,
                     title: "Other bookmarks",
                     children: others,
-                    identifier: "bookmark-row-other"
+                    identifier: BookmarkLook.otherPlace
                 )
             )
         }

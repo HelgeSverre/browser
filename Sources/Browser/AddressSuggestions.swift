@@ -31,6 +31,7 @@ final class AddressSuggestions {
 
     init() {
         panel = PopoverPanel(content: list, mode: .passive)
+        panel.automationIdentifier = "address-suggestions-panel"
         list.setAccessibilityIdentifier("address-suggestions")
         list.onHighlight = { [weak self] _ in
             guard let self else { return }

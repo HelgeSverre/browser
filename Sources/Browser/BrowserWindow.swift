@@ -228,7 +228,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
         tabStrip.onContextMenu = { [weak self] id, event in
             guard let self else { return }
-            KitMenu.popUpContextMenu(tabMenu(for: id), named: .tab, with: event, for: tabStrip)
+            if let event {
+                KitMenu.popUpContextMenu(tabMenu(for: id), named: .tab, with: event, for: tabStrip)
+            } else if let id {
+                // Assistive technology waits for its answer, so the menu opens after the request
+                // has returned, as a group's does.
+                Task { [weak self] in self?.popUpTabMenu(for: id) }
+            }
         }
         configureTabGroups()
         configureTabReordering()
@@ -459,6 +465,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         #if DEBUG
             address.toolTip = shown?.diagnostics
         #endif
+    }
+
+    /// Opens a tab's menu under the tab, for assistive technology, which has no pointer.
+    private func popUpTabMenu(for id: TabID) {
+        guard tabs[id] != nil, let frame = tabStrip.frame(of: id) else { return }
+        KitMenu.popUp(tabMenu(for: id), named: .tab, at: NSPoint(x: frame.minX, y: frame.maxY), in: tabStrip)
     }
 
     /// The menu for a right click on a tab, or on empty strip when `id` is nil.
