@@ -74,7 +74,7 @@ struct JavaScriptTests {
         let interrupted = JSContext()
         let stop: @Sendable () -> Bool = { true }
         let proceed: @Sendable () -> Bool = { false }
-        interrupted.withInterruptionCheck(stop) {
+        _ = interrupted.withInterruptionCheck(stop) {
             interrupted.withInterruptionCheck(proceed) {
                 #expect(throws: JSError.budgetExceeded("execution interrupted")) {
                     try interrupted.evaluate("let n = 0; while (++n < 500) {}")
