@@ -24,7 +24,9 @@ public final class Page {
     private var parsedSheet: (source: String, sheet: StyleSheet)?
     package var viewportWidth: Double = 0
     package var workerScriptLoader: WorkerScriptLoader?
-    var framePolicyHeaders: [String] = []
+    private(set) var framePolicy: ScriptPolicy?
+    private(set) var permitsScripting = false
+    private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
     let inlineFrameContext: InlineFrameContext
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
 
@@ -251,7 +253,8 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
-        framePolicyHeaders = policyHeaders
+        permitsScripting = scriptingEnabled && scripting
+        frameClock = now
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
         authorSheets.begin(elements)
@@ -318,7 +321,11 @@ public final class Page {
                 }
                 authorSheets.activate(node, externalSheet: externalSheet)
             case "meta":
-                bridge?.applyParserPolicy(node)
+                if let bridge {
+                    bridge.policy.applyParserPolicy(node)
+                } else {
+                    policy.applyParserPolicy(node)
+                }
             case "script":
                 guard let bridge, let script = DocumentScript(node) else { break }
                 if script.deferred {
@@ -369,6 +376,7 @@ public final class Page {
         // Frame load events are observable by the embedding document and must
         // precede its final load event. Meta CSP above has already updated the
         // policy supplied to each child loader.
+        framePolicy = bridge?.policy ?? policy
         try await loadExternalFrames(using: session)
         try await loadAssets(using: &resources)
         try await runTask(using: bridge, session: session) {
@@ -376,6 +384,7 @@ public final class Page {
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
         }
+        startFrameNavigations(using: session)
         navigation = bridge?.location.takeRequest()
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
         bridge?.modules.resources = resources
@@ -407,21 +416,53 @@ public final class Page {
         interaction.focus.takeChange()
     }
 
-    package var nextTaskDeadline: ContinuousClock.Instant? { scripts?.nextTaskDeadline }
+    private enum TaskSource {
+        case document
+        case frame(InlineFrameDocument)
+        case descendant(InlineFrameDocument)
+    }
+
+    /// Network replies and child timers compete with the document's timers.
+    /// Evaluate the next event from each source without keeping a second queue.
+    private var nextTask: (source: TaskSource, deadline: ContinuousClock.Instant)? {
+        var next = scripts?.nextTaskDeadline.map { (source: TaskSource.document, deadline: $0) }
+        for child in inlineFrames.values {
+            if let ready = child.ready, next.map({ ready < $0.deadline }) ?? true {
+                next = (.frame(child), ready)
+            }
+            if let time = child.page.nextTaskDeadline, next.map({ time < $0.deadline }) ?? true {
+                next = (.descendant(child), time)
+            }
+        }
+        return next
+    }
+
+    package var nextTaskDeadline: ContinuousClock.Instant? { nextTask?.deadline }
 
     /// Register before reading deadlines so even a reply racing with sleep
     /// either appears in the snapshot or wakes the waiting event loop.
     package func observeTasks(_ wake: AsyncStream<Void>.Continuation)
         -> (deadline: ContinuousClock.Instant?, fetching: Bool)
     {
-        guard let scripts else { return (nil, false) }
-        scripts.fetches.observe(wake)
-        scripts.workers?.observe(wake)
-        scripts.modules.observe(wake)
-        let fetching =
-            scripts.fetches.hasPending || scripts.modules.hasPendingDynamicImport
-            || scripts.workers?.hasPending == true
-        return (scripts.nextTaskDeadline, fetching)
+        let fetching = observePendingWork(wake)
+        return (nextTaskDeadline, fetching)
+    }
+
+    private func observePendingWork(_ wake: AsyncStream<Void>.Continuation) -> Bool {
+        var fetching = false
+        if let scripts {
+            scripts.fetches.observe(wake)
+            scripts.workers?.observe(wake)
+            scripts.modules.observe(wake)
+            fetching =
+                scripts.fetches.hasPending || scripts.modules.hasPendingDynamicImport
+                || scripts.workers?.hasPending == true
+        }
+        for child in inlineFrames.values {
+            child.navigation?.observe(wake)
+            if child.page.observePendingWork(wake) || child.isLoading { fetching = true }
+        }
+        return fetching
     }
 
     /// User input and timers share the cookie view and microtask checkpoint.
@@ -431,10 +472,12 @@ public final class Page {
         input: DocumentInput? = nil,
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
+        var arrival: InlineFrameDocument?
         if let input {
-            guard input.documentID == ObjectIdentifier(document) else {
+            if input.documentID != ObjectIdentifier(document) {
                 for child in inlineFrames.values {
-                    if let update = try await child.page.runDueTask(
+                    if let update = try await runChildTask(
+                        child,
                         session: session,
                         input: input,
                         isolation: isolation
@@ -444,8 +487,14 @@ public final class Page {
                 }
                 return nil
             }
-        } else if scripts?.hasDueTask != true {
-            return nil
+        } else {
+            guard let task = nextTask, task.deadline <= frameClock() else { return nil }
+            switch task.source {
+            case .document: break
+            case .frame(let child): arrival = child
+            case .descendant(let child):
+                return try await runChildTask(child, session: session, input: nil, isolation: isolation)
+            }
         }
 
         var outcome = DocumentInteraction.Result()
@@ -459,6 +508,8 @@ public final class Page {
             let writes = performTask(using: bridge, cookies: cookies) {
                 if let input {
                     outcome = try interaction.handle(input.action)
+                } else if let arrival {
+                    try arrival.finishNavigation()
                 } else {
                     try bridge.runNextTask()
                 }
@@ -470,11 +521,14 @@ public final class Page {
         } else if let input {
             outcome = try interaction.handle(input.action)
             focus = interaction.focus.takeChange()
+        } else if let arrival {
+            try arrival.finishNavigation()
         }
+        if scripts?.needsLayout == true { startFrameNavigations(using: session) }
         outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         return TaskUpdate(
-            needsLayout: scripts?.needsLayout == true,
+            needsLayout: arrival != nil || scripts?.needsLayout == true,
             userActions: outcome.changes,
             focus: focus,
             canceled: outcome.canceled,
@@ -482,6 +536,32 @@ public final class Page {
             title: scripts?.titleChanged == true ? title : nil,
             navigation: scripts?.location.takeRequest(),
             link: outcome.link
+        )
+    }
+
+    private func runChildTask(
+        _ child: InlineFrameDocument,
+        session: BrowserSession,
+        input: DocumentInput?,
+        isolation: isolated (any Actor)?
+    ) async throws -> TaskUpdate? {
+        guard
+            let update = try await child.page.runDueTask(
+                session: session,
+                input: input,
+                isolation: isolation
+            ),
+            inlineFrames[ObjectIdentifier(child.element)] === child
+        else { return nil }
+        return TaskUpdate(
+            needsLayout: child.updateAfterTask(update),
+            userActions: [],
+            focus: update.focus,
+            canceled: update.canceled,
+            handledKeyboardActivation: update.handledKeyboardActivation,
+            title: nil,
+            navigation: nil,
+            link: update.link
         )
     }
 
@@ -554,7 +634,7 @@ public final class Page {
         case "style":
             authorSheets.activate(node)
         case "meta":
-            bridge.applyParserPolicy(node)
+            bridge.policy.applyParserPolicy(node)
         case "script":
             guard let script = DocumentScript(node) else { return true }
             guard case .classic = script.kind, case .inline(let source) = script.source else { return false }
@@ -750,8 +830,6 @@ public final class Page {
         // Retain the first occurrence of each category, in encounter order.
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }
-
-    var permitsScripting: Bool { scriptingEnabled }
 
     private static func decode(_ data: Data) -> DecodedImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),

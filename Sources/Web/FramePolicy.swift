@@ -34,21 +34,17 @@ struct FramePolicy: Sendable {
     init(
         embedderURL: URL,
         ancestorURLs: [URL] = [],
-        policyHeaders: [String] = [],
+        policy: ScriptPolicy? = nil,
         sandbox: String? = nil,
         topLevelURL: URL? = nil,
-        referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin
+        referrerPolicy: ReferrerPolicy? = nil
     ) {
         self.embedderURL = embedderURL
         self.ancestorURLs = ancestorURLs
         self.topLevelURL = topLevelURL ?? ancestorURLs.last ?? embedderURL
         self.sandbox = FrameSandbox.parse(sandbox)
-        self.referrerPolicy = referrerPolicy
-        sourceLists = policyHeaders.flatMap(splitCSPPolicies).compactMap { policy in
-            let directives = cspDirectives(in: policy)
-            return (directives["frame-src"] ?? directives["child-src"] ?? directives["default-src"])
-                .map(CSPSourceList.init(tokens:))
-        }
+        self.referrerPolicy = referrerPolicy ?? policy?.referrerPolicy ?? .strictOriginWhenCrossOrigin
+        sourceLists = policy?.frameSources ?? []
     }
 
     func load(_ url: URL, using session: BrowserSession) async throws -> Response {
