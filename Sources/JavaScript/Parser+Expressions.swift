@@ -93,10 +93,13 @@ extension JSParser {
     private func binary(minimumPrecedence: Int, allowIn: Bool) throws -> JSExpression {
         let start = index
         var left = try binaryOperand(minimumPrecedence: minimumPrecedence, allowIn: allowIn)
-        if isPunctuator("**"), Self.unaryOperator(tokens[start].kind) != nil {
-            throw JSSyntaxFailure("a unary expression cannot be the base of '**'")
-        }
         var leftParenthesized = isParenthesized(from: start)
+        if isPunctuator("**"), !leftParenthesized {
+            switch left {
+            case .unary, .await: throw JSSyntaxFailure("a unary expression cannot be the base of '**'")
+            default: break
+            }
+        }
         while let operation = binaryOperator(allowIn: allowIn),
             let precedence = JSParser.binaryPrecedence[operation], precedence >= minimumPrecedence
         {
@@ -144,7 +147,11 @@ extension JSParser {
     }
 
     private func unary() throws -> JSExpression {
-        if case .identifier("await") = current.kind, state.allowsAwait {
+        if case .identifier("await") = current.kind, !current.escaped,
+            state.allowsAwait || (goal == .module && !state.isFunction)
+        {
+            // Finish validating module syntax before reporting that execution is unsupported.
+            if !state.allowsAwait, topLevelAwaitTokenIndex == nil { topLevelAwaitTokenIndex = index }
             advance()
             return .await(try recursing { try unary() })
         }
@@ -566,15 +573,20 @@ extension JSParser {
         (strings: [String?], raw: [String], expressions: [String]), [JSExpression]
     ) {
         let parts = try JSLexer.templateParts(of: raw, tagged: tagged)
+        let templateIndex = index - 1
         var expressions: [JSExpression] = []
         for source in parts.expressions {
-            let tokens = try JSLexer(source: source, maximumTokens: maximumTokens).lex()
+            let tokens = try JSLexer(source: source, maximumTokens: maximumTokens, isModule: goal == .module)
+                .lex()
             let parser = JSParser(tokens: tokens, parent: self)
             let value = try parser.expression()
             guard parser.current.kind == .eof else {
                 throw JSSyntaxFailure("unexpected token in a template interpolation")
             }
             try parser.checkDeferredErrors()
+            if parser.topLevelAwaitTokenIndex != nil, topLevelAwaitTokenIndex == nil {
+                topLevelAwaitTokenIndex = templateIndex
+            }
             expressions.append(value)
         }
         return (parts, expressions)

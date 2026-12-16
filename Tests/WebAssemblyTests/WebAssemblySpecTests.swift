@@ -12,23 +12,44 @@ struct WebAssemblySpecTests {
         .deletingLastPathComponent()
         .appending(path: "agent/specs/wasm")
 
-    @Test("official Core binary declarations report framing coverage")
-    func coreBinaryFraming() throws {
-        let declarations = try loadSources().flatMap { try WASTParser.forms(in: $0.value) }
-        let cases = try declarations.compactMap(FramingCase.init(declaration:))
-        let coverage = Coverage(cases)
-
-        for testCase in cases {
-            guard let expectation = testCase.expectation else { continue }
-            try verify(expectation, bytes: testCase.bytes, name: testCase.name)
+    @Test("Core binary modules and assertions", arguments: ["binary.wast", "binary-leb128.wast"])
+    func coreBinary(_ file: String) throws {
+        let source = try String(contentsOf: Self.root.appending(path: file), encoding: .utf8)
+        var scanner = WASTScanner(input: source[...])
+        var coverage = Coverage()
+        while let test = try scanner.next() {
+            let context = Comment(rawValue: "\(file):\(test.line) \(test.assertion)")
+            let result = try test.validate()
+            switch test.assertion {
+            case .module:
+                #expect(result == .valid, context)
+                coverage.valid += 1
+            case .malformed(let message):
+                #expect(test.matchesMalformed(message, result), context)
+                if case .framing = result {
+                    coverage.framing += 1
+                } else {
+                    coverage.malformedPayload += 1
+                }
+            case .invalid(let message):
+                #expect(message == "unknown type", context)
+                #expect(result == .payload(.invalidTypeIndex(0x8000_0000)), context)
+                coverage.invalid += 1
+            }
         }
 
-        #expect(coverage.supported > 0, Comment(rawValue: coverage.description))
-        #expect(coverage.skipped > 0, Comment(rawValue: coverage.description))
-        #expect(
-            coverage.total == coverage.supported + coverage.skipped,
-            Comment(rawValue: coverage.description)
-        )
+        let expected =
+            file == "binary.wast"
+            ? Coverage(valid: 20, framing: 57, malformedPayload: 51, invalid: 1)
+            : Coverage(valid: 33, framing: 15, malformedPayload: 43, invalid: 0)
+        #expect(coverage == expected)
+    }
+
+    private struct Coverage: Equatable {
+        var valid = 0
+        var framing = 0
+        var malformedPayload = 0
+        var invalid = 0
     }
 
     @Test("pinned Core inputs retain their upstream digests")
@@ -44,349 +65,209 @@ struct WebAssemblySpecTests {
             #expect(actual == digest, Comment(rawValue: name))
         }
     }
+}
 
-    private func loadSources() throws -> [String: String] {
-        try ["binary.wast", "binary-leb128.wast"].reduce(into: [:]) { sources, name in
-            sources[name] = try String(contentsOf: Self.root.appending(path: name), encoding: .utf8)
+private struct BinaryCase {
+    enum Assertion {
+        case module
+        case malformed(String)
+        case invalid(String)
+    }
+
+    enum Outcome: Equatable {
+        case valid
+        case framing(WebAssemblyBinaryError)
+        case payload(WebAssemblyBinaryError)
+        case body(WebAssemblyFunctionBodyError)
+        case validation(WebAssemblyValidationError)
+    }
+
+    let line: Int
+    let assertion: Assertion
+    let bytes: [UInt8]
+
+    func validate() throws -> Outcome {
+        // Locals are run-length encoded. Allow these two tiny modules to reach
+        // the Core u32 overflow check before the implementation's resource cap.
+        var limits = WebAssemblyDecodingLimits.default
+        if case .malformed("too many locals") = assertion {
+            limits = .init(maximumVectorLength: Int(UInt32.max) + 2)
+        }
+        let module: WebAssemblyModule
+        do {
+            module = try WebAssemblyModule(bytes: bytes, limits: limits)
+        } catch let error as WebAssemblyBinaryError {
+            return .framing(error)
+        }
+        do {
+            _ = try module.validate()
+            return .valid
+        } catch let error as WebAssemblyBinaryError {
+            return .payload(error)
+        } catch let error as WebAssemblyFunctionBodyError {
+            return .body(error)
+        } catch let error as WebAssemblyValidationError {
+            return .validation(error)
         }
     }
 
-    private func verify(_ expectation: FramingExpectation, bytes: [UInt8], name: String) throws {
-        switch expectation {
-        case .accepts:
-            _ = try WebAssemblyModule(bytes: bytes)
-        case .rejects(let expected):
-            do {
-                _ = try WebAssemblyModule(bytes: bytes)
-            } catch let actual as WebAssemblyBinaryError {
-                guard actual == expected else {
-                    throw CorpusFailure.unexpectedError(name, expected, actual)
-                }
-                return
-            }
-            throw CorpusFailure.unexpectedSuccess(name)
+    func matchesMalformed(_ message: String, _ result: Outcome) -> Bool {
+        switch message {
+        case "magic header not detected":
+            return result == .framing(bytes.count < 8 ? .truncatedPreamble : .invalidMagic)
+        case "unknown binary version":
+            return result == .framing(.unsupportedVersion(Array(bytes.dropFirst(4).prefix(4))))
+        case "malformed section id":
+            return bytes.count > 8 && result == .framing(.unknownSectionID(bytes[8]))
+        case "integer representation too long", "integer too large":
+            return matchesIntegerError(message, result)
+        default: break
+        }
+
+        // A bounded reader can report a missing terminator where the spec
+        // interpreter reads into the next section and reports a size mismatch.
+        switch (message, result) {
+        case ("unexpected end", .framing(.truncatedPreamble)),
+            ("unexpected end", .payload(.truncatedSectionContents)),
+            ("unexpected end of section or function", .payload(.truncatedSectionContents)),
+            ("unexpected end of section or function", .validation(.missingEnd)),
+            ("END opcode expected", .validation(.missingEnd)),
+            ("section size mismatch", .validation(.missingEnd)),
+            ("section size mismatch", .payload(.sectionPayloadHasTrailingBytes)),
+            ("length out of bounds", .framing(.truncatedSectionPayload(expected: 7, remaining: 4))),
+            ("length out of bounds", .payload(.truncatedSectionContents)),
+            ("unexpected content after last section", .framing(.duplicateSection)),
+            ("unexpected content after last section", .framing(.outOfOrderSection)),
+            ("function and code section have inconsistent lengths", .body(.functionAndCodeCountMismatch)),
+            ("too many locals", .body(.totalLocalCountOverflow)),
+            ("data count and data section have inconsistent lengths", .payload(.dataCountMismatch)),
+            ("data count section required", .validation(.missingDataCount)),
+            ("illegal opcode", .payload(.invalidConstantExpression)),
+            ("illegal opcode ff", .validation(.unsupportedInstruction(opcode: 0xff, offset: 24))),
+            ("malformed reference type", .payload(.invalidTableElementType)),
+            ("malformed import kind", .payload(.unknownImportKind)),
+            ("malformed limits flags", .payload(.invalidLimitsFlags)):
+            return true
+        default: return false
         }
     }
 
-    private enum FramingExpectation {
-        case accepts
-        case rejects(WebAssemblyBinaryError)
-    }
-
-    private enum SkipReason: String {
-        case payloadGrammar
-        case validation
-        case instantiation
-        case execution
-        case otherAssertion
-    }
-
-    private struct FramingCase {
-        let name: String
-        let bytes: [UInt8]
-        let expectation: FramingExpectation?
-        let skipReason: SkipReason?
-
-        init?(declaration: WASTExpression) throws {
-            if declaration.head == "module", declaration.isBinaryModule {
-                name = "module binary"
-                bytes = try declaration.binaryBytes()
-                expectation = .accepts
-                skipReason = nil
-                return
-            }
-
-            guard declaration.head.hasPrefix("assert_"),
-                let module = try declaration.nestedForms().first(where: { $0.isBinaryModule })
-            else {
-                return nil
-            }
-
-            name = declaration.head
-            bytes = try module.binaryBytes()
-            guard declaration.head == "assert_malformed" else {
-                expectation = nil
-                skipReason =
-                    switch declaration.head {
-                    case "assert_invalid": .validation
-                    case "assert_unlinkable": .instantiation
-                    case "assert_trap", "assert_exhaustion": .execution
-                    default: .otherAssertion
-                    }
-                return
-            }
-
-            if let expected = try Self.framingError(message: declaration.lastStringLiteral(), bytes: bytes) {
-                expectation = .rejects(expected)
-                skipReason = nil
-            } else {
-                expectation = nil
-                skipReason = .payloadGrammar
-            }
+    private func matchesIntegerError(_ message: String, _ result: Outcome) -> Bool {
+        guard bytes.count > 9 else { return false }
+        let tooLong = message == "integer representation too long"
+        let expected: WebAssemblyBinaryError = tooLong ? .unsignedLEB32TooLong : .unsignedLEB32Overflow
+        // The pins use a single byte for the type section length and type count.
+        let firstType = bytes.dropFirst(11)
+        switch WebAssemblySectionID(rawValue: bytes[8]) {
+        case .custom where bytes[9] & 0x80 != 0:
+            return result == .framing(expected)
+        case .global:
+            return result == .payload(.invalidConstantExpression)
+        case .type where firstType.starts(with: [0x60, 1, 0x63]):
+            return tooLong && result == .payload(.invalidHeapType)
+        case .type where firstType.first == 0xe0:
+            return tooLong && result == .payload(.unsupportedCompositeType(0xe0))
+        default: break
         }
 
-        private static func framingError(message: String?, bytes: [UInt8]) -> WebAssemblyBinaryError? {
-            switch message {
-            case "magic header not detected" where bytes.count >= 8:
-                return .invalidMagic
-            case "unknown binary version" where bytes.count >= 8:
-                return .unsupportedVersion(Array(bytes[4..<8]))
-            case "malformed section id" where bytes.count > 8:
-                return .unknownSectionID(bytes[8])
-            case "integer representation too long":
-                return firstSectionLengthError(in: bytes) == .unsignedLEB32TooLong
-                    ? .unsignedLEB32TooLong : nil
-            case "integer too large":
-                return firstSectionLengthError(in: bytes) == .unsignedLEB32Overflow
-                    ? .unsignedLEB32Overflow : nil
-            default:
-                return nil
-            }
+        // All remaining section lengths fit in one byte. In some inputs the
+        // malformed integer spills into the next section ID before validation.
+        var section = bytes.dropFirst(8)
+        while let length = section.dropFirst().first, length < 0x80 {
+            section = section.dropFirst(Int(length) + 2)
+            if section.first == 0x80 { return result == .framing(.unknownSectionID(0x80)) }
         }
-
-        private static func firstSectionLengthError(in bytes: [UInt8]) -> WebAssemblyBinaryError? {
-            guard bytes.count > 9,
-                Array(bytes.prefix(8)) == [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
-                WebAssemblySectionID(rawValue: bytes[8]) != nil
-            else {
-                return nil
-            }
-
-            for index in 0..<5 where 9 + index < bytes.count {
-                let byte = bytes[9 + index]
-                if index == 4, byte & 0x7f > 0x0f {
-                    return .unsignedLEB32Overflow
-                }
-                if byte & 0x80 == 0 {
-                    return nil
-                }
-                if index == 4 {
-                    return .unsignedLEB32TooLong
-                }
-            }
-            return nil
-        }
-    }
-
-    private struct Coverage: CustomStringConvertible {
-        let total: Int
-        let supported: Int
-        let skipped: Int
-        let skippedByReason: [SkipReason: Int]
-
-        init(_ cases: [FramingCase]) {
-            total = cases.count
-            supported = cases.count(where: { $0.expectation != nil })
-            skipped = total - supported
-            skippedByReason = Dictionary(grouping: cases.compactMap(\.skipReason), by: \.self)
-                .mapValues(\.count)
-        }
-
-        var description: String {
-            let reasons =
-                skippedByReason
-                .sorted { $0.key.rawValue < $1.key.rawValue }
-                .map { "\($0.key.rawValue)=\($0.value)" }
-                .joined(separator: ", ")
-            return
-                "supported \(supported), skipped \(skipped) [\(reasons)] of \(total) parsed binary declarations"
-        }
-    }
-
-    private enum CorpusFailure: Error, CustomStringConvertible {
-        case unexpectedError(String, WebAssemblyBinaryError, WebAssemblyBinaryError)
-        case unexpectedSuccess(String)
-
-        var description: String {
-            switch self {
-            case .unexpectedError(let name, let expected, let actual):
-                "\(name): expected \(expected), got \(actual)"
-            case .unexpectedSuccess(let name): "\(name) unexpectedly decoded"
-            }
-        }
+        return result == .payload(expected)
     }
 }
 
-private struct WASTExpression {
-    let raw: String
-    let head: String
-
-    var isBinaryModule: Bool {
-        var scanner = WASTScanner(raw)
-        guard scanner.nextAtom() == "module" else { return false }
-        let next = scanner.nextAtom()
-        return next == "binary" || (next?.hasPrefix("$") == true && scanner.nextAtom() == "binary")
-    }
-
-    func nestedForms() throws -> [WASTExpression] {
-        try WASTParser.forms(in: String(raw.dropFirst()))
-    }
-
-    func lastStringLiteral() throws -> String? {
-        var scanner = WASTScanner(raw)
-        return try scanner.stringLiterals().last
-    }
-
-    func binaryBytes() throws -> [UInt8] {
-        var scanner = WASTScanner(raw)
-        return try scanner.stringLiterals().flatMap { literal in
-            try WASTScanner.decodeBytes(in: literal)
-        }
-    }
-}
-
-private enum WASTParser {
-    static func forms(in source: String) throws -> [WASTExpression] {
-        let characters = Array(source)
-        var scanner = WASTScanner(characters)
-        var forms: [WASTExpression] = []
-
-        while scanner.index < characters.count {
-            scanner.skipTrivia()
-            guard scanner.index < characters.count else { break }
-            guard characters[scanner.index] == "(" else {
-                if characters[scanner.index] == ")" {
-                    scanner.index += 1
-                } else {
-                    scanner.skipToken()
-                }
-                continue
-            }
-            let start = scanner.index
-            try scanner.skipForm()
-            let raw = String(characters[start..<scanner.index])
-            var headScanner = WASTScanner(raw)
-            guard let head = headScanner.nextAtom() else { throw WASTFailure.malformedExpression }
-            forms.append(.init(raw: raw, head: head))
-        }
-        return forms
-    }
-}
-
+/// The pins contain only binary modules, optionally wrapped in an assertion.
+/// Reject new script forms, including nonbinary modules, instead of skipping them.
 private struct WASTScanner {
-    let characters: [Character]
-    var index = 0
+    var input: Substring
+    var line = 1
 
-    init(_ source: String) {
-        characters = Array(source)
+    enum Failure: Error {
+        case unexpectedToken(line: Int)
+        case invalidLiteral(line: Int)
     }
 
-    init(_ characters: [Character]) {
-        self.characters = characters
-    }
-
-    mutating func nextAtom() -> String? {
+    mutating func next() throws -> BinaryCase? {
         skipTrivia()
-        if index < characters.count, characters[index] == "(" { index += 1 }
-        skipTrivia()
-        guard index < characters.count, characters[index] != ")", characters[index] != "\"" else {
-            return nil
-        }
-        let start = index
-        skipToken()
-        return String(characters[start..<index])
-    }
-
-    mutating func stringLiterals() throws -> [String] {
-        var literals: [String] = []
-        while index < characters.count {
-            skipTrivia()
-            guard index < characters.count else { break }
-            if characters[index] == "\"" {
-                literals.append(try readStringLiteral())
-            } else {
-                index += 1
+        guard !input.isEmpty else { return nil }
+        let start = line
+        try consume("(")
+        let head = atom()
+        if head != "module" {
+            guard head == "assert_malformed" || head == "assert_invalid" else {
+                throw Failure.unexpectedToken(line: start)
             }
+            try consume("(")
+            guard atom() == "module" else { throw Failure.unexpectedToken(line: line) }
         }
-        return literals
-    }
-
-    mutating func skipTrivia() {
-        while index < characters.count {
-            if characters[index].isWhitespace {
-                index += 1
-            } else if characters[index] == ";", index + 1 < characters.count, characters[index + 1] == ";" {
-                index += 2
-                while index < characters.count, characters[index] != "\n" { index += 1 }
-            } else {
-                return
-            }
-        }
-    }
-
-    mutating func skipToken() {
-        while index < characters.count, !characters[index].isWhitespace, characters[index] != "(",
-            characters[index] != ")"
-        {
-            index += 1
-        }
-    }
-
-    mutating func skipForm() throws {
-        var depth = 0
-        repeat {
-            guard index < characters.count else { throw WASTFailure.malformedExpression }
-            if characters[index] == "\"" {
-                _ = try readStringLiteral()
-            } else if characters[index] == ";", index + 1 < characters.count, characters[index + 1] == ";" {
-                skipTrivia()
-            } else {
-                if characters[index] == "(" { depth += 1 }
-                if characters[index] == ")" { depth -= 1 }
-                index += 1
-            }
-        } while depth > 0
-    }
-
-    mutating func readStringLiteral() throws -> String {
-        guard index < characters.count, characters[index] == "\"" else {
-            throw WASTFailure.malformedExpression
-        }
-        index += 1
-        let start = index
-        while index < characters.count, characters[index] != "\"" {
-            if characters[index] == "\\" {
-                guard index + 2 < characters.count else {
-                    throw WASTFailure.invalidLiteral(String(characters[start..<index]))
-                }
-                index += 3
-            } else {
-                index += 1
-            }
-        }
-        guard index < characters.count else { throw WASTFailure.malformedExpression }
-        let literal = String(characters[start..<index])
-        index += 1
-        return literal
-    }
-
-    static func decodeBytes(in literal: String) throws -> [UInt8] {
-        let characters = Array(literal)
+        if input.first == "$" { _ = atom() }
+        guard atom() == "binary" else { throw Failure.unexpectedToken(line: line) }
         var bytes: [UInt8] = []
-        var index = 0
-        while index < characters.count {
-            if characters[index] == "\\" {
-                guard index + 2 < characters.count,
-                    let high = characters[index + 1].hexDigitValue,
-                    let low = characters[index + 2].hexDigitValue
-                else {
-                    throw WASTFailure.invalidLiteral(literal)
-                }
-                bytes.append(UInt8(high * 16 + low))
-                index += 3
+        while input.first == "\"" {
+            bytes += try literal()
+        }
+        try consume(")")
+
+        let assertion: BinaryCase.Assertion
+        if head == "module" {
+            assertion = .module
+        } else {
+            let message = String(decoding: try literal(), as: UTF8.self)
+            assertion = head == "assert_malformed" ? .malformed(message) : .invalid(message)
+            try consume(")")
+        }
+        return BinaryCase(line: start, assertion: assertion, bytes: bytes)
+    }
+
+    private mutating func skipTrivia() {
+        while let character = input.first {
+            if character.isWhitespace {
+                if character.isNewline { line += 1 }
+                input.removeFirst()
+            } else if input.hasPrefix(";;") {
+                input = input.drop(while: { !$0.isNewline })
             } else {
-                guard characters[index].isASCII, let byte = characters[index].asciiValue else {
-                    throw WASTFailure.invalidLiteral(literal)
-                }
-                bytes.append(byte)
-                index += 1
+                break
             }
         }
-        return bytes
     }
-}
 
-private enum WASTFailure: Error {
-    case invalidLiteral(String)
-    case malformedExpression
+    private mutating func consume(_ character: Character) throws {
+        guard input.first == character else { throw Failure.unexpectedToken(line: line) }
+        input.removeFirst()
+        skipTrivia()
+    }
+
+    private mutating func atom() -> Substring {
+        let token = input.prefix { !$0.isWhitespace && $0 != "(" && $0 != ")" && $0 != "\"" }
+        input = input[token.endIndex...]
+        skipTrivia()
+        return token
+    }
+
+    private mutating func literal() throws -> [UInt8] {
+        guard input.popFirst() == "\"" else { throw Failure.unexpectedToken(line: line) }
+        var bytes: [UInt8] = []
+        while let character = input.popFirst() {
+            if character == "\"" {
+                skipTrivia()
+                return bytes
+            }
+            if character == "\\" {
+                guard let high = input.popFirst()?.hexDigitValue, let low = input.popFirst()?.hexDigitValue
+                else { throw Failure.invalidLiteral(line: line) }
+                bytes.append(UInt8(high * 16 + low))
+            } else if let byte = character.asciiValue, !character.isNewline {
+                bytes.append(byte)
+            } else {
+                throw Failure.invalidLiteral(line: line)
+            }
+        }
+        throw Failure.invalidLiteral(line: line)
+    }
 }

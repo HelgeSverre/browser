@@ -208,6 +208,32 @@ import Web
         )
     }
 
+    @Test func computedFontWeightTracksTheParentWithoutRepeatingRelativeSteps() async throws {
+        let page = Page(
+            html: """
+                <section><span style="font-weight: bolder"><i></i></span></section>
+                <script>
+                  const parent = document.querySelector('section');
+                  const child = document.querySelector('span');
+                  const descendant = getComputedStyle(document.querySelector('i'));
+                  const read = () => [getComputedStyle(parent).fontWeight,
+                    getComputedStyle(child).getPropertyValue('font-weight'), descendant.fontWeight].join('/');
+                  const initial = read();
+                  parent.style.fontWeight = 'bold';
+                  const heavier = read();
+                  child.style.fontWeight = 'lighter';
+                  document.title = [initial, heavier, child.style.fontWeight, read()].join('|');
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "400/700/700|700/900/900|lighter|700/400/400")
+    }
+
     @Test func computedStyleSerializesWhiteSpaceAndFloatAfterSiblingRemoval() async throws {
         let page = Page(
             html: """

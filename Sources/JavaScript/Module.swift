@@ -80,8 +80,13 @@ package final class JSModuleGraph {
         self.resolve = resolve
     }
 
+    /// Resolve imports and initialize the module environments without executing the graph.
+    package func link(_ entry: String) throws {
+        try context.performModuleOperation { _ = try link(entry, depth: 0) }
+    }
+
     @discardableResult package func evaluate(_ entry: String) throws -> JSValue {
-        try context.performModuleGraph(self, entry: entry)
+        try context.performModuleOperation { try run(entry, depth: 0) }
     }
 
     private struct ExportResolutionKey: Hashable {

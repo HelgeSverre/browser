@@ -95,6 +95,26 @@ struct StyleSheetTests {
         #expect(style["text-wrap-style"] == "pretty")
     }
 
+    @Test("Relative font weights use the inherited weight before face matching")
+    func relativeFontWeights() {
+        let sheet = StyleSheet(
+            """
+            i { --step: LIGHTER; font-weight: var(--step) }
+            span { font: var(--step, bolder) 14px serif }
+            """,
+            viewportWidth: 320
+        )
+        for (weight, lighter, bolder) in [
+            ("72.5", "72.5", "400"), ("349.75", "100", "400"), ("350", "100", "700"),
+            ("549.75", "100", "700"), ("550", "400", "900"), ("749.75", "400", "900"),
+            ("750", "700", "900"), ("926.5", "700", "926.5"),
+        ] {
+            let parent = ["font-weight": weight]
+            #expect(sheet.style(for: Node(tag: "i"), inheriting: parent)["font-weight"] == lighter)
+            #expect(sheet.style(for: Node(tag: "span"), inheriting: parent)["font-weight"] == bolder)
+        }
+    }
+
     @Test("custom properties inherit and variables use fallbacks")
     func variablesAndInheritance() {
         let parent = Node(tag: "main", attributes: ["class": "site"])
@@ -423,7 +443,7 @@ struct StyleSheetTests {
                 inheriting: ["line-height": "1", "font-style": "italic", "font-weight": "700"]
             )
         #expect(reset["line-height"] == "normal")
-        #expect(reset["font-weight"] == "normal")
+        #expect(reset["font-weight"] == "400")
         #expect(reset["font-style"] == "normal")
     }
     @Test("Only evaluated references participate in custom property cycles")

@@ -110,12 +110,23 @@ struct FontsTests {
     func selectsVariableWeight() throws {
         let system = NSFont.systemFont(ofSize: 15) as CTFont
         let url = try #require(CTFontCopyAttribute(system, kCTFontURLAttribute) as? URL)
-        let book = FontBook(fonts: ["Test Face": [try Data(contentsOf: url)]])
+        let layout = LayoutEngine(
+            HTMLParser.parse("<p>a<span>b</span></p><p>c</p>"),
+            css: """
+                p { font: 350.5 19px 'Test Face' }
+                span { font-weight: bolder }
+                p + p { font-weight: 625 }
+                """,
+            viewport: CGSize(width: 320, height: 100),
+            images: [:],
+            fonts: ["Test Face": [try Data(contentsOf: url)]]
+        )
         let weightAxis = NSNumber(value: UInt32(0x7767_6874))
-        for weight in [350.0, 625.0] {
-            let font = book.font(family: "Test Face", size: 19, weight: weight, italic: false)
+        var weights: [String: Double] = [:]
+        for case .text(let text, let font, _, _, _) in layout.paint(scroll: 0).displayList.commands {
             let coordinates = try #require(CTFontCopyVariation(font) as? [NSNumber: NSNumber])
-            #expect(coordinates[weightAxis]?.doubleValue == weight)
+            weights[text] = coordinates[weightAxis]?.doubleValue
         }
+        #expect(weights == ["a": 350.5, "b": 700, "c": 625])
     }
 }

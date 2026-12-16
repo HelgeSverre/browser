@@ -66,11 +66,58 @@ struct LanguageSemanticsTests {
         )
         #expect(try context.evaluate("shared").description == "2")
         #expect(try context.evaluate("typeof nested").description == "undefined")
-        for source in ["010", "await value", "function read() { var await = 0 }"] {
-            #expect(throws: (any Error).self) {
-                try context.evaluateModule(source, sourceName: "module.js", importMeta: JSObject())
-            }
+        #expect(throws: (any Error).self) {
+            try context.evaluateModule("010", sourceName: "module.js", importMeta: JSObject())
         }
+    }
+
+    @Test(
+        "Invalid uses of await fail module syntax checks",
+        arguments: [
+            "let await;", "class await {}", "await: 1;", "const { await } = value;",
+            "function read() { return await; }", "class Example { value = await 1; }",
+            "await;", "await = 1;", "await value ** 2;", "aw\\u0061it value;",
+            "await value; let await;",
+        ]
+    )
+    func moduleAwaitEarlyErrors(_ source: String) throws {
+        do {
+            _ = try JSContext().parseModule(source, sourceName: "module.js", importMeta: JSObject())
+            Issue.record("Accepted invalid module source: \(source)")
+        } catch let diagnostic as JSSyntaxDiagnostic {
+            #expect(!diagnostic.unsupported)
+        }
+    }
+
+    @Test(
+        "Valid top-level await expressions are unsupported",
+        arguments: ["await value;", "await /sample/;", "(await 2) ** 3;", "export default `${await value}`;"]
+    )
+    func unsupportedTopLevelAwait(_ source: String) throws {
+        do {
+            _ = try JSContext().parseModule(source, sourceName: "module.js", importMeta: JSObject())
+            Issue.record("Accepted unsupported top-level await")
+        } catch let diagnostic as JSSyntaxDiagnostic {
+            #expect(diagnostic.message == "top-level await is not supported")
+            #expect(diagnostic.unsupported)
+        }
+    }
+
+    @Test("Await expressions in async functions and await property names are supported in modules")
+    func moduleAwaitContexts() throws {
+        let context = JSContext()
+        #expect(
+            try context.evaluateModule(
+                """
+                const data = { await: 8 };
+                async function read() { return await data.await; }
+                data.await / 2 + data?.await / 2;
+                """,
+                sourceName: "module.js",
+                importMeta: JSObject()
+            ).description == "8"
+        )
+        #expect(try context.evaluate("var await = 8; await / 2").description == "4")
     }
 
     @Test("module-only and unresolved module syntax is rejected explicitly")
@@ -148,6 +195,35 @@ struct LanguageSemanticsTests {
         _ = try cycle.evaluate("first")
         _ = try cycle.evaluate("first")
         #expect(try context.evaluate("count").description == "2")
+    }
+
+    @Test(
+        "default exports infer names before class static initialization",
+        arguments: [
+            ("class { static initialName = this.name; }", "default/default"),
+            ("(class { static { this.initialName = this.name; } })", "default/default"),
+            ("class Named { static initialName = this.name; }", "Named/Named"),
+            ("(0, class { static initialName = this.name; })", "/"),
+            ("function () {}", "default/undefined"),
+        ]
+    )
+    func defaultExportNames(_ definition: String, _ expected: String) throws {
+        let context = JSContext()
+        let source = try context.parseModule(
+            "export default \(definition);",
+            sourceName: "source.js",
+            importMeta: JSObject()
+        )
+        let entry = try context.parseModule(
+            "import value from 'source'; value.name + '/' + value.initialName;",
+            sourceName: "entry.js",
+            importMeta: JSObject()
+        )
+        let graph = try context.makeModuleGraph(records: ["source": source, "entry": entry]) { _, request in
+            request
+        }
+        let actual = try graph.evaluate("entry").description
+        #expect(actual == expected)
     }
 
     @Test("module declarations reject malformed import clauses")
