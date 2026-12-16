@@ -166,7 +166,7 @@ extension ViewportTests {
         #expect(pending.isEmpty)
         #expect(try group(reading, in: window).isCollapsed)
         #expect(window.strip.selected == tabs[2].id)
-        #expect(!tabs[2].viewport.isHidden && tabs[0].viewport.isHidden)
+        #expect(!window.content(of: tabs[2]).isHidden && window.content(of: tabs[0]).isHidden)
         #expect(strip.tabIDs == [tabs[2].id])
         #expect(chip.title == "Reading" && chip.count == 2)
         // The collapsed group keeps its line, right under the chip.
@@ -223,8 +223,22 @@ extension ViewportTests {
         #expect(window.strip.tabs.map(\.id) == [ids[2]])
         #expect(window.strip.groups.isEmpty && window.strip.selected == ids[2])
         #expect(tabs[0].host == nil && tabs[1].host == nil)
-        #expect(!tabs[2].viewport.isHidden)
+        #expect(!window.content(of: tabs[2]).isHidden)
         #expect(browser.windows.count == 1)
+    }
+
+    @Test func theStripFollowsTheGroupSettingsInTheProfile() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, _, _) = try windowWithAGroup(in: browser)
+        browser.profile.settings.update {
+            $0.showsGroupLabels = false
+            $0.newTabOpensInSameGroup = false
+        }
+        #expect(!window.tabStripPreferences.showsGroupLabels)
+        #expect(window.tabStripPreferences.placement == .endOfStrip)
+        #expect(!window.tabStrip.showsGroupLabels)
+        #expect(browser.openWindow().tabStripPreferences == window.tabStripPreferences)
     }
 
     @Test func aTabOpenedFromAGroupedTabJoinsTheGroupOnlyWhileThatIsPreferred() throws {

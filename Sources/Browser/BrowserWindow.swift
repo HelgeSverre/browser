@@ -173,8 +173,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         window.title = "New Tab"
         configureControls(in: window)
         window.initialFirstResponder = address.keyView
+        tabStripPreferences = TabStripPreferences(profile.settings.value)
         settingsObservation = profile.settings.observe { [weak self] _, settings in
             self?.bookmarksPosition = ChromeLayout.supported(settings.bookmarksPosition)
+            self?.tabStripPreferences = TabStripPreferences(settings)
         }
     }
 

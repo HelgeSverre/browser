@@ -19,12 +19,6 @@ extension ViewportTests {
         await settle(tab)
     }
 
-    /// The elements assistive technology meets directly below `element`, in its order.
-    private func children(of element: NSObject) -> [NSObject] {
-        let all = (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []
-        return NSAccessibility.unignoredChildren(from: all).compactMap { $0 as? NSObject }
-    }
-
     private func identifier(_ element: NSObject) -> String {
         (element as? NSAccessibilityProtocol)?.accessibilityIdentifier() ?? ""
     }

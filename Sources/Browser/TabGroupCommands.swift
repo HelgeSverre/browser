@@ -1,5 +1,6 @@
 import AppKit
 import Interface
+import Profile
 import Workspace
 
 /// How the tab strip behaves, as the user set it.
@@ -11,6 +12,16 @@ struct TabStripPreferences: Equatable {
     var newTabOpensInSameGroup = true
 
     var placement: NewTabPlacement { newTabOpensInSameGroup ? .sameGroup : .endOfStrip }
+}
+
+extension TabStripPreferences {
+    /// The strip's share of the user's settings.
+    init(_ settings: Profile.Settings) {
+        self.init(
+            showsGroupLabels: settings.showsGroupLabels,
+            newTabOpensInSameGroup: settings.newTabOpensInSameGroup
+        )
+    }
 }
 
 /// Tab groups: the commands, the menus on a chip and on a tab, and the panel for a group's name
