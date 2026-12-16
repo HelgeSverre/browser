@@ -66,6 +66,15 @@ final class BrowserTab: Hashable {
     var console: ConsoleFeed? {
         didSet { host?.tab(self, changed: .console) }
     }
+    /// The engine's console that `console` reads. A navigation that leaves it in place stayed in
+    /// the same document, and the feed stays with it.
+    private var documentConsole: PageConsole?
+
+    private func showConsole(of console: PageConsole?) {
+        guard console !== documentConsole else { return }
+        documentConsole = console
+        self.console = console.map { ConsoleFeed($0, viewport: viewport) }
+    }
 
     /// The requests of the tab's documents: the viewport's log as the shell reads it. A test
     /// replaces it with a feed it fills by hand.
@@ -135,6 +144,8 @@ final class BrowserTab: Hashable {
         loading = nil
         if load == .loading { load = .idle }
         viewport.stop()
+        documentConsole = nil
+        console = nil
     }
 
     private func request(_ focus: Focus) {
@@ -234,6 +245,7 @@ final class BrowserTab: Hashable {
         awaitsRestoredLoad = false
         // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
         viewport.stop()
+        documentConsole = nil
         console = nil
         self.page = page
         history.commit(page.url, replacing: entry)
@@ -277,10 +289,10 @@ final class BrowserTab: Hashable {
         loading = Task { [weak self, content = viewport.content] in
             do {
                 let page = try await content.navigate(to: url, action: action, viewportWidth: width)
+                let console = await content.console
                 guard let self, !Task.isCancelled else { return }
                 history.commit(page.url, replacing: entry)
-                // ADAPTER POINT (#346): a fresh document has a console of its own, which is read here.
-                console = nil
+                showConsole(of: console)
                 if self.page != nil {
                     self.page = nil
                     request(.page)

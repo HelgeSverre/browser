@@ -660,8 +660,11 @@ extension ViewportTests {
         // A page the shell draws has no console: the panel says so and its prompt is off.
         window.toggleConsole(nil)
         #expect(model.feed == nil && view.log.entries.isEmpty)
-        #expect(view.log.accessibilityHelp() == "No messages. This page has no console.")
-        #expect(view.prompt.disabledReason == "This page has no console.")
+        #expect(
+            view.log.accessibilityHelp()
+                == "No console on this page. The start page and settings run no scripts. Open a web page to see its console."
+        )
+        #expect(view.prompt.disabledReason == "Open a web page to run JavaScript")
         #expect(button.accessibilityLabel() == "Developer panel")
 
         let one = FakeConsole()
