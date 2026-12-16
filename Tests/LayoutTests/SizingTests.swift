@@ -28,7 +28,7 @@ import Testing
         let first = try #require(result.frames[ObjectIdentifier(blocks[0])])
         let second = try #require(result.frames[ObjectIdentifier(blocks[1])])
         #expect(first.size == CGSize(width: width, height: height))
-        #expect(second.minY == first.minY + Double(height))
+        #expect(second.minY == first.maxY)
     }
 
     @Test func htmlDimensionHintsAcceptNumbersWhereCSSLengthsDoNot() throws {
