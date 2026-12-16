@@ -79,8 +79,8 @@ struct GridTests {
         #expect(height == 48)
     }
 
-    @Test("automatic placement skips occupied cells while advancing rows")
-    func automaticPlacementSkipsOccupiedCells() {
+    @Test("automatic placement sees explicit cells regardless of source order")
+    func automaticPlacementSeesExplicitCellsRegardlessOfSourceOrder() {
         let engine = makeEngine()
         let grid = box(
             "div",
@@ -99,14 +99,126 @@ struct GridTests {
         )
         let next = box("div", engine: engine, parent: grid)
         let last = box("div", engine: engine, parent: grid)
-        grid.children = [first, fixed, next, last]
+        grid.children = [first, next, fixed, last]
 
         _ = engine.grid(grid, width: 48, height: nil)
 
         #expect(first.frame.origin == CGPoint(x: 0, y: 0))
         #expect(fixed.frame.origin == CGPoint(x: 32, y: 0))
-        #expect(next.frame.origin == CGPoint(x: 0, y: 16))
-        #expect(last.frame.origin == CGPoint(x: 16, y: 16))
+        #expect(next.frame.origin == CGPoint(x: 16, y: 0))
+        #expect(last.frame.origin == CGPoint(x: 0, y: 16))
+    }
+
+    @Test("dense placement fills an earlier hole but sparse placement preserves order")
+    func densePlacementBackfillsHoles() {
+        func origins(flow: String) -> [CGPoint] {
+            let engine = makeEngine()
+            let grid = box(
+                "div",
+                style: [
+                    "display": "grid", "grid-template-columns": "repeat(3, 16px)",
+                    "grid-auto-rows": "16px", "grid-auto-flow": flow,
+                ],
+                engine: engine
+            )
+            let first = box("div", style: ["grid-column": "span 2"], engine: engine, parent: grid)
+            let second = box("div", style: ["grid-column": "span 2"], engine: engine, parent: grid)
+            let third = box("div", engine: engine, parent: grid)
+            grid.children = [first, second, third]
+            _ = engine.grid(grid, width: 48, height: nil)
+            return grid.children.map(\.frame.origin)
+        }
+
+        #expect(
+            origins(flow: "row") == [
+                CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 16), CGPoint(x: 32, y: 16),
+            ]
+        )
+        #expect(
+            origins(flow: "row dense") == [
+                CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 16), CGPoint(x: 32, y: 0),
+            ]
+        )
+
+        func columnOrigins(flow: String) -> [CGPoint] {
+            let engine = makeEngine()
+            let grid = box(
+                "div",
+                style: [
+                    "display": "grid", "grid-template-columns": "16px",
+                    "grid-template-rows": "repeat(3, 16px)", "grid-auto-flow": flow,
+                ],
+                engine: engine
+            )
+            let first = box("div", style: ["grid-row": "span 2"], engine: engine, parent: grid)
+            let second = box("div", style: ["grid-row": "span 2"], engine: engine, parent: grid)
+            let third = box("div", engine: engine, parent: grid)
+            grid.children = [first, second, third]
+            _ = engine.grid(grid, width: 32, height: 48)
+            return grid.children.map(\.frame.origin)
+        }
+
+        #expect(
+            columnOrigins(flow: "column") == [
+                CGPoint(x: 0, y: 0), CGPoint(x: 16, y: 0), CGPoint(x: 16, y: 32),
+            ]
+        )
+        #expect(
+            columnOrigins(flow: "column dense") == [
+                CGPoint(x: 0, y: 0), CGPoint(x: 16, y: 0), CGPoint(x: 0, y: 32),
+            ]
+        )
+    }
+
+    @Test("column auto-flow creates implicit columns after filling rows")
+    func columnFlowCreatesImplicitColumns() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "16px", "grid-template-rows": "16px 16px",
+                "grid-auto-flow": "column",
+            ],
+            engine: engine
+        )
+        let children = (0..<3).map { _ in box("div", engine: engine, parent: grid) }
+        grid.children = children
+
+        _ = engine.grid(grid, width: 48, height: nil)
+
+        #expect(
+            children.map(\.frame.origin) == [
+                CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 16), CGPoint(x: 16, y: 0),
+            ]
+        )
+    }
+
+    @Test("column auto-flow sees a later explicit cell before placing automatic items")
+    func columnFlowSeesLaterExplicitCell() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "16px 16px",
+                "grid-template-rows": "16px 16px", "grid-auto-flow": "column",
+            ],
+            engine: engine
+        )
+        let first = box("div", engine: engine, parent: grid)
+        let second = box("div", engine: engine, parent: grid)
+        let fixed = box(
+            "div",
+            style: ["grid-column": "1", "grid-row": "2"],
+            engine: engine,
+            parent: grid
+        )
+        grid.children = [first, second, fixed]
+
+        _ = engine.grid(grid, width: 32, height: 32)
+
+        #expect(first.frame.origin == CGPoint(x: 0, y: 0))
+        #expect(second.frame.origin == CGPoint(x: 16, y: 0))
+        #expect(fixed.frame.origin == CGPoint(x: 0, y: 16))
     }
 
     @Test("spans reserve all selected tracks", arguments: ["1 / span 2", "1 / -2", "-2 / 1", "span 2 / -2"])
