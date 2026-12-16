@@ -91,7 +91,7 @@ private func parseRGB(_ body: String) -> Color? {
     let parts = splitColorArguments(body)
     guard parts.count == 3 || parts.count == 4,
           let red = rgbComponent(parts[0]), let green = rgbComponent(parts[1]), let blue = rgbComponent(parts[2]) else { return nil }
-    let alpha = parts.count == 4 ? alphaComponent(parts[3]) : 1
+    let alpha = parts.count == 4 ? normalizedComponent(parts[3]) : 1
     guard let alpha else { return nil }
     return Color(Float(red), Float(green), Float(blue), Float(alpha))
 }
@@ -100,7 +100,7 @@ private func parseHSL(_ body: String) -> Color? {
     let parts = splitColorArguments(body)
     guard parts.count == 3 || parts.count == 4,
           let hue = cssAngle(parts[0]), let saturation = unitInterval(parts[1]), let lightness = unitInterval(parts[2]) else { return nil }
-    let alpha = parts.count == 4 ? alphaComponent(parts[3]) : 1
+    let alpha = parts.count == 4 ? normalizedComponent(parts[3]) : 1
     guard let alpha else { return nil }
     let chroma = (1 - abs(2 * lightness - 1)) * saturation
     let x = chroma * (1 - abs((hue / 60).truncatingRemainder(dividingBy: 2) - 1))
@@ -121,7 +121,7 @@ private func parseHWB(_ body: String) -> Color? {
     let parts = splitColorArguments(body)
     guard parts.count == 3 || parts.count == 4,
           let hue = cssAngle(parts[0]), let white = unitInterval(parts[1]), let black = unitInterval(parts[2]) else { return nil }
-    let alpha = parts.count == 4 ? alphaComponent(parts[3]) : 1
+    let alpha = parts.count == 4 ? normalizedComponent(parts[3]) : 1
     guard let alpha else { return nil }
     if white + black >= 1 {
         let gray = white / (white + black)
@@ -135,8 +135,8 @@ private func parseHWB(_ body: String) -> Color? {
 private func parseColorFunction(_ body: String) -> Color? {
     let parts = splitColorArguments(body)
     guard parts.count == 4 || parts.count == 5, parts[0] == "srgb",
-          let red = normalized(parts[1]), let green = normalized(parts[2]), let blue = normalized(parts[3]) else { return nil }
-    let alpha = parts.count == 5 ? alphaComponent(parts[4]) : 1
+          let red = normalizedComponent(parts[1]), let green = normalizedComponent(parts[2]), let blue = normalizedComponent(parts[3]) else { return nil }
+    let alpha = parts.count == 5 ? normalizedComponent(parts[4]) : 1
     guard let alpha else { return nil }
     return Color(Float(red), Float(green), Float(blue), Float(alpha))
 }
@@ -159,11 +159,11 @@ private func rgbComponent(_ text: String) -> Double? {
     guard let value = Double(text) else { return nil }
     return clamp(value / 255)
 }
-private func normalized(_ text: String) -> Double? {
-    if text.hasSuffix("%"), let value = Double(text.dropLast()) { return clamp(value / 100) }
-    return Double(text).map(clamp)
+func normalizedComponent(_ text: String) -> Double? {
+    let percentage = text.hasSuffix("%")
+    guard let value = Double(percentage ? text.dropLast() : text[...]), value.isFinite else { return nil }
+    return clamp(percentage ? value / 100 : value)
 }
-private func alphaComponent(_ text: String) -> Double? { normalized(text) }
 private func unitInterval(_ text: String) -> Double? {
     guard text.hasSuffix("%"), let value = Double(text.dropLast()) else { return nil }
     return clamp(value / 100)

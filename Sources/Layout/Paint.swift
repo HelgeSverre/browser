@@ -65,7 +65,17 @@ extension Engine {
             let start = commands.count
             // Transparent boxes retain their hit regions and focusability.
             defer {
-                if Double(box["opacity"]) == 0 { commands.removeSubrange(start...) }
+                let value = normalizedComponent(box["opacity"]) ?? 1
+                if value == 0 {
+                    commands.removeSubrange(start...)
+                } else if value < 1 {
+                    let contents = Array(commands[start...])
+                    commands.removeSubrange(start...)
+                    if let bounds = DrawCommand.paintBounds(of: contents)?
+                        .intersection(canvas), !bounds.isEmpty, !bounds.isNull {
+                        commands.append(.opacityGroup(bounds: bounds, value: value, commands: contents))
+                    }
+                }
             }
             let radius = min(min(rect.width,rect.height)/2,
                              box.value("border-radius", rect.width) ?? 0)
@@ -205,6 +215,8 @@ extension DrawCommand {
         case let .tile(image, rect, pattern): return .tile(image, move(rect), pattern: pattern)
         case let .gradient(g,r): return .gradient(g,move(r))
         case let .text(t,f,c,o,s): return .text(t,f,c,origin:CGPoint(x:o.x+p.x,y:o.y+p.y),spacing:s)
+        case let .opacityGroup(bounds, value, commands):
+            return .opacityGroup(bounds: move(bounds), value: value, commands: commands.map { $0.offset(p) })
         case .restore: return .restore
         }
     }

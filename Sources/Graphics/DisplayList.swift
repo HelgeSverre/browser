@@ -31,6 +31,51 @@ public enum DrawCommand {
     case gradient(Gradient, CGRect)
     case clip(CGRect, radius: Double)
     case restore
+    /// Paint children into an isolated surface, then composite that surface once.
+    /// Bounds are in CSS pixels and conservatively include every child’s ink.
+    case opacityGroup(bounds: CGRect, value: Double, commands: [DrawCommand])
+}
+
+extension DrawCommand {
+    /// Conservative ink bounds used to limit transient compositing surfaces.
+    private var paintBounds: CGRect? {
+        switch self {
+        case let .fill(rect, _, _), let .stroke(rect, _, _, _), let .image(_, rect),
+             let .tile(_, rect, _), let .gradient(_, rect):
+            return rect
+        case let .shadow(shadow):
+            if shadow.inset { return shadow.box }
+            let margin = shadow.blur * 1.5
+            return shadow.silhouette.insetBy(dx: -margin, dy: -margin)
+        case let .text(text, font, _, origin, spacing):
+            let attributed = attributedText(text, font: font, spacing: spacing)
+            let line = CTLineCreateWithAttributedString(attributed)
+            return textBounds(line, at: origin).insetBy(dx: -1, dy: -1)
+        case let .opacityGroup(bounds, _, _):
+            return bounds
+        case .clip, .restore:
+            return nil
+        }
+    }
+
+    package static func paintBounds(of commands: [DrawCommand]) -> CGRect? {
+        var clips: [CGRect] = []
+        var result: CGRect?
+        for command in commands {
+            switch command {
+            case let .clip(rect, _):
+                clips.append(clips.last?.intersection(rect) ?? rect)
+            case .restore:
+                _ = clips.popLast()
+            default:
+                guard let unbounded = command.paintBounds else { continue }
+                let bounds = clips.last?.intersection(unbounded) ?? unbounded
+                guard !bounds.isEmpty, !bounds.isNull else { continue }
+                result = result.map { $0.union(bounds) } ?? bounds
+            }
+        }
+        return result
+    }
 }
 
 /// The border box clips an outer shadow. The padding box clips an inset shadow.

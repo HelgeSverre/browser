@@ -294,9 +294,7 @@ private func paintColor(_ value: String?, currentColor: Color, fallback: Color? 
 }
 
 private func svgOpacity(_ value: String?, default fallback: Float) -> Float {
-    guard let value else { return fallback }
-    let numeric = value.hasSuffix("%") ? Double(value.dropLast()).map { $0 / 100 } : Double(value)
-    return Float(min(1, max(0, numeric ?? Double(fallback))))
+    value.flatMap(normalizedComponent).map(Float.init) ?? fallback
 }
 
 private func svgNumber(_ value: String?) -> Double? {

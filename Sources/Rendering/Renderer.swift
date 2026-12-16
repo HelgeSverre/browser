@@ -20,6 +20,7 @@ public enum RenderingError: Error, LocalizedError, Sendable {
   case bufferCreationFailed
   case commandBufferCreationFailed
   case renderPassCreationFailed
+  case opacityGroupLimitExceeded(CGSize)
   case commandFailed(String)
 
   public var errorDescription: String? {
@@ -38,6 +39,8 @@ public enum RenderingError: Error, LocalizedError, Sendable {
     case .bufferCreationFailed: "Unable to allocate a Metal readback buffer."
     case .commandBufferCreationFailed: "Unable to create a Metal command buffer."
     case .renderPassCreationFailed: "Unable to configure a Metal render pass."
+    case .opacityGroupLimitExceeded(let size):
+      "The visible opacity groups exceed the bounded transient texture budget. Got \(size)."
     case .commandFailed(let message): "Metal command execution failed. \(message)"
     }
   }
@@ -86,8 +89,10 @@ public enum SoftwareRenderer {
     return Raster(width: width, height: height, pixels: Data(pixels))
   }
 
-  private static func paint(_ commands: [DrawCommand], in context: CGContext, scale: Double) throws {
-    let images = ImageResourceCache<CGImage>()
+  private static func paint(
+    _ commands: [DrawCommand], in context: CGContext, scale: Double,
+    images: ImageResourceCache<CGImage> = .init(), inLayer: Bool = false
+  ) throws {
     var complexClips: [Bool] = []
     defer {
       for _ in complexClips { context.restoreGState() }
@@ -117,7 +122,8 @@ public enum SoftwareRenderer {
       case .shadow(let shadow):
         let clip = pixelRect(context.boundingBoxOfClipPath, scale: scale)
         guard let tile = try ShadowRaster(shadow, scale: scale, clip: clip) else { continue }
-        if !complexClips.contains(true), tile.composite(into: context) { continue }
+        // Direct bitmap access would bypass a transparency layer.
+        if !inLayer, !complexClips.contains(true), tile.composite(into: context) { continue }
         let rect = pixelRect(tile.bounds, scale: 1 / scale)
         let image = try tile.raster.makeImage()
         withFlippedRect(rect, in: context) {
@@ -175,6 +181,23 @@ public enum SoftwareRenderer {
 
       case .restore:
         if complexClips.popLast() != nil { context.restoreGState() }
+
+      case let .opacityGroup(bounds, value, commands):
+        guard value > 0, !bounds.isEmpty, !bounds.isNull else { continue }
+        context.saveGState()
+        // Core Graphics applies the alpha when the transparency layer is
+        // merged back, not while its children overlap inside the layer.
+        // An integral device-space allocation clip avoids multiplying
+        // fractional ink coverage before the group is composited.
+        let allocation = pixelRect(bounds, scale: scale).integral
+        context.clip(to: pixelRect(allocation, scale: 1 / scale))
+        context.setAlpha(CGFloat(value))
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        defer {
+          context.endTransparencyLayer()
+          context.restoreGState()
+        }
+        try paint(commands, in: context, scale: scale, images: images, inLayer: true)
       }
     }
   }
@@ -242,7 +265,8 @@ public final class MetalRenderer {
       throw RenderingError.pipelineCreationFailed(error.localizedDescription)
     }
     self.format = format
-    compositor = try GPUCompositor(device: device, commandQueue: commandQueue, pipeline: pipeline)
+    compositor = try GPUCompositor(
+      device: device, commandQueue: commandQueue, pipeline: pipeline, pixelFormat: format)
   }
 
   /// Renders into an off-screen RGBA8 Metal texture and synchronously reads it back.
@@ -307,7 +331,8 @@ public final class MetalRenderer {
         // Include partially covered pixels even when their centers lie outside the box.
         float2 point = mix(floor(uniforms.visible.xy), ceil(uniforms.visible.zw), corners[vertexID]);
         VertexOutput result;
-        result.position = float4(point.x / uniforms.canvas.x * 2.0 - 1.0, 1.0 - point.y / uniforms.canvas.y * 2.0, 0.0, 1.0);
+        float2 localPoint = point - uniforms.canvas.zw;
+        result.position = float4(localPoint.x / uniforms.canvas.x * 2.0 - 1.0, 1.0 - localPoint.y / uniforms.canvas.y * 2.0, 0.0, 1.0);
         result.local = (point - uniforms.rect.xy) / uniforms.rect.zw;
         return result;
     }
@@ -380,32 +405,34 @@ public final class MetalRenderer {
         constexpr int kindGradient = \(RenderKind.gradient.rawValue);
         constexpr int kindTile = \(RenderKind.tile.rawValue);
 
-        float coverage = clipCoverage(input.position.xy, uniforms);
+        float2 point = input.position.xy + uniforms.canvas.zw;
+        float coverage = clipCoverage(point, uniforms);
         if (coverage <= 0.0) discard_fragment();
         int kind = int(uniforms.style.z);
         if (kind == kindFill) {
             if (uniforms.style.x > 0.0) {
-                coverage = min(coverage, roundedCoverage(input.position.xy, uniforms.rect, uniforms.style.x));
+                coverage = min(coverage, roundedCoverage(point, uniforms.rect, uniforms.style.x));
             }
             return float4(uniforms.color.rgb * uniforms.color.a, uniforms.color.a) * coverage;
         }
         if (kind == kindStroke) {
-            float outer = roundedCoverage(input.position.xy, uniforms.rect, uniforms.style.x);
+            float outer = roundedCoverage(point, uniforms.rect, uniforms.style.x);
             float4 inner = uniforms.rect + float4(uniforms.style.y, uniforms.style.y, -2.0 * uniforms.style.y, -2.0 * uniforms.style.y);
             float innerRadius = max(0.0, uniforms.style.x - uniforms.style.y);
             if (uniforms.style.x > 0.0) coverage = min(coverage, outer);
-            coverage *= 1.0 - roundedCoverage(input.position.xy, inner, innerRadius);
+            coverage *= 1.0 - roundedCoverage(point, inner, innerRadius);
             return float4(uniforms.color.rgb * uniforms.color.a, uniforms.color.a) * coverage;
         }
         constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
         constexpr sampler nearestSampler(coord::normalized, address::clamp_to_edge, filter::nearest);
         if (kind == kindGradient || kind == kindTile) {
             float4 pattern = kind == kindTile ? uniforms.color : stops[0];
-            float2 local = input.position.xy - uniforms.rect.xy;
+            float2 local = point - uniforms.rect.xy;
             return patternColor(local, pattern, uniforms, stops, source) * coverage;
         }
         float4 sampled = kind == kindImageTexture ? source.sample(linearSampler, input.local) : source.sample(nearestSampler, input.local);
-        return sampled * coverage;
+        float opacity = kind == \(RenderKind.opacityTexture.rawValue) ? uniforms.color.a : 1.0;
+        return sampled * coverage * opacity;
     }
 
     fragment float4 itemFragment(
@@ -419,7 +446,8 @@ public final class MetalRenderer {
     ) {
         float4 src = itemColor(input, uniforms, stops, source);
       #if PROGRAMMABLE_BLENDING
-        if (int(uniforms.style.z) == \(RenderKind.maskTexture.rawValue)) {
+        if (int(uniforms.style.z) == \(RenderKind.maskTexture.rawValue) ||
+            int(uniforms.style.z) == \(RenderKind.opacityTexture.rawValue)) {
             uint4 fg = uint4(round(src * 255.0));
             uint4 bg = uint4(round(destination * 255.0));
             return float4(fg + ((bg * (256u - fg.a)) >> 8u)) / 255.0;
@@ -435,6 +463,8 @@ public final class MetalRenderer {
 public enum RenderLimits {
   public static let maximumDimension = 16_384.0
   public static let maximumPixels = 67_108_864
+  /// All in-flight opacity surfaces on the same compositor share this cap.
+  public static let maximumOpacityPixels = 16_777_216
   static let bytesPerPixel = 4
   static let bitsPerComponent = 8
   static let bitsPerPixel = 32
@@ -453,6 +483,7 @@ enum RenderKind: Int32 {
   case gradient = 4
   case tile = 5
   case maskTexture = 6
+  case opacityTexture = 7
 }
 
 struct Raster {

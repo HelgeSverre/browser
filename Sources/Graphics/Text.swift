@@ -43,3 +43,18 @@ package func attributedText(
 private let wordSeparators: Set<Unicode.Scalar> = [
     " ", "\u{00A0}", "\u{1361}", "\u{10100}", "\u{10101}", "\u{1039F}", "\u{1091F}",
 ]
+
+/// Bounds of a horizontal Core Text line in the top-left CSS coordinate system.
+/// The typographic advance can exclude italic overhang and combining marks.
+package func textBounds(_ line: CTLine, at origin: CGPoint) -> CGRect {
+    var ascent: CGFloat = 0
+    var descent: CGFloat = 0
+    var leading: CGFloat = 0
+    let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+    let advance = CGRect(x: origin.x, y: origin.y - ascent, width: max(0, width),
+                         height: max(0, ascent + descent + leading))
+    let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+    guard !ink.isNull, !ink.isEmpty else { return advance }
+    return advance.union(CGRect(x: origin.x + ink.minX, y: origin.y - ink.maxY,
+                                width: ink.width, height: ink.height))
+}

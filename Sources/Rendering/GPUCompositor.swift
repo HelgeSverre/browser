@@ -3,6 +3,7 @@ import CoreText
 import Foundation
 import Graphics
 import Metal
+import Synchronization
 
 private enum CompositorConstants {
   static let maxClipRegions = 4
@@ -105,6 +106,30 @@ private struct EncodeContext {
   let encoder: any MTLRenderCommandEncoder
   let width: Int
   let height: Int
+  let origin: CGPoint
+
+  var viewport: CGRect {
+    CGRect(origin: origin, size: CGSize(width: width, height: height))
+  }
+}
+
+/// Tracks private opacity textures until the GPU has finished every encoder
+/// which samples them. This caps cumulative nested and in-flight allocations.
+private final class OpacityTextureBudget: Sendable {
+  private let reserved = Mutex(0)
+
+  func reserve(_ pixels: Int, for size: CGSize) throws {
+    try reserved.withLock { total in
+      guard pixels <= RenderLimits.maximumOpacityPixels - total else {
+        throw RenderingError.opacityGroupLimitExceeded(size)
+      }
+      total += pixels
+    }
+  }
+
+  func release(_ pixels: Int) {
+    reserved.withLock { $0 -= pixels }
+  }
 }
 
 final class GPUCompositor {
@@ -113,14 +138,18 @@ final class GPUCompositor {
   private let device: any MTLDevice
   private let commandQueue: any MTLCommandQueue
   private let pipeline: any MTLRenderPipelineState
+  private let pixelFormat: MTLPixelFormat
   private let transparentTexture: any MTLTexture
+  private let opacityTextureBudget = OpacityTextureBudget()
 
   init(
-    device: any MTLDevice, commandQueue: any MTLCommandQueue, pipeline: any MTLRenderPipelineState
+    device: any MTLDevice, commandQueue: any MTLCommandQueue, pipeline: any MTLRenderPipelineState,
+    pixelFormat: MTLPixelFormat
   ) throws {
     self.device = device
     self.commandQueue = commandQueue
     self.pipeline = pipeline
+    self.pixelFormat = pixelFormat
     let transparent = [UInt8](repeating: 0, count: RenderLimits.bytesPerPixel)
     self.transparentTexture = try transparent.withUnsafeBytes { bytes in
       try Self.makeSharedTexture(
@@ -146,18 +175,18 @@ final class GPUCompositor {
     else {
       throw RenderingError.bufferCreationFailed
     }
-    let commandBuffer = try draw(list, scale: scale, into: target)
-    guard let blit = commandBuffer.makeBlitCommandEncoder() else {
-      throw RenderingError.commandBufferCreationFailed
+    let commandBuffer = try draw(list, scale: scale, into: target) { buffer in
+      guard let blit = buffer.makeBlitCommandEncoder() else {
+        throw RenderingError.commandBufferCreationFailed
+      }
+      blit.copy(
+        from: target, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+        sourceSize: MTLSize(width: width, height: height, depth: 1), to: readback,
+        destinationOffset: 0,
+        destinationBytesPerRow: bytesPerRow, destinationBytesPerImage: readbackLength
+      )
+      blit.endEncoding()
     }
-    blit.copy(
-      from: target, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-      sourceSize: MTLSize(width: width, height: height, depth: 1), to: readback,
-      destinationOffset: 0,
-      destinationBytesPerRow: bytesPerRow, destinationBytesPerImage: readbackLength
-    )
-    blit.endEncoding()
-    commandBuffer.commit()
     commandBuffer.waitUntilCompleted()
     try checkCommandStatus(commandBuffer)
     defer { withExtendedLifetime(readback) {} }
@@ -180,7 +209,6 @@ final class GPUCompositor {
       throw RenderingError.invalidCanvasSize(list.size)
     }
     let buffer = try draw(list, scale: scale, into: target)
-    buffer.commit()
     // CAMetalLayer.presentsWithTransaction pairs presentation with the resize.
     buffer.waitUntilScheduled()
     try checkCommandStatus(buffer)
@@ -192,37 +220,46 @@ final class GPUCompositor {
     }
   }
 
-  private func draw(_ list: DisplayList, scale: Double, into target: any MTLTexture) throws -> any MTLCommandBuffer {
-    guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+  private func draw(
+    _ list: DisplayList, scale: Double, into target: any MTLTexture,
+    finish: (any MTLCommandBuffer) throws -> Void = { _ in }
+  ) throws -> any MTLCommandBuffer {
+    guard let buffer = commandQueue.makeCommandBuffer() else {
       throw RenderingError.commandBufferCreationFailed
     }
-    let pass = MTLRenderPassDescriptor()
-    pass.colorAttachments[0].texture = target
-    pass.colorAttachments[0].loadAction = .clear
-    pass.colorAttachments[0].storeAction = .store
-    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
-    guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
-      throw RenderingError.renderPassCreationFailed
+    var opacityPixels = 0
+    do {
+      try encode(list.commands, into: target, origin: .zero, commandBuffer: buffer,
+                 scale: scale, opacityPixels: &opacityPixels)
+      try finish(buffer)
+    } catch {
+      if opacityPixels > 0 { opacityTextureBudget.release(opacityPixels) }
+      throw error
     }
-    defer { encoder.endEncoding() }
-    encoder.setRenderPipelineState(pipeline)
-    try encode(list.commands, into: encoder, width: target.width, height: target.height, scale: scale)
-    return commandBuffer
+    if opacityPixels > 0 {
+      buffer.addCompletedHandler { [opacityTextureBudget, opacityPixels] _ in
+        opacityTextureBudget.release(opacityPixels)
+      }
+    }
+    buffer.commit()
+    return buffer
   }
 
   private func encode(
-    _ commands: [DrawCommand], into encoder: any MTLRenderCommandEncoder, width: Int, height: Int,
-    scale: Double
+    _ commands: [DrawCommand], into target: any MTLTexture, origin: CGPoint,
+    commandBuffer: any MTLCommandBuffer, scale: Double, opacityPixels: inout Int
   ) throws {
+    func beginPass(_ action: MTLLoadAction) throws -> EncodeContext {
+      let encoder = try makeEncoder(target: target, commandBuffer: commandBuffer, loadAction: action)
+      return EncodeContext(
+        canvas: SIMD4(Float(target.width), Float(target.height), Float(origin.x), Float(origin.y)),
+        encoder: encoder, width: target.width, height: target.height, origin: origin)
+    }
+
     var clips: [ClipRegion] = []
-    var empty = SIMD4<Float>.zero
-    encoder.setFragmentBytes(&empty, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
-    let context = EncodeContext(
-      canvas: SIMD4<Float>(Float(width), Float(height), 0, 0),
-      encoder: encoder,
-      width: width,
-      height: height
-    )
+    var pass = try beginPass(.clear)
+    var encoding = true
+    defer { if encoding { pass.encoder.endEncoding() } }
     for command in commands {
       switch command {
       case .clip(let rect, let radius):
@@ -232,44 +269,44 @@ final class GPUCompositor {
       case .fill(let rect, let color, let radius):
         try encodeItem(
           pixelRect(rect, scale: scale), color: color, kind: .fill, radius: Float(radius * scale),
-          clips: clips, context: context)
+          clips: clips, context: pass)
       case .stroke(let rect, let color, let lineWidth, let radius):
         guard lineWidth > 0 else { continue }
         try encodeItem(
           pixelRect(rect, scale: scale), color: color, kind: .stroke, radius: Float(radius * scale),
-          lineWidth: Float(lineWidth * scale), clips: clips, context: context)
+          lineWidth: Float(lineWidth * scale), clips: clips, context: pass)
       case .gradient(let gradient, let rect):
-        let origin = gradient.origin * scale
+        let gradientOrigin = gradient.origin * scale
         let axis = gradient.direction ?? .zero
         var stops = [gradient.pattern?.deviceGeometry(scale: scale) ?? .zero]
         for stop in gradient.stops {
-            stops.append(SIMD4(Float(stop.offset * scale), 0, 0, 0))
-            stops.append(stop.color)
+          stops.append(SIMD4(Float(stop.offset * scale), 0, 0, 0))
+          stops.append(stop.color)
         }
         stops.withUnsafeBytes {
-            encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1)
+          pass.encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1)
         }
-        let geometry = SIMD4<Float>(Float(origin.x), Float(origin.y), Float(axis.x), Float(axis.y))
+        let geometry = SIMD4<Float>(Float(gradientOrigin.x), Float(gradientOrigin.y), Float(axis.x), Float(axis.y))
         try encodeItem(
           pixelRect(rect, scale: scale), color: geometry, kind: .gradient,
           radius: Float(gradient.stops.count), lineWidth: gradient.repeating ? 1 : 0,
-          aspectRatio: Float(gradient.aspectRatio), clips: clips, context: context)
+          aspectRatio: Float(gradient.aspectRatio), clips: clips, context: pass)
       case .tile(let image, let rect, let pattern):
         guard pattern.isValid else { continue }
         let size = CGSize(width: pattern.size.width * scale, height: pattern.size.height * scale)
         let texture = try imageTexture(image, size: size)
         try encodeItem(
           pixelRect(rect, scale: scale), color: pattern.deviceGeometry(scale: scale), kind: .tile,
-          texture: texture, clips: clips, context: context)
+          texture: texture, clips: clips, context: pass)
       case .image(let image, let rect):
         guard rect.width > 0, rect.height > 0 else { continue }
         let bounds = pixelRect(rect, scale: scale)
         let texture = try imageTexture(image, size: bounds.size)
         try encodeItem(
           bounds, color: SIMD4(1, 1, 1, 1), kind: .imageTexture,
-          texture: texture, clips: clips, context: context)
-      case .text(let string, let font, let color, let origin, let spacing):
-        let position = SIMD2(origin.x, origin.y) * scale
+          texture: texture, clips: clips, context: pass)
+      case .text(let string, let font, let color, let textOrigin, let spacing):
+        let position = SIMD2(textOrigin.x, textOrigin.y) * scale
         guard position.x.isFinite, position.y.isFinite, spacing.letter.isFinite, spacing.word.isFinite,
           color.x.isFinite, color.y.isFinite, color.z.isFinite, color.w.isFinite
         else { continue }
@@ -279,7 +316,7 @@ final class GPUCompositor {
           phase: position - pixels)
         let run = try text.value(for: key) {
           let placed = try rasterizeText(
-            string, font: font, color: color, origin: origin, spacing: spacing, scale: scale)
+            string, font: font, color: color, origin: textOrigin, spacing: spacing, scale: scale)
           let texture = try makeTexture(from: placed.raster)
           let bounds = placed.bounds.offsetBy(dx: -pixels.x, dy: -pixels.y)
           let run = TextTexture(font: font, texture: texture, bounds: bounds)
@@ -287,16 +324,75 @@ final class GPUCompositor {
         }
         try encodeItem(
           run.bounds.offsetBy(dx: pixels.x, dy: pixels.y), color: SIMD4(1, 1, 1, 1), kind: .pixelAlignedTexture,
-          texture: run.texture, clips: clips, context: context)
+          texture: run.texture, clips: clips, context: pass)
       case .shadow(let value):
-        let viewport = CGRect(x: 0, y: 0, width: width, height: height)
-        let clip = clips.reduce(viewport) { $0.intersection($1.bounds) }
+        let clip = clips.reduce(pass.viewport) { $0.intersection($1.bounds) }
         guard let shadow = try ShadowRaster(value, scale: scale, clip: clip) else { continue }
         try encodeItem(
           shadow.bounds, color: SIMD4(1, 1, 1, 1), kind: .maskTexture,
-          texture: try makeTexture(from: shadow.raster), clips: clips, context: context)
+          texture: try makeTexture(from: shadow.raster), clips: clips, context: pass)
+      case let .opacityGroup(bounds, value, commands):
+        guard value > 0 else { continue }
+        // Keep ancestor clips for the final composite. Cropping the isolated
+        // surface to a fractional clip would apply its edge coverage before
+        // group opacity and change the resulting color.
+        let allocationBounds = clips.reduce(pixelRect(bounds, scale: scale)) {
+          $0.intersection($1.bounds)
+        }
+        let groupBounds = allocationBounds.intersection(pass.viewport).integral
+        guard !groupBounds.isEmpty, !groupBounds.isNull else { continue }
+        pass.encoder.endEncoding()
+        encoding = false
+        let texture = try makeOpacityTexture(bounds: groupBounds, opacityPixels: &opacityPixels)
+        try encode(
+          commands, into: texture, origin: groupBounds.origin, commandBuffer: commandBuffer, scale: scale,
+          opacityPixels: &opacityPixels)
+        pass = try beginPass(.load)
+        encoding = true
+        try encodeItem(
+          groupBounds, color: SIMD4(1, 1, 1, Float(min(1, value))), kind: .opacityTexture,
+          texture: texture, clips: clips, context: pass)
       }
     }
+  }
+
+  private func makeEncoder(
+    target: any MTLTexture, commandBuffer: any MTLCommandBuffer, loadAction: MTLLoadAction
+  ) throws -> any MTLRenderCommandEncoder {
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = target
+    pass.colorAttachments[0].loadAction = loadAction
+    pass.colorAttachments[0].storeAction = .store
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+    guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+      throw RenderingError.renderPassCreationFailed
+    }
+    encoder.setRenderPipelineState(pipeline)
+    var empty = SIMD4<Float>.zero
+    encoder.setFragmentBytes(&empty, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
+    return encoder
+  }
+
+  private func makeOpacityTexture(
+    bounds: CGRect, opacityPixels: inout Int
+  ) throws -> any MTLTexture {
+    guard (1...RenderLimits.maximumDimension).contains(bounds.width),
+          (1...RenderLimits.maximumDimension).contains(bounds.height) else {
+      throw RenderingError.opacityGroupLimitExceeded(bounds.size)
+    }
+    let width = Int(bounds.width)
+    let height = Int(bounds.height)
+    let pixels = width * height
+    try opacityTextureBudget.reserve(pixels, for: bounds.size)
+    opacityPixels += pixels
+    let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: pixelFormat, width: width, height: height, mipmapped: false)
+    descriptor.usage = [.renderTarget, .shaderRead]
+    descriptor.storageMode = .private
+    guard let texture = device.makeTexture(descriptor: descriptor) else {
+      throw RenderingError.textureCreationFailed
+    }
+    return texture
   }
 
   private func encodeItem(
@@ -306,10 +402,11 @@ final class GPUCompositor {
     guard bounds.width > 0, bounds.height > 0, bounds.minX.isFinite, bounds.minY.isFinite else {
       return
     }
-    let viewport = CGRect(x: 0, y: 0, width: context.width, height: context.height)
+    let viewport = context.viewport
     let clipBounds = clips.reduce(viewport) { $0.intersection($1.bounds) }
     let visible = bounds.intersection(clipBounds)
-    let scissor = visible.integral.intersection(viewport)
+    let scissor = visible.offsetBy(dx: -context.origin.x, dy: -context.origin.y)
+      .integral.intersection(CGRect(origin: .zero, size: viewport.size))
     guard !scissor.isEmpty, !scissor.isNull else { return }
     context.encoder.setScissorRect(
       MTLScissorRect(
@@ -364,14 +461,8 @@ private func rasterizeText(
   _ string: String, font: CTFont, color: Color, origin: CGPoint, spacing: TextSpacing, scale: Double
 ) throws -> PositionedRaster {
   let line = makeTextLine(string, font: font, color: color, spacing: spacing)
-  var ascent: CGFloat = 0
-  var descent: CGFloat = 0
-  var leading: CGFloat = 0
-  let lineWidth = max(1, CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading)))
   let padding = CGFloat(CompositorConstants.textPaddingPixels / scale)
-  let lineBounds = CGRect(
-    x: origin.x, y: origin.y - ascent, width: lineWidth,
-    height: max(1 / CGFloat(scale), ascent + descent + leading))
+  let lineBounds = textBounds(line, at: origin)
   // Align only the texture to the device pixel grid. Core Text needs the
   // fractional glyph origin inside it to match direct rendering.
   let bounds = pixelRect(lineBounds.insetBy(dx: -padding, dy: -padding), scale: scale).integral
