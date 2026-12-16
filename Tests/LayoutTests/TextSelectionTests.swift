@@ -25,6 +25,9 @@ struct TextSelectionTests {
         #expect(end == cluster.range.location)
         let range = TextSelection(anchor: start, focus: end)
         #expect(layout.selectedText(in: range) == "\(grapheme)b tail")
+        #expect(layout.selectedText(in: TextSelection(anchor: start, focus: start)) == "")
+        let wrapSpace = TextSelection(anchor: tail.range.location - 1, focus: tail.range.location)
+        #expect(layout.selectedText(in: wrapSpace) == " ")
         let rects = layout.selectionRects(for: range, scroll: 0)
         #expect(rects.contains(clusterRect))
         #expect(rects.contains(tailRect))
@@ -38,7 +41,7 @@ struct TextSelectionTests {
         let layout = makeLayout(
             """
             <span>one </span><span class=blocked>omit <span class=override>keep</span> drop</span>
-            <span class=atom><span>two</span> <span>three</span></span>
+            <span class=atom><span>two</span> <span><span class=override>three</span></span></span>
             """,
             css: """
                 .blocked { user-select: none }
@@ -58,8 +61,26 @@ struct TextSelectionTests {
         let two = try #require(layout.matches(for: "two").first?.rects.first)
         let atomic = try #require(layout.textSelection(at: CGPoint(x: two.midX, y: two.midY), scroll: 0))
         #expect(layout.selectedText(in: atomic) == "two three")
+        let three = try #require(layout.matches(for: "three").first?.rects.first)
+        let editable = try #require(
+            layout.textSelection(at: CGPoint(x: three.midX, y: three.midY), scroll: 0)
+        )
+        #expect(editable.isCollapsed)
         let all = try #require(layout.selectAllText())
         #expect(layout.selectedText(in: all) == "one keep two three")
+    }
+
+    @Test func partialSelectionFollowsVisualOrderWithinBidirectionalText() throws {
+        let layout = makeLayout("abאבcd", width: 150)
+        let full = try #require(layout.matches(for: "abאבcd").first?.rects.first)
+        let selection = TextSelection(anchor: 1, focus: 3)
+        #expect(layout.selectedText(in: selection) == "bא")
+        let fragments = layout.selectionRects(for: selection, scroll: 0)
+        let left = try #require(fragments.first)
+        let right = try #require(fragments.last)
+        #expect(left.minX > full.minX)
+        #expect(right.minX > left.maxX)
+        #expect(right.maxX < full.maxX)
     }
 
     @Test func scrollKeepsFixedGeometryAndExcludesInvisibleContent() throws {

@@ -31,6 +31,7 @@ final class RenderedText {
         let container: ObjectIdentifier
         let index: Int
         let text: String
+        let length: Int
         let font: CTFont
         let spacing: TextSpacing
         let origin: CGPoint
@@ -40,6 +41,18 @@ final class RenderedText {
 
         lazy var line: CTLine = {
             CTLineCreateWithAttributedString(attributedText(text, font: font, spacing: spacing))
+        }()
+        private lazy var hasMixedDirections: Bool = {
+            var containsLeftToRight = false
+            var containsRightToLeft = false
+            for value in CTLineGetGlyphRuns(line) as NSArray {
+                if CTRunGetStatus(value as! CTRun).contains(.rightToLeft) {
+                    containsRightToLeft = true
+                } else {
+                    containsLeftToRight = true
+                }
+            }
+            return containsLeftToRight && containsRightToLeft
         }()
 
         init?(
@@ -57,6 +70,7 @@ final class RenderedText {
             self.container = container
             self.index = index
             text = value
+            length = value.utf16.count
             self.font = font
             self.spacing = spacing
             origin = CGPoint(x: content.minX + point.x, y: content.minY + point.y)
@@ -68,13 +82,42 @@ final class RenderedText {
         func rect(for range: NSRange) -> CGRect {
             let start = CTLineGetOffsetForStringIndex(line, range.location, nil)
             let end = CTLineGetOffsetForStringIndex(line, NSMaxRange(range), nil)
+            return rect(from: min(start, end), to: max(start, end))
+        }
+
+        private func rect(from start: Double, to end: Double) -> CGRect {
             let ascent = CTFontGetAscent(font)
             return CGRect(
-                x: origin.x + min(start, end),
+                x: origin.x + start,
                 y: origin.y - ascent,
-                width: abs(end - start),
+                width: end - start,
                 height: ascent + CTFontGetDescent(font)
             ).intersection(clip)
+        }
+
+        func selectionRects(for range: NSRange) -> [CGRect] {
+            if range.length == length { return [bounds] }
+            guard hasMixedDirections else { return [rect(for: range)] }
+            // Core Text enumerates both edges of each character in visual order. A
+            // logical substring can occupy multiple separated intervals on that line.
+            var rects: [CGRect] = []
+            var previous: (offset: Double, index: Int)?
+            var selected: (start: Double, end: Double)?
+            CTLineEnumerateCaretOffsets(line) { offset, index, _, _ in
+                defer { previous = (offset, index) }
+                guard let previous, previous.offset < offset else { return }
+                let characters = min(previous.index, index)...max(previous.index, index)
+                if characters.overlaps(range.location...(NSMaxRange(range) - 1)) {
+                    selected = (selected?.start ?? previous.offset, offset)
+                } else if let interval = selected {
+                    rects.append(self.rect(from: interval.start, to: interval.end))
+                    selected = nil
+                }
+            }
+            if let selected {
+                rects.append(rect(from: selected.start, to: selected.end))
+            }
+            return rects
         }
 
         func viewportRect(_ rect: CGRect, scroll: Double) -> CGRect {
@@ -86,8 +129,8 @@ final class RenderedText {
             let index = CTLineGetStringIndexForPosition(line, CGPoint(x: x, y: 0))
             if index != kCFNotFound { return index }
             let start = CTLineGetOffsetForStringIndex(line, 0, nil)
-            let end = CTLineGetOffsetForStringIndex(line, text.utf16.count, nil)
-            return abs(x - start) <= abs(x - end) ? 0 : text.utf16.count
+            let end = CTLineGetOffsetForStringIndex(line, length, nil)
+            return abs(x - start) <= abs(x - end) ? 0 : length
         }
     }
 
@@ -167,7 +210,7 @@ final class RenderedText {
                         case .none: break
                         }
                     }
-                    let range = NSRange(location: string.length, length: run.text.utf16.count)
+                    let range = NSRange(location: string.length, length: run.length)
                     string.append(run.text)
                     ordered.append((range, run))
                 }
@@ -270,11 +313,15 @@ final class RenderedText {
 
     func selectedText(in selection: TextSelection) -> String {
         guard let range = selectedRange(selection) else { return "" }
+        let start = starting(at: range.location)
+        let intersecting = runs[start...].prefix { $0.range.location < NSMaxRange(range) }
+        if intersecting.allSatisfy({ $0.run.source.selectable }) {
+            return text.substring(with: range)
+        }
         var result = ""
         var separator = TextSource.Separator.none
         var end: Int?
-        for (span, run) in runs[starting(at: range.location)...] {
-            if span.location >= NSMaxRange(range) { break }
+        for (span, run) in intersecting {
             if let end, span.location > end {
                 if run.source.separator == .block {
                     separator = .block
@@ -307,8 +354,9 @@ final class RenderedText {
             else { continue }
             let intersection = NSIntersectionRange(range, span)
             let local = NSRange(location: intersection.location - span.location, length: intersection.length)
-            let rect = run.viewportRect(run.rect(for: local), scroll: scroll).intersection(viewport)
-            if !rect.isEmpty {
+            for bounds in run.selectionRects(for: local) {
+                let rect = run.viewportRect(bounds, scroll: scroll).intersection(viewport)
+                if rect.isEmpty { continue }
                 fragments.append(
                     TextSelectionFragment(
                         rect: rect,
