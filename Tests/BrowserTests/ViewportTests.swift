@@ -137,6 +137,84 @@ struct ViewportTests {
         #expect(viewport.focusedTargetID == nil)
     }
 
+    @Test func suspendedFocusSurvivesLosingFirstResponderUntilARealResign() async throws {
+        _ = NSApplication.shared
+        let window = KeyWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 240, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let viewport = Viewport()
+        window.contentView = viewport
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        <button>Action</button>
+        <script>
+          const button = document.querySelector("button");
+          button.addEventListener("blur", () => { document.title = "blurred"; });
+          button.addEventListener("click", () => {
+            document.title = document.activeElement === button ? "still focused" : "lost";
+          });
+        </script>
+        """.write(to: file, atomically: true, encoding: .utf8)
+        _ = try await viewport.content.navigate(to: file)
+        var titles: [String] = []
+        viewport.onDocumentUpdate = { update in
+            if let title = update.title { titles.append(title) }
+        }
+        func settle() async {
+            await viewport.pageTasks?.value
+            await viewport.drawing?.value
+        }
+        viewport.startPage()
+        await settle()
+        try #require(window.makeFirstResponder(viewport))
+        viewport.moveFocus(.forward)
+        await settle()
+        let button = try #require(viewport.frameData?.focusTargets.first)
+        #expect(viewport.focusedTargetID == button.id)
+        #expect(!viewport.focusOverlay.isHidden)
+
+        viewport.suspendFocus()
+        await settle()
+        #expect(window.firstResponder !== viewport)
+        #expect(viewport.focusOverlay.isHidden)
+        #expect(viewport.focusedTargetID == button.id)
+
+        viewport.resumeFocus()
+        try #require(window.makeFirstResponder(viewport))
+        #expect(!viewport.focusOverlay.isHidden)
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = try #require(
+                NSEvent.keyEvent(
+                    with: type,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    characters: " ",
+                    charactersIgnoringModifiers: " ",
+                    isARepeat: false,
+                    keyCode: UInt16(kVK_Space)
+                )
+            )
+            if type == .keyDown { viewport.keyDown(with: event) } else { viewport.keyUp(with: event) }
+            await settle()
+        }
+        #expect(titles == ["still focused"])
+        #expect(viewport.focusedTargetID == button.id)
+
+        try #require(window.makeFirstResponder(nil))
+        await settle()
+        #expect(titles == ["still focused", "blurred"])
+        #expect(viewport.focusedTargetID == nil)
+    }
+
     private func makeBrowser() -> Browser {
         _ = NSApplication.shared
         let configuration = URLSessionConfiguration.ephemeral
@@ -656,6 +734,11 @@ struct ViewportTests {
         #expect(scroller.isHidden)
         #expect(final.links.first?.rect.minY == previous.rect.minY)
     }
+}
+
+/// The focus ring is drawn only in the key window, and a test process never owns one.
+private final class KeyWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
 }
 
 private final class TabPages: URLProtocol, @unchecked Sendable {

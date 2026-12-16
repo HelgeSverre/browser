@@ -154,7 +154,7 @@ final class Viewport: NSView {
     override var acceptsFirstResponder: Bool { true }
     let content: Content
     let surface = CALayer()
-    private let focusOverlay = CAShapeLayer()
+    let focusOverlay = CAShapeLayer()
     let scroller = ViewportScroller()
     private let gpu: CAMetalLayer? = {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
@@ -190,6 +190,7 @@ final class Viewport: NSView {
     private var scroll = 0.0
     private(set) var focusedTargetID: ObjectIdentifier?
     private var focusVisible = false
+    private var focusSuspended = false
     private var revealFocus = false
     private var pointer: MouseEventDetails?
     private var hoveredTargetID: ObjectIdentifier?
@@ -371,8 +372,23 @@ final class Viewport: NSView {
 
     override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
-        clearFocus()
+        if !focusSuspended { clearFocus() }
         return true
+    }
+
+    /// Step aside for another view without telling the page. The document keeps its
+    /// focused element, so no blur is dispatched; only the focus ring is hidden.
+    /// Losing first responder is a real blur again after `resumeFocus()`.
+    func suspendFocus() {
+        focusSuspended = true
+        focusOverlay.isHidden = true
+        if window?.firstResponder === self { window?.makeFirstResponder(nil) }
+    }
+
+    /// Show the focus ring again. The caller decides who becomes first responder.
+    func resumeFocus() {
+        focusSuspended = false
+        if let frame = frameData { updateFocusOverlay(in: frame) }
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -688,7 +704,9 @@ final class Viewport: NSView {
             // Use the scroll position that produced the target's rectangles.
             scroll(to: frame.request.scroll + delta)
         }
-        guard focusVisible, window?.isKeyWindow == true, !frame.overridesNativeFocus.contains(id) else {
+        guard focusVisible, !focusSuspended, window?.isKeyWindow == true,
+            !frame.overridesNativeFocus.contains(id)
+        else {
             focusOverlay.isHidden = true
             return
         }
