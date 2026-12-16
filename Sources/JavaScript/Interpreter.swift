@@ -65,6 +65,8 @@ final class JSInterpreter {
     let realm = JSRealm()
     var stepsRemaining = 0
     var interruptionRequested: (@Sendable () -> Bool)?
+    var redactThrownValues = false
+    var sourceStack: JSSourceStack?
     var activations = 0
     private var stackLimit = JSStackLimit()
     var callDepth = 0
@@ -102,6 +104,8 @@ final class JSInterpreter {
     var throwTypeError: JSObject?
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
+    var generatorPrototypeObject = JSObject(prototype: nil)
+    var generatorFunctionPrototype = JSObject(prototype: nil)
     var promiseConstructor: JSObject?
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
@@ -179,6 +183,7 @@ final class JSInterpreter {
 
     func makeError(_ type: String, _ message: String) -> JSObject {
         let error = makeObject(prototype: nativeErrorPrototypes[type] ?? errorPrototype, kind: .error)
+        error.nativeError = JSObject.NativeError(rawValue: type)
         error.defineOwn("message", .hidden(.string(message)))
         return error
     }
@@ -204,6 +209,7 @@ final class JSInterpreter {
     func parse(
         _ source: String,
         sourceName: String? = nil,
+        sourceStart: JSSourcePosition? = nil,
         goal: JSParser.Goal = .script,
         strict: Bool = false,
         context: JSParser.EvalContext = JSParser.EvalContext()
@@ -211,12 +217,14 @@ final class JSInterpreter {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
-        let locations = sourceName.map(JSParseLocations.init)
+        let locations = sourceName.map { JSParseLocations(sourceStart ?? JSSourcePosition(address: $0)) }
         do {
-            let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex(
-                recording: locations
-            )
-            let program = try JSParser(
+            let tokens = try JSLexer(
+                source: source,
+                maximumTokens: limits.maximumTokens,
+                isModule: goal == .module
+            ).lex(recording: locations)
+            let parser = JSParser(
                 tokens: tokens,
                 maximumTokens: limits.maximumTokens,
                 strict: strict,
@@ -224,7 +232,8 @@ final class JSInterpreter {
                 sourceName: sourceName,
                 context: context
             )
-            .parseProgram()
+            if sourceStack != nil { parser.sourcePositions = locations?.positions(in: source) }
+            let program = try parser.parseProgram()
             program.sourceName = sourceName
             return program
         } catch let failure as JSSyntaxFailure {
@@ -287,8 +296,20 @@ final class JSInterpreter {
 
     /// Converts an internal failure into the public error type.
     func hostError(for error: Error) -> Error {
+        sourceStack?.report(error)
         if let failure = error as? JSSyntaxFailure { return JSError.syntax(failure.message) }
         guard let thrown = error as? JSThrow else { return error }
+        if redactThrownValues {
+            // No conversion, reflection, or prototype lookup on an uncaught value.
+            guard case .object(let object) = thrown.value else { return JSError.host("") }
+            switch object.nativeError {
+            case .syntax: return JSError.syntax("")
+            case .reference: return JSError.reference("")
+            case .type: return JSError.type("")
+            case .range: return JSError.range("")
+            case .eval, .uri, .aggregate, nil: return JSError.host("")
+            }
+        }
         if case .object(let object) = thrown.value, object.kind == .error,
             case .string(let name)? = try? get(object, "name"),
             case .string(let message)? = try? get(object, "message")
@@ -323,6 +344,8 @@ final class JSInterpreter {
 
     private func beginActivation() {
         if activations == 0 {
+            sourceStack?.unwinding = nil
+            sourceStack?.lastException = nil
             stepsRemaining = limits.maximumSteps
             stackLimit = JSStackLimit()
         }
@@ -343,6 +366,10 @@ final class JSInterpreter {
 
     func enqueueCallbackJob(_ callback: JSObject, this receiver: JSValue, arguments: [JSValue]) throws {
         try enqueueJob(.callback(callback, receiver, arguments))
+    }
+
+    func enqueueHostMicrotask(_ operation: @escaping () throws -> Void) throws {
+        try enqueueJob(.hostMicrotask(operation))
     }
 
     func enqueuePromiseReaction(_ reaction: JSPromiseReaction, argument: JSValue) throws {
@@ -380,7 +407,7 @@ final class JSInterpreter {
         return job
     }
 
-    func performMicrotaskCheckpoint() -> JSJobCheckpoint {
+    func performMicrotaskCheckpoint(onUncaught: (JSError) -> Void) -> JSJobCheckpoint {
         guard !isPerformingMicrotaskCheckpoint else {
             return JSJobCheckpoint(
                 jobsRun: 0,
@@ -408,6 +435,7 @@ final class JSInterpreter {
                     hostError(for: error) as? JSError
                     ?? JSError.host(String(describing: error))
                 uncaughtErrors.append(publicError)
+                onUncaught(publicError)
                 // A budget breach cannot safely resume the interrupted job. Keep every later job for
                 // the next host checkpoint, which receives a fresh shared execution budget.
                 if case .budgetExceeded = publicError { break }
@@ -826,7 +854,8 @@ final class JSInterpreter {
 
     static func isConstructor(_ object: JSObject) -> Bool {
         switch object.callable {
-        case .user(let node, _): return node.kind != .normal || (!node.isArrow && !node.isMethod)
+        case .user(let node, _):
+            return node.kind != .normal || (!node.isArrow && !node.isMethod && !node.isGenerator)
         case .builtin(_, let constructs): return constructs
         case .bound(let target, _, _): return isConstructor(target)
         case .proxy(let constructs): return constructs
@@ -1039,7 +1068,7 @@ final class JSInterpreter {
         return .object(error)
     }
 
-    private func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
+    func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
         do {
             return realm.adopt(try body(arguments))
         } catch let exception as JSHostException {
@@ -1136,7 +1165,10 @@ final class JSInterpreter {
     }
 
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
-        let function = makeObject(prototype: functionPrototype, kind: .function)
+        let function = makeObject(
+            prototype: node.isGenerator ? generatorFunctionPrototype : functionPrototype,
+            kind: .function
+        )
         var closure = scope
         if let referrer = node.dynamicImportReferrer {
             closure = makeScope(parent: closure)
@@ -1167,9 +1199,13 @@ final class JSInterpreter {
                 enumerable: false
             )
         )
-        if !node.isArrow, !node.isMethod {
-            let prototype = makeObject()
-            prototype.defineOwn("constructor", .hidden(.object(function)))
+        if !node.isArrow, !node.isMethod || node.isGenerator {
+            let prototype = makeObject(
+                prototype: node.isGenerator ? generatorPrototypeObject : objectPrototype
+            )
+            // Generator iterators inherit their constructor from %GeneratorPrototype%.
+            // An own constructor here would keep the function and its closure alive.
+            if !node.isGenerator { prototype.defineOwn("constructor", .hidden(.object(function))) }
             function.defineOwn(
                 "prototype",
                 JSProperty(slot: .data(.object(prototype)), enumerable: false, configurable: false)
@@ -1213,8 +1249,10 @@ final class JSInterpreter {
             return capability.promise
         }
         callDepth += 1
+        sourceStack?.push(node.name ?? node.inferredName)
         let savedStrict = strict
         defer {
+            sourceStack?.pop()
             callDepth -= 1
             strict = savedStrict
         }
@@ -1255,8 +1293,10 @@ final class JSInterpreter {
     ) throws -> (JSValue, JSScope) {
         guard callDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
         callDepth += 1
+        sourceStack?.push(node.name ?? node.inferredName)
         let savedStrict = strict
         defer {
+            sourceStack?.pop()
             callDepth -= 1
             strict = savedStrict
         }
@@ -1271,6 +1311,12 @@ final class JSInterpreter {
             newTarget: newTarget
         )
 
+        // EvaluateGeneratorBody instantiates parameters before creating the iterator.
+        // Only the statements wait until the first next().
+        if node.isGenerator {
+            let iterator = try makeGenerator(node, function: function, scope: environments.body)
+            return (.object(iterator), environments.function)
+        }
         for statement in node.body {
             if case .returned(let value) = try execute(statement, in: environments.body) {
                 return (value, environments.function)
@@ -1280,7 +1326,7 @@ final class JSInterpreter {
     }
 
     /// Performs FunctionDeclarationInstantiation for synchronous and async user functions.
-    private func prepareUser(
+    func prepareUser(
         _ node: JSFunctionNode,
         closure: JSScope,
         function: JSObject,

@@ -42,6 +42,11 @@ describe("coercion and numeric formatting", () => {
         expect(decodeURI("%E2%82%AC%26")).toBe("€%26");
         expect(() => decodeURIComponent("%C0%80")).toThrow(URIError);
     });
+
+    test("legacy escapes use UTF-16 units and resume after malformed sequences", () => {
+        expect(escape("@+~ÿĀ🚲")).toBe("@+%7E%FF%u0100%uD83D%uDEB2");
+        expect(unescape("%u0%ff%uD83D%udeb2%U0041%")).toBe("%u0ÿ🚲%U0041%");
+    });
 });
 
 describe("arguments objects", () => {

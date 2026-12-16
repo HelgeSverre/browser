@@ -73,13 +73,15 @@ final class JSLexer {
 
     private let scalars: [Unicode.Scalar]
     private let maximumTokens: Int
+    private let isModule: Bool
     private var index = 0
     private var sawNewline = false
     private var templateNesting = 0
 
-    init(source: String, maximumTokens: Int) {
+    init(source: String, maximumTokens: Int, isModule: Bool = false) {
         self.scalars = Array(source.unicodeScalars)
         self.maximumTokens = maximumTokens
+        self.isModule = isModule
     }
 
     func lex(recording locations: JSParseLocations? = nil) throws -> [JSToken] {
@@ -91,7 +93,7 @@ final class JSLexer {
         while true {
             try skipTrivia()
             locations?.tokenStarts.append(index)
-            var token = try nextToken(previous: result.last?.kind)
+            var token = try nextToken(after: result)
             token.newlineBefore = sawNewline
             sawNewline = false
             result.append(token)
@@ -175,7 +177,7 @@ final class JSLexer {
 
     // MARK: Tokens
 
-    private func nextToken(previous: JSToken.Kind?) throws -> JSToken {
+    private func nextToken(after tokens: [JSToken]) throws -> JSToken {
         guard index < scalars.count else { return JSToken(kind: .eof) }
         let scalar = scalars[index]
         if scalar == "\"" || scalar == "'" { return try readString() }
@@ -186,7 +188,7 @@ final class JSLexer {
             return try readNumber()
         }
         if scalar == "\\" || JSLexer.isIdentifierStart(scalar) { return try readIdentifier() }
-        if scalar == "/", JSLexer.regularExpressionMayFollow(previous) { return try readRegularExpression() }
+        if scalar == "/", regularExpressionMayFollow(tokens) { return try readRegularExpression() }
         if scalar == "#" {
             index += 1
             guard index < scalars.count, scalars[index] == "\\" || JSLexer.isIdentifierStart(scalars[index])
@@ -211,11 +213,14 @@ final class JSLexer {
         throw JSSyntaxFailure("unexpected character '\(scalar)'", at: index)
     }
 
-    private static func regularExpressionMayFollow(_ previous: JSToken.Kind?) -> Bool {
-        switch previous {
+    private func regularExpressionMayFollow(_ tokens: [JSToken]) -> Bool {
+        switch tokens.last?.kind {
         case nil: return true
         case .punctuator(let text): return text != ")" && text != "]" && text != "}"
         case .keyword(let text): return !["this", "super", "true", "false", "null"].contains(text)
+        case .identifier("await") where isModule && tokens.last?.escaped == false:
+            let beforeAwait = tokens.dropLast().last?.kind
+            return beforeAwait != .punctuator(".") && beforeAwait != .punctuator("?.")
         default: return false
         }
     }

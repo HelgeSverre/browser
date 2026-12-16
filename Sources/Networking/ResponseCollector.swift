@@ -5,7 +5,8 @@ import Synchronization
 final class ResponseCollector: NSObject, URLSessionDataDelegate {
     struct PendingDownload: Sendable {
         let download: Download
-        let decide: @Sendable (URLSession.ResponseDisposition) -> Void
+        /// The accepted headers, or nil if the session rejected the response.
+        let decide: @Sendable (Response?) -> Void
     }
 
     struct Received: Sendable {
@@ -16,6 +17,7 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
 
     private struct Transfer {
         var writer: DownloadWriter?
+        var downloadResponse: Response?
         var body = Data()
         var oversized = false
         var continuation: CheckedContinuation<Received, Error>?
@@ -23,10 +25,12 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
 
     private let limit: Int
     private let downloadFolder: URL?
+    private let hop: NetworkLog.Hop?
     private let transfer = Mutex(Transfer())
 
-    init(limit: Int, downloadFolder: URL?) {
+    init(limit: Int, downloadFolder: URL? = nil, hop: NetworkLog.Hop? = nil) {
         self.downloadFolder = downloadFolder
+        self.hop = hop
         self.limit = limit
     }
 
@@ -76,7 +80,6 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
             let writer = DownloadWriter(folder: downloadFolder, response: http, updates: updates.continuation)
             let continuation = transfer.withLock { state in
                 defer { state.continuation = nil }
-                state.writer = writer
                 return state.continuation
             }
             guard let continuation else {
@@ -84,7 +87,17 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
                 return
             }
             let download = Download(filename: writer.filename, updates: updates.stream, task: dataTask)
-            let pending = PendingDownload(download: download, decide: completionHandler)
+            let pending = PendingDownload(download: download) { [self] accepted in
+                guard let accepted else {
+                    completionHandler(.cancel)
+                    return
+                }
+                transfer.withLock { state in
+                    state.writer = writer
+                    state.downloadResponse = accepted
+                }
+                completionHandler(.allow)
+            }
             continuation.resume(returning: Received(data: Data(), response: http, pending: pending))
         } else if response.expectedContentLength > Int64(limit) {
             transfer.withLock { $0.oversized = true }
@@ -107,12 +120,28 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
         if shouldCancel { dataTask.cancel() }
     }
 
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didFinishCollecting metrics: URLSessionTaskMetrics
+    ) {
+        hop?.collect(metrics)
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         var finished = transfer.withLock { state in
             defer { state = Transfer() }
             return state
         }
-        finished.writer?.finish(error: error)
+        if let response = finished.downloadResponse {
+            if let error {
+                hop?.fail(error, response: response)
+            } else {
+                hop?.finish(response)
+            }
+            finished.writer?.finish(error: error)
+            return
+        }
         guard let continuation = finished.continuation else { return }
         if finished.oversized {
             continuation.resume(throwing: BrowserSessionError.responseTooLarge)

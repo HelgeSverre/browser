@@ -31,6 +31,25 @@ enum BookmarkLook {
         if let image { return .image(image) }
         return .letter(title(of: bookmark), hue(for: url))
     }
+
+    /// Automation names a bookmark's row by its place: its position counted from one at each level
+    /// below the bar, as `bookmark-row-3-2`, or below the other root, as `bookmark-row-other-1`.
+    /// The panel's tree and the lists that open from the bar use the same names.
+    static let barPlace = "bookmark-row"
+    static let otherPlace = "bookmark-row-other"
+
+    /// The place of the item at `index` of the folder at `place`.
+    static func place(_ index: Int, in place: String) -> String { "\(place)-\(index + 1)" }
+
+    /// The place of a bookmark in the tree, or nil for one that is not in it.
+    static func place(of id: BookmarkID, in tree: BookmarkTree) -> String? {
+        if id == tree.bar { return barPlace }
+        if id == tree.other { return otherPlace }
+        guard let parent = tree.parent(of: id), let path = place(of: parent, in: tree),
+            let index = tree.children(of: parent).firstIndex(where: { $0.id == id })
+        else { return nil }
+        return place(index, in: path)
+    }
 }
 
 /// Where the bar's items go, as pure functions of their widths.
@@ -162,7 +181,6 @@ final class BookmarkTextLink: NSView {
         self.title = title
         super.init(frame: .zero)
         wantsLayer = true
-        label.setAccessibilityElement(false)
         addSubview(label)
     }
 
@@ -238,6 +256,8 @@ final class BookmarkTextLink: NSView {
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityLabel() -> String? { title }
     override func isAccessibilityEnabled() -> Bool { true }
+    // The link speaks for its text, whose cell would otherwise be met below it.
+    override func accessibilityChildren() -> [Any]? { [] }
 
     override func accessibilityPerformPress() -> Bool {
         onPress()
@@ -662,6 +682,11 @@ extension BookmarksBar: ContextMenuHost {}
 
 /// The lists that open from the bar: a folder's content, or the items that did not fit. A folder
 /// inside a list opens beside its row, in a list of its own.
+///
+/// Automation finds them as it finds the kit's menus. A list opened from the bar button or the row
+/// named `X` is the panel `X.menu` holding the list `X.menu.list`, so every open list has names of
+/// its own. A bookmark's row is named by its place, as in the panel's tree, and the list's own rows
+/// are `X.open-all` and, for an empty folder, `X.empty`.
 @MainActor
 final class BookmarkFolderMenu {
     /// What the first list holds.
@@ -737,15 +762,16 @@ final class BookmarkFolderMenu {
     ) {
         close()
         let tree = store.value
+        let name = anchor.automationIdentifier ?? "bookmarks"
         let level: Level
         switch source {
         case .folder(let id):
             guard let folder = tree.node(id), folder.isFolder else { return }
-            level = makeLevel(folder: folder, tree: tree)
+            level = makeLevel(folder: folder, tree: tree, name: name)
         case .items(let ids):
-            let rows = rows(for: ids.compactMap(tree.node))
+            let rows = rows(for: ids.compactMap(tree.node), in: tree)
             let list = ListPanel(rows, label: "More bookmarks", highlight: .hover, semantics: .menu)
-            level = makeLevel(folder: nil, list: list)
+            level = makeLevel(folder: nil, list: list, name: name)
         }
         self.source = source
         alignsToBottom = edge == .above
@@ -770,25 +796,35 @@ final class BookmarkFolderMenu {
 
     // MARK: Lists
 
-    private func rows(for bookmarks: [Bookmark]) -> [ListItem] {
-        bookmarks.enumerated().map { index, bookmark in
+    private func rows(for bookmarks: [Bookmark], in tree: BookmarkTree) -> [ListItem] {
+        bookmarks.map { bookmark in
             .row(
                 ListRow(
                     id: bookmark.id,
                     title: BookmarkLook.title(of: bookmark),
                     leading: BookmarkLook.leading(of: bookmark, image: bookmark.url.flatMap { icons[$0] }),
                     showsDisclosure: bookmark.isFolder,
-                    identifier: "bookmark-row-\(index + 1)"
+                    identifier: BookmarkLook.place(of: bookmark.id, in: tree)
                 )
             )
         }
     }
 
-    private func makeLevel(folder: Bookmark, tree: BookmarkTree) -> Level {
+    /// The list of a folder, opened from the button or row named `name`.
+    private func makeLevel(folder: Bookmark, tree: BookmarkTree, name: String) -> Level {
         let children = tree.children(of: folder.id)
-        var rows = rows(for: children)
+        var rows = rows(for: children, in: tree)
         if rows.isEmpty {
-            rows.append(.row(ListRow(id: Self.emptyRow, title: "Empty", isEnabled: false)))
+            rows.append(
+                .row(
+                    ListRow(
+                        id: Self.emptyRow,
+                        title: "Empty",
+                        isEnabled: false,
+                        identifier: "\(name).\(Self.emptyRow)"
+                    )
+                )
+            )
         }
         rows.append(.separator)
         // The group takes the folder's own links, so a folder without one has nothing to open.
@@ -798,7 +834,7 @@ final class BookmarkFolderMenu {
                     id: Self.openAllRow,
                     title: "Open all in a tab group",
                     isEnabled: children.contains { $0.url != nil },
-                    identifier: "bookmark-open-all"
+                    identifier: "\(name).\(Self.openAllRow)"
                 )
             )
         )
@@ -808,12 +844,13 @@ final class BookmarkFolderMenu {
             highlight: .hover,
             semantics: .menu
         )
-        return makeLevel(folder: folder.id, list: list)
+        return makeLevel(folder: folder.id, list: list, name: name)
     }
 
-    private func makeLevel(folder: BookmarkID?, list: ListPanel) -> Level {
-        list.automationIdentifier = "bookmark-folder-list"
+    private func makeLevel(folder: BookmarkID?, list: ListPanel, name: String) -> Level {
         let level = Level(folder: folder, list: list)
+        level.panel.automationIdentifier = "\(name).menu"
+        list.automationIdentifier = "\(name).menu.list"
         level.menuForRow = { [weak self] id in self?.menuForRow(id) }
         list.onHighlight = { [weak self, weak level] id in
             guard let self, let level, let id = id?.base as? BookmarkID else { return }
@@ -856,7 +893,9 @@ final class BookmarkFolderMenu {
         guard let folder = tree.node(id), folder.isFolder, let row = parent.list.frame(ofRow: id) else {
             return
         }
-        let level = makeLevel(folder: folder, tree: tree)
+        // The list is named after the row it opens from, which is named by the folder's place.
+        let name = BookmarkLook.place(of: id, in: tree) ?? "bookmarks"
+        let level = makeLevel(folder: folder, tree: tree, name: name)
         levels.append(level)
         // The new list starts at the edge of the parent's surface, level with the row.
         let inset = ListPanelStyle.inset

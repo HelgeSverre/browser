@@ -36,7 +36,8 @@ Browser loads HTML over HTTP(S), constructs a DOM, evaluates a subset of JavaScr
 
 It uses system HTTP/TLS, ImageIO, CoreText, Core Graphics, AppKit and Metal. It embeds no WebKit, Chromium or system JavaScript engine, and has no external package dependencies. Chrome is an external reference for development only.
 
-**Experimental. Use trusted test pages only.** The engine runs in-process. It lacks browser-grade isolation, complete origin and content security policies, and full web standards coverage. The first Chrome comparison still fails. No version has been released.
+> [!NOTE]
+> Work in progress. Web standards coverage is partial and no version has been released.
 
 ## The shell
 

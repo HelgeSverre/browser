@@ -36,7 +36,7 @@ extension ScriptBridge {
             }
         )
         for type in ["play", "playing", "pause", "ended", "error"] {
-            installEventHandler("on" + type, on: object, target: node, type: type)
+            eventListeners.installHandler(type, on: object, target: node)
         }
     }
 }

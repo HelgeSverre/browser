@@ -49,6 +49,14 @@ struct Manifest: Decodable, Sendable {
                     throw InvalidManifest("Duplicate path or modified WPT input \(path)")
                 }
                 if kind == .support { continue }
+                if let window = entry.window {
+                    guard kind == .testharness, files.updateValue(window.page, forKey: window.path) == nil
+                    else {
+                        throw InvalidManifest("Invalid or duplicate window variant for \(path)")
+                    }
+                    tests.append(Test(path: window.path, reference: nil))
+                    continue
+                }
                 guard (kind == .reftest) == (entry.reference != nil) else { throw InvalidManifest(path) }
                 tests.append(Test(path: path, reference: entry.reference))
             }
@@ -74,6 +82,7 @@ struct Manifest: Decodable, Sendable {
         struct Entry {
             let hash: String
             let reference: String?
+            var window: AnyWindow?
         }
         var entries: [String: Entry] = [:]
 
@@ -81,6 +90,11 @@ struct Manifest: Decodable, Sendable {
             if var file = try? decoder.unkeyedContainer() {
                 let path = decoder.codingPath.map(\.stringValue).dropFirst(2).map { "/" + $0 }.joined()
                 let hash = try file.decode(String.self)
+                if path.hasSuffix(".any.js") {
+                    let window = try AnyWindow(source: path, variants: &file)
+                    entries[path] = Entry(hash: hash, reference: nil, window: window)
+                    return
+                }
                 var item = try file.nestedUnkeyedContainer()
                 guard file.isAtEnd else { throw InvalidManifest("Multiple variants for \(path)") }
                 var reference: String?

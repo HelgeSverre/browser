@@ -1,71 +1,117 @@
-/// Fixed-length ArrayBuffer storage and its ECMAScript intrinsic surface.
-///
-/// Views will retain this state object rather than copying its bytes. Until those views exist, the
-/// interpreter exposes only copied reads and checked writes to other host subsystems.
+/// A host allocation has a fixed size until the host invalidates it. An invalidated
+/// allocation returns nil for both its length and any attempted byte access.
+package protocol JSArrayBufferBacking: AnyObject {
+    var byteLength: Int? { get }
+    func withBytes<Result>(_ access: (inout [UInt8]) throws -> Result) rethrows -> Result?
+}
+
+extension JSContext {
+    package func makeArrayBuffer(sharing backing: any JSArrayBufferBacking, reusing cached: JSValue?) throws
+        -> JSValue
+    {
+        try perform {
+            if case .object(let object)? = cached, object.realm === interpreter.realm,
+                object.arrayBuffer?.backing === backing
+            {
+                return .object(object)
+            }
+            let object = interpreter.makeObject(
+                prototype: interpreter.arrayBufferPrototype,
+                kind: .arrayBuffer
+            )
+            object.arrayBuffer = try JSArrayBuffer(sharing: backing)
+            return .object(object)
+        }
+    }
+}
+
+/// Fixed-length storage retained by an ArrayBuffer and all of its views.
 final class JSArrayBuffer {
-    /// A single allocation must stay bounded independently of the process address space.
     static let maximumByteLength = 64 * 1_024 * 1_024
 
     private var storage: [UInt8]?
+    fileprivate let backing: (any JSArrayBufferBacking)?
+    var isTransferable: Bool { backing == nil }
 
-    init(byteLength: Int) throws {
-        guard (0...Self.maximumByteLength).contains(byteLength) else {
+    private static func checkLength(_ length: Int) throws {
+        guard (0...maximumByteLength).contains(length) else {
             throw JSError.range("ArrayBuffer byte length exceeds the supported limit")
         }
+    }
+
+    init(byteLength: Int) throws {
+        try Self.checkLength(byteLength)
         storage = Array(repeating: 0, count: byteLength)
+        backing = nil
     }
 
     init(copying bytes: [UInt8]) throws {
-        guard bytes.count <= Self.maximumByteLength else {
-            throw JSError.range("ArrayBuffer byte length exceeds the supported limit")
-        }
+        try Self.checkLength(bytes.count)
         storage = bytes
+        backing = nil
     }
 
-    var byteLength: Int { storage?.count ?? 0 }
-    var isDetached: Bool { storage == nil }
+    init(sharing backing: any JSArrayBufferBacking) throws {
+        guard let length = backing.byteLength else { throw JSError.type("ArrayBuffer is detached") }
+        try Self.checkLength(length)
+        self.backing = backing
+    }
+
+    var byteLength: Int { storage?.count ?? backing?.byteLength ?? 0 }
+    var isDetached: Bool { storage == nil && backing?.byteLength == nil }
+
+    private func withBytes<Result>(_ access: (inout [UInt8]) throws -> Result) throws -> Result {
+        if storage != nil { return try access(&storage!) }
+        guard let result = try backing?.withBytes(access) else {
+            throw JSError.type("ArrayBuffer is detached")
+        }
+        return result
+    }
 
     func copiedBytes() throws -> [UInt8] {
-        guard let storage else { throw JSError.type("ArrayBuffer is detached") }
-        return storage
+        try withBytes { $0 }
     }
 
     func copiedBytes(in range: Range<Int>) throws -> [UInt8] {
-        guard let storage else { throw JSError.type("ArrayBuffer is detached") }
-        guard range.lowerBound >= 0, range.upperBound <= storage.count else {
-            throw JSError.range("ArrayBuffer range is out of bounds")
+        try withBytes { bytes in
+            guard range.lowerBound >= 0, range.upperBound <= bytes.count else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            return Array(bytes[range])
         }
-        return Array(storage[range])
     }
 
     func byte(at index: Int) throws -> UInt8 {
-        guard let storage else { throw JSError.type("ArrayBuffer is detached") }
-        guard storage.indices.contains(index) else {
-            throw JSError.range("ArrayBuffer range is out of bounds")
+        try withBytes { bytes in
+            guard bytes.indices.contains(index) else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            return bytes[index]
         }
-        return storage[index]
     }
 
     func replaceBytes(_ bytes: [UInt8], at offset: Int) throws {
-        guard let count = storage?.count else { throw JSError.type("ArrayBuffer is detached") }
-        guard offset >= 0, offset <= count, bytes.count <= count - offset else {
-            throw JSError.range("ArrayBuffer range is out of bounds")
+        try withBytes { target in
+            guard offset >= 0, offset <= target.count, bytes.count <= target.count - offset else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            target.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
         }
-        storage!.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
     }
 
     func replaceByte(_ byte: UInt8, at index: Int) throws {
-        guard let count = storage?.count else { throw JSError.type("ArrayBuffer is detached") }
-        guard index >= 0, index < count else { throw JSError.range("ArrayBuffer range is out of bounds") }
-        storage![index] = byte
+        try withBytes { bytes in
+            guard bytes.indices.contains(index) else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            bytes[index] = byte
+        }
     }
 
     func detach() { storage = nil }
 }
 
 extension JSInterpreter {
-    /// Creates a fixed-size buffer for host bindings. Bytes are copied so callers never retain the
-    /// buffer's owned allocation; future views can retain `arrayBufferStorage` instead.
     func makeArrayBuffer(copying bytes: [UInt8] = []) throws -> JSObject {
         let object = makeObject(prototype: arrayBufferPrototype, kind: .arrayBuffer)
         object.arrayBuffer = try JSArrayBuffer(copying: bytes)
@@ -82,7 +128,9 @@ extension JSInterpreter {
     }
 
     func detachArrayBuffer(_ value: JSValue) throws {
-        try arrayBufferStorage(of: value, operation: "ArrayBuffer detachment").detach()
+        let storage = try arrayBufferStorage(of: value, operation: "ArrayBuffer detachment")
+        guard storage.isTransferable else { throw JSError.type("ArrayBuffer is not transferable") }
+        storage.detach()
     }
 
     func arrayBufferStorage(of value: JSValue, operation: String) throws -> JSArrayBuffer {

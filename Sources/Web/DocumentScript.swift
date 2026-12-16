@@ -30,12 +30,14 @@ struct DocumentScript {
 
     let kind: ScriptKind
     let source: Source
+    let sourceStart: (line: Int, column: Int)?
     let deferred: Bool
     let requiresIntegrityCheck: Bool
 
     init?(_ node: Node) {
         guard let kind = node.scriptKind else { return nil }
         self.kind = kind
+        sourceStart = node["src"] == nil ? node.sourceStart : nil
         source = node["src"].map(Source.external) ?? .inline(node.textContent)
         switch kind {
         case .classic:
@@ -48,11 +50,11 @@ struct DocumentScript {
     }
 }
 
-extension DocumentModuleLoader {
+extension JSContext {
     func moduleMetadata(base: URL) -> JSObject {
         let metadata = JSObject(prototype: nil)
         metadata["url"] = .string(base.absoluteString)
-        metadata.defineHostFunction("resolve") { [weak context] arguments in
+        metadata.defineHostFunction("resolve") { [weak context = self] arguments in
             guard let context else { throw JSError.host("Module context is closed") }
             let value = try context.string(arguments.first ?? .undefined)
             return .string(try resolveModuleSpecifier(value, relativeTo: base).absoluteString)

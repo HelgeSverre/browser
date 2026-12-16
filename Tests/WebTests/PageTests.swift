@@ -11,6 +11,210 @@ import Web
 @Suite struct PageTests {
     let origin = URL(string: "https://example.org/start")!
 
+    @Test func windowNavigatorHasReadOnlyIdentityAndFrozenPreferences() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const n = navigator, proto = Navigator.prototype;
+                  const get = Object.getOwnPropertyDescriptor(proto, "language").get;
+                  const languages = n.languages;
+                  window.navigator = null;
+                  n.language = "changed";
+                  let rejected = false;
+                  try { get.call(Object.create(proto)); } catch (e) { rejected = e instanceof TypeError; }
+                  if (rejected && n === window.navigator && n === clientInformation &&
+                      Object.getPrototypeOf(n) === proto &&
+                      typeof WorkerNavigator === "undefined" && n.vendor === "" && n.platform === "macOS" &&
+                      n.onLine && n.language === languages[0] && Object.isFrozen(languages) &&
+                      languages === n.languages) {
+                    try { new Navigator(); } catch (e) {
+                      if (e instanceof TypeError) document.title = languages.join(",");
+                    }
+                  }
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        let preferred = Locale.preferredLanguages
+        let expected =
+            preferred.isEmpty ? Locale.current.identifier(.bcp47) : preferred.joined(separator: ",")
+        #expect(page.title == expected)
+    }
+
+    @Test func mutationObserversBatchFilteredRecordsAtTheMicrotaskCheckpoint() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const target = document.createElement('section');
+                  document.body.appendChild(target);
+                  target.setAttribute('data-state', 'cold');
+                  let delivered = '';
+                  const observer = new MutationObserver((records, receiver) => {
+                    const added = records[0];
+                    const attribute = records[1];
+                    const characterData = records[2];
+                    delivered = [records.length, receiver === observer,
+                      added.type, added.target === target, added.addedNodes.length,
+                      added.addedNodes.item(0) === text, attribute.attributeName,
+                      attribute.oldValue, characterData.type, characterData.oldValue,
+                      added.constructor === MutationRecord].join('|');
+                  });
+                  observer.observe(target, {
+                    childList: true, attributes: true, characterData: true, subtree: true,
+                    attributeOldValue: true, characterDataOldValue: true,
+                    attributeFilter: ['data-state', 'IGNORED']
+                  });
+                  const text = document.createTextNode('before');
+                  target.appendChild(text);
+                  target.setAttribute('data-state', 'warm');
+                  target.setAttribute('ignored', 'value');
+                  text.textContent = 'after';
+                  Promise.resolve().then(() => { document.title = delivered; });
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "3|true|childList|true|1|true|data-state|cold|characterData|before|true")
+    }
+
+    @Test func mutationObserversKeepDetachedSubtreesObservableUntilDelivery() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const root = document.createElement('section');
+                  const branch = document.createElement('i');
+                  const text = document.createTextNode('before');
+                  branch.appendChild(text);
+                  root.appendChild(branch);
+                  document.body.appendChild(root);
+                  let delivered = '';
+                  const observer = new MutationObserver(records => {
+                    delivered = records[0].type + ',' + records[1].type;
+                    text.textContent = 'after-delivery';
+                  });
+                  observer.observe(root, { childList: true, characterData: true, subtree: true });
+                  root.removeChild(branch);
+                  text.textContent = 'before-delivery';
+                  Promise.resolve().then(() => { document.title = delivered; });
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "childList,characterData")
+    }
+
+    @Test func textEncodingUsesUint8ViewsAndStreamingUTF8State() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const encoder = new TextEncoder();
+                  const bytes = encoder.encode('A¢');
+                  const target = new Uint8Array(4);
+                  const into = encoder.encodeInto('A¢€', target);
+                  const emoji = encoder.encodeInto('😀', new Uint8Array(4));
+                  const decoder = new TextDecoder('UTF8');
+                  const bom = decoder.decode(new Uint8Array([239, 187, 191, 65]));
+                  const first = decoder.decode(new Uint8Array([226, 130]), { stream: true });
+                  const second = decoder.decode(new Uint8Array([172]));
+                  const incomplete = new TextDecoder().decode(new Uint8Array([226, 130]));
+                  const offset = new Uint8Array([0, 66, 0]).subarray(1, 2);
+                  let fatal = false;
+                  try { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([255])); }
+                  catch (error) { fatal = error instanceof TypeError; }
+                  let receiver = false;
+                  try { TextDecoder.prototype.decode.call({}); }
+                  catch (error) { receiver = error instanceof TypeError; }
+                  const mutated = decoder.decode(offset, { get stream() { offset[0] = 67; return false; } });
+                  document.title = [encoder.encoding, bytes[0], bytes[1], bytes[2],
+                    into.read, into.written, emoji.read, emoji.written, target[0], target[1], target[2], bom,
+                    first.length, second, incomplete.length, mutated, fatal, receiver].join('|');
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "utf-8|65|194|162|2|3|2|4|65|194|162|A|0|€|1|C|true|true")
+    }
+
+    @Test func textDecoderLabelsUseASCIIWhitespace() async throws {
+        let page = Page(
+            html: #"""
+                <script>
+                  document.title = ['unicode11utf8', '\tUnicode20UTF8\r', ' X-unicode20utf8\f',
+                                    'unicode-1-1-utf-8', '\vutf8', 'utf-8\u00a0', 'utf-16'].map(label => {
+                    try { return new TextDecoder(label).encoding; }
+                    catch (error) { return error.name; }
+                  }).join('|');
+                </script>
+                """#,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "utf-8|utf-8|utf-8|utf-8|RangeError|RangeError|RangeError")
+    }
+
+    @Test func encodingSeesAnEmptyViewAfterTransferDuringOptionConversion() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const view = new Uint8Array([65]);
+                  const text = new TextDecoder().decode(view, { get stream() {
+                    structuredClone(view.buffer, {transfer: [view.buffer]});
+                    return false;
+                  }});
+                  const {read, written} = new TextEncoder().encodeInto('x', view);
+                  document.title = [text.length, read, written].join(',');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "0,0,0")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func malformedUTF8ConsumesOnlyTheValidPrefixAndResetsAfterFatalErrors() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const decoder = new TextDecoder();
+                  const stream = {stream: true};
+                  const prefix = decoder.decode(new Uint8Array([0xf0, 0x91]), stream);
+                  const broken = decoder.decode(new Uint8Array([65, 0xed, 0xa0]), stream);
+                  const bom = new Uint8Array([0xef, 0xbb, 0xbf]);
+                  const tail = decoder.decode(bom);
+                  const truncated = decoder.decode(new Uint8Array([0xe1, 66]));
+                  const afterError = decoder.decode(new Uint8Array([0xff, 0xef, 0xbb, 0xbf]));
+                  const fatal = new TextDecoder('utf-8', {fatal: true});
+                  fatal.decode(bom, stream);
+                  let errorName;
+                  try { fatal.decode(new Uint8Array([0xff]), stream); }
+                  catch (error) { errorName = error.name; }
+                  document.title = [prefix, broken, tail.length, truncated, afterError.length,
+                                    errorName, fatal.decode(bom).length].join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "|�A��|1|�B|2|TypeError|0")
+    }
+
     @Test func domExceptionsExposeTheirWebIDLIdentity() async throws {
         let page = Page(
             html: """
@@ -171,6 +375,32 @@ import Web
             page.title
                 == "rgb(1, 2, 3):rgb(0, 128, 0):rgb(0, 0, 255):calm:sharp:rgb(255, 0, 0):warm:rgb(255, 0, 0)"
         )
+    }
+
+    @Test func computedFontWeightTracksTheParentWithoutRepeatingRelativeSteps() async throws {
+        let page = Page(
+            html: """
+                <section><span style="font-weight: bolder"><i></i></span></section>
+                <script>
+                  const parent = document.querySelector('section');
+                  const child = document.querySelector('span');
+                  const descendant = getComputedStyle(document.querySelector('i'));
+                  const read = () => [getComputedStyle(parent).fontWeight,
+                    getComputedStyle(child).getPropertyValue('font-weight'), descendant.fontWeight].join('/');
+                  const initial = read();
+                  parent.style.fontWeight = 'bold';
+                  const heavier = read();
+                  child.style.fontWeight = 'lighter';
+                  document.title = [initial, heavier, child.style.fontWeight, read()].join('|');
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "400/700/700|700/900/900|lighter|700/400/400")
     }
 
     @Test func computedStyleSerializesWhiteSpaceAndFloatAfterSiblingRemoval() async throws {
@@ -647,23 +877,201 @@ import Web
         #expect(invalid.diagnostics == [.resourceLoadFailure])
     }
 
+    @Test func consoleWorksBeforeSubscriptionAndAcrossCallbacks() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>start</title>
+                <script>
+                  console.info('ready', 2);
+                  setTimeout(() => { console.warn('later'); document.title += '!'; }, 0);
+                  missingCall();
+                </script>
+                <script>console.log('continued'); document.title += 'ed';</script>
+                <script>let malformed = ;</script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "started")
+        let console = page.console
+        var first = console.updates().makeAsyncIterator()
+        var second = console.updates().makeAsyncIterator()
+        #expect(await first.next() != nil)
+        let startup = console.snapshot
+        #expect(startup.map(\.text) == ["ready 2", "ReferenceError", "continued", "Script syntax failure"])
+        #expect(startup.map(\.origin) == [.console, .exception, .console, .diagnostic])
+        #expect(startup.map(\.level) == [.info, .error, .log, .error])
+        #expect(startup.last?.position?.line == 8)
+        #expect(startup.last?.errorClass == "SyntaxError")
+        #expect(startup.first { $0.origin == .exception }?.message?.contains("missingCall") == true)
+        console.clear()
+        #expect(console.snapshot.isEmpty)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "started!")
+        #expect(await first.next() != nil)
+        let later = try #require(console.snapshot.first)
+        #expect(later.level == .warn && later.text == "later")
+        let last = try #require(startup.last)
+        #expect(later.id > last.id)
+        try await page.prepare(session: session)
+        #expect(page.console !== console)
+        #expect(console.snapshot.isEmpty)
+        #expect(await first.next() == nil)
+        // A late reader receives one buffered signal, even after multiple changes.
+        #expect(await second.next() != nil)
+        #expect(await second.next() == nil)
+    }
+
+    @Test func consoleTracksNestedCallsAndStylesheetWarnings() async throws {
+        let page = Page(
+            html: """
+                <style>p { color: red; unknown-property: 1; }</style>
+                <script>
+                  function inner() {
+                    console.warn('check');
+                    console.trace('path');
+                    throw new TypeError('bad input');
+                  }
+                  function outer() { inner(); }
+                  outer();
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let entries = page.console.snapshot
+        let css = try #require(entries.first { $0.category == .css })
+        #expect(css.text == "Unsupported CSS property: unknown-property")
+        #expect(css.position == .init(address: origin.absoluteString, line: 1, column: 24))
+        let script = entries.filter { $0.category == .js }
+        #expect(script.map(\.text) == ["check", "path", "TypeError"])
+        #expect(script.map(\.position?.line) == [4, 5, 6])
+        #expect(script.first?.position?.column == 5)
+        let error = try #require(script.last)
+        #expect(error.errorClass == "TypeError")
+        #expect(error.message == "bad input")
+        #expect(error.frames.map(\.functionName) == ["inner", "outer", nil])
+        #expect(error.frames.map(\.position?.line) == [6, 8, 9])
+        #expect(script.first { $0.text == "path" }?.frames.first?.functionName == "inner")
+        #expect(entries.map(\.offset) == entries.map(\.offset).sorted())
+        #expect(page.detailedDiagnosticSummary?.contains("bad input") == false)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.console.snapshot.first { $0.category == .css }?.position == css.position)
+    }
+
+    @Test func consoleDoesNotInspectObjectsOrMixDocuments() async throws {
+        let page = Page(
+            html: """
+                <title>safe</title><script>
+                  function trap() { document.title = 'read'; throw 1; }
+                  console.info('old');
+                  console.clear();
+                  console.log();
+                  console.assert(true, 'ignored');
+                  console.assert(false, 'failed', 5);
+                  console.debug({ get name() { trap(); }, toString: trap }, new Proxy({}, { get: trap }));
+                  console.error(null, undefined, true);
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        #expect(page.title == "safe")
+        #expect(page.diagnostics.isEmpty)
+        let entries = page.console.snapshot
+        #expect(entries.map(\.level) == [.error, .debug, .error])
+        #expect(entries.last?.frames.first?.position?.line == 9)
+        #expect(
+            entries.map(\.text) == ["Assertion failed: failed 5", "[Object] [Object]", "null undefined true"]
+        )
+
+        let another = Page(
+            html: """
+                <script>
+                  for (let i = 0; i < 256; i++) console.log(i);
+                  function recurse(n) {
+                    if (n === 0) { console.trace(); return; }
+                    recurse(n - 1);
+                  }
+                  recurse(17);
+                  console.log('a'.repeat(2047) + '🌿', 'tail');
+                </script>
+                """,
+            url: origin
+        )
+        try await another.prepare(session: session)
+        let recent = another.console.snapshot
+        #expect(recent.count == 256)
+        #expect(recent.first?.text == "2")
+        #expect(recent.first { $0.text == "Trace" }?.frames.count == 16)
+        #expect(recent.last?.text == String(repeating: "a", count: 2047))
+        #expect(page.console.snapshot == entries)
+    }
+
     @Test func diagnosticsUseRedactedCategoriesAndAllowLaterScripts() async throws {
         let page = Page(
             html: """
                 <script type='module'>import 'missing-module'; document.title='unreachable'</script>
                 <script>let malformed = ;</script>
                 <script>missingCall()</script>
+                <script>null.privateProperty</script>
+                <script>throw {name: "RangeError", message: "secret"}</script>
+                <script>missingAgain()</script>
                 <script type=" TEXT/JAVASCRIPT ">document.title='finished'</script>
                 """,
             url: URL(string: "https://user:secret@example.org/path?token=value#private")!
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "finished")
+        let site = try #require(page.console.snapshot.first { $0.errorClass == "TypeError" }?.position)
+        #expect(site.resource == "path")
+        #expect(site.address == "https://example.org/path?token=value#private")
         #expect(page.diagnostics == [.scriptSyntaxFailure, .scriptRuntimeFailure, .resourceLoadFailure])
-        let summary = try #require(page.diagnosticSummary)
-        #expect(!summary.contains("secret"))
-        #expect(!summary.contains("token"))
-        #expect(!summary.contains("malformed"))
+        #expect(
+            page.diagnosticSummary == "Script syntax failure, Script runtime failure, Resource load failure"
+        )
+        #expect(
+            page.detailedDiagnosticSummary
+                == "Script syntax failure, Script runtime failure (ReferenceError, TypeError, other exception), Resource load failure"
+        )
+    }
+
+    @Test func uncaughtExceptionsUseNativeBrandsWithoutInvokingScript() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>safe</title><script>
+                  try { missing(); } catch (e) {}
+                  function trap() { document.title = 'leak'; throw 1; }
+                  const failure = new RangeError('private');
+                  Object.defineProperty(failure, 'name', { get: trap });
+                  Object.defineProperty(failure, 'message', { get: trap });
+                  queueMicrotask(() => { throw failure; });
+                  queueMicrotask(() => { throw { toString: trap }; });
+                  queueMicrotask(() => { throw new Proxy(new Error(), { get: trap, getOwnPropertyDescriptor: trap }); });
+                  addEventListener('load', () => { throw Object.assign(new Error(), {name: 'TypeError'}); });
+                  setTimeout(() => {
+                    location.href = '/next';
+                    try { null.value; } catch (e) { e.name = 'RangeError'; throw e; }
+                  }, 0);
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "safe")
+        #expect(page.detailedDiagnosticSummary == "Script runtime failure (RangeError, other exception)")
+        let errors = page.console.snapshot.filter { $0.origin == .exception }
+        #expect(errors.map(\.position?.line) == [7, 8, 9, 10])
+        #expect(errors.allSatisfy { $0.message == nil })
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.navigation == .navigate(URL(string: "https://example.org/next")!))
+        #expect(
+            page.detailedDiagnosticSummary
+                == "Script runtime failure (RangeError, other exception, TypeError)"
+        )
     }
 
     @Test func failedResourcesAreBoundedAndDoNotRevealTheirPaths() async throws {
@@ -773,9 +1181,10 @@ import Web
         try await syntax.prepare(session: BrowserSession())
         #expect(syntax.diagnostics == [.scriptSyntaxFailure])
 
-        let runtime = Page(html: "<body onload='throw new Error()'>", url: origin)
+        let runtime = Page(html: "<body onload='throw new SyntaxError()'>", url: origin)
         try await runtime.prepare(session: BrowserSession())
         #expect(runtime.diagnostics == [.scriptRuntimeFailure])
+        #expect(runtime.detailedDiagnosticSummary == "Script runtime failure (SyntaxError)")
     }
 
     @Test func microtasksShareThePromiseQueueBeforeTheNextScriptAndLoad() async throws {
@@ -1359,5 +1768,53 @@ import Web
         _ = page.layout(viewport: CGSize(width: 80, height: 80))
 
         #expect(page.inlineFrameCount == 32)
+    }
+
+    @Test func inlineFrameRoutesInputScrollAndSequentialFocusWithoutRetainingRemovedDocuments() async throws {
+        let page = Page(
+            html: """
+                <style>body{margin:0}iframe{display:block;width:80px;height:12px;border:0}</style>
+                <a href="/before">Before</a>
+                <iframe srcdoc='<style>body{margin:0}div{height:30px}a{display:block;height:12px}</style><a href="/inside">Inside</a><div></div><a href="/after-scroll">After</a>'></iframe>
+                <a href="/after">After</a>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let viewport = CGSize(width: 120, height: 80)
+        let first = page.layout(viewport: viewport)
+        let focus = page.compositedFocusTargets(in: first).focus
+        #expect(focus.count == 4)
+        #expect(focus.map(\.href) == ["/before", "/inside", "/after-scroll", "/after"])
+
+        let inside = try #require(page.inputRegions(in: first).last { $0.nodeID != nil && $0.rect.minY < 20 })
+        var mouse = MouseEventDetails()
+        mouse.clientX = inside.rect.midX
+        mouse.clientY = inside.rect.midY
+        let down = DocumentInput(
+            documentID: inside.documentID,
+            action: .pointer(.down, target: inside.nodeID, focus: inside.focusID, mouse: inside.mouse(mouse))
+        )
+        let up = DocumentInput(
+            documentID: inside.documentID,
+            action: .pointer(.up, target: inside.nodeID, focus: inside.focusID, mouse: inside.mouse(mouse))
+        )
+        _ = try await page.runDueTask(session: BrowserSession(), input: down)
+        #expect(try await page.runDueTask(session: BrowserSession(), input: up)?.link?.href == "/inside")
+
+        let child = try #require(page.documentViewports(in: first).first)
+        #expect(page.scrollInlineDocument(child.documentID, by: 30))
+        let scrolled = page.layout(viewport: viewport)
+        #expect(
+            page.inputRegions(in: scrolled).contains {
+                $0.nodeID != nil
+                    && $0.rect.intersects(try! #require(page.documentViewports(in: scrolled).first).rect)
+            }
+        )
+
+        let iframe = try #require(page.document.descendants.first { $0.tag == "iframe" })
+        #expect(iframe.parent?.remove(iframe) == true)
+        _ = page.layout(viewport: viewport)
+        #expect(try await page.runDueTask(session: BrowserSession(), input: up) == nil)
     }
 }

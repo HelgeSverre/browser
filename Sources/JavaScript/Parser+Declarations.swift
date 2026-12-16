@@ -6,7 +6,8 @@ extension JSParser {
         name: String?,
         isMethod: Bool,
         kind: JSFunctionNode.Kind = .normal,
-        isAsync: Bool = false
+        isAsync: Bool = false,
+        isGenerator: Bool = false
     ) throws
         -> JSFunctionNode
     {
@@ -17,6 +18,7 @@ extension JSParser {
             let outer = state
             let inner = FunctionState(strict: outer.strict, isFunction: true)
             inner.isAsync = isAsync
+            inner.isGenerator = isGenerator
             inner.allowsSuperProperty = isMethod
             inner.allowsSuperCall = kind == .derivedConstructor
             inner.allowsNewTarget = true
@@ -28,11 +30,13 @@ extension JSParser {
             node.name = name
             node.isMethod = isMethod
             node.isAsync = isAsync
+            node.isGenerator = isGenerator
             node.dynamicImportReferrer = sourceReferrer
             try expect("(")
             try formalParameters(of: node)
             inner.parameters = Set(node.parameters)
             inner.allowsAwait = isAsync
+            inner.allowsYield = isGenerator
             guard consume("{") else { throw JSSyntaxFailure("expected function body") }
             try finish(node, state: inner)
             return node
@@ -163,9 +167,10 @@ extension JSParser {
                         advance()
                     }
                 }
-                if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator method") }
+                let isGenerator = consume("*")
                 var kind = JSClassMember.Kind.method
                 let isAsync = try consumeAsyncMethodPrefix()
+                if isGenerator, isAsync { throw JSSyntaxFailure.unsupported("an async generator method") }
                 let keyToken = current
                 if !isAsync, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
                     ["get", "set"].contains(word)
@@ -230,6 +235,9 @@ extension JSParser {
                     guard !isAsync else {
                         throw JSSyntaxFailure("a class constructor cannot be an async method")
                     }
+                    guard !isGenerator else {
+                        throw JSSyntaxFailure("a class constructor cannot be a generator")
+                    }
                     guard constructor == nil else { throw JSSyntaxFailure("duplicate class constructor") }
                     constructor = try function(
                         name: name,
@@ -241,7 +249,7 @@ extension JSParser {
                 if privateName == nil, isStatic, fixedName == "prototype" {
                     throw JSSyntaxFailure("a class cannot have a static member named 'prototype'")
                 }
-                let node = try function(name: nil, isMethod: true, isAsync: isAsync)
+                let node = try function(name: nil, isMethod: true, isAsync: isAsync, isGenerator: isGenerator)
                 let count = node.formals?.count ?? node.parameters.count
                 if kind != .method {
                     guard count == (kind == .getter ? 0 : 1), node.formals?.contains(where: \.isRest) != true

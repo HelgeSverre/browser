@@ -1,27 +1,145 @@
 import Foundation
 import JavaScript
 import Networking
+import Synchronization
 
-/// The document-owned host for static JavaScript module graphs.
-///
 /// Request URLs identify external modules. A response's final URL instead
 /// provides the base for its import specifiers and `import.meta.url`.
 final class DocumentModuleLoader {
-    let context: JSContext
-    private var failures: [String: Error] = [:]
-    private var records: [String: JSModuleRecord] = [:]
-    private var bases: [String: URL] = [:]
-    private var nextInlineIdentity = 0
-
-    init(context: JSContext) {
-        self.context = context
+    private struct Reply: Sendable {
+        let request: ModuleMap.Request
+        let response: Result<Response, Error>
+        let resources: Resources
+        let ready: ContinuousClock.Instant
     }
 
-    func prepareInline(_ source: String, at base: URL, policy: ScriptPolicy) throws -> String {
+    private final class Inbox: Sendable {
+        struct State {
+            var reply: Reply?
+            var wake: AsyncStream<Void>.Continuation?
+        }
+        let state = Mutex(State())
+    }
+
+    private let map: ModuleMap
+    private let referrerPolicy: () -> ReferrerPolicy
+    private var nextInlineIdentity = 0
+    private var dynamicImports: [(promise: JSHostPromise, graph: ModuleMap.Graph)] = []
+    private let inbox = Inbox()
+    private var active: Task<Void, Never>?
+    var resources: Resources?
+
+    init(context: JSContext, referrerPolicy: @escaping () -> ReferrerPolicy) {
+        map = ModuleMap(context: context)
+        self.referrerPolicy = referrerPolicy
+        context.setDynamicImportHandler { [weak self] request in
+            guard let self else { throw JSError.type("Document module loader is closed") }
+            return try self.enqueueDynamicImport(request)
+        }
+    }
+
+    var hasPendingDynamicImport: Bool { !dynamicImports.isEmpty }
+
+    func observe(_ wake: AsyncStream<Void>.Continuation) {
+        if hasPendingDynamicImport { inbox.state.withLock { $0.wake = wake } }
+    }
+
+    func nextDeadline(now: ContinuousClock.Instant) -> ContinuousClock.Instant? {
+        guard hasPendingDynamicImport, resources != nil else { return nil }
+        return active == nil ? now : inbox.state.withLock { $0.reply?.ready }
+    }
+
+    /// Only the network request crosses executors. One graph at a time owns
+    /// the remaining document budget and populates the shared module map.
+    func startPending(policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+        guard active == nil, let graph = dynamicImports.first?.graph, let resources,
+            let request = map.pendingFetch(in: graph)
+        else { return }
+        active = Task { [inbox] in
+            var budget = resources
+            let result: Result<Response, Error>
+            do {
+                result = .success(try await budget.module(request, policy: policy))
+            } catch {
+                result = .failure(error)
+            }
+            guard !Task.isCancelled else { return }
+            let reply = Reply(request: request, response: result, resources: budget, ready: now())
+            let wake = inbox.state.withLock {
+                $0.reply = reply
+                return $0.wake
+            }
+            wake?.yield()
+        }
+    }
+
+    func deliver(before timer: ContinuousClock.Instant?, now: ContinuousClock.Instant) throws -> Bool {
+        guard let request = dynamicImports.first, let ready = nextDeadline(now: now) else { return false }
+        if let timer, timer < ready { return false }
+        let graph = request.graph
+        var completed = true
+        defer { if completed { dynamicImports.removeFirst() } }
+        do {
+            if let reply = inbox.state.withLock({ state in
+                defer { state.reply = nil }
+                return state.reply
+            }) {
+                active = nil
+                resources = reply.resources
+                try map.register(reply.response, for: reply.request)
+            }
+            if try map.nextRequest(in: graph) != nil {
+                completed = false
+                return true
+            }
+            try map.moduleGraph().evaluate(graph.entry, resolving: request.promise)
+        } catch {
+            let reason: JSError
+            switch error {
+            case let diagnostic as JSSyntaxDiagnostic: reason = .syntax(diagnostic.message)
+            case let failure as JSError: reason = failure
+            default: reason = .type("Failed to fetch module")
+            }
+            try map.context.reject(request.promise, because: reason)
+        }
+        return true
+    }
+
+    func cancelDynamicImports() {
+        active?.cancel()
+        active = nil
+        resources = nil
+        inbox.state.withLock { $0 = Inbox.State() }
+        dynamicImports.removeAll()
+    }
+
+    private func enqueueDynamicImport(_ request: JSDynamicImportRequest) throws -> JSValue {
+        let graph = try map.graph(for: request, policy: referrerPolicy())
+        let promise = try map.context.makePromise()
+        dynamicImports.append((promise, graph))
+        return promise.value
+    }
+
+    func prepareInline(
+        _ source: String,
+        at base: URL,
+        sourceStart: (line: Int, column: Int)? = nil,
+        credentials: ScriptCredentials,
+        policy: ScriptPolicy
+    ) throws -> String {
         guard policy.allowsInlineScript else { throw BrowserSessionError.policyRejected }
         defer { nextInlineIdentity += 1 }
         let identity = "inline-module:\(nextInlineIdentity)"
-        try register(source, identity: identity, base: base)
+        try map.register(
+            source,
+            identity: identity,
+            base: base,
+            sourceStart: sourceStart.map {
+                JSSourcePosition(address: base.absoluteString, line: $0.line, column: $0.column)
+            },
+            credentials: credentials,
+            policy: policy.referrerPolicy
+        )
         return identity
     }
 
@@ -35,7 +153,13 @@ final class DocumentModuleLoader {
         guard !source.isEmpty, let url = URL(string: source, relativeTo: base)?.absoluteURL else {
             throw URLError(.badURL)
         }
-        return try await load(url, credentials: credentials, policy: policy, resources: &resources)
+        try await prepareDependencies(
+            of: url.absoluteString,
+            credentials: credentials,
+            policy: policy,
+            resources: &resources
+        )
+        return url.absoluteString
     }
 
     func prepareDependencies(
@@ -44,58 +168,25 @@ final class DocumentModuleLoader {
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws {
-        guard let record = records[identity], let base = bases[identity] else {
-            throw JSError.reference("module record is unavailable")
-        }
-        for specifier in record.requestedSpecifiers {
-            let url = try resolveModuleSpecifier(specifier, relativeTo: base)
-            _ = try await load(url, credentials: credentials, policy: policy, resources: &resources)
+        let parent = ModuleMap.Referrer(
+            base: resources.base,
+            credentials: credentials,
+            policy: policy.referrerPolicy
+        )
+        let graph = ModuleMap.Graph(identity, from: parent)
+        while let request = try map.nextRequest(in: graph) {
+            let result: Result<Response, Error>
+            do {
+                result = .success(try await resources.module(request, policy: policy))
+            } catch {
+                try Task.checkCancellation()
+                result = .failure(error)
+            }
+            try map.register(result, for: request)
         }
     }
 
     func evaluate(_ entry: String) throws {
-        let graph = try context.makeModuleGraph(records: records) { [bases] identity, specifier in
-            guard let base = bases[identity] else { throw JSError.reference("module record is unavailable") }
-            return try resolveModuleSpecifier(specifier, relativeTo: base).absoluteString
-        }
-        _ = try graph.evaluate(entry)
-    }
-
-    private func load(
-        _ url: URL,
-        credentials: ScriptCredentials,
-        policy: ScriptPolicy,
-        resources: inout Resources
-    ) async throws -> String {
-        let identity = url.absoluteString
-        if let failure = failures[identity] { throw failure }
-        if records[identity] != nil { return identity }
-        do {
-            let response = try await resources.module(url, credentials: credentials, policy: policy)
-            try register(
-                String(decoding: response.data, as: UTF8.self),
-                identity: identity,
-                base: response.url
-            )
-            try await prepareDependencies(
-                of: identity,
-                credentials: credentials,
-                policy: policy,
-                resources: &resources
-            )
-            return identity
-        } catch {
-            failures[identity] = error
-            throw error
-        }
-    }
-
-    private func register(_ source: String, identity: String, base: URL) throws {
-        records[identity] = try context.parseModule(
-            source,
-            sourceName: base.absoluteString,
-            importMeta: moduleMetadata(base: base)
-        )
-        bases[identity] = base
+        try map.moduleGraph().evaluate(entry)
     }
 }

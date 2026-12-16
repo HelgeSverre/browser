@@ -1,17 +1,23 @@
 import Dispatch
 import Foundation
 import JavaScript
+import Networking
 import Synchronization
+import WebAssemblyBindings
 
 /// The observable result of one task executed in a dedicated worker realm.
 ///
-/// JavaScript values never cross the worker boundary. Structured messages will
-/// use the realm-independent representation owned by the structured-clone
-/// layer.
+/// JavaScript objects stay in the realm that created them.
 package enum DedicatedWorkerTaskResult: Sendable, Equatable {
     case value(String)
     case failure(JSError)
     case terminated
+}
+
+package enum DedicatedWorkerEvent: Sendable, Equatable {
+    case message(JSStructuredClone)
+    case messageError
+    case scriptError(JSError)
 }
 
 /// Resource bounds for an isolated worker realm and its host task queue.
@@ -33,19 +39,27 @@ package struct DedicatedWorkerLimits: Sendable, Equatable {
 
 /// A bounded, isolated JavaScript realm with a dedicated host execution path.
 ///
-/// This is the execution and lifetime boundary for dedicated workers. It does
-/// not expose browser globals, resource loading, or message serialization.
+/// The realm and its module map stay on one serial queue.
 package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private enum Lifecycle { case active, closing, terminated }
 
+    private enum WorkKind {
+        case evaluate(@Sendable (JSContext) throws -> JSValue)
+        case message(JSStructuredClone)
+    }
+
+    private enum TaskSource { case host, module }
+
     private struct Work {
-        let source: String
+        let kind: WorkKind
+        let source: TaskSource?
         let finish: @Sendable (DedicatedWorkerTaskResult) -> Void
     }
 
     private struct State {
         var lifecycle: Lifecycle = .active
         var work: [Work] = []
+        var queuedSources: Set<TaskSource> = []
         var draining = false
         var executing = false
     }
@@ -55,26 +69,30 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private let limits: DedicatedWorkerLimits
         private var context: JSContext?
         private var closeRequested = false
+        private var events: WorkerEvents?
+        private var textEncoding: TextEncodingInstaller?
+        private var webAssembly: WebAssemblyHost?
+        private let timers = ScriptTimers(now: { .now })
+        private let fetches = ScriptFetches()
+        private var session: BrowserSession?
+        private var alarm: Task<Void, Error>?
+        private var alarmDeadline: ContinuousClock.Instant?
+        var modules: WorkerModuleLoader?
+        private let emit: @Sendable (DedicatedWorkerEvent) -> Void
 
-        init(limits: DedicatedWorkerLimits) {
+        init(limits: DedicatedWorkerLimits, emit: @escaping @Sendable (DedicatedWorkerEvent) -> Void) {
             self.limits = limits
+            self.emit = emit
         }
 
-        func execute(_ source: String, stopped: @escaping @Sendable () -> Bool) -> DedicatedWorkerTaskResult {
+        func execute(_ evaluate: (JSContext) throws -> JSValue, stopped: @escaping @Sendable () -> Bool)
+            -> DedicatedWorkerTaskResult
+        {
             guard !closeRequested else { return .terminated }
             let context = context ?? makeContext(stopped: stopped)
             do {
-                let value = try context.evaluate(source)
-                for _ in 0..<max(0, limits.maximumMicrotaskCheckpointsPerTask) {
-                    guard !stopped() else { return .terminated }
-                    guard !closeRequested else { break }
-                    let checkpoint = try context.performMicrotaskCheckpoint()
-                    if let error = checkpoint.uncaughtErrors.first { return .failure(error) }
-                    if checkpoint.pendingJobs == 0 { return .value(value.description) }
-                }
-                return closeRequested
-                    ? .value(value.description)
-                    : .failure(.budgetExceeded("maximum worker microtask checkpoints reached"))
+                let value = try evaluate(context)
+                return try finish(value.description, in: context, stopped: stopped)
             } catch let error as JSError {
                 return .failure(error)
             } catch {
@@ -82,19 +100,115 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             }
         }
 
+        private func finish(_ result: String, in context: JSContext, stopped: () -> Bool) throws
+            -> DedicatedWorkerTaskResult
+        {
+            for _ in 0..<max(0, limits.maximumMicrotaskCheckpointsPerTask) {
+                if stopped() { return .terminated }
+                if closeRequested { return .value(result) }
+                let checkpoint = try context.performMicrotaskCheckpoint()
+                if let error = checkpoint.uncaughtErrors.first { return .failure(error) }
+                if checkpoint.pendingJobs == 0 { return .value(result) }
+            }
+            return .failure(.budgetExceeded("Maximum worker microtask checkpoints reached"))
+        }
+
         var didClose: Bool { closeRequested }
 
+        func deliver(_ clone: JSStructuredClone, stopped: @escaping @Sendable () -> Bool)
+            -> DedicatedWorkerTaskResult
+        {
+            guard !closeRequested, !stopped(), let context else { return .terminated }
+            do {
+                let data = try context.reconstructStructuredClone(clone)
+                try events?.dispatch("message", data: data)
+                return try finish("undefined", in: context, stopped: stopped)
+            } catch is JSStructuredCloneError {
+                emit(.messageError)
+                return .value("undefined")
+            } catch let error as JSError {
+                return .failure(error)
+            } catch {
+                return .failure(.host(String(describing: error)))
+            }
+        }
+
+        func report(_ error: JSError) { emit(.scriptError(error)) }
+
+        func installFetch(for script: WorkerScript, in context: JSContext) {
+            session = script.session
+            fetches.install(in: context, referrerPolicy: script.policy.referrerPolicy) {
+                [base = script.base, policy = script.policy] in (base, policy)
+            }
+        }
+
+        /// Recheck after every task, including its microtask checkpoint. Only
+        /// the wake signal leaves the realm, never the callback or promise.
+        func schedule(_ wake: @escaping @Sendable () -> Void) {
+            if let session, fetches.hasPending {
+                fetches.observe(wake)
+                fetches.startPending(session: session, now: timers.now)
+            }
+            let deadline = timers.nextDeadline
+            if alarmDeadline != deadline {
+                alarm?.cancel()
+                alarmDeadline = deadline
+                if let deadline, deadline > .now {
+                    alarm = Task {
+                        try await Task.sleep(until: deadline, clock: .continuous)
+                        wake()
+                    }
+                }
+            }
+            if timers.isDue || fetches.nextDeadline != nil { wake() }
+        }
+
+        func runReadyTask(in context: JSContext) throws {
+            if try !fetches.deliver(before: timers.nextDeadline, in: context) {
+                try timers.runNext(in: context)
+            }
+        }
+
         func invalidate() {
+            alarm?.cancel()
+            alarm = nil
+            timers.cancelAll()
+            fetches.cancelAll()
+            session = nil
+            modules = nil
+            events = nil
+            textEncoding = nil
+            webAssembly = nil
             context?.invalidate()
             context = nil
         }
 
         private func makeContext(stopped: @escaping @Sendable () -> Bool) -> JSContext {
-            let context = JSContext(limits: limits.execution)
+            let context = JSContext(limits: limits.execution, redactThrownValues: true)
             context.setInterruptionCheck(stopped)
+            DOMException.install(in: context)
+            textEncoding = TextEncodingInstaller(context: context)
+            webAssembly = WebAssemblyHost(context: context)
+            let interfaces = EventInterfaces(context: context)
+            let scope = context.installHostInterface(
+                "WorkerGlobalScope",
+                inheriting: interfaces.targetPrototype
+            )
+            context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
+            Navigator.worker.install(in: context)
+            timers.install(in: context)
+            events = WorkerEvents(object: context.globalObject, events: interfaces)
             context.setGlobal("self", value: .object(context.globalObject))
             context.setHostFunction("close") { [weak self] _ in
                 self?.closeRequested = true
+                return .undefined
+            }
+            context.installStructuredClone()
+            context.setHostFunction("postMessage") { [weak self] arguments in
+                guard let self, let context = self.context else {
+                    throw JSError.host("worker context is closed")
+                }
+                try context.cloneMessage(arguments) { clone in self.emit(.message(clone)) }
                 return .undefined
             }
             self.context = context
@@ -106,10 +220,16 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private let queue = DispatchQueue(label: "browser.dedicated-worker")
     private let state = Mutex(State())
     private let realm: Realm
+    private let onClose: @Sendable () -> Void
 
-    package init(limits: DedicatedWorkerLimits = .init()) {
+    package init(
+        limits: DedicatedWorkerLimits = .init(),
+        onClose: @escaping @Sendable () -> Void = {},
+        emit: @escaping @Sendable (DedicatedWorkerEvent) -> Void = { _ in }
+    ) {
         self.limits = limits
-        realm = Realm(limits: limits)
+        self.onClose = onClose
+        realm = Realm(limits: limits, emit: emit)
     }
 
     deinit {
@@ -119,21 +239,32 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
     /// Schedules a task without moving JavaScript objects across realms.
     package func run(_ source: String) async -> DedicatedWorkerTaskResult {
+        await evaluate { try $0.evaluate(source) }
+    }
+
+    func run(_ script: WorkerScript) async -> DedicatedWorkerTaskResult {
+        await evaluate { [weak self, realm, limits] context in
+            realm.installFetch(for: script, in: context)
+            let modules = WorkerModuleLoader(
+                context: context,
+                script: script,
+                capacity: limits.maximumPendingTasks
+            ) { [weak self] reply in
+                self?.resumeImport(reply)
+            }
+            realm.modules = modules
+            return try modules.execute()
+        }
+    }
+
+    private func evaluate(_ operation: @escaping @Sendable (JSContext) throws -> JSValue) async
+        -> DedicatedWorkerTaskResult
+    {
         await withCheckedContinuation { continuation in
-            let work = Work(source: source) { result in
+            let work = Work(kind: .evaluate(operation), source: nil) { result in
                 continuation.resume(returning: result)
             }
-            let disposition = state.withLock { state -> Submission in
-                guard state.lifecycle == .active else { return .terminated }
-                guard state.work.count < limits.maximumPendingTasks else { return .full }
-                state.work.append(work)
-                guard !state.draining else { return .accepted }
-                state.draining = true
-                return .schedule
-            }
-            switch disposition {
-            case .schedule:
-                queue.async { self.drain() }
+            switch submit(work) {
             case .accepted:
                 break
             case .full:
@@ -143,6 +274,59 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             case .terminated:
                 continuation.resume(returning: .terminated)
             }
+        }
+    }
+
+    package func post(_ clone: JSStructuredClone) throws {
+        if case .full = submit(event(.message(clone))) {
+            throw JSError.budgetExceeded("Maximum pending worker tasks reached")
+        }
+    }
+
+    private func wake() {
+        _ = submit(
+            event(
+                .evaluate { [realm] context in
+                    try realm.runReadyTask(in: context)
+                    return .undefined
+                },
+                source: .host
+            )
+        )
+    }
+
+    private func resumeImport(_ reply: WorkerModuleLoader.Reply?) {
+        let work = event(
+            .evaluate { [realm] _ in
+                try realm.modules?.advance(reply)
+                return .undefined
+            },
+            source: .module
+        )
+        _ = submit(work)
+    }
+
+    private func event(_ kind: WorkKind, source: TaskSource? = nil) -> Work {
+        Work(kind: kind, source: source) { [realm] result in
+            if case .failure(let error) = result { realm.report(error) }
+        }
+    }
+
+    private func submit(_ work: Work) -> Submission {
+        state.withLock { state -> Submission in
+            guard state.lifecycle == .active else { return .terminated }
+            // Reserve one slot for the sole module reply and one for a
+            // coalesced timer/fetch wake. Owner messages cannot starve either.
+            if let source = work.source {
+                guard state.queuedSources.insert(source).inserted else { return .accepted }
+            } else if state.work.count - state.queuedSources.count >= limits.maximumPendingTasks {
+                return .full
+            }
+            state.work.append(work)
+            guard !state.draining else { return .accepted }
+            state.draining = true
+            queue.async { self.drain() }
+            return .accepted
         }
     }
 
@@ -162,7 +346,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
     package var pendingTaskCount: Int { state.withLock { $0.work.count } }
 
-    private enum Submission { case schedule, accepted, full, terminated }
+    private enum Submission { case accepted, full, terminated }
 
     private enum Next {
         case work(Work)
@@ -174,17 +358,29 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         while true {
             switch next() {
             case .work(let work):
-                let result = realm.execute(work.source) { [weak self] in
-                    self?.state.withLock { $0.lifecycle != .active } ?? true
+                let result: DedicatedWorkerTaskResult
+                switch work.kind {
+                case .evaluate(let operation):
+                    result = realm.execute(operation) { [weak self] in
+                        self?.state.withLock { $0.lifecycle != .active } ?? true
+                    }
+                case .message(let clone):
+                    result = realm.deliver(clone) { [weak self] in
+                        self?.state.withLock { $0.lifecycle != .active } ?? true
+                    }
                 }
                 let interrupted = state.withLock { state in
                     guard state.lifecycle == .active else { return true }
                     if realm.didClose { state.lifecycle = .closing }
                     return false
                 }
+                if !interrupted && !realm.didClose {
+                    realm.schedule { [weak self] in self?.wake() }
+                }
                 work.finish(interrupted ? .terminated : result)
             case .terminate(let abandoned):
                 realm.invalidate()
+                onClose()
                 for work in abandoned { work.finish(.terminated) }
                 return
             case .idle:
@@ -209,7 +405,9 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 return .idle
             }
             state.executing = true
-            return .work(state.work.removeFirst())
+            let work = state.work.removeFirst()
+            if let source = work.source { state.queuedSources.remove(source) }
+            return .work(work)
         }
     }
 

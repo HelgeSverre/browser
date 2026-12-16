@@ -95,8 +95,8 @@ private struct ValueInspector {
 }
 
 extension JSObject {
-    fileprivate func dataString(_ name: String) -> String? {
-        guard case .data(.string(let text)) = ownProperty(name)?.slot else { return nil }
+    func dataString(_ name: String) -> String? {
+        guard case .data(.string(let text)) = storage[name]?.slot else { return nil }
         return text
     }
 }

@@ -13,7 +13,7 @@
       "expand": "fill",
       "h": 800,
       "radius": 10,
-      "title": "Bookmarks bottom · folder open",
+      "title": "Bookmarks bottom \u00b7 folder open",
       "w": 1280,
       "x": 4080,
       "y": 1300
@@ -22,7 +22,7 @@
       "expand": "fill",
       "h": 800,
       "radius": 10,
-      "title": "Bookmarks top · folder open",
+      "title": "Bookmarks top \u00b7 folder open",
       "w": 1280,
       "x": 2720,
       "y": 1300
@@ -31,7 +31,7 @@
       "expand": "fill",
       "h": 800,
       "radius": 10,
-      "title": "Window · dark",
+      "title": "Window \u00b7 dark",
       "w": 1280,
       "x": 0,
       "y": 0
@@ -46,7 +46,7 @@
     "Settings.dc.html": {
       "expand": "fill",
       "h": 860,
-      "title": "Settings · dark",
+      "title": "Settings \u00b7 dark",
       "w": 1280,
       "x": 0,
       "y": 3940
@@ -54,7 +54,7 @@
     "SettingsLight.dc.html": {
       "expand": "fill",
       "h": 860,
-      "title": "Settings · light",
+      "title": "Settings \u00b7 light",
       "w": 1280,
       "x": 1360,
       "y": 3940
@@ -72,7 +72,7 @@
       "expand": "fill",
       "h": 800,
       "radius": 10,
-      "title": "Empty state · bookmarks top",
+      "title": "Empty state \u00b7 bookmarks top",
       "w": 1280,
       "x": 5440,
       "y": 1300
@@ -81,7 +81,7 @@
       "expand": "fill",
       "h": 800,
       "radius": 10,
-      "title": "Empty state · bookmarks side",
+      "title": "Empty state \u00b7 bookmarks side",
       "w": 1280,
       "x": 6800,
       "y": 1300
@@ -90,7 +90,7 @@
       "expand": "fill",
       "h": 800,
       "radius": 10,
-      "title": "Window · light",
+      "title": "Window \u00b7 light",
       "w": 1280,
       "x": 1360,
       "y": 0
@@ -99,7 +99,7 @@
       "expand": "fill",
       "h": 800,
       "radius": 10,
-      "title": "Bookmarks side · folder open",
+      "title": "Bookmarks side \u00b7 folder open",
       "w": 1280,
       "x": 0,
       "y": 1300
@@ -107,7 +107,7 @@
     "StartPage.dc.html": {
       "expand": "fill",
       "h": 684,
-      "title": "New tab · dark · arcs",
+      "title": "New tab \u00b7 dark \u00b7 arcs",
       "w": 1280,
       "x": 0,
       "y": 5320
@@ -115,7 +115,7 @@
     "StartPageBlocks.dc.html": {
       "expand": "fill",
       "h": 684,
-      "title": "New tab · dark · blocks",
+      "title": "New tab \u00b7 dark \u00b7 blocks",
       "w": 1280,
       "x": 4080,
       "y": 5320
@@ -123,7 +123,7 @@
     "StartPageBlocksLight.dc.html": {
       "expand": "fill",
       "h": 684,
-      "title": "New tab · light · blocks",
+      "title": "New tab \u00b7 light \u00b7 blocks",
       "w": 1280,
       "x": 5440,
       "y": 5320
@@ -131,7 +131,7 @@
     "StartPageEmpty.dc.html": {
       "expand": "fill",
       "h": 684,
-      "title": "New tab · empty",
+      "title": "New tab \u00b7 empty",
       "w": 1280,
       "x": 2720,
       "y": 5320
@@ -139,7 +139,7 @@
     "StartPageLight.dc.html": {
       "expand": "fill",
       "h": 684,
-      "title": "New tab · light · arcs",
+      "title": "New tab \u00b7 light \u00b7 arcs",
       "w": 1280,
       "x": 1360,
       "y": 5320
@@ -157,6 +157,149 @@
       "w": 1280,
       "x": 4240,
       "y": 2600
+    },
+    "Console.dc.html": {
+      "h": 860,
+      "title": "Console docked at the bottom \u00b7 dark",
+      "w": 1280,
+      "x": 0,
+      "y": 0,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "ConsoleLight.dc.html": {
+      "h": 860,
+      "title": "Console docked at the bottom \u00b7 light",
+      "w": 1280,
+      "x": 1360,
+      "y": 0,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "ConsoleSide.dc.html": {
+      "h": 860,
+      "title": "Console docked at the side",
+      "w": 1280,
+      "x": 2720,
+      "y": 0,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "ConsoleErrors.dc.html": {
+      "h": 860,
+      "title": "Filtered to errors",
+      "w": 1280,
+      "x": 0,
+      "y": 1280,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "ConsoleEmpty.dc.html": {
+      "h": 860,
+      "title": "No messages \u00b7 light",
+      "w": 1280,
+      "x": 1360,
+      "y": 1280,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "ConsoleElements.dc.html": {
+      "h": 860,
+      "title": "Later: Elements panel in the same frame",
+      "w": 1280,
+      "x": 2720,
+      "y": 1280,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "DevtoolsKit.dc.html": {
+      "h": 1000,
+      "title": "Console components \u00b7 dark",
+      "w": 1360,
+      "x": 0,
+      "y": 2560,
+      "page": "devtools"
+    },
+    "DevtoolsKitLight.dc.html": {
+      "h": 1000,
+      "title": "Console components \u00b7 light",
+      "w": 1360,
+      "x": 1440,
+      "y": 2560,
+      "page": "devtools"
+    },
+    "Network.dc.html": {
+      "h": 860,
+      "title": "Network \u00b7 request list \u00b7 dark",
+      "w": 1280,
+      "x": 0,
+      "y": 3980,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "NetworkLight.dc.html": {
+      "h": 860,
+      "title": "Network \u00b7 request list \u00b7 light",
+      "w": 1280,
+      "x": 1360,
+      "y": 3980,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "NetworkEmpty.dc.html": {
+      "h": 860,
+      "title": "Network \u00b7 nothing recorded",
+      "w": 1280,
+      "x": 2720,
+      "y": 3980,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "NetworkHeaders.dc.html": {
+      "h": 860,
+      "title": "Request selected \u00b7 headers",
+      "w": 1280,
+      "x": 0,
+      "y": 4960,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "NetworkResponse.dc.html": {
+      "h": 860,
+      "title": "Request selected \u00b7 response \u00b7 light",
+      "w": 1280,
+      "x": 1360,
+      "y": 4960,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "NetworkTiming.dc.html": {
+      "h": 860,
+      "title": "Request selected \u00b7 timing",
+      "w": 1280,
+      "x": 2720,
+      "y": 4960,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "LinkStatus.dc.html": {
+      "h": 560,
+      "title": "Link address while hovering",
+      "w": 1280,
+      "x": 5600,
+      "y": 2600
     }
   },
   "createdOnFiles": {
@@ -172,7 +315,11 @@
     "t-kit",
     "t-marks",
     "t-window",
-    "t-start"
+    "t-start",
+    "t-console",
+    "t-console-states",
+    "t-console-kit",
+    "t-network"
   ],
   "notes": {
     "t-kit": {
@@ -214,6 +361,42 @@
       "w": 240,
       "x": 0,
       "y": -300
+    },
+    "t-console": {
+      "kind": "title1",
+      "maxW": 4000,
+      "text": "Console in the window",
+      "w": 240,
+      "x": 0,
+      "y": -300,
+      "page": "devtools"
+    },
+    "t-console-states": {
+      "kind": "title1",
+      "maxW": 4000,
+      "text": "States, and a later tool in the same panel",
+      "w": 240,
+      "x": 0,
+      "y": 980,
+      "page": "devtools"
+    },
+    "t-console-kit": {
+      "kind": "title1",
+      "maxW": 2800,
+      "text": "Console components and tokens",
+      "w": 240,
+      "x": 0,
+      "y": 2260,
+      "page": "devtools"
+    },
+    "t-network": {
+      "kind": "title1",
+      "maxW": 4000,
+      "text": "Network: request list and request details",
+      "w": 240,
+      "x": 0,
+      "y": 3680,
+      "page": "devtools"
     }
   },
   "order": [
@@ -235,8 +418,32 @@
     "StartPageLight.dc.html",
     "StartPageEmpty.dc.html",
     "StartPageBlocks.dc.html",
-    "StartPageBlocksLight.dc.html"
+    "StartPageBlocksLight.dc.html",
+    "Console.dc.html",
+    "ConsoleLight.dc.html",
+    "ConsoleSide.dc.html",
+    "ConsoleErrors.dc.html",
+    "ConsoleEmpty.dc.html",
+    "ConsoleElements.dc.html",
+    "DevtoolsKit.dc.html",
+    "DevtoolsKitLight.dc.html",
+    "Network.dc.html",
+    "NetworkLight.dc.html",
+    "NetworkEmpty.dc.html",
+    "NetworkHeaders.dc.html",
+    "NetworkResponse.dc.html",
+    "NetworkTiming.dc.html",
+    "LinkStatus.dc.html"
   ],
-  "pages": [],
+  "pages": [
+    {
+      "id": "shell",
+      "name": "Browser shell"
+    },
+    {
+      "id": "devtools",
+      "name": "Console and developer tools"
+    }
+  ],
   "title": "Browser shell design kit"
 }

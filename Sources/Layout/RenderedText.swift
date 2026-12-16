@@ -1,4 +1,5 @@
 import CoreText
+import DOM
 import Foundation
 import Graphics
 
@@ -14,38 +15,149 @@ public struct TextMatch: Sendable {
 struct TextSource {
     enum Separator { case none, space, block }
     let node: ObjectIdentifier
+    let owner: Node?
+    let command: DrawCommand
+    let bounds: CGRect
     let separator: Separator
+    let selectable: Bool
+    let isVisible: Bool
+    // A hover change can re-cascade the box without reshaping this run.
+    // Text laid out in its own box must not retain itself through its sources.
+    weak var styleSource: Box?
+    var cursor: String { styleSource?["cursor"] ?? "" }
+    var pointerEvents: String { styleSource?["pointer-events"] ?? "" }
 }
 
 final class RenderedText {
-    private struct Run {
+    private final class Run {
+        let source: TextSource
+        let container: ObjectIdentifier
+        let index: Int
         let text: String
+        let length: Int
         let font: CTFont
         let spacing: TextSpacing
         let origin: CGPoint
+        let bounds: CGRect
         let clip: CGRect
         let fixed: Bool
-        let separator: TextSource.Separator
 
-        var line: CTLine {
+        lazy var line: CTLine = {
             CTLineCreateWithAttributedString(attributedText(text, font: font, spacing: spacing))
+        }()
+        private lazy var hasMixedDirections: Bool = {
+            var containsLeftToRight = false
+            var containsRightToLeft = false
+            for value in CTLineGetGlyphRuns(line) as NSArray {
+                if CTRunGetStatus(value as! CTRun).contains(.rightToLeft) {
+                    containsRightToLeft = true
+                } else {
+                    containsLeftToRight = true
+                }
+            }
+            return containsLeftToRight && containsRightToLeft
+        }()
+
+        init?(
+            _ source: TextSource,
+            container: ObjectIdentifier,
+            index: Int,
+            content: CGRect,
+            clip: CGRect,
+            fixed: Bool
+        ) {
+            guard case .text(let value, let font, _, let point, let spacing) = source.command else {
+                return nil
+            }
+            self.source = source
+            self.container = container
+            self.index = index
+            text = value
+            length = value.utf16.count
+            self.font = font
+            self.spacing = spacing
+            origin = CGPoint(x: content.minX + point.x, y: content.minY + point.y)
+            bounds = source.bounds.offsetBy(dx: content.minX, dy: content.minY).intersection(clip)
+            self.clip = clip
+            self.fixed = fixed
         }
 
-        func rect(for range: NSRange, in line: CTLine) -> CGRect {
+        func rect(for range: NSRange) -> CGRect {
             let start = CTLineGetOffsetForStringIndex(line, range.location, nil)
             let end = CTLineGetOffsetForStringIndex(line, NSMaxRange(range), nil)
+            return rect(from: min(start, end), to: max(start, end))
+        }
+
+        private func rect(from start: Double, to end: Double) -> CGRect {
             let ascent = CTFontGetAscent(font)
             return CGRect(
-                x: origin.x + min(start, end),
+                x: origin.x + start,
                 y: origin.y - ascent,
-                width: abs(end - start),
+                width: end - start,
                 height: ascent + CTFontGetDescent(font)
             ).intersection(clip)
         }
+
+        func selectionRects(for range: NSRange) -> [CGRect] {
+            if range.length == length { return [bounds] }
+            guard hasMixedDirections else { return [rect(for: range)] }
+            // Core Text enumerates both edges of each character in visual order. A
+            // logical substring can occupy multiple separated intervals on that line.
+            var rects: [CGRect] = []
+            var previous: (offset: Double, index: Int)?
+            var selected: (start: Double, end: Double)?
+            CTLineEnumerateCaretOffsets(line) { offset, index, _, _ in
+                defer { previous = (offset, index) }
+                guard let previous, previous.offset < offset else { return }
+                let characters = min(previous.index, index)...max(previous.index, index)
+                if characters.overlaps(range.location...(NSMaxRange(range) - 1)) {
+                    selected = (selected?.start ?? previous.offset, offset)
+                } else if let interval = selected {
+                    rects.append(self.rect(from: interval.start, to: interval.end))
+                    selected = nil
+                }
+            }
+            if let selected {
+                rects.append(rect(from: selected.start, to: selected.end))
+            }
+            return rects
+        }
+
+        func viewportRect(_ rect: CGRect, scroll: Double) -> CGRect {
+            fixed ? rect : rect.offsetBy(dx: 0, dy: -scroll)
+        }
+
+        func offset(at x: Double) -> Int {
+            let x = x - origin.x
+            let index = CTLineGetStringIndexForPosition(line, CGPoint(x: x, y: 0))
+            if index != kCFNotFound { return index }
+            let start = CTLineGetOffsetForStringIndex(line, 0, nil)
+            let end = CTLineGetOffsetForStringIndex(line, length, nil)
+            return abs(x - start) <= abs(x - end) ? 0 : length
+        }
+    }
+
+    private struct AtomicGroup {
+        let range: Range<Int>
+        let exceptions: [Range<Int>]
+    }
+
+    private final class OpenGroup {
+        var exceptions: [Range<Int>] = []
+    }
+
+    private struct BoxRegion {
+        let bounds: CGRect
+        let fixed: Bool
+        let preventsSelection: Bool
     }
 
     private let text: NSString
     private let runs: [(range: NSRange, run: Run)]
+    private let viewport: CGRect
+    private let atomicGroups: [AtomicGroup]
+    private let boxRegions: [BoxRegion]
+    private let all: TextSelection?
     private var lastQuery = ""
     private var matches: [TextMatch] = []
 
@@ -55,7 +167,10 @@ final class RenderedText {
         var sources: [ObjectIdentifier: [Run]] = [:]
         let string = NSMutableString()
         var ordered: [(NSRange, Run)] = []
-        func visit(_ box: Box, clip: CGRect, fixed: Bool) {
+        var atomicGroups: [AtomicGroup] = []
+        var boxRegions: [BoxRegion] = []
+        func visit(_ box: Box, clip: CGRect, fixed: Bool, atom: OpenGroup? = nil) {
+            let initialRun = ordered.count
             let id = ObjectIdentifier(box.node)
             guard !box.isGenerated, let frame = frames[id],
                 !["hidden", "collapse"].contains(box["visibility"]),
@@ -63,60 +178,76 @@ final class RenderedText {
             else { return }
             let fixed = fixed || box["position"] == "fixed"
             var clip = box["position"] == "fixed" ? CGRect(origin: .zero, size: viewport) : clip
+            if box.node.tag != "#text", box["pointer-events"] != "none" {
+                let bounds = frame.intersection(clip)
+                if !bounds.isEmpty {
+                    boxRegions.append(
+                        BoxRegion(
+                            bounds: bounds,
+                            fixed: fixed,
+                            preventsSelection: box.usedUserSelect == .none
+                        )
+                    )
+                }
+            }
             if box.clipsContents { clip = clip.intersection(frame.inset(by: box.border)) }
             let content = box.contentBox(in: frame)
-            if !box.textSources.isEmpty {
-                var iterator = box.textSources.makeIterator()
-                func collect(_ commands: [DrawCommand]) {
-                    for command in commands {
-                        switch command {
-                        case .group(_, _, let children): collect(children)
-                        case .text(let value, let font, _, let point, let spacing):
-                            guard let source = iterator.next() else { return }
-                            sources[source.node, default: []].append(
-                                Run(
-                                    text: value,
-                                    font: font,
-                                    spacing: spacing,
-                                    origin: CGPoint(x: content.minX + point.x, y: content.minY + point.y),
-                                    clip: clip,
-                                    fixed: fixed,
-                                    separator: source.separator
-                                )
-                            )
-                        default: break
-                        }
-                    }
+            for (index, source) in box.textSources.enumerated() where source.isVisible {
+                if let run = Run(
+                    source,
+                    container: id,
+                    index: index,
+                    content: content,
+                    clip: clip,
+                    fixed: fixed
+                ) {
+                    sources[source.node, default: []].append(run)
                 }
-                collect(box.lines)
             }
             if let fragments = sources.removeValue(forKey: id) {
                 for run in fragments {
                     if string.length > 0 {
-                        switch run.separator {
+                        switch run.source.separator {
                         case .block: string.append("\n")
                         case .space: string.append(" ")
                         case .none: break
                         }
                     }
-                    let range = NSRange(location: string.length, length: run.text.utf16.count)
+                    let range = NSRange(location: string.length, length: run.length)
                     string.append(run.text)
                     ordered.append((range, run))
                 }
             }
-            for child in box.children { visit(child, clip: clip, fixed: fixed) }
+            let group = box.usedUserSelect == .all ? (atom ?? OpenGroup()) : nil
+            for child in box.children { visit(child, clip: clip, fixed: fixed, atom: group) }
+            guard initialRun < ordered.count else { return }
+            let range = ordered[initialRun].0.location..<string.length
+            // Include exceptions anywhere below an uninterrupted chain of `all` boxes.
+            if let group, atom == nil {
+                atomicGroups.append(AtomicGroup(range: range, exceptions: group.exceptions))
+            } else if group == nil {
+                atom?.exceptions.append(range)
+            }
         }
         visit(root, clip: .infinite, fixed: false)
         text = string
         runs = ordered
+        self.viewport = CGRect(origin: .zero, size: viewport)
+        self.atomicGroups = atomicGroups
+        self.boxRegions = boxRegions
+        if let first = ordered.first(where: { $0.1.source.selectable }),
+            let last = ordered.last(where: { $0.1.source.selectable })
+        {
+            all = TextSelection(anchor: first.0.location, focus: NSMaxRange(last.0))
+        } else {
+            all = nil
+        }
     }
 
     func matches(for query: String) -> [TextMatch] {
         if query == lastQuery { return matches }
         lastQuery = query
         matches = []
-        // Multiple hits in one long word share one shaping pass.
-        var shaped: (span: NSRange, line: CTLine)?
         var cursor = 0
         var start = 0
         while start < text.length {
@@ -133,14 +264,7 @@ final class RenderedText {
                 if span.location >= start { break }
                 var part = NSIntersectionRange(range, span)
                 part.location -= span.location
-                let line: CTLine
-                if let shaped, shaped.span == span {
-                    line = shaped.line
-                } else {
-                    line = run.line
-                    shaped = (span, line)
-                }
-                let rect = run.rect(for: part, in: line)
+                let rect = run.rect(for: part)
                 if !rect.isEmpty { rects.append(rect) }
             }
             if !rects.isEmpty {
@@ -148,5 +272,175 @@ final class RenderedText {
             }
         }
         return matches
+    }
+
+    func selectAll() -> TextSelection? { all }
+
+    func preventsSelection(at point: CGPoint, scroll: Double) -> Bool {
+        if let index = run(at: point, scroll: scroll) { return !runs[index].run.source.selectable }
+        return boxRegions.last {
+            let rect = $0.fixed ? $0.bounds : $0.bounds.offsetBy(dx: 0, dy: -scroll)
+            return rect.contains(point)
+        }?.preventsSelection ?? false
+    }
+
+    func selection(at point: CGPoint, scroll: Double) -> TextSelection? {
+        guard let index = run(at: point, scroll: scroll), runs[index].run.source.selectable else {
+            return nil
+        }
+        let span = runs[index].range
+        let contents = span.location..<NSMaxRange(span)
+        if let atom = atomicGroups.first(where: {
+            $0.range.contains(contents.lowerBound) && !isExempt(contents, in: $0)
+        }) {
+            return TextSelection(anchor: atom.range.lowerBound, focus: atom.range.upperBound)
+        }
+        let offset = position(in: index, at: point.x)
+        return TextSelection(anchor: offset, focus: offset)
+    }
+
+    func position(at point: CGPoint, scroll: Double, extendingFrom anchor: Int? = nil) -> Int? {
+        guard let index = run(at: point, scroll: scroll, nearest: anchor != nil) else { return nil }
+        if runs[index].run.source.selectable { return position(in: index, at: point.x) }
+        guard let anchor else { return nil }
+        // Clamp to the corresponding edge of a non-selectable stretch.
+        let before = runs[index].range.location >= anchor
+        var edge = index
+        if before {
+            while edge > 0, !runs[edge - 1].run.source.selectable { edge -= 1 }
+            return runs[edge].range.location
+        }
+        while edge + 1 < runs.count, !runs[edge + 1].run.source.selectable { edge += 1 }
+        return NSMaxRange(runs[edge].range)
+    }
+
+    func selectedText(in selection: TextSelection) -> String {
+        guard let range = selectedRange(selection) else { return "" }
+        let start = starting(at: range.location)
+        let intersecting = runs[start...].prefix { $0.range.location < NSMaxRange(range) }
+        if intersecting.allSatisfy({ $0.run.source.selectable }) {
+            return text.substring(with: range)
+        }
+        var result = ""
+        var separator = TextSource.Separator.none
+        var end: Int?
+        for (span, run) in intersecting {
+            if let end, span.location > end {
+                if run.source.separator == .block {
+                    separator = .block
+                } else if separator == .none, run.source.separator == .space {
+                    separator = .space
+                }
+            }
+            end = NSMaxRange(span)
+            guard run.source.selectable else { continue }
+            if !result.isEmpty {
+                switch separator {
+                case .block: result.append("\n")
+                case .space: result.append(" ")
+                case .none: break
+                }
+            }
+            result += text.substring(with: NSIntersectionRange(range, span))
+            separator = .none
+        }
+        return result
+    }
+
+    func fragments(for selection: TextSelection, scroll: Double) -> [TextSelectionFragment] {
+        guard let range = selectedRange(selection) else { return [] }
+        var fragments: [TextSelectionFragment] = []
+        for (span, run) in runs[starting(at: range.location)...] {
+            if span.location >= NSMaxRange(range) { break }
+            guard run.source.selectable,
+                run.viewportRect(run.bounds, scroll: scroll).intersects(viewport)
+            else { continue }
+            let intersection = NSIntersectionRange(range, span)
+            let local = NSRange(location: intersection.location - span.location, length: intersection.length)
+            for bounds in run.selectionRects(for: local) {
+                let rect = run.viewportRect(bounds, scroll: scroll).intersection(viewport)
+                if rect.isEmpty { continue }
+                fragments.append(
+                    TextSelectionFragment(
+                        rect: rect,
+                        node: run.source.owner.map(ObjectIdentifier.init) ?? run.source.node,
+                        sourceNode: run.source.node,
+                        range: intersection,
+                        container: run.container,
+                        runIndex: run.index
+                    )
+                )
+            }
+        }
+        return fragments
+    }
+
+    private func run(at point: CGPoint, scroll: Double, nearest: Bool = false) -> Int? {
+        guard point.x.isFinite, point.y.isFinite, scroll.isFinite, nearest || viewport.contains(point) else {
+            return nil
+        }
+        var best: (index: Int, vertical: CGFloat, horizontal: CGFloat)?
+        for (index, entry) in runs.enumerated() where entry.run.source.pointerEvents != "none" {
+            let rect = entry.run.viewportRect(entry.run.bounds, scroll: scroll).intersection(viewport)
+            if rect.isEmpty { continue }
+            let dy = max(rect.minY - point.y, point.y - rect.maxY, 0)
+            let dx = max(rect.minX - point.x, point.x - rect.maxX, 0)
+            if !nearest, dx > 0 || dy > 0 { continue }
+            if let best {
+                if (dy, dx) > (best.vertical, best.horizontal) { continue }
+                if (dy, dx) == (best.vertical, best.horizontal), runs[best.index].run.fixed, !entry.run.fixed
+                {
+                    continue
+                }
+            }
+            best = (index, dy, dx)
+        }
+        return best?.index
+    }
+
+    private func position(in index: Int, at x: Double) -> Int {
+        let (span, run) = runs[index]
+        let offset = span.location + run.offset(at: x)
+        guard offset < text.length else { return text.length }
+        let cluster = text.rangeOfComposedCharacterSequence(at: offset)
+        guard cluster.location != offset else { return offset }
+        let left = max(cluster.location - span.location, 0)
+        let right = min(NSMaxRange(cluster) - span.location, span.length)
+        let localX = x - run.origin.x
+        let start = CTLineGetOffsetForStringIndex(run.line, left, nil)
+        let end = CTLineGetOffsetForStringIndex(run.line, right, nil)
+        return abs(localX - start) <= abs(localX - end) ? cluster.location : NSMaxRange(cluster)
+    }
+
+    private func selectedRange(_ selection: TextSelection) -> NSRange? {
+        let low = min(max(0, min(selection.anchor, selection.focus)), text.length)
+        let high = min(max(0, max(selection.anchor, selection.focus)), text.length)
+        guard low < high else { return nil }
+        let start = text.rangeOfComposedCharacterSequence(at: low).location
+        let end = NSMaxRange(text.rangeOfComposedCharacterSequence(at: high - 1))
+        var range = start..<end
+        for atom in atomicGroups where atom.range.overlaps(range) && !isExempt(range, in: atom) {
+            range =
+                min(range.lowerBound, atom.range.lowerBound)..<max(range.upperBound, atom.range.upperBound)
+        }
+        return NSRange(location: range.lowerBound, length: range.count)
+    }
+
+    private func isExempt(_ range: Range<Int>, in atom: AtomicGroup) -> Bool {
+        atom.exceptions.contains { $0.lowerBound <= range.lowerBound && $0.upperBound >= range.upperBound }
+    }
+
+    private func starting(at offset: Int) -> Int {
+        var lower = 0
+        var upper = runs.count
+        while lower < upper {
+            let mid = lower + (upper - lower) / 2
+            if NSMaxRange(runs[mid].range) <= offset {
+                lower = mid + 1
+            } else {
+                upper = mid
+            }
+        }
+        return lower
     }
 }

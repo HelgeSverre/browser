@@ -31,7 +31,7 @@ final class BrowserTab: Hashable {
     }
 
     enum Change: Equatable {
-        case title, load, address, history, focus, page, audio
+        case title, load, address, history, focus, page, audio, console
     }
 
     let id: TabID
@@ -71,6 +71,11 @@ final class BrowserTab: Hashable {
     /// The page the shell draws in place of a document. Nil while the tab shows the web.
     private(set) var page: InternalPage? {
         didSet { if page != oldValue { host?.tab(self, changed: .page) } }
+    }
+
+    /// The console of the document shown. Nil for a page the shell draws and until a console exists.
+    var console: ConsoleFeed? {
+        didSet { host?.tab(self, changed: .console) }
     }
 
     init(id: TabID = TabID(), session: BrowserSession, profile: UserProfile, downloads: DownloadList) {
@@ -175,10 +180,26 @@ final class BrowserTab: Hashable {
         }
     }
 
+    /// The address a link in the tab's document opens.
+    func destination(of href: String) -> URL? {
+        current.flatMap { Self.destination(of: href, from: $0) }
+    }
+
+    /// The address a link opens from a document at `base`. Spaces and control characters around the
+    /// link's address are ignored, and an empty one is the document itself without its fragment, as
+    /// the URL standard parses them.
+    nonisolated static func destination(of href: String, from base: URL) -> URL? {
+        let trimmed = href.trimmingCharacters(in: CharacterSet(charactersIn: "\u{0}"..."\u{20}"))
+        guard !trimmed.isEmpty else {
+            var components = URLComponents(url: base, resolvingAgainstBaseURL: true)
+            components?.fragment = nil
+            return components?.url
+        }
+        return URL(string: trimmed, relativeTo: base)?.absoluteURL
+    }
+
     private func follow(_ href: String, disposition: Viewport.LinkDisposition) {
-        guard let current, let url = URL(string: href, relativeTo: current)?.absoluteURL,
-            url.isWebAddress
-        else { return }
+        guard let current, let url = destination(of: href), url.isWebAddress else { return }
         switch disposition {
         case .currentTab: navigate(url, action: .initiatedBy(current))
         case .newTab, .backgroundTab:
@@ -239,6 +260,7 @@ final class BrowserTab: Hashable {
         observeAudio(nil)
         viewport.stop()
         icon = nil
+        console = nil
         self.page = page
         history.commit(page.url, replacing: entry)
         host?.tab(self, changed: .history)
@@ -301,6 +323,8 @@ final class BrowserTab: Hashable {
                 history.commit(page.url, replacing: entry)
                 icon = page.icon.map { NSImage(cgImage: $0, size: .zero) }
                 observeAudio(page.audio)
+                // ADAPTER POINT (#346): a fresh document has a console of its own, which is read here.
+                console = nil
                 if self.page != nil {
                     self.page = nil
                     request(.page)

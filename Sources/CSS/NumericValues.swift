@@ -10,6 +10,45 @@ package func cssNumber(_ text: String) -> Double? {
     return value
 }
 
+package enum CSSFontWeight {
+    package static let normal = 400.0
+    private static let bold = 700.0
+
+    static func number(_ input: String) -> Double? {
+        guard let value = cssNumber(input), (1...1000).contains(value) else { return nil }
+        return value
+    }
+
+    static func absolute(_ input: String) -> Double? {
+        switch input.lowercased() {
+        case "normal": return normal
+        case "bold": return bold
+        default: return number(input)
+        }
+    }
+
+    /// CSS Fonts §2.2.1 uses the parent's computed weight before face selection.
+    static func computed(_ input: String?, inheriting inherited: String?) -> String {
+        guard let input else { return CSSPropertyValue.serialize(normal) }
+        if input == inherited { return input }
+        if let weight = absolute(input) { return CSSPropertyValue.serialize(weight) }
+        let parent = inherited.flatMap(absolute) ?? normal
+        let weight: Double =
+            switch (input.lowercased(), parent) {
+            case ("bolder", ..<350): normal
+            case ("bolder", ..<550): bold
+            case ("bolder", _): max(900, parent)
+            case ("lighter", ..<550): min(100, parent)
+            case ("lighter", ..<750): normal
+            case ("lighter", _): bold
+            case ("initial", _): normal
+            // A value invalid after var() substitution inherits like unset.
+            default: parent
+            }
+        return CSSPropertyValue.serialize(weight)
+    }
+}
+
 /// Parses and serializes primitive specified values before CSSOM exposes them.
 ///
 /// CSS property grammars are intentionally not all centralized here.  The
@@ -47,7 +86,7 @@ enum CSSPropertyValue {
             if ["normal", "bold", "bolder", "lighter"].contains(input.lowercased()) {
                 return input.lowercased()
             }
-            return normalizedBoundedNumber(input, minimum: 1, maximum: 1000)
+            return CSSFontWeight.number(input).map(serialize)
         case "opacity":
             if input.contains("(") { return mathFunction(input) }
             guard let value = primitive(input), value.unit.isEmpty || value.unit == "%" else { return nil }
@@ -164,12 +203,6 @@ enum CSSPropertyValue {
         "translatex", "translatey", "translatez",
     ]
 
-    private static func normalizedBoundedNumber(_ input: String, minimum: Double, maximum: Double) -> String?
-    {
-        guard let number = cssNumber(input), (minimum...maximum).contains(number) else { return nil }
-        return serialize(number)
-    }
-
     private static func containsMalformedDecimal(_ input: String) -> Bool {
         input.contains(/[0-9]\.(?![0-9])/)
     }
@@ -181,7 +214,7 @@ enum CSSPropertyValue {
         return (value, input[match.range.upperBound...].lowercased())
     }
 
-    private static func serialize(_ number: Double) -> String {
+    fileprivate static func serialize(_ number: Double) -> String {
         if let integer = Int(exactly: number) { return String(integer) }
         return String(format: "%.15g", locale: Locale(identifier: "en_US_POSIX"), number)
     }

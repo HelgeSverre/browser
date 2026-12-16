@@ -11,6 +11,8 @@ final class JSParser {
         let isFunction: Bool
         var isAsync = false
         var allowsAwait = false
+        var isGenerator = false
+        var allowsYield = false
         var usesArguments = false
         /// The body has its own `"use strict"` directive.
         var hasStrictDirective = false
@@ -45,9 +47,9 @@ final class JSParser {
         var declarations = JSDeclarations()
         var lexicalNames: Set<String> = []
         var functionNames: Set<String> = []
-        /// Async function declarations are lexical declarations even in sloppy blocks.
+        /// Async and generator functions stay lexical even in sloppy blocks.
         /// Ordinary functions can use the Annex B block-declaration extension instead.
-        var asyncFunctionNames: Set<String> = []
+        var lexicalFunctionNames: Set<String> = []
         /// `var` names declared in this block or in a block nested inside it.
         var varNames: Set<String> = []
 
@@ -134,6 +136,7 @@ final class JSParser {
 
     let tokens: [JSToken]
     let maximumTokens: Int
+    var sourcePositions: [JSSourcePosition]?
     var index = 0
     var state: FunctionState
     // Depth limits bound the grammar independently of the native stack.
@@ -150,6 +153,7 @@ final class JSParser {
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
     var moduleRequests: [String] = []
+    var topLevelAwaitTokenIndex: Int?
     let privateNames: PrivateNames
 
     /// What the code around a direct `eval` allows the evaluated source to refer to.
@@ -236,6 +240,11 @@ final class JSParser {
             var seen = Set<String>()
             program.moduleRequests = moduleRequests.filter { seen.insert($0).inserted }
             try validateModule(program)
+            if let topLevelAwaitTokenIndex {
+                var failure = JSSyntaxFailure.unsupported("top-level await")
+                failure.tokenIndex = topLevelAwaitTokenIndex
+                throw failure
+            }
         }
         return program
     }
@@ -340,11 +349,13 @@ final class JSParser {
             throw JSSyntaxFailure("the reserved word '\(name)' cannot be spelled with an escape")
         }
         if goal == .module, name == "await" {
-            if !state.isFunction { throw JSSyntaxFailure.unsupported("top-level await") }
             throw JSSyntaxFailure("'await' is reserved in modules")
         }
         if state.isAsync, name == "await" {
             throw JSSyntaxFailure("'await' cannot be used in an async function")
+        }
+        if state.isGenerator, name == "yield" {
+            throw JSSyntaxFailure("'yield' is reserved in generator functions")
         }
         if state.strict, JSParser.strictReservedWords.contains(name) {
             throw JSSyntaxFailure("'\(name)' is reserved in strict mode code")
@@ -357,6 +368,9 @@ final class JSParser {
     func checkBindingName(_ name: String) throws {
         if state.isAsync, name == "await" {
             throw JSSyntaxFailure("'await' cannot be bound in an async function")
+        }
+        if state.isGenerator, name == "yield" {
+            throw JSSyntaxFailure("'yield' cannot be bound in a generator function")
         }
         if state.strict, name == "eval" || name == "arguments" {
             throw JSSyntaxFailure("'\(name)' cannot be bound in strict mode code")
@@ -420,20 +434,21 @@ final class JSParser {
             block.varNames.insert(name)
             block.functionNames.insert(name)
         } else {
+            let isLexical = state.strict || node.isAsync || node.isGenerator
             if block.lexicalNames.contains(name) || block.varNames.contains(name)
                 || block.catchParameters.contains(name)
-                || ((state.strict || node.isAsync || block.asyncFunctionNames.contains(name))
+                || ((isLexical || block.lexicalFunctionNames.contains(name))
                     && block.functionNames.contains(name))
             {
                 throw JSSyntaxFailure("'\(name)' has already been declared")
             }
             block.functionNames.insert(name)
-            if node.isAsync { block.asyncFunctionNames.insert(name) }
+            if isLexical { block.lexicalFunctionNames.insert(name) }
             // Annex B.3.3 only applies to ordinary block-level function declarations.
             let conflicts = state.blocks.dropLast().contains {
                 $0.lexicalNames.contains(name) || $0.catchParameters.contains(name)
             }
-            if !state.strict, !node.isAsync, !conflicts, !state.parameters.contains(name) {
+            if !isLexical, !conflicts, !state.parameters.contains(name) {
                 node.hoistsToVarScope = true
                 if state.varSet.insert(name).inserted { state.varNames.append(name) }
             }

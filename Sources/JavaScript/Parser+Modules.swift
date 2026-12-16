@@ -103,6 +103,7 @@ extension JSParser {
         if isDefault, !hasNamedDefaultDeclaration {
             try declareLexical("*default*", isConstant: true)
             let value = try assignment()
+            value.inferName("default")
             try consumeSemicolon()
             moduleExports.append(.local(exportedName: "default", localName: "*default*"))
             return .moduleDefault(value)

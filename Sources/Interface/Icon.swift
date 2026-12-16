@@ -5,6 +5,7 @@ public enum Icon: CaseIterable, Sendable {
     case back, forward, reload, download, sidebar, more
     case search, star, close, plus, check, chevronRight, chevronDown
     case folder, audio, muted, appearance, tabs, bookmark, shield, history, sliders
+    case terminal, errorMark, warningMark, infoMark, chevronLeft, clear, filter, dockSide, dockBottom
 
     /// The side of the box the paths are drawn in.
     public static let box: CGFloat = 24
@@ -12,7 +13,7 @@ public enum Icon: CaseIterable, Sendable {
     /// Stroke width in box units.
     public var lineWidth: CGFloat {
         switch self {
-        case .close, .chevronRight, .chevronDown: 2
+        case .close, .chevronRight, .chevronDown, .chevronLeft, .errorMark, .warningMark, .infoMark: 2
         case .check, .more: 3
         default: 1.75
         }
@@ -49,6 +50,15 @@ public enum Icon: CaseIterable, Sendable {
         case .shield: PathData.path("M12 3l8 3v6c0 4.5-3.2 7.9-8 9-4.8-1.1-8-4.5-8-9V6z")
         case .history: PathData.path("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2")
         case .sliders: PathData.path("M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4")
+        case .terminal: PathData.path("M4 5h16v14H4zM8 10l3 2.5L8 15M13 15h3")
+        case .errorMark: PathData.path("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9l6 6M15 9l-6 6")
+        case .warningMark: PathData.path("M12 4l9 16H3l9-16zM12 10v4M12 17v.5")
+        case .infoMark: PathData.path("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7.5v.5")
+        case .chevronLeft: PathData.path("M15 6l-6 6 6 6")
+        case .clear: PathData.path("M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM6.5 6.5l11 11")
+        case .filter: PathData.path("M4 6h16M7 12h10M10 18h4")
+        case .dockSide: PathData.path("M4 5h16v14H4zM14 5v14")
+        case .dockBottom: PathData.path("M4 5h16v14H4zM4 14h16")
         }
     }
 

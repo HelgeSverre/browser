@@ -371,7 +371,9 @@ struct TooltipTests {
         #expect(text.accessibilityRole() == .staticText)
         #expect(text.accessibilityLabel() == "Reload  ⌘R")
         #expect(text.accessibilityValue() as? String == "Reload  ⌘R")
-        #expect(text.subviews.allSatisfy { !$0.isAccessibilityElement() })
+        #expect(text.accessibilityIdentifier() == "tooltip.text")
+        // The lines are drawn by labels whose cells would otherwise be read a second time.
+        #expect(NSAccessibility.unignoredChildren(from: text.accessibilityChildren() ?? []).isEmpty)
         #expect(surface.accessibilityLabel() == "Reload  ⌘R")
     }
 

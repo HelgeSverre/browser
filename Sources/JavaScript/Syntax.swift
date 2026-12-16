@@ -42,6 +42,7 @@ final class JSFunctionNode {
     var strict = false
     var isArrow = false
     var isAsync = false
+    var isGenerator = false
     /// The script or module that supplied this function's source text.
     var dynamicImportReferrer: JSDynamicImportReferrer?
     /// A named function expression binds its own name in a scope around its closure.
@@ -207,6 +208,7 @@ indirect enum JSExpression {
     case function(JSFunctionNode)
     case unary(String, JSExpression)
     case `await`(JSExpression)
+    case `yield`(JSExpression?)
     case importMeta
     /// `import(specifier[, options])`.
     case dynamicImport(JSExpression, JSExpression?)
@@ -214,10 +216,10 @@ indirect enum JSExpression {
     case sequence([JSExpression])
     case assignment(JSExpression, String, JSExpression)
     case member(JSExpression, JSExpression)
-    case call(JSExpression, [JSExpression])
+    case call(JSExpression, [JSExpression], JSSourcePosition?)
     case new(JSExpression, [JSExpression])
     case optionalMember(JSExpression, JSExpression)
-    case optionalCall(JSExpression, [JSExpression])
+    case optionalCall(JSExpression, [JSExpression], JSSourcePosition?)
     /// The extent of an optional chain. A short-circuit inside it produces `undefined` here.
     case optionalChain(JSExpression)
     case update(JSExpression, delta: Double, prefix: Bool)
@@ -241,6 +243,7 @@ indirect enum JSExpression {
 }
 
 indirect enum JSStatement {
+    case located(JSSourcePosition, JSStatement)
     case expression(JSExpression)
     case block(JSBlockNode)
     case variable(JSVariableKind, [JSVariableDeclarator])

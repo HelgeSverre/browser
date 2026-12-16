@@ -3,39 +3,38 @@ import JavaScript
 
 extension ScriptBridge {
     func installNodeTraversal(on object: JSObject, node: Node) {
-        let children = makeCollection(named: false) { [weak node] in node?.children ?? [] }
-        object.defineAccessor("childNodes", getter: { children })
-        object.defineAccessor(
-            "firstChild",
-            getter: { [weak self, weak node] in
-                self?.wrap(node?.children.first) ?? .null
+        func relation(_ name: String, _ path: KeyPath<Node, Node?>) {
+            object.defineAccessor(name) { [weak self, weak node] in
+                self?.wrap(node?[keyPath: path]) ?? .null
             }
-        )
-        object.defineAccessor(
-            "lastChild",
-            getter: { [weak self, weak node] in
-                self?.wrap(node?.children.last) ?? .null
-            }
-        )
-        object.defineAccessor(
-            "previousSibling",
-            getter: { [weak self, weak node] in
-                guard let self, let node else { return .null }
-                return self.wrap(self.previousSibling(of: node))
-            }
-        )
-        object.defineAccessor(
-            "nextSibling",
-            getter: { [weak self, weak node] in
-                guard let self, let node else { return .null }
-                return self.wrap(self.nextSibling(of: node))
-            }
-        )
+        }
+
+        let childNodes = makeCollection(named: false) { [weak node] in node?.children ?? [] }
+        object.defineAccessor("childNodes", getter: { childNodes })
+        relation("firstChild", \.children.first)
+        relation("lastChild", \.children.last)
+        relation("previousSibling", \.previousSibling)
+        relation("nextSibling", \.nextSibling)
         object.defineHostFunction("hasChildNodes") { [weak node] _ in
             .boolean(!(node?.children.isEmpty ?? true))
         }
 
-        let type = nodeType(of: node)
+        if node.isElement || node.tag == "#document" {
+            let children = makeCollection { [weak node] in node?.elementChildren ?? [] }
+            object.defineAccessor("children", getter: { children })
+            relation("firstElementChild", \.firstElementChild)
+            relation("lastElementChild", \.lastElementChild)
+            object.defineAccessor("childElementCount") { [weak node] in
+                .number(Double(node?.childElementCount ?? 0))
+            }
+        }
+        let isCharacterData = node.tag == "#text" || node.tag == "#comment"
+        if node.isElement || isCharacterData {
+            relation("previousElementSibling", \.previousElementSibling)
+            relation("nextElementSibling", \.nextElementSibling)
+        }
+
+        let type = node.nodeType
         let name = nodeName(of: node)
         object.defineAccessor("nodeType", getter: { .number(Double(type)) })
         object.defineAccessor("nodeName", getter: { .string(name) })
@@ -47,7 +46,7 @@ extension ScriptBridge {
             }
         )
 
-        guard node.tag == "#text" || node.tag == "#comment" else {
+        guard isCharacterData else {
             object.defineAccessor("nodeValue", getter: { .null })
             return
         }
@@ -66,29 +65,6 @@ extension ScriptBridge {
         object.defineAccessor("data", getter: { .string(node.data) }, setter: setData)
         object.defineAccessor("nodeValue", getter: { .string(node.data) }, setter: setData)
         object.defineAccessor("length", getter: { .number(Double(node.data.utf16.count)) })
-    }
-
-    private func previousSibling(of node: Node) -> Node? {
-        guard let parent = node.parent,
-            let index = parent.children.firstIndex(where: { $0 === node }), index > 0
-        else { return nil }
-        return parent.children[index - 1]
-    }
-
-    private func nextSibling(of node: Node) -> Node? {
-        guard let parent = node.parent,
-            let index = parent.children.firstIndex(where: { $0 === node }), index + 1 < parent.children.count
-        else { return nil }
-        return parent.children[index + 1]
-    }
-
-    private func nodeType(of node: Node) -> Int {
-        switch node.tag {
-        case "#document": 9
-        case "#text": 3
-        case "#comment": 8
-        default: 1
-        }
     }
 
     private func nodeName(of node: Node) -> String {

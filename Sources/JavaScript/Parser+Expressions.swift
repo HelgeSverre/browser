@@ -11,6 +11,16 @@ extension JSParser {
 
     func assignment(allowIn: Bool = true) throws -> JSExpression {
         try recursing {
+            if case .identifier("yield") = current.kind, !current.escaped, state.allowsYield {
+                advance()
+                if current.newlineBefore { return .yield(nil) }
+                if consume("*") { throw JSSyntaxFailure.unsupported("yield delegation") }
+                if case .punctuator(let token) = current.kind, [";", "}", ")", "]", ",", ":"].contains(token)
+                {
+                    return .yield(nil)
+                }
+                return .yield(try assignment(allowIn: allowIn))
+            }
             if let head = try arrowHead() { return try arrowFunction(head, allowIn: allowIn) }
             let start = index
             let left = try conditional(allowIn: allowIn)
@@ -93,10 +103,13 @@ extension JSParser {
     private func binary(minimumPrecedence: Int, allowIn: Bool) throws -> JSExpression {
         let start = index
         var left = try binaryOperand(minimumPrecedence: minimumPrecedence, allowIn: allowIn)
-        if isPunctuator("**"), Self.unaryOperator(tokens[start].kind) != nil {
-            throw JSSyntaxFailure("a unary expression cannot be the base of '**'")
-        }
         var leftParenthesized = isParenthesized(from: start)
+        if isPunctuator("**"), !leftParenthesized {
+            switch left {
+            case .unary, .await: throw JSSyntaxFailure("a unary expression cannot be the base of '**'")
+            default: break
+            }
+        }
         while let operation = binaryOperator(allowIn: allowIn),
             let precedence = JSParser.binaryPrecedence[operation], precedence >= minimumPrecedence
         {
@@ -144,7 +157,11 @@ extension JSParser {
     }
 
     private func unary() throws -> JSExpression {
-        if case .identifier("await") = current.kind, state.allowsAwait {
+        if case .identifier("await") = current.kind, !current.escaped,
+            state.allowsAwait || (goal == .module && !state.isFunction)
+        {
+            // Finish validating module syntax before reporting that execution is unsupported.
+            if !state.allowsAwait, topLevelAwaitTokenIndex == nil { topLevelAwaitTokenIndex = index }
             advance()
             return .await(try recursing { try unary() })
         }
@@ -240,11 +257,12 @@ extension JSParser {
     }
 
     func leftHandSide() throws -> JSExpression {
+        let start = index
         let base = isKeyword("new") ? try newExpression() : try primary()
-        return try memberAndCallChain(base)
+        return try memberAndCallChain(base, start: start)
     }
 
-    private func memberAndCallChain(_ base: JSExpression) throws -> JSExpression {
+    private func memberAndCallChain(_ base: JSExpression, start: Int) throws -> JSExpression {
         var value = base
         var isOptionalChain = false
         while true {
@@ -253,7 +271,7 @@ extension JSParser {
             } else if consume("?.") {
                 isOptionalChain = true
                 if consume("(") {
-                    value = .optionalCall(value, try arguments())
+                    value = .optionalCall(value, try arguments(), sourcePositions?[start])
                 } else if consume("[") {
                     let key = try expression()
                     try expect("]")
@@ -268,7 +286,7 @@ extension JSParser {
                 try expect("]")
                 value = .member(value, key)
             } else if consume("(") {
-                value = .call(value, try arguments())
+                value = .call(value, try arguments(), sourcePositions?[start])
             } else if case .template = current.kind {
                 guard !isOptionalChain else {
                     throw JSSyntaxFailure("a template cannot follow an optional chain")
@@ -349,14 +367,15 @@ extension JSParser {
 
     private func functionExpression(isAsync: Bool = false) throws -> JSExpression {
         advance()
-        if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator function") }
+        let isGenerator = consume("*")
+        if isAsync, isGenerator { throw JSSyntaxFailure.unsupported("an async generator function") }
         var name: String?
         if case .identifier(let value) = current.kind {
             try checkIdentifier(value, token: current)
             name = value
             advance()
         }
-        let node = try function(name: name, isMethod: false, isAsync: isAsync)
+        let node = try function(name: name, isMethod: false, isAsync: isAsync, isGenerator: isGenerator)
         node.bindsOwnName = name != nil
         return .function(node)
     }
@@ -435,9 +454,10 @@ extension JSParser {
                 if !isPunctuator("}") { try expect(",") }
                 continue
             }
-            if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator method") }
+            let isGenerator = consume("*")
             var kind = JSPropertyNode.Kind.value
             let isAsync = try consumeAsyncMethodPrefix()
+            if isGenerator, isAsync { throw JSSyntaxFailure.unsupported("an async generator method") }
             let keyToken = current
             if !isAsync, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
                 ["get", "set"].contains(word)
@@ -451,6 +471,9 @@ extension JSParser {
                 }
             }
             let (key, fixedName) = try propertyKey()
+            if isGenerator && !isPunctuator("(") {
+                throw JSSyntaxFailure("expected '(' after a generator method name")
+            }
             if isAsync {
                 guard isPunctuator("(") else {
                     throw JSSyntaxFailure("expected '(' after an async method name")
@@ -459,6 +482,7 @@ extension JSParser {
                 node.inferredName = fixedName
                 properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
             } else if kind != .value {
+                if isGenerator { throw JSSyntaxFailure("a generator cannot be an accessor") }
                 let node = try function(name: nil, isMethod: true)
                 node.inferredName = fixedName.map { (kind == .getter ? "get " : "set ") + $0 }
                 let count = node.formals?.count ?? node.parameters.count
@@ -468,7 +492,7 @@ extension JSParser {
                 }
                 properties.append(JSPropertyNode(key: key, kind: kind, value: .function(node)))
             } else if isPunctuator("(") {
-                let node = try function(name: nil, isMethod: true)
+                let node = try function(name: nil, isMethod: true, isGenerator: isGenerator)
                 node.inferredName = fixedName
                 properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
             } else if consume(":") {
@@ -566,15 +590,20 @@ extension JSParser {
         (strings: [String?], raw: [String], expressions: [String]), [JSExpression]
     ) {
         let parts = try JSLexer.templateParts(of: raw, tagged: tagged)
+        let templateIndex = index - 1
         var expressions: [JSExpression] = []
         for source in parts.expressions {
-            let tokens = try JSLexer(source: source, maximumTokens: maximumTokens).lex()
+            let tokens = try JSLexer(source: source, maximumTokens: maximumTokens, isModule: goal == .module)
+                .lex()
             let parser = JSParser(tokens: tokens, parent: self)
             let value = try parser.expression()
             guard parser.current.kind == .eof else {
                 throw JSSyntaxFailure("unexpected token in a template interpolation")
             }
             try parser.checkDeferredErrors()
+            if parser.topLevelAwaitTokenIndex != nil, topLevelAwaitTokenIndex == nil {
+                topLevelAwaitTokenIndex = templateIndex
+            }
             expressions.append(value)
         }
         return (parts, expressions)

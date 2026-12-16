@@ -20,12 +20,6 @@ built-ins/Array/prototype/toSorted/comparefn-not-a-function.js	sloppy	unsupporte
 built-ins/Array/prototype/toSorted/comparefn-not-a-function.js	strict	unsupported-syntax
 built-ins/Function/prototype/toString/built-in-function-object.js	sloppy	limit
 built-ins/Function/prototype/toString/built-in-function-object.js	strict	limit
-built-ins/Function/prototype/toString/generator-function-declaration.js	sloppy	unsupported-syntax
-built-ins/Function/prototype/toString/generator-function-declaration.js	strict	unsupported-syntax
-built-ins/Function/prototype/toString/generator-function-expression.js	sloppy	unsupported-syntax
-built-ins/Function/prototype/toString/generator-function-expression.js	strict	unsupported-syntax
-built-ins/Function/prototype/toString/generator-method.js	sloppy	unsupported-syntax
-built-ins/Function/prototype/toString/generator-method.js	strict	unsupported-syntax
 built-ins/Function/prototype/toString/method-computed-property-name.js	sloppy	assertion
 built-ins/Function/prototype/toString/method-computed-property-name.js	strict	assertion
 built-ins/Function/prototype/toString/private-method-class-expression.js	sloppy	assertion
@@ -48,8 +42,6 @@ built-ins/Object/seal/seal-float32array.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-float32array.js	strict	exception: ReferenceError
 built-ins/Object/seal/seal-float64array.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-float64array.js	strict	exception: ReferenceError
-built-ins/Object/seal/seal-generatorfunction.js	sloppy	unsupported-syntax
-built-ins/Object/seal/seal-generatorfunction.js	strict	unsupported-syntax
 built-ins/Object/seal/seal-int16array.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-int16array.js	strict	exception: ReferenceError
 built-ins/Object/seal/seal-int32array.js	sloppy	exception: ReferenceError
@@ -222,16 +214,6 @@ language/comments/S7.4_A6.js	sloppy	limit
 language/comments/S7.4_A6.js	strict	limit
 language/comments/hashbang/function-constructor.js	sloppy	unsupported-syntax
 language/comments/hashbang/function-constructor.js	strict	unsupported-syntax
-language/computed-property-names/class/method/constructor-can-be-generator.js	sloppy	unsupported-syntax
-language/computed-property-names/class/method/constructor-can-be-generator.js	strict	unsupported-syntax
-language/computed-property-names/class/method/generator.js	sloppy	unsupported-syntax
-language/computed-property-names/class/method/generator.js	strict	unsupported-syntax
-language/computed-property-names/class/static/generator-constructor.js	sloppy	unsupported-syntax
-language/computed-property-names/class/static/generator-constructor.js	strict	unsupported-syntax
-language/computed-property-names/class/static/generator-prototype.js	sloppy	unsupported-syntax
-language/computed-property-names/class/static/generator-prototype.js	strict	unsupported-syntax
-language/computed-property-names/object/method/generator.js	sloppy	unsupported-syntax
-language/computed-property-names/object/method/generator.js	strict	unsupported-syntax
 language/destructuring/binding/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js	sloppy	assertion
 language/destructuring/binding/syntax/destructuring-array-parameters-function-arguments-length.js	sloppy	unsupported-syntax
 language/destructuring/binding/syntax/destructuring-array-parameters-function-arguments-length.js	strict	unsupported-syntax
@@ -285,80 +267,20 @@ language/eval-code/direct/async-gen-named-func-expr-fn-body-cntns-arguments-var-
 language/eval-code/direct/async-gen-named-func-expr-fn-body-cntns-arguments-var-bind-declare-arguments.js	sloppy	unsupported-syntax
 language/eval-code/direct/async-gen-named-func-expr-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js	sloppy	unsupported-syntax
 language/eval-code/direct/async-gen-named-func-expr-no-pre-existing-arguments-bindings-are-present-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-a-following-parameter-is-named-arguments-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-a-following-parameter-is-named-arguments-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-a-preceding-parameter-is-named-arguments-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-a-preceding-parameter-is-named-arguments-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-func-decl-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-lex-bind-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-fn-body-cntns-arguments-var-bind-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-decl-no-pre-existing-arguments-bindings-are-present-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-a-following-parameter-is-named-arguments-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-a-following-parameter-is-named-arguments-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-a-preceding-parameter-is-named-arguments-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-a-preceding-parameter-is-named-arguments-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-func-decl-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-lex-bind-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-fn-body-cntns-arguments-var-bind-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-named-no-pre-existing-arguments-bindings-are-present-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-a-following-parameter-is-named-arguments-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-a-following-parameter-is-named-arguments-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-a-preceding-parameter-is-named-arguments-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-a-preceding-parameter-is-named-arguments-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-func-decl-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-lex-bind-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-fn-body-cntns-arguments-var-bind-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-func-expr-nameless-no-pre-existing-arguments-bindings-are-present-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-a-following-parameter-is-named-arguments-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-a-following-parameter-is-named-arguments-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-a-preceding-parameter-is-named-arguments-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-a-preceding-parameter-is-named-arguments-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-fn-body-cntns-arguments-func-decl-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-fn-body-cntns-arguments-func-decl-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-fn-body-cntns-arguments-lex-bind-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-fn-body-cntns-arguments-lex-bind-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-fn-body-cntns-arguments-var-bind-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-fn-body-cntns-arguments-var-bind-declare-arguments.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments-and-assign.js	sloppy	unsupported-syntax
-language/eval-code/direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments.js	sloppy	unsupported-syntax
 language/expressions/arrow-function/static-init-await-reference.js	sloppy	missing-early-error
 language/expressions/arrow-function/static-init-await-reference.js	strict	missing-early-error
 language/expressions/assignment/destructuring/default-expr-throws-iterator-return-is-not-callable.js	sloppy	unsupported-syntax
 language/expressions/assignment/destructuring/default-expr-throws-iterator-return-is-not-callable.js	strict	unsupported-syntax
 language/expressions/assignment/destructuring/target-assign-throws-iterator-return-is-not-callable.js	sloppy	unsupported-syntax
 language/expressions/assignment/destructuring/target-assign-throws-iterator-return-is-not-callable.js	strict	unsupported-syntax
-language/expressions/assignmenttargettype/direct-primaryexpression-generatorexpression.js	sloppy	unsupported-syntax
-language/expressions/assignmenttargettype/direct-primaryexpression-generatorexpression.js	strict	unsupported-syntax
-language/expressions/assignmenttargettype/parenthesized-primaryexpression-generatorexpression.js	sloppy	unsupported-syntax
-language/expressions/assignmenttargettype/parenthesized-primaryexpression-generatorexpression.js	strict	unsupported-syntax
-language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
-language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
-language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
-language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
-language/expressions/class/cpn-class-expr-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
-language/expressions/class/cpn-class-expr-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
-language/expressions/class/cpn-class-expr-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
-language/expressions/class/cpn-class-expr-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
-language/expressions/class/cpn-class-expr-fields-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
-language/expressions/class/cpn-class-expr-fields-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
-language/expressions/class/cpn-class-expr-fields-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
-language/expressions/class/cpn-class-expr-fields-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
-language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
-language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
-language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
-language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
+language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
+language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
+language/expressions/class/cpn-class-expr-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
+language/expressions/class/cpn-class-expr-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
+language/expressions/class/cpn-class-expr-fields-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
+language/expressions/class/cpn-class-expr-fields-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
+language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
+language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
 language/expressions/class/elements/after-same-line-method-rs-static-async-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
 language/expressions/class/elements/after-same-line-method-rs-static-async-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
 language/expressions/class/elements/after-same-line-method-rs-static-async-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
@@ -417,12 +339,8 @@ language/expressions/class/elements/new-sc-line-method-rs-static-generator-metho
 language/expressions/class/elements/new-sc-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
 language/expressions/class/elements/private-async-generator-method-name.js	sloppy	unsupported-syntax
 language/expressions/class/elements/private-async-generator-method-name.js	strict	unsupported-syntax
-language/expressions/class/elements/private-generator-method-name.js	sloppy	unsupported-syntax
-language/expressions/class/elements/private-generator-method-name.js	strict	unsupported-syntax
 language/expressions/class/elements/private-static-async-generator-method-name.js	sloppy	unsupported-syntax
 language/expressions/class/elements/private-static-async-generator-method-name.js	strict	unsupported-syntax
-language/expressions/class/elements/private-static-generator-method-name.js	sloppy	unsupported-syntax
-language/expressions/class/elements/private-static-generator-method-name.js	strict	unsupported-syntax
 language/expressions/class/elements/regular-definitions-rs-static-async-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
 language/expressions/class/elements/regular-definitions-rs-static-async-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
 language/expressions/class/elements/regular-definitions-rs-static-async-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
@@ -459,26 +377,12 @@ language/expressions/function/static-init-await-binding.js	sloppy	syntax-error
 language/expressions/function/static-init-await-binding.js	strict	syntax-error
 language/expressions/greater-than/S11.8.2_A4.12_T1.js	sloppy	assertion
 language/expressions/greater-than/S11.8.2_A4.12_T1.js	strict	assertion
-language/expressions/in/private-field-rhs-await-present.js	sloppy	async-failure
-language/expressions/in/private-field-rhs-await-present.js	strict	async-failure
-language/expressions/in/private-field-rhs-yield-present.js	sloppy	unsupported-syntax
-language/expressions/in/private-field-rhs-yield-present.js	strict	unsupported-syntax
-language/expressions/in/rhs-yield-present.js	sloppy	unsupported-syntax
-language/expressions/in/rhs-yield-present.js	strict	unsupported-syntax
 language/expressions/less-than/S11.8.1_A4.12_T1.js	sloppy	assertion
 language/expressions/less-than/S11.8.1_A4.12_T1.js	strict	assertion
-language/expressions/object/cpn-obj-lit-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
-language/expressions/object/cpn-obj-lit-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
-language/expressions/object/cpn-obj-lit-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
-language/expressions/object/cpn-obj-lit-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
+language/expressions/object/cpn-obj-lit-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
+language/expressions/object/cpn-obj-lit-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
 language/expressions/object/fn-name-class.js	sloppy	assertion
 language/expressions/object/fn-name-class.js	strict	assertion
-language/expressions/object/method-definition/static-init-await-binding-generator.js	sloppy	unsupported-syntax
-language/expressions/object/method-definition/static-init-await-binding-generator.js	strict	unsupported-syntax
-language/expressions/object/method-definition/static-init-await-reference-generator.js	sloppy	unsupported-syntax
-language/expressions/object/method-definition/static-init-await-reference-generator.js	strict	unsupported-syntax
-language/expressions/object/prop-def-invalid-star-prefix.js	sloppy	unsupported-syntax
-language/expressions/object/prop-def-invalid-star-prefix.js	strict	unsupported-syntax
 language/expressions/optional-chaining/iteration-statement-for-await-of.js	sloppy	unsupported-syntax
 language/expressions/optional-chaining/iteration-statement-for-await-of.js	strict	unsupported-syntax
 language/expressions/optional-chaining/member-expression.js	sloppy	unsupported-syntax
@@ -523,22 +427,14 @@ language/statementList/fn-regexp-literal-flags.js	sloppy	syntax-error
 language/statementList/fn-regexp-literal-flags.js	strict	syntax-error
 language/statementList/fn-regexp-literal.js	sloppy	syntax-error
 language/statementList/fn-regexp-literal.js	strict	syntax-error
-language/statements/class/cpn-class-decl-accessors-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
-language/statements/class/cpn-class-decl-accessors-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
-language/statements/class/cpn-class-decl-accessors-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
-language/statements/class/cpn-class-decl-accessors-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
-language/statements/class/cpn-class-decl-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
-language/statements/class/cpn-class-decl-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
-language/statements/class/cpn-class-decl-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
-language/statements/class/cpn-class-decl-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
-language/statements/class/cpn-class-decl-fields-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
-language/statements/class/cpn-class-decl-fields-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
-language/statements/class/cpn-class-decl-fields-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
-language/statements/class/cpn-class-decl-fields-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
-language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax
-language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-generator-function-declaration.js	strict	unsupported-syntax
-language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-yield-expression.js	sloppy	unsupported-syntax
-language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-yield-expression.js	strict	unsupported-syntax
+language/statements/class/cpn-class-decl-accessors-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
+language/statements/class/cpn-class-decl-accessors-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
+language/statements/class/cpn-class-decl-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
+language/statements/class/cpn-class-decl-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
+language/statements/class/cpn-class-decl-fields-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
+language/statements/class/cpn-class-decl-fields-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
+language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
+language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
 language/statements/class/elements/after-same-line-method-rs-static-async-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
 language/statements/class/elements/after-same-line-method-rs-static-async-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
 language/statements/class/elements/after-same-line-method-rs-static-async-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
@@ -597,12 +493,8 @@ language/statements/class/elements/new-sc-line-method-rs-static-generator-method
 language/statements/class/elements/new-sc-line-method-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
 language/statements/class/elements/private-async-generator-method-name.js	sloppy	unsupported-syntax
 language/statements/class/elements/private-async-generator-method-name.js	strict	unsupported-syntax
-language/statements/class/elements/private-generator-method-name.js	sloppy	unsupported-syntax
-language/statements/class/elements/private-generator-method-name.js	strict	unsupported-syntax
 language/statements/class/elements/private-static-async-generator-method-name.js	sloppy	unsupported-syntax
 language/statements/class/elements/private-static-async-generator-method-name.js	strict	unsupported-syntax
-language/statements/class/elements/private-static-generator-method-name.js	sloppy	unsupported-syntax
-language/statements/class/elements/private-static-generator-method-name.js	strict	unsupported-syntax
 language/statements/class/elements/regular-definitions-rs-static-async-generator-method-privatename-identifier-alt.js	sloppy	unsupported-syntax
 language/statements/class/elements/regular-definitions-rs-static-async-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
 language/statements/class/elements/regular-definitions-rs-static-async-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
@@ -637,29 +529,13 @@ language/statements/class/elements/wrapped-in-sc-rs-static-generator-method-priv
 language/statements/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier-alt.js	strict	unsupported-syntax
 language/statements/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier.js	sloppy	unsupported-syntax
 language/statements/class/elements/wrapped-in-sc-rs-static-generator-method-privatename-identifier.js	strict	unsupported-syntax
-language/statements/class/static-init-arguments-functions.js	sloppy	unsupported-syntax
-language/statements/class/static-init-arguments-functions.js	strict	unsupported-syntax
-language/statements/class/static-init-arguments-methods.js	sloppy	unsupported-syntax
-language/statements/class/static-init-arguments-methods.js	strict	unsupported-syntax
-language/statements/class/static-init-invalid-yield.js	sloppy	unsupported-syntax
-language/statements/class/static-init-invalid-yield.js	strict	unsupported-syntax
-language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-length.js	sloppy	unsupported-syntax
-language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-length.js	strict	unsupported-syntax
-language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-name.js	sloppy	unsupported-syntax
-language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-name.js	strict	unsupported-syntax
-language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js	sloppy	unsupported-syntax
-language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js	strict	unsupported-syntax
-language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	sloppy	unsupported-syntax
-language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	strict	unsupported-syntax
-language/statements/class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js	sloppy	unsupported-syntax
-language/statements/class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js	strict	unsupported-syntax
+language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js	sloppy	assertion
+language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js	strict	assertion
+language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	sloppy	exception: SyntaxError
+language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	strict	exception: SyntaxError
 language/statements/class/subclass/superclass-async-function.js	sloppy	exception: TypeError
 language/statements/class/subclass/superclass-async-function.js	strict	exception: TypeError
-language/statements/class/syntax/class-declaration-computed-method-generator-definition.js	sloppy	unsupported-syntax
-language/statements/class/syntax/class-declaration-computed-method-generator-definition.js	strict	unsupported-syntax
 language/statements/function/S13.2.1_A1_T1.js	sloppy	limit
 language/statements/function/S13.2.1_A1_T1.js	strict	limit
 language/statements/switch/scope-lex-async-generator.js	sloppy	unsupported-syntax
 language/statements/switch/scope-lex-async-generator.js	strict	unsupported-syntax
-language/statements/switch/scope-lex-generator.js	sloppy	unsupported-syntax
-language/statements/switch/scope-lex-generator.js	strict	unsupported-syntax

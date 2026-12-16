@@ -365,7 +365,9 @@ extension ViewportTests {
         let root = try #require(suggestions.panel.window.contentView)
         let group = try #require(children(of: root).first)
         #expect(children(of: root).count == 1)
-        #expect(seen(group) == Seen(identifier: "", role: .group, label: "Suggestions"))
+        #expect(
+            seen(group) == Seen(identifier: "address-suggestions-panel", role: .group, label: "Suggestions")
+        )
         let list = try #require(children(of: group).first)
         #expect(children(of: group).count == 1)
         #expect(seen(list) == Seen(identifier: "address-suggestions", role: .list, label: "Suggestions"))

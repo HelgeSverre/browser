@@ -1,0 +1,142 @@
+#!/usr/bin/env -S js --test
+describe("synchronous generators", () => {
+    test("parameters are bound before the iterator is created", () => {
+        const original = values.prototype;
+        const replacement = Object.create(original);
+        function* values({ n } = (values.prototype = replacement, { n: 4 })) {
+            yield n;
+        }
+        const iterator = values();
+        expect(Object.getPrototypeOf(iterator)).toBe(replacement);
+        expect(iterator.next().value).toBe(4);
+        const input = { n: 1 };
+        const second = values(input);
+        input.n = 2;
+        expect(second.next().value).toBe(1);
+        expect(() => values(null)).toThrow(TypeError);
+        function* invalid(n = n) {}
+        expect(() => invalid()).toThrow(ReferenceError);
+    });
+
+    test("only the suspended iterator can be resumed", () => {
+        function* values() {
+            expect(() => iterator.next()).toThrow(TypeError);
+            yield 1;
+            expect(() => iterator.return()).toThrow(TypeError);
+            return 2;
+        }
+        const iterator = values();
+        expect(() => iterator.next.call(Object.create(iterator))).toThrow(TypeError);
+        expect(iterator.next().value).toBe(1);
+        expect(iterator.next().value).toBe(2);
+    });
+
+    test("start lazily and retain yielded state", () => {
+        let trace = [];
+        function* values() {
+            trace.push("start");
+            const sent = yield 1;
+            trace.push(sent);
+            return 3;
+        }
+        const iterator = values();
+        expect(trace).toEqual([]);
+        expect(iterator.next()).toEqual({ value: 1, done: false });
+        expect(iterator.next(2)).toEqual({ value: 3, done: true });
+        expect(iterator.next()).toEqual({ value: undefined, done: true });
+        expect(trace).toEqual(["start", 2]);
+    });
+
+    test("throw and return run suspended finally blocks", () => {
+        const trace = [];
+        function* protected() {
+            try {
+                yield "first";
+            } catch (error) {
+                trace.push(error);
+                yield "caught";
+            } finally {
+                trace.push("finally");
+            }
+        }
+        const iterator = protected();
+        expect(iterator.next()).toEqual({ value: "first", done: false });
+        expect(iterator.throw("reason")).toEqual({ value: "caught", done: false });
+        expect(iterator.return("stop")).toEqual({ value: "stop", done: true });
+        expect(trace).toEqual(["reason", "finally"]);
+    });
+
+    test("return continues through a yielding finally block", () => {
+        function* protected() {
+            try {
+                yield "body";
+            } finally {
+                yield "cleanup";
+            }
+        }
+        const iterator = protected();
+        expect(iterator.next()).toEqual({ value: "body", done: false });
+        expect(iterator.return("result")).toEqual({ value: "cleanup", done: false });
+        expect(iterator.next()).toEqual({ value: "result", done: true });
+    });
+
+    test("loops retain bindings and do not recurse for untaken yields", () => {
+        function* values() {
+            for (let index = 0; index < 3; index++) {
+                yield index;
+            }
+            for (let index = 0; index < 2000; index++) {
+                if (false) yield index;
+            }
+            return "done";
+        }
+        const iterator = values();
+        expect(iterator.next()).toEqual({ value: 0, done: false });
+        expect(iterator.next()).toEqual({ value: 1, done: false });
+        expect(iterator.next()).toEqual({ value: 2, done: false });
+        expect(iterator.next()).toEqual({ value: "done", done: true });
+    });
+
+    test("strict mode remains active after a yield", () => {
+        function* assign(target) {
+            "use strict";
+            yield undefined;
+            target.value = 1;
+        }
+        const iterator = assign(Object.freeze({}));
+        iterator.next();
+        expect(() => iterator.next()).toThrow(TypeError);
+    });
+
+    test("terminal errors do not revive the last yielded result", () => {
+        function* broken() {
+            yield "before";
+            throw "failure";
+        }
+        const iterator = broken();
+        expect(iterator.next()).toEqual({ value: "before", done: false });
+        expect(() => iterator.next()).toThrow();
+        expect(iterator.next()).toEqual({ value: undefined, done: true });
+        let thrown;
+        try {
+            iterator.throw("later");
+        } catch (error) {
+            thrown = error;
+        }
+        expect(thrown).toBe("later");
+    });
+
+    test("generator expressions and methods create independent iterators", () => {
+        const object = { *values() { yield 1; } };
+        class Counter { *values() { yield 2; } }
+        const expression = function* () { yield 3; };
+        expect([object.values().next().value, new Counter().values().next().value, expression().next().value])
+            .toEqual([1, 2, 3]);
+        const iterator = object.values();
+        expect(Object.getPrototypeOf(iterator)).toBe(object.values.prototype);
+        expect(Object.hasOwn(object.values.prototype, "constructor")).toBe(false);
+        expect(iterator.constructor).toBe(Object.getPrototypeOf(expression));
+        expect(iterator[Symbol.iterator]()).toBe(iterator);
+        expect(() => new expression()).toThrow(TypeError);
+    });
+});

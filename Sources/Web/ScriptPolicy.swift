@@ -6,12 +6,16 @@ import Networking
 /// All policies must allow each request. Nonce, hash and strict-dynamic sources
 /// require verification before they can authorize a script.
 struct ScriptPolicy: Sendable {
+    var network: DocumentNetwork?
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
     private var attributeLists: [CSPSourceList] = []
     private var mediaLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
     private var imageLists: [CSPSourceList] = []
+    private var workerLists: [CSPSourceList] = []
+    private(set) var frameSources: [CSPSourceList] = []
+    var referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin
     private let embedderPolicy: String?
 
     init(documentURL: URL, headerValues: [String], embedderPolicy: String? = nil) {
@@ -23,6 +27,14 @@ struct ScriptPolicy: Sendable {
 
     mutating func enforce(meta value: String) {
         let directives = cspDirectives(in: value)
+        if let frames = directives["frame-src"] ?? directives["child-src"] ?? directives["default-src"] {
+            frameSources.append(CSPSourceList(tokens: frames))
+        }
+        if let workers = directives["worker-src"] ?? directives["child-src"]
+            ?? directives["script-src"] ?? directives["default-src"]
+        {
+            workerLists.append(CSPSourceList(tokens: workers))
+        }
         if let scripts = directives["script-src-elem"] ?? directives["script-src"]
             ?? directives["default-src"]
         {
@@ -75,6 +87,26 @@ struct ScriptPolicy: Sendable {
                 }
                 return !(200..<300).contains(response.status)
                     || response.mimeType?.hasPrefix("audio/") == true
+            }
+        )
+    }
+
+    var workerEntryPolicy: ResourceRequestPolicy {
+        ResourceRequestPolicy(
+            checkRequest: { url in
+                url.isWebAddress && matchesCSPOrigin(url, documentURL)
+                    && workerLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+            },
+            checkResponse: { response in
+                guard (200..<300).contains(response.status) else { return true }
+                if embedderPolicy == "require-corp" || embedderPolicy == "credentialless" {
+                    let workerPolicy = response.headerValues(for: "Cross-Origin-Embedder-Policy").first?
+                        .split(separator: ";").first?.trimmingCharacters(in: .whitespaces)
+                    guard workerPolicy == "require-corp" || workerPolicy == "credentialless" else {
+                        return false
+                    }
+                }
+                return Self.javaScriptTypes.contains(response.mimeType ?? "")
             }
         )
     }

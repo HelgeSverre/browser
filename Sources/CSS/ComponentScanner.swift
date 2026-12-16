@@ -35,7 +35,9 @@ extension CharacterSet {
 extension StringProtocol {
     /// An odd run of backslashes escapes the next space or tab, making it
     /// part of the last token instead of whitespace between tokens.
-    func trimmingCSSWhitespace() -> String {
+    func trimmingCSSWhitespace() -> String { String(trimmingCSSWhitespaceSlice()) }
+
+    fileprivate func trimmingCSSWhitespaceSlice() -> SubSequence {
         let content = drop(while: isCSSWhitespace)
         var end = content.endIndex
         while end > content.startIndex {
@@ -44,7 +46,7 @@ extension StringProtocol {
             if content[..<index].reversed().prefix(while: { $0 == "\\" }).count % 2 == 1 { break }
             end = index
         }
-        return String(content[..<end])
+        return content[..<end]
     }
 }
 
@@ -72,7 +74,13 @@ extension String {
 /// substitution share this small structural layer.
 enum CSSComponentScanner {
     static func splitTopLevel(_ text: String, separator: Character, keepEmptyLast: Bool = false) -> [String] {
-        var values: [String] = []
+        splitSlices(text, separator: separator, keepEmptyLast: keepEmptyLast).map(String.init)
+    }
+
+    private static func splitSlices(_ text: String, separator: Character, keepEmptyLast: Bool = false)
+        -> [Substring]
+    {
+        var values: [Substring] = []
         var start = text.startIndex
         var index = text.startIndex
         var state = State()
@@ -81,13 +89,13 @@ enum CSSComponentScanner {
             let character = text[index]
             let atTopLevel = state.consume(text, at: index)
             if atTopLevel, character == separator {
-                values.append(text[start..<index].trimmingCSSWhitespace())
+                values.append(text[start..<index].trimmingCSSWhitespaceSlice())
                 start = text.index(after: index)
             }
             index = text.index(after: index)
         }
 
-        let final = text[start...].trimmingCSSWhitespace()
+        let final = text[start...].trimmingCSSWhitespaceSlice()
         if keepEmptyLast || !final.isEmpty { values.append(final) }
         return values
     }
@@ -142,14 +150,14 @@ enum CSSComponentScanner {
     }
 
     enum StyleBlockItem {
-        case declarations(String)
-        case rule(prelude: String, body: String)
+        case declarations(Substring)
+        case rule(prelude: String, body: Substring)
     }
 
     /// A rule ends at its closing brace. A declaration, including a custom
     /// property containing blocks, consumes through the next top-level semicolon.
     static func styleBlock(_ text: String) -> [StyleBlockItem] {
-        guard text.utf8.contains(0x7B) else { return [.declarations(text)] }
+        guard text.utf8.contains(0x7B) else { return [.declarations(text[...])] }
         var items: [StyleBlockItem] = []
         var run = text.startIndex
         var start = run
@@ -171,9 +179,9 @@ enum CSSComponentScanner {
                         Selector.startsWithCustomProperty(prelude)
                         || (prelude.last == ":" && firstTopLevelColon(in: prelude) == prelude.indices.last)
                     if !declaration {
-                        if run < start { items.append(.declarations(String(text[run..<start]))) }
+                        if run < start { items.append(.declarations(text[run..<start])) }
                         let end = matching(in: text, from: index, open: "{", close: "}") ?? text.endIndex
-                        let body = String(text[text.index(after: index)..<end])
+                        let body = text[text.index(after: index)..<end]
                         items.append(.rule(prelude: prelude, body: body))
                         index = end == text.endIndex ? end : text.index(after: end)
                         run = index
@@ -185,16 +193,17 @@ enum CSSComponentScanner {
             }
             index = text.index(after: index)
         }
-        if run < text.endIndex { items.append(.declarations(String(text[run...]))) }
+        if run < text.endIndex { items.append(.declarations(text[run...])) }
         return items
     }
 
     /// An at-rule ending in a block consumes no trailing semicolon. Continue
     /// scanning the same declaration-list item after its matching brace.
-    static func declarationItems(in text: String) -> [String] {
-        let items = splitTopLevel(text, separator: ";")
-        guard text.utf8.contains(0x40) else { return items }
-        return items.compactMap { item in
+    static func declarationItems(in text: String) -> [Substring] {
+        let items = splitSlices(text, separator: ";")
+        guard text.utf8.contains(0x40) || text.contains("/*") else { return items }
+        return items.compactMap { slice in
+            let item = String(slice)
             var index = item.startIndex
             while index < item.endIndex {
                 if isCSSWhitespace(item[index]) {
@@ -208,7 +217,7 @@ enum CSSComponentScanner {
                     else { return nil }
                     index = item.index(after: end)
                 } else {
-                    return String(item[index...])
+                    return slice.dropFirst(item.distance(from: item.startIndex, to: index))
                 }
             }
             return nil

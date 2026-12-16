@@ -423,6 +423,7 @@ final class StartPage: NSView {
         search.onPress = { [weak self] in self?.host?.openLocation(nil) }
         empty.importButton.onPress = { [weak self] in self?.host?.bookmarks.importBookmarks() }
         customize.onPress = { [weak self] in self?.host?.showSettings() }
+        linkKeyLoop()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -486,6 +487,7 @@ final class StartPage: NSView {
             return chip
         }
         groupsRow.items = chips
+        linkKeyLoop()
         needsLayout = true
     }
 
@@ -505,7 +507,22 @@ final class StartPage: NSView {
         }
         favoritesRow.items = tiles
         refreshIcons()
+        linkKeyLoop()
         needsLayout = true
+    }
+
+    // MARK: Keyboard
+
+    /// Tab goes through the controls in reading order and round again, skipping the ones not shown.
+    /// The page names the first as the view after it, so a window gives the page the keyboard by
+    /// selecting the view that follows it. The controls take the keyboard as system buttons do,
+    /// with full keyboard access.
+    private func linkKeyLoop() {
+        let loop: [NSView] = [search] + tiles + [empty.importButton] + chips + [customize]
+        nextKeyView = search
+        for (view, next) in zip(loop, loop.dropFirst() + [search]) {
+            view.nextKeyView = next
+        }
     }
 
     /// Expand a group and select its first tab.

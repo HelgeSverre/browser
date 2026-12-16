@@ -133,6 +133,8 @@ public final class TabItem: InteractiveView {
 
     public var onSelect: (() -> Void)?
     public var onClose: (() -> Void)?
+    /// Opens the item's menu for assistive technology, which has no pointer to right-click with.
+    public var onShowMenu: (() -> Void)?
 
     private let label = Label(style: TabItemStyle.text)
     private let slot = LeadingSlot(side: TabItemStyle.leading, tile: .regular)
@@ -293,6 +295,12 @@ public final class TabItem: InteractiveView {
 
     public override func accessibilityPerformPress() -> Bool {
         onSelect?()
+        return true
+    }
+
+    public override func accessibilityPerformShowMenu() -> Bool {
+        guard let onShowMenu else { return false }
+        onShowMenu()
         return true
     }
 

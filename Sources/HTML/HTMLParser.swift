@@ -8,13 +8,13 @@ import DOM
 /// parser internals to layout or JavaScript.
 public enum HTMLParser {
     public static func parse(_ source: String, scriptingEnabled: Bool = true) -> Node {
-        var tokenizer = Tokenizer(source, scriptingEnabled: scriptingEnabled)
+        var tokenizer = Tokenizer(source, scriptingEnabled: scriptingEnabled, trackLocations: true)
         return Builder(scriptingEnabled: scriptingEnabled).build(tokenizer.tokens())
     }
 }
 
 enum Token {
-    case startTag(name: String, attributes: [String: String], selfClosing: Bool)
+    case startTag(name: String, attributes: [String: String], selfClosing: Bool, start: (Int, Int)?)
     case endTag(name: String)
     case text(String)
     case comment(String)
@@ -26,7 +26,12 @@ struct Tokenizer {
     private var position = 0
     private var rawTextTag: String?
 
-    init(_ source: String, scriptingEnabled: Bool) {
+    private var locationIndex = 0
+    private var location = (line: 1, column: 1)
+    private let trackLocations: Bool
+
+    init(_ source: String, scriptingEnabled: Bool, trackLocations: Bool = false) {
+        self.trackLocations = trackLocations
         input = Array(source)
         self.scriptingEnabled = scriptingEnabled
     }
@@ -270,7 +275,19 @@ struct Tokenizer {
         }
 
         guard !incomplete, !name.isEmpty else { return }
-        tokens.append(.startTag(name: name, attributes: attributes, selfClosing: selfClosing))
+        var start: (Int, Int)?
+        if trackLocations, name == "script" || name == "style" {
+            for character in input[locationIndex..<position] {
+                if character == "\n" || character == "\r" || character == "\r\n" {
+                    location = (location.line + 1, 1)
+                } else {
+                    location.column += character.utf16.count
+                }
+            }
+            locationIndex = position
+            start = location
+        }
+        tokens.append(.startTag(name: name, attributes: attributes, selfClosing: selfClosing, start: start))
         if !selfClosing,
             ["script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext", "title", "textarea"]
                 .contains(name) || (name == "noscript" && scriptingEnabled)
@@ -565,7 +582,9 @@ final class Builder {
 
     func consume(_ token: Token) {
         switch token {
-        case .startTag(let name, let attributes, let selfClosing): start(name, attributes, selfClosing)
+        case .startTag(let name, let attributes, let selfClosing, let sourceStart):
+            start(name, attributes, selfClosing)
+            if let sourceStart, current.tag == name { current.sourceStart = sourceStart }
         case .endTag(let name):
             let closed = current
             end(name)

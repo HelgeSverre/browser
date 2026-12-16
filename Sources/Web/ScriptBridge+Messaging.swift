@@ -43,29 +43,15 @@ final class ScriptMessageQueue {
         let sourceOrigin: HTTPOrigin?
     }
 
-    private struct MessageEvent {
-        let data: JSValue
-        let origin: String
-        let source: JSObject
-    }
-
     private var pending: [Pending] = []
-    private var events: [ObjectIdentifier: MessageEvent] = [:]
 
     var hasPending: Bool { !pending.isEmpty }
 
     func enqueue(
-        _ value: JSValue,
+        _ clone: JSStructuredClone,
         targetOrigin: MessageTargetOrigin,
-        from url: URL,
-        in context: JSContext
+        from url: URL
     ) throws {
-        let clone: JSStructuredClone
-        do {
-            clone = try context.serializeStructuredClone(value)
-        } catch {
-            throw JSHostException("DataCloneError", "The message could not be cloned")
-        }
         guard pending.count < 256 else { throw JSError.budgetExceeded("Message queue capacity exceeded") }
         pending.append(
             Pending(
@@ -79,7 +65,7 @@ final class ScriptMessageQueue {
 
     func deliver(
         in context: JSContext,
-        target: DOMEventTarget,
+        events: EventInterfaces,
         source: JSObject,
         at url: URL
     ) throws {
@@ -92,43 +78,79 @@ final class ScriptMessageQueue {
             return
         }
         let event = DOMEvent(type: "message")
-        events[ObjectIdentifier(event)] = MessageEvent(data: data, origin: pending.origin, source: source)
-        defer { events.removeValue(forKey: ObjectIdentifier(event)) }
-        try target.dispatchEvent(event)
-    }
-
-    func installProperties(on object: JSObject, for event: DOMEvent) {
-        guard let message = events[ObjectIdentifier(event)] else { return }
-        object.defineAccessor("data", getter: { message.data })
-        object.defineAccessor("origin", getter: { .string(message.origin) })
-        object.defineAccessor("source", getter: { .object(message.source) })
+        try events.dispatchMessage(event, on: source) { object in
+            object.defineAccessor("data", getter: { data })
+            object.defineAccessor("origin", getter: { .string(pending.origin) })
+            object.defineAccessor("source", getter: { .object(source) })
+        }
     }
 
     func cancelAll() {
         pending.removeAll()
-        events.removeAll()
+    }
+}
+
+extension JSContext {
+    func cloneMessage<Result>(
+        _ arguments: [JSValue],
+        transfer: JSCloneTransfer? = nil,
+        accept: (JSStructuredClone) throws -> Result
+    ) throws -> Result {
+        guard let value = arguments.first else { throw JSError.type("A value to clone is required") }
+        do {
+            return try withStructuredClone(
+                value,
+                transfer: transfer ?? .sequenceOrOptions(arguments.dropFirst().first ?? .undefined),
+                accept: accept
+            )
+        } catch is JSStructuredCloneError {
+            throw JSHostException("DataCloneError", "The message could not be cloned")
+        }
+    }
+
+    func installStructuredClone() {
+        setHostFunction("structuredClone") { [weak self] arguments in
+            guard let self else { return .undefined }
+            let options = arguments.dropFirst().first ?? .undefined
+            return try cloneMessage(
+                arguments,
+                transfer: .options(options),
+                accept: reconstructStructuredClone
+            )
+        }
     }
 }
 
 extension ScriptBridge {
     func installMessaging() {
+        context.installStructuredClone()
         window.defineHostFunction("postMessage") { [weak self] arguments in
             guard let self else { return .undefined }
-            let targetOrigin = try MessageTargetOrigin(
-                arguments.indices.contains(1) ? context.string(arguments[1]) : "/"
-            )
-            try messages.enqueue(
-                arguments.first ?? .undefined,
-                targetOrigin: targetOrigin,
-                from: location.url,
-                in: context
-            )
+            let second = arguments.dropFirst().first ?? .undefined
+            let targetOrigin: MessageTargetOrigin
+            let transfer: JSCloneTransfer
+            switch second {
+            case .object where arguments.count == 2:
+                let origin = try context.property("targetOrigin", of: second)
+                if case .undefined = origin {
+                    targetOrigin = .sameOrigin
+                } else {
+                    targetOrigin = try MessageTargetOrigin(context.string(origin))
+                }
+                transfer = .options(second)
+            case .undefined, .null:
+                targetOrigin = .sameOrigin
+                transfer = .sequence(arguments.dropFirst(2).first ?? .undefined)
+            default:
+                targetOrigin = try MessageTargetOrigin(context.string(second))
+                transfer = .sequence(arguments.dropFirst(2).first ?? .undefined)
+            }
+            try context.cloneMessage(arguments, transfer: transfer) { clone in
+                try messages.enqueue(clone, targetOrigin: targetOrigin, from: location.url)
+            }
             return .undefined
         }
-        installEventHandler("onmessage", on: window, target: windowTarget, type: "message")
+        eventListeners.installHandler("message", on: window, target: windowTarget)
     }
 
-    func installMessageEventProperties(on object: JSObject, for event: DOMEvent) {
-        messages.installProperties(on: object, for: event)
-    }
 }

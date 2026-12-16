@@ -25,7 +25,8 @@ extension HTTPURLResponse {
         guard (200..<300).contains(statusCode), ![204, 205, 206].contains(statusCode) else { return false }
         let disposition = value(forHTTPHeaderField: "Content-Disposition")?
             .prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces).lowercased()
-        return disposition == "attachment" || mimeType?.lowercased() == "application/octet-stream"
+        let type = value(forHTTPHeaderField: "Content-Type").flatMap { Response.mediaTypeEssence([$0]) }
+        return disposition == "attachment" || type == "application/octet-stream"
     }
 
     /// Foundation handles quoted and encoded filenames. Treat the result only as a leaf name.

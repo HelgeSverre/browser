@@ -13,6 +13,11 @@ public struct Settings: Codable, Sendable, Equatable {
         case top, side, bottom, hidden
     }
 
+    /// The edge of the page the developer panel sits at.
+    public enum DeveloperPanelDock: String, Codable, Sendable {
+        case bottom, side
+    }
+
     /// The same six hues as the interface kit and tab groups; the browser maps between them.
     public enum Accent: String, Codable, Sendable, CaseIterable {
         case blue, orange, green, purple, pink, teal
@@ -24,6 +29,10 @@ public struct Settings: Codable, Sendable, Equatable {
     public var showsFullAddress = true, compactTabs = false, showsGroupLabels = true
     public var newTabOpensInSameGroup = true
     public var sidePanelWidth = 236.0
+    public var developerPanelIsOpen = false
+    public var developerPanelDock = DeveloperPanelDock.bottom
+    /// The panel's height while it is docked at the bottom, and its width while it is at the side.
+    public var developerPanelHeight = 400.0, developerPanelWidth = 480.0
     /// A search address for typed text that is not a URL; `nil` turns the search fallback off.
     public var searchTemplate: String?
     /// A custom absolute directory. Nil uses the system Downloads directory.
@@ -53,6 +62,10 @@ public struct Settings: Codable, Sendable, Equatable {
         newTabOpensInSameGroup = value(.newTabOpensInSameGroup, or: defaults.newTabOpensInSameGroup)
         sidePanelWidth = value(.sidePanelWidth, or: defaults.sidePanelWidth)
         downloadFolder = try? container.decodeIfPresent(String.self, forKey: .downloadFolder)
+        developerPanelIsOpen = value(.developerPanelIsOpen, or: defaults.developerPanelIsOpen)
+        developerPanelDock = value(.developerPanelDock, or: defaults.developerPanelDock)
+        developerPanelHeight = value(.developerPanelHeight, or: defaults.developerPanelHeight)
+        developerPanelWidth = value(.developerPanelWidth, or: defaults.developerPanelWidth)
         searchTemplate = try? container.decodeIfPresent(String.self, forKey: .searchTemplate)
     }
 }

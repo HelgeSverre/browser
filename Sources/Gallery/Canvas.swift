@@ -140,6 +140,7 @@ struct Board: Sendable {
         Board(name: "menus", build: menus),
         Board(name: "settings", build: settings),
         Board(name: "pages", build: pages),
+        Board(name: "console", build: console),
     ]
 }
 

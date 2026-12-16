@@ -23,6 +23,8 @@ public struct Response: Sendable {
     public let url: URL
     public let status: Int
     public let mimeType: String?
+    /// Fetch's internal response policy applies even when CORS does not expose the header to script.
+    package let referrerPolicy: ReferrerPolicy?
     public let navigationContext: NavigationContext
     package fileprivate(set) var redirected = false
     package fileprivate(set) var crossedOrigin = false
@@ -43,6 +45,7 @@ public struct Response: Sendable {
         self.headers = headers.reduce(into: [:]) { fields, entry in
             fields[entry.key.lowercased(), default: []].append(contentsOf: entry.value)
         }
+        referrerPolicy = ReferrerPolicy.last(in: self.headers["referrer-policy"] ?? [])
         if let types = self.headers["content-type"] {
             self.mimeType = Self.mediaTypeEssence(types)
         } else {
@@ -122,6 +125,16 @@ public struct CookieView: Sendable {
 /// Cookie policy remains local to this context, rather than using Foundation's
 /// shared cookie store.
 public actor BrowserSession {
+    /// Shared by HTTP requests and the document and worker navigator bindings.
+    package static let platform = "macOS"
+    package static let userAgent: String = {
+        let bundle = Bundle.main
+        guard bundle.object(forInfoDictionaryKey: "CFBundleName") as? String == "Browser",
+            let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        else { return "Browser (\(platform))" }
+        return "Browser/\(version) (\(platform))"
+    }()
+
     private static let maximumRedirects = 20
     private static let maximumResponseBytes = 20 * 1_024 * 1_024
     private let session: URLSession
@@ -152,14 +165,21 @@ public actor BrowserSession {
     public func fetch(
         _ url: URL,
         topLevel: URL? = nil,
-        requestPolicy: ResourceRequestPolicy? = nil
+        requestPolicy: ResourceRequestPolicy? = nil,
+        referrer: URL? = nil,
+        referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin,
+        secureContext: URL? = nil,
+        inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
         try await request(
             url,
             site: topLevel ?? url,
+            secureContext: secureContext ?? topLevel,
             initialContext: .sameSite,
             kind: topLevel == nil ? .navigation : .subresource,
-            requestPolicy: requestPolicy
+            requestPolicy: requestPolicy,
+            referrer: referrer.map { RequestReferrer($0, policy: referrerPolicy) },
+            inspector: inspector
         )
     }
 
@@ -169,7 +189,8 @@ public actor BrowserSession {
         to url: URL,
         source: NavigationSource = .direct,
         requestPolicy: ResourceRequestPolicy? = nil,
-        downloadFolder: URL? = nil
+        downloadFolder: URL? = nil,
+        inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
         let provenance: (site: URL?, context: CookieContext) =
             switch source {
@@ -180,10 +201,12 @@ public actor BrowserSession {
         return try await request(
             url,
             site: provenance.site,
+            secureContext: nil,
             initialContext: provenance.context,
             kind: .navigation,
             requestPolicy: requestPolicy,
-            downloadFolder: downloadFolder
+            downloadFolder: downloadFolder,
+            inspector: inspector
         )
     }
 
@@ -193,92 +216,159 @@ public actor BrowserSession {
         _ url: URL,
         from documentURL: URL,
         credentials: ScriptCredentials = .sameOrigin,
-        requestPolicy: ResourceRequestPolicy? = nil
+        requestPolicy: ResourceRequestPolicy? = nil,
+        inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
-        try await request(
+        try await fetchScriptResource(
             url,
-            site: documentURL,
+            from: documentURL,
+            credentials: credentials,
+            referrer: nil,
+            requestPolicy: requestPolicy,
+            inspector: inspector
+        )
+    }
+
+    /// Classic imports are opaque to the caller. They still use Fetch's
+    /// same-origin credentials mode and redirect tainting.
+    package func fetchScriptResource(
+        _ url: URL,
+        from owner: URL,
+        credentials: ScriptCredentials,
+        referrer: RequestReferrer?,
+        requestPolicy: ResourceRequestPolicy?,
+        opaqueImport: Bool = false,
+        inspector: NetworkLog.Source? = nil
+    ) async throws -> Response {
+        let script: ScriptRequest
+        do {
+            script = try ScriptRequest(
+                documentURL: owner,
+                credentials: opaqueImport ? .sameOrigin : credentials
+            )
+        } catch {
+            inspector?.begin(url).fail(error)
+            throw error
+        }
+        return try await request(
+            url,
+            site: owner,
+            secureContext: owner,
             initialContext: .sameSite,
             kind: .subresource,
             requestPolicy: requestPolicy,
-            script: ScriptRequest(documentURL: documentURL, credentials: credentials)
+            script: script,
+            referrer: referrer,
+            opaqueImport: opaqueImport,
+            inspector: inspector
         )
     }
 
     private func request(
         _ url: URL,
         site: URL?,
+        secureContext: URL?,
         initialContext: CookieContext,
         kind: RequestKind,
         requestPolicy: ResourceRequestPolicy?,
         script: ScriptRequest? = nil,
-        downloadFolder: URL? = nil
+        referrer: RequestReferrer? = nil,
+        opaqueImport: Bool = false,
+        downloadFolder: URL? = nil,
+        inspector: NetworkLog.Source?
     ) async throws -> Response {
         let cookieSite = site.flatMap(schemefulSite)
-        let requiresHTTPS = kind == .subresource && site?.scheme?.lowercased() == "https"
+        let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
         var current = url
         var cookieContext = initialContext
         var redirects = 0
         var crossedOrigin = false
         var script = script
+        var referrer = referrer
         while true {
-            try Task.checkCancellation()
-            guard current.isHTTP else { throw BrowserSessionError.unsupportedScheme(current.scheme) }
-            try script?.prepare(for: current)
-            guard !requiresHTTPS || current.scheme?.lowercased() == "https" else {
-                throw BrowserSessionError.mixedContent
+            let hop = inspector?.begin(current)
+            var received: Response?
+            do {
+                try Task.checkCancellation()
+                guard current.isHTTP else { throw BrowserSessionError.unsupportedScheme(current.scheme) }
+                try script?.prepare(for: current)
+                guard !requiresHTTPS || current.scheme?.lowercased() == "https" else {
+                    throw BrowserSessionError.mixedContent
+                }
+                // Once a hop crosses sites, returning to the original site cannot
+                // restore stricter cookies for the remainder of this chain.
+                if cookieContext == .sameSite, cookieSite == nil || schemefulSite(current) != cookieSite {
+                    cookieContext = kind.crossSiteContext
+                }
+                guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
+                let sendsCredentials = script?.sendsCredentials ?? true
+                var request = URLRequest(url: current)
+                request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+                request.httpShouldHandleCookies = false
+                if !opaqueImport, let origin = script?.originHeader {
+                    request.setValue(origin, forHTTPHeaderField: "Origin")
+                }
+                if let header = referrer?.header(for: current) {
+                    request.setValue(header, forHTTPHeaderField: "Referer")
+                }
+                if sendsCredentials,
+                    let header = cookieStore.requestHeader(for: current, context: cookieContext)
+                {
+                    request.setValue(header, forHTTPHeaderField: "Cookie")
+                }
+                hop?.prepare(&request)
+                let collector = ResponseCollector(
+                    limit: Self.maximumResponseBytes,
+                    downloadFolder: downloadFolder,
+                    hop: hop
+                )
+                let result = try await collector.load(session.dataTask(with: request))
+                var acceptedDownload: Response?
+                defer { result.pending?.decide(acceptedDownload) }
+                let http = result.response
+                try Task.checkCancellation()
+                var fields = responseHeaders(http)
+                let cookies = fields.removeValue(forKey: "set-cookie") ?? []
+                fields.removeValue(forKey: "set-cookie2")
+                var response = Response(
+                    data: result.data,
+                    url: current,
+                    status: http.statusCode,
+                    mimeType: nil,
+                    headers: fields,
+                    navigationContext: cookieContext.navigationContext
+                )
+                if hop?.isRecording == true { received = response }
+                guard requestPolicy?.allows(response) ?? true else {
+                    throw BrowserSessionError.policyRejected
+                }
+                if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
+                if let script, !opaqueImport {
+                    response.headers = try script.exposedHeaders(fields)
+                    response.isCORS = script.originHeader != nil
+                }
+                guard let redirected = redirectURL(from: http, relativeTo: current) else {
+                    response.redirected = redirects > 0
+                    response.crossedOrigin = crossedOrigin
+                    if let pending = result.pending {
+                        // The collector completes this hop when the streamed body ends.
+                        acceptedDownload = received ?? response
+                        response.download = pending.download
+                    } else {
+                        hop?.finish(received ?? response)
+                    }
+                    return response
+                }
+                redirects += 1
+                if let policy = response.referrerPolicy { referrer?.policy = policy }
+                guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
+                crossedOrigin = crossedOrigin || HTTPOrigin(current) != HTTPOrigin(redirected)
+                hop?.finish(received ?? response)
+                current = redirected
+            } catch {
+                hop?.fail(error, response: received)
+                throw error
             }
-            // Once a hop crosses sites, returning to the original site cannot
-            // restore stricter cookies for the remainder of this chain.
-            if cookieContext == .sameSite, cookieSite == nil || schemefulSite(current) != cookieSite {
-                cookieContext = kind.crossSiteContext
-            }
-            guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
-            let sendsCredentials = script?.sendsCredentials ?? true
-            var request = URLRequest(url: current)
-            request.httpShouldHandleCookies = false
-            if let origin = script?.originHeader { request.setValue(origin, forHTTPHeaderField: "Origin") }
-            if sendsCredentials, let header = cookieStore.requestHeader(for: current, context: cookieContext)
-            {
-                request.setValue(header, forHTTPHeaderField: "Cookie")
-            }
-            let collector = ResponseCollector(
-                limit: Self.maximumResponseBytes,
-                downloadFolder: downloadFolder
-            )
-            let received = try await collector.load(session.dataTask(with: request))
-            var disposition = URLSession.ResponseDisposition.cancel
-            defer { received.pending?.decide(disposition) }
-            let http = received.response
-            try Task.checkCancellation()
-            var fields = responseHeaders(http)
-            let cookies = fields.removeValue(forKey: "set-cookie") ?? []
-            fields.removeValue(forKey: "set-cookie2")
-            if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
-            var response = Response(
-                data: received.data,
-                url: current,
-                status: http.statusCode,
-                mimeType: nil,
-                headers: fields,
-                navigationContext: cookieContext.navigationContext
-            )
-            guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
-            if let script {
-                response.headers = try script.exposedHeaders(fields)
-                response.isCORS = script.originHeader != nil
-            }
-            guard let redirected = redirectURL(from: http, relativeTo: current) else {
-                disposition = .allow
-                response.download = received.pending?.download
-                response.redirected = redirects > 0
-                response.crossedOrigin = crossedOrigin
-                return response
-            }
-            redirects += 1
-            guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
-            crossedOrigin = crossedOrigin || HTTPOrigin(current) != HTTPOrigin(redirected)
-            current = redirected
         }
     }
 

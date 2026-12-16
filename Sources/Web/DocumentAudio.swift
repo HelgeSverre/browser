@@ -67,7 +67,7 @@ final class DocumentAudio {
     }
 
     func observeTasks(_ wake: AsyncStream<Void>.Continuation) -> Bool {
-        inbox.observe(wake)
+        inbox.observe { wake.yield() }
         return tracks.values.contains { $0.load != nil || !$0.element.paused }
     }
 
@@ -178,7 +178,11 @@ final class DocumentAudio {
             guard !element.paused, !track.promises.isEmpty, track.load == nil else { return }
             if track.player == nil {
                 let source = track.source
-                let resources = Resources(base: bridge.location.url, session: session)
+                let resources = Resources(
+                    base: bridge.location.url,
+                    session: session,
+                    network: bridge.policy.network
+                )
                 let policy = bridge.policy.audioPolicy
                 track.load = Task { [inbox] in
                     let data = try? await resources.audio(source, policy: policy)

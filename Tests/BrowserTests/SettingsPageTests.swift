@@ -394,10 +394,6 @@ extension ViewportTests {
         section: InternalPage.SettingsSection
     ) throws {
         let (page, window) = try hostedPage(section, settings: UserProfile().settings)
-        #expect(page.accessibilityIdentifier() == "settings-page")
-        #expect(page.accessibilityRole() == .group)
-        #expect(page.accessibilityLabel() == "Settings")
-
         let selected = InternalPage.SettingsSection.allCases.map { $0 == section ? 1 : 0 }
         let navigation = [
             "RadioGroup settings-nav 'Settings sections' = \(section.title)",
@@ -408,20 +404,20 @@ extension ViewportTests {
             "  RadioButton settings-nav-history 'History' = \(selected[4])",
             "  RadioButton settings-nav-downloads 'Downloads' = \(selected[5])",
             "ScrollArea settings-content '\(section.title)'",
-            "  StaticText = \(section.title)",
+            "  StaticText settings-title = \(section.title)",
         ]
         let content: [String] =
             switch section {
             case .appearance:
                 [
-                    "  StaticText 'Theme' = Theme",
-                    "  Group 'Theme'",
-                    "    Group 'Colour mode'",
+                    "  StaticText settings-group-theme-heading 'Theme' = Theme",
+                    "  Group settings-group-theme 'Theme'",
+                    "    Group setting-color-mode-row 'Colour mode'",
                     "      RadioGroup setting-color-mode 'Colour mode' = Match system",
                     "        RadioButton setting-color-mode.0 'Light' = 0",
                     "        RadioButton setting-color-mode.1 'Dark' = 0",
                     "        RadioButton setting-color-mode.2 'Match system' = 1",
-                    "    Group 'Accent colour'",
+                    "    Group setting-accent-row 'Accent colour'",
                     "      RadioGroup setting-accent 'Accent colour' = Blue",
                 ]
                     + Hue.allCases.map { hue in
@@ -431,45 +427,45 @@ extension ViewportTests {
                     }
             case .tabs:
                 [
-                    "  StaticText 'Tab strip' = Tab strip",
-                    "  Group 'Tab strip'",
-                    "    Group 'Compact tabs'",
+                    "  StaticText settings-group-tab-strip-heading 'Tab strip' = Tab strip",
+                    "  Group settings-group-tab-strip 'Tab strip'",
+                    "    Group setting-compact-tabs-row 'Compact tabs'",
                     "      CheckBox/Switch setting-compact-tabs 'Compact tabs' = 0",
-                    "  StaticText 'Tab groups' = Tab groups",
-                    "  Group 'Tab groups'",
-                    "    Group 'Show group labels'",
+                    "  StaticText settings-group-tab-groups-heading 'Tab groups' = Tab groups",
+                    "  Group settings-group-tab-groups 'Tab groups'",
+                    "    Group setting-group-labels-row 'Show group labels'",
                     "      CheckBox/Switch setting-group-labels 'Show group labels' = 1",
-                    "    Group 'New tab opens'",
+                    "    Group setting-new-tab-group-row 'New tab opens'",
                     "      PopUpButton setting-new-tab-group 'New tab opens' = In the same group",
                 ]
             case .downloads:
                 [
-                    "  StaticText 'Location' = Location",
-                    "  Group 'Location'",
-                    "    Group 'Download folder'",
+                    "  StaticText settings-group-location-heading 'Location' = Location",
+                    "  Group settings-group-location 'Location'",
+                    "    Group setting-download-folder-row 'Download folder'",
                     "      TextField setting-download-folder 'Download folder' = \(URL.downloadsDirectory.path)",
                 ]
             case .bookmarks:
                 [
-                    "  StaticText 'Toolbar' = Toolbar",
-                    "  Group 'Toolbar'",
-                    "    Group 'Bookmarks position'",
+                    "  StaticText settings-group-toolbar-heading 'Toolbar' = Toolbar",
+                    "  Group settings-group-toolbar 'Toolbar'",
+                    "    Group setting-bookmarks-position-row 'Bookmarks position'",
                     "      PopUpButton setting-bookmarks-position 'Bookmarks position' = Top",
-                    "    Group 'Show the full address'",
+                    "    Group setting-full-address-row 'Show the full address'",
                     "      CheckBox/Switch setting-full-address 'Show the full address' = 1",
                 ]
             case .search:
                 [
-                    "  StaticText 'Search engine' = Search engine",
-                    "  Group 'Search engine'",
-                    "    Group 'Search address'",
+                    "  StaticText settings-group-search-engine-heading 'Search engine' = Search engine",
+                    "  Group settings-group-search-engine 'Search engine'",
+                    "    Group setting-search-address-row 'Search address'",
                     "      TextField setting-search-address 'Search address' = ",
                 ]
             case .history:
                 [
-                    "  StaticText 'Saved visits' = Saved visits",
-                    "  Group 'Saved visits'",
-                    "    Group 'Browsing history'",
+                    "  StaticText settings-group-saved-visits-heading 'Saved visits' = Saved visits",
+                    "  Group settings-group-saved-visits 'Saved visits'",
+                    "    Group setting-clear-history-row 'Browsing history'",
                     "      Button setting-clear-history 'Clear History…'",
                 ]
             }

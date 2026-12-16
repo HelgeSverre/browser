@@ -19,10 +19,17 @@ extension BrowserWindow {
         .separator(in: .bookmarks),
         MenuCommand(
             menu: .bookmarks,
+            title: "Show Bookmarks Bar",
+            action: #selector(toggleBookmarksBar(_:)),
+            key: "b",
+            modifiers: [.command, .shift]
+        ),
+        MenuCommand(
+            menu: .bookmarks,
             title: "Bookmarks Panel",
             action: #selector(toggleBookmarksPanel(_:)),
             key: "b",
-            modifiers: [.command, .shift]
+            modifiers: [.command, .option]
         ),
     ]
 
@@ -852,11 +859,10 @@ final class BookmarkEditor {
             }
         }
 
-        // A group of its own, so the surface that holds it lists one element.
-        override func isAccessibilityElement() -> Bool { true }
-        override func accessibilityRole() -> NSAccessibility.Role? { .group }
+        // The surface is the panel's group and is named after the heading, so the content is not a
+        // second group of the same name: its fields and buttons are listed straight in the surface.
+        override func isAccessibilityElement() -> Bool { false }
         override func accessibilityLabel() -> String? { heading.text }
-        override func isAccessibilityEnabled() -> Bool { true }
 
         override func accessibilityChildren() -> [Any]? {
             NSAccessibility.unignoredChildren(from: fields.map(\.editor) + buttons.filter { !$0.isHidden })

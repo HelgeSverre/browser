@@ -1,0 +1,155 @@
+import Foundation
+import Networking
+import Testing
+import Web
+
+@Suite struct TreeTraversalTests {
+    private func check(_ markup: String, _ script: String) async throws {
+        let page = Page(
+            html: """
+                <section>\(markup)</section><script>
+                  const root = document.querySelector('section');
+                  function check(ok, message) { if (!ok) throw new Error(message); }
+                  try {
+                    \(script)
+                    document.title = "passed";
+                  } catch (error) { document.title = String(error); }
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "passed")
+    }
+
+    @Test func elementNavigationTracksDirectChildrenAcrossMovesAndRemovals() async throws {
+        try await check(
+            "start<i id=one><b></b></i>text<!--note--><svg></svg>end",
+            """
+            const html = document.documentElement, elements = root.children;
+            const first = root.querySelector('i'), last = root.querySelector('svg');
+            const text = first.nextSibling, note = last.previousSibling;
+            check(document.firstElementChild === html && document.lastElementChild === html &&
+              document.childElementCount === 1 && document.children[0] === html, "document");
+            check(document.nextElementSibling === undefined && document.previousElementSibling === undefined &&
+              text.children === undefined && text.firstElementChild === undefined &&
+              note.lastElementChild === undefined && note.childElementCount === undefined, "receivers");
+            check(root.firstElementChild === first && root.lastElementChild === last && root.childElementCount === 2 &&
+              elements === root.children && elements.namedItem('one') === first && elements.item(1) === last, "children");
+            check(first.previousElementSibling === null && first.nextElementSibling === last &&
+              last.previousElementSibling === first && last.nextElementSibling === null, "siblings");
+            check(text.nextElementSibling === last && note.previousElementSibling === first, "character data");
+            first.append(last);
+            check(elements.length === 1 && root.lastElementChild === first && first.lastElementChild === last &&
+              first.nextElementSibling === null && last.previousElementSibling === first.firstChild, "move");
+            first.remove();
+            check(elements.length === 0 && root.childElementCount === 0 && root.firstElementChild === null &&
+              root.lastElementChild === null && note.previousElementSibling === null, "removal");
+            """
+        )
+    }
+
+    @Test func walkerSkipsWrappersAndPrunesRejectedSubtreesInBothDirections() async throws {
+        try await check(
+            "<i><b></b></i><s><u></u></s><em></em>",
+            """
+            const group = root.firstChild, leaf = group.firstChild, end = root.lastChild;
+            const filter = node => node === group ? NodeFilter.FILTER_SKIP :
+              node === group.nextSibling ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+            const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, filter);
+            check(w instanceof TreeWalker && w.root === root && w.currentNode === root && w.filter === filter, "initial");
+            check(w.previousNode() === null && w.nextSibling() === null && w.parentNode() === null, "root");
+            check(w.firstChild() === leaf && w.nextSibling() === end && w.previousSibling() === leaf, "siblings");
+            check(w.parentNode() === root && w.lastChild() === end && w.nextNode() === null, "boundary");
+            check(w.previousNode() === leaf && w.previousNode() === root, "backward");
+            check(w.nextNode() === leaf && w.nextNode() === end, "forward");
+            root.remove();
+            check(w.previousNode() === leaf, "detached tree");
+            const outside = document.createElement("aside");
+            outside.append(leaf, root);
+            w.currentNode = outside;
+            check(w.nextNode() === leaf && w.nextNode() === root && w.previousNode() === null, "reenter root");
+            """
+        )
+    }
+
+    @Test func iteratorReversesAcrossMaskedNodesWithoutPruning() async throws {
+        try await check(
+            "<b>one</b><!--two-->three",
+            """
+            const text = root.firstChild.firstChild, note = root.lastChild.previousSibling;
+            const mask = NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT | NodeFilter.SHOW_TEXT;
+            const it = document.createNodeIterator(root, mask, n => n.nodeType === 1 ? 2 : 65537);
+            check(it instanceof NodeIterator && it.root === root && it.whatToShow === 133, "mask");
+            check(it.previousNode() === null && it.referenceNode === root && it.pointerBeforeReferenceNode, "initial");
+            check(it.nextNode() === text && !it.pointerBeforeReferenceNode, "reject parent");
+            check(it.previousNode() === text && it.pointerBeforeReferenceNode && it.previousNode() === null, "reverse");
+            it.detach();
+            check(it.nextNode() === text && it.nextNode() === note && it.nextNode() === root.lastChild, "forward");
+            check(it.nextNode() === null && it.referenceNode === root.lastChild && !it.pointerBeforeReferenceNode, "end");
+            check(it.previousNode() === root.lastChild && it.previousNode() === note && it.previousNode() === text, "back");
+            const doc = document.createNodeIterator(document, NodeFilter.SHOW_DOCUMENT);
+            check(doc.nextNode() === document && doc.nextNode() === null && doc.filter === null, "document");
+            """
+        )
+    }
+
+    @Test func removingNodesAdjustsTheReferenceAndInFlightCandidate() async throws {
+        try await check(
+            "<i>a</i><b>b</b>c",
+            """
+            const first = root.firstChild, middle = first.nextSibling, last = root.lastChild;
+            const it = document.createNodeIterator(root, undefined, node => {
+              if (node === middle) {
+                check(it.referenceNode === first.firstChild, "candidate not yet accepted");
+                middle.remove();
+              }
+              return 1;
+            });
+            check(it.whatToShow === NodeFilter.SHOW_ALL && it.nextNode() === root, "defaults");
+            check(it.nextNode() === first && it.nextNode() === first.firstChild && it.nextNode() === middle, "removed");
+            check(it.referenceNode === first.firstChild && it.nextNode() === last, "resumed");
+            check(it.previousNode() === last && it.previousNode() === first.firstChild, "before subtree");
+            middle.append(first);
+            check(it.referenceNode === last && it.pointerBeforeReferenceNode, "following position");
+            root.textContent = "new";
+            check(it.referenceNode === root && !it.pointerBeforeReferenceNode && it.nextNode() === root.firstChild, "replace");
+            root.append(middle);
+            let backwards = false;
+            const reverse = document.createNodeIterator(root, NodeFilter.SHOW_TEXT, node => {
+              if (backwards) middle.remove();
+              return 1;
+            });
+            while (reverse.nextNode()) {}
+            backwards = true;
+            check(reverse.previousNode() === first.firstChild, "removed descendant");
+            check(reverse.referenceNode === root.firstChild && !reverse.pointerBeforeReferenceNode, "fallback");
+            """
+        )
+    }
+
+    @Test func filtersAreLazyAndRecoverAfterExceptions() async throws {
+        try await check(
+            "<i>word</i>",
+            """
+            function caught(fn) { try { fn(); } catch (error) { return error; } }
+            const filter = {};
+            const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, filter);
+            check(caught(() => w.nextNode()) instanceof TypeError && w.currentNode === root, "missing method");
+            filter.acceptNode = function(node) {
+              check(this === filter && node === root.firstChild.firstChild, "receiver and mask");
+              throw filter;
+            };
+            check(caught(() => w.nextNode()) === filter && w.currentNode === root, "exception identity");
+            filter.acceptNode = () => w.nextNode();
+            check(caught(() => w.nextNode()).name === 'InvalidStateError', "recursion");
+            filter.acceptNode = () => 1;
+            check(w.firstChild() === root.firstChild.firstChild, "recovered");
+            check(caught(() => { w.currentNode = null; }) instanceof TypeError, "current");
+            check(caught(() => document.createNodeIterator({})) instanceof TypeError, "root");
+            check(caught(() => document.createTreeWalker(root, 1, 42)) instanceof TypeError, "filter");
+            """
+        )
+    }
+}

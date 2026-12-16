@@ -21,13 +21,25 @@ final class PageContainer: NSView {
     override func accessibilityLabel() -> String? { "Page" }
     override func isAccessibilityEnabled() -> Bool { true }
 
+    /// A view laid over every page, such as the address of a hovered link. Pages are added below it.
+    var overlay: NSView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let overlay { addSubview(overlay) }
+        }
+    }
+
     /// Add a tab's viewport or internal page view, hidden and filling the page.
     func add(_ content: NSView) {
         content.translatesAutoresizingMaskIntoConstraints = true
         content.autoresizingMask = [.width, .height]
         content.frame = bounds
         content.isHidden = true
-        addSubview(content)
+        if let overlay {
+            addSubview(content, positioned: .below, relativeTo: overlay)
+        } else {
+            addSubview(content)
+        }
     }
 }
 
@@ -50,11 +62,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         didSet {
             guard bookmarksPosition != oldValue else { return }
             if bookmarksPosition != .side { positionWithoutPanel = bookmarksPosition }
+            if bookmarksPosition != .hidden { positionWhenShown = bookmarksPosition }
             placeBookmarks()
         }
     }
     /// Where the bookmarks were before the panel opened; closing the panel puts them back there.
     private(set) var positionWithoutPanel = ChromeLayout.Position.top
+    /// Where the bookmarks last showed; showing them again after hiding puts them back there.
+    private(set) var positionWhenShown = ChromeLayout.Position.top
     /// How wide the profile wants the bookmarks panel, inside the range the window allows.
     private(set) var panelWidth: CGFloat {
         didSet { if panelWidth != oldValue { placeBookmarks() } }
@@ -73,6 +88,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     let toolbar = ToolbarView()
     var address: AddressField { toolbar.address }
     private let pages = PageContainer()
+    /// The address of the link under the pointer, laid over the page area.
+    let linkStatus = LinkStatus()
+    /// The developer panel, its console and the toolbar button that opens it.
+    private(set) lazy var developer = DeveloperPanelController(window: self, button: toolbar.developer)
     /// How the user learns that the selected tab refused an address.
     var onRejectedInput: () -> Void = { NSSound.beep() }
     /// How groups are drawn and where a tab opened from a grouped tab goes.
@@ -141,6 +160,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             ),
             MenuCommand(
                 menu: .window,
+                title: "Show Previous Tab",
+                action: #selector(showPreviousTab(_:)),
+                key: String(UnicodeScalar(NSLeftArrowFunctionKey)!),
+                modifiers: [.command, .option],
+                isHiddenAlternate: true,
+                isEnabled: { $0.tabs.count > 1 }
+            ),
+            MenuCommand(
+                menu: .window,
                 title: "Show Next Tab",
                 action: #selector(showNextTab(_:)),
                 key: "\t",
@@ -152,6 +180,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 title: "Show Next Tab",
                 action: #selector(showNextTab(_:)),
                 key: "}",
+                isHiddenAlternate: true,
+                isEnabled: { $0.tabs.count > 1 }
+            ),
+            MenuCommand(
+                menu: .window,
+                title: "Show Next Tab",
+                action: #selector(showNextTab(_:)),
+                key: String(UnicodeScalar(NSRightArrowFunctionKey)!),
+                modifiers: [.command, .option],
                 isHiddenAlternate: true,
                 isEnabled: { $0.tabs.count > 1 }
             ),
@@ -196,6 +233,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         icons = browser.icons
         bookmarksPosition = ChromeLayout.supported(profile.settings.value.bookmarksPosition)
         if bookmarksPosition != .side { positionWithoutPanel = bookmarksPosition }
+        if bookmarksPosition != .hidden { positionWhenShown = bookmarksPosition }
         panelWidth = ChromeLayout.panelWidth(for: profile.settings.value.sidePanelWidth)
         let window = WindowChrome.makeWindow(size: NSSize(width: 1280, height: 900))
         super.init(window: window)
@@ -241,7 +279,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
         tabStrip.onContextMenu = { [weak self] id, event in
             guard let self else { return }
-            KitMenu.popUpContextMenu(tabMenu(for: id), named: .tab, with: event, for: tabStrip)
+            if let event {
+                KitMenu.popUpContextMenu(tabMenu(for: id), named: .tab, with: event, for: tabStrip)
+            } else if let id {
+                // Assistive technology waits for its answer, so the menu opens after the request
+                // has returned, as a group's does.
+                Task { [weak self] in self?.popUpTabMenu(for: id) }
+            }
         }
         configureTabGroups()
         configureTabReordering()
@@ -254,9 +298,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             toolbar: toolbar,
             pages: pages,
             bookmarks: bookmarks.bar,
-            panel: bookmarks.panel
+            panel: bookmarks.panel,
+            developer: developer.view
         )
         self.chrome = chrome
+        pages.overlay = linkStatus.pill
+        developer.chrome = chrome
         placeBookmarks()
         chrome.frame = root.bounds
         chrome.autoresizingMask = [.width, .height]
@@ -279,6 +326,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     /// change goes to the profile, so every window and the settings page follow it.
     @objc func toggleBookmarksPanel(_ sender: Any?) {
         let next = bookmarksPosition == .side ? positionWithoutPanel : .side
+        profile.settings.update { $0.bookmarksPosition = next }
+    }
+
+    /// Hide the bookmarks wherever they show, or show them again where they last were.
+    @objc func toggleBookmarksBar(_ sender: Any?) {
+        let next = bookmarksPosition == .hidden ? positionWhenShown : .hidden
         profile.settings.update { $0.bookmarksPosition = next }
     }
 
@@ -370,6 +423,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // Every viewport but the shown one is hidden with its page focus suspended.
         tab.viewport.suspendFocus()
         pages.add(tab.viewport)
+        showLinkAddresses(of: tab)
         showContent(of: tab)
     }
 
@@ -409,6 +463,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         guard next !== shown else { return }
         if let shown { conceal(shown) }
         shown = next
+        developer.follow(next)
         guard let next else { return }
         if let view = internalViews[next.id] {
             view.isHidden = false
@@ -432,6 +487,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         } else if address.isEditing {
             tab.focus = .address
         }
+        linkStatus.hide()
         tab.viewport.suspendFocus()
         tab.viewport.windowDidResignKey()
         tab.viewport.isHidden = true
@@ -482,6 +538,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         bookmarks.refreshStar()
     }
 
+    /// Opens a tab's menu under the tab, for assistive technology, which has no pointer.
+    private func popUpTabMenu(for id: TabID) {
+        guard tabs[id] != nil, let frame = tabStrip.frame(of: id) else { return }
+        KitMenu.popUp(tabMenu(for: id), named: .tab, at: NSPoint(x: frame.minX, y: frame.maxY), in: tabStrip)
+    }
+
     /// The menu for a right click on a tab, or on empty strip when `id` is nil.
     func tabMenu(for id: TabID?) -> NSMenu {
         let menu = NSMenu()
@@ -521,12 +583,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if change == .title || change == .history { browser?.windowSession.record(self) }
         if tab === shown, change == .history { dismissFindBar() }
         guard tab === shown else { return }
+        // A navigation or an internal page takes away the page under a hovered link's address.
+        if change == .load || change == .history || change == .page { linkStatus.hide() }
         switch change {
         case .title: window?.title = tab.title
         case .address:
             address.text = tab.addressText
         case .focus: applyFocus(of: tab)
         case .history, .load: refreshControls()
+        case .console: developer.follow(tab)
         case .page, .audio: break
         }
     }
@@ -549,6 +614,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         shown = nil
         internalViews = [:]
         settingsObservation?.cancel()
+        developer.close()
         bookmarks.close()
         downloadsPanel.panel.dismiss()
         for tab in closing {
@@ -600,8 +666,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(moveTabFromMenu(_:)) { return tabs.count > 1 }
         if let enabled = validateTabCommand(item) { return enabled }
+        if let enabled = developer.validate(item) { return enabled }
         if item.action == #selector(toggleBookmarksPanel(_:)) {
             item.state = bookmarksPosition == .side ? .on : .off
+        }
+        if item.action == #selector(toggleBookmarksBar(_:)) {
+            item.state = bookmarksPosition == .hidden ? .off : .on
         }
         return MenuCommands.isEnabled(item.action, in: self)
     }

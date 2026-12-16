@@ -1,10 +1,12 @@
 import AppKit
 import Carbon.HIToolbox
+import DOM
 import Networking
 import Synchronization
 import Testing
 
 @testable import Browser
+@testable import Web
 
 @MainActor
 @Suite("Browser viewport", .serialized)
@@ -215,6 +217,92 @@ struct ViewportTests {
         #expect(viewport.focusedTargetID == nil)
     }
 
+    @Test func inlineFramesRoutePointerAndTabTraversalAcrossDocumentBoundaries() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 240, height: 140),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let viewport = Viewport()
+        window.contentView = viewport
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        <style>
+          body { margin:0 }
+          iframe { display:block; width:100px; height:24px; border:0 }
+          section { position:relative; width:100px; overflow:hidden; border-top-left-radius:14px }
+          section i { position:absolute; inset:0 0 0 80px; cursor:crosshair }
+        </style>
+        <a href="/before">Before</a>
+        <section>
+          <iframe srcdoc='<style>body{margin:0}a{display:block;height:12px}</style><a href="/inside">Inside</a><a href="/second">Second</a>'></iframe>
+          <i></i>
+        </section>
+        <a href="/after">After</a>
+        <iframe style="pointer-events:none" srcdoc='<body style="cursor:crosshair">Skipped'></iframe>
+        """.write(to: file, atomically: true, encoding: .utf8)
+        _ = try await viewport.content.navigate(to: file)
+        var activated: [String] = []
+        viewport.onLink = { href, _ in activated.append(href) }
+        viewport.startPage()
+        await viewport.drawing?.value
+        try #require(window.makeFirstResponder(viewport))
+        let first = try #require(viewport.frameData)
+        #expect(first.focusTargets.map(\.href) == ["/before", "/inside", "/second", "/after"])
+        let before = try #require(first.focusTargets.first)
+        let inside = try #require(first.focusTargets.dropFirst().first)
+        let second = try #require(first.focusTargets.dropFirst(2).first)
+        let after = try #require(first.focusTargets.last)
+        let childDocument = try #require(first.documentID(forFocusTarget: inside.id))
+        let childViewport = try #require(first.documentViewports.first { $0.documentID == childDocument })
+        let childOrigin = childViewport.rect.origin
+        #expect(first.hit(at: CGPoint(x: childOrigin.x + 90, y: childOrigin.y + 5))?.cursor == "crosshair")
+        #expect(
+            first.hit(at: CGPoint(x: childOrigin.x + 1, y: childOrigin.y + 1))?.documentID == first.documentID
+        )
+        let skipped = try #require(first.documentViewports.first { $0.documentID != childDocument }).rect
+        #expect(first.hit(at: CGPoint(x: skipped.midX, y: skipped.midY))?.documentID == first.documentID)
+        let childLink = try #require(
+            first.inputRegions.filter {
+                $0.documentID == childDocument && $0.focusID == inside.id
+                    && $0.rect.intersects(childViewport.rect)
+            }.min { $0.rect.minY < $1.rect.minY }
+        )
+        try click(viewport, at: childLink.rect)
+        await viewport.pageTasks?.value
+        #expect(activated == ["/inside"])
+
+        viewport.moveFocus(.backward)
+        await viewport.pageTasks?.value
+        #expect(viewport.focusedTargetID == before.id)
+        viewport.moveFocus(.forward)
+        await viewport.pageTasks?.value
+        #expect(viewport.focusedTargetID == inside.id)
+        viewport.moveFocus(.forward)
+        await viewport.pageTasks?.value
+        #expect(viewport.focusedTargetID == second.id)
+        viewport.moveFocus(.forward)
+        await viewport.pageTasks?.value
+        #expect(viewport.focusedTargetID == after.id)
+        viewport.moveFocus(.backward)
+        await viewport.pageTasks?.value
+        #expect(viewport.focusedTargetID == second.id)
+
+        viewport.pausePageTasks()
+        try "<a href='/replacement'>Replacement</a>".write(to: file, atomically: true, encoding: .utf8)
+        _ = try await viewport.content.navigate(to: file)
+        #expect(
+            try await viewport.content.nextTask(
+                input: DocumentInput(documentID: childLink.documentID, action: .focus(childLink.focusID))
+            ) == nil
+        )
+    }
+
     func makeBrowser() -> Browser {
         _ = NSApplication.shared
         let configuration = URLSessionConfiguration.ephemeral
@@ -376,6 +464,174 @@ struct ViewportTests {
     ) throws {
         viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: down, modifiers: modifiers))
         viewport.mouseUp(with: try mouse(.leftMouseUp, in: viewport, at: up ?? down, modifiers: modifiers))
+    }
+
+    @Test func reverseDragCopiesTextWhileAnOrdinaryClickFollowsTheLink() async throws {
+        try await withSelectionPage(
+            """
+            <style>body { margin:0; min-height:240px; font:20px monospace }</style>
+            <a href="/more">amber violet</a>
+            """
+        ) { viewport, window, file in
+            let link = try #require(viewport.frameData?.links.first?.rect)
+            let start = CGRect(x: link.maxX - 0.5, y: link.midY, width: 0, height: 0)
+            let end = CGRect(x: link.minX + 0.5, y: link.midY, width: 0, height: 0)
+            var followed: [String] = []
+            var copied: [String] = []
+            viewport.onLink = { href, _ in followed.append(href) }
+            viewport.writeSelectionToPasteboard = { copied.append($0) }
+
+            @MainActor func dragAndCopy(returningToAnchor: Bool) async throws {
+                viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: start))
+                viewport.mouseDragged(with: try mouse(.leftMouseDragged, in: viewport, at: end))
+                if returningToAnchor {
+                    viewport.mouseDragged(with: try mouse(.leftMouseDragged, in: viewport, at: start))
+                }
+                viewport.mouseUp(
+                    with: try mouse(.leftMouseUp, in: viewport, at: returningToAnchor ? start : end)
+                )
+                viewport.keyDown(with: try commandKey("c", code: kVK_ANSI_C, in: window))
+                await viewport.pageTasks?.value
+            }
+            try await dragAndCopy(returningToAnchor: true)
+            #expect(followed.isEmpty)
+            #expect(copied.isEmpty)
+            try await dragAndCopy(returningToAnchor: false)
+            #expect(followed.isEmpty)
+            #expect(copied == ["amber violet"])
+
+            viewport.setFrameSize(CGSize(width: 120, height: 100))
+            await viewport.drawing?.value
+            let linkBelow = try #require(viewport.frameData?.links.last?.rect)
+            #expect(linkBelow.minY > link.minY)
+            viewport.scroll(by: 12)
+            await viewport.drawing?.value
+            #expect(viewport.frameData?.request.scroll == 12)
+            #expect(viewport.frameData?.hasTextSelection == true)
+            viewport.copy(nil)
+            await viewport.pageTasks?.value
+            #expect(copied == ["amber violet", "amber violet"])
+
+            try click(viewport, at: CGRect(x: 32, y: 80, width: 1, height: 1))
+            viewport.copy(nil)
+            await viewport.pageTasks?.value
+            #expect(copied.count == 2)
+            let reflowedLink = try #require(viewport.frameData?.links.last?.rect)
+            try click(viewport, at: reflowedLink)
+            await viewport.pageTasks?.value
+            #expect(followed == ["/more"])
+
+            viewport.keyDown(with: try commandKey("a", code: kVK_ANSI_A, in: window))
+            viewport.copy(nil)
+            await viewport.pageTasks?.value
+            #expect(copied.last == "amber violet")
+            #expect(copied.count == 3)
+
+            let address = NSTextField(string: "address")
+            address.frame = CGRect(x: 5, y: 5, width: 100, height: 25)
+            window.contentView?.addSubview(address)
+            try #require(window.makeFirstResponder(address))
+            let editor = try #require(window.firstResponder as? NSTextView)
+            editor.setSelectedRange(NSRange(location: 0, length: 0))
+            #expect(editor.tryToPerform(#selector(NSText.selectAll(_:)), with: nil))
+            #expect(editor.selectedRange().length == "address".utf16.count)
+            #expect(window.firstResponder === editor)
+            #expect(copied.count == 3)
+
+            try "<p>Replacement</p>".write(to: file, atomically: true, encoding: .utf8)
+            _ = try await viewport.content.navigate(to: file)
+            viewport.startPage()
+            await viewport.drawing?.value
+            try #require(window.makeFirstResponder(viewport))
+            viewport.copy(nil)
+            await viewport.pageTasks?.value
+            #expect(viewport.frameData?.hasTextSelection == false)
+            #expect(copied.count == 3)
+        }
+    }
+
+    @Test(arguments: ["mousedown", "selectstart"])
+    func canceledMouseSelectionStillAllowsAnOrdinaryLinkClick(event: String) async throws {
+        try await withSelectionPage(
+            """
+            <style>body { margin:0; font:20px monospace }</style>
+            <a href="/more">paper lantern</a>
+            <script>
+            document.querySelector('a').addEventListener('\(event)', event => {
+                document.title = event.type;
+                event.preventDefault();
+            });
+            </script>
+            """
+        ) { viewport, _, _ in
+            let link = try #require(viewport.frameData?.links.first?.rect)
+            let start = CGRect(x: link.minX + 0.5, y: link.midY, width: 0, height: 0)
+            let end = CGRect(x: link.maxX - 0.5, y: link.midY, width: 0, height: 0)
+            var updates: [String] = []
+            var followed: [String] = []
+            var copied: [String] = []
+            viewport.onDocumentUpdate = { if let title = $0.title { updates.append(title) } }
+            viewport.onLink = { href, _ in followed.append(href) }
+            viewport.writeSelectionToPasteboard = { copied.append($0) }
+
+            viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: start))
+            viewport.mouseDragged(with: try mouse(.leftMouseDragged, in: viewport, at: end))
+            viewport.mouseUp(with: try mouse(.leftMouseUp, in: viewport, at: end))
+            viewport.copy(nil)
+            await viewport.pageTasks?.value
+            #expect(updates.contains(event))
+            #expect(copied.isEmpty)
+            followed.removeAll()
+            try click(viewport, at: link)
+            await viewport.pageTasks?.value
+            #expect(followed == ["/more"])
+        }
+    }
+
+    private func withSelectionPage(
+        _ html: String,
+        run: @MainActor (Viewport, NSWindow, URL) async throws -> Void
+    ) async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 300, height: 100),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let root = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 100))
+        let viewport = Viewport(frame: root.bounds)
+        window.contentView = root
+        root.addSubview(viewport)
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer {
+            viewport.stop()
+            window.close()
+            try? FileManager.default.removeItem(at: file)
+        }
+        try html.write(to: file, atomically: true, encoding: .utf8)
+        _ = try await viewport.content.navigate(to: file)
+        viewport.startPage()
+        await viewport.drawing?.value
+        try await run(viewport, window, file)
+    }
+
+    private func commandKey(_ letter: String, code: Int, in window: NSWindow) throws -> NSEvent {
+        try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: .command,
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: letter,
+                charactersIgnoringModifiers: letter,
+                isARepeat: false,
+                keyCode: UInt16(code)
+            )
+        )
     }
 
     @Test func staticStylesFollowAStationaryPointerWhenScrolling() async throws {
@@ -807,6 +1063,18 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 """
             case "/start":
                 "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
+            case "/hover":
+                """
+                <title>Hover</title>
+                <style>body { margin:0 } a, div { display:block; height:40px } .rest { height:4000px }</style>
+                <a href="guide/layout?view=single#top">Guide</a><div></div>
+                <a class=rest href="mailto:hello@example.test">Write</a>
+                <script>
+                  document.addEventListener("mousedown", event => {
+                    document.title = "down " + Math.round(event.clientX) + " " + Math.round(event.clientY);
+                  });
+                </script>
+                """
             case "/redirect":
                 """
                 <script>setTimeout(() => {

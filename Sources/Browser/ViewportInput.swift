@@ -8,17 +8,25 @@ import Web
 /// whether its default action should run.
 @MainActor
 struct ViewportInput {
-    let input: DocumentInput
+    enum Action {
+        case document(DocumentInput, ViewportSelection.Pointer?)
+        case selection(ViewportSelection.Command, documentID: ObjectIdentifier)
+    }
+
+    let action: Action
     var key: NSEvent?
     var disposition: Viewport.LinkDisposition?
 
     var isMove: Bool {
-        if case .pointer(.move, _, _, _) = input.action { return true }
+        if case .document(let input, nil) = action, case .pointer(.move, _, _, _) = input.action {
+            return true
+        }
         return false
     }
 
     var changesFocus: Bool {
-        switch input.action {
+        guard case .document(let input, _) = action else { return false }
+        return switch input.action {
         case .focus, .pointer(.down, _, _, _): true
         default: false
         }
@@ -26,24 +34,28 @@ struct ViewportInput {
 }
 
 extension Frame {
-    func hit(at point: CGPoint) -> HitRegion? {
-        let cssPoint = request.zoom.cssPoint(for: point)
-        return hitRegions.last { $0.contains(cssPoint) }
-    }
-
-    /// Keep the cached pointer in view points so a stationary pointer can be
-    /// hit-tested again after zooming. Send the page the displayed frame's coordinates.
-    func documentInput(for action: DocumentInput.Action) -> DocumentInput {
-        guard case .pointer(let phase, let target, let focus, var mouse) = action else {
-            return DocumentInput(documentID: documentID, action: action)
-        }
-        let point = request.zoom.cssPoint(for: CGPoint(x: mouse.clientX, y: mouse.clientY))
+    /// Cache the pointer in view points and recompute CSS coordinates from
+    /// the displayed frame before routing into a child viewport.
+    func cssMouse(_ event: MouseEventDetails) -> MouseEventDetails {
+        let point = request.zoom.cssPoint(for: CGPoint(x: event.clientX, y: event.clientY))
+        var mouse = event
         mouse.clientX = point.x
         mouse.clientY = point.y
-        return DocumentInput(
-            documentID: documentID,
-            action: .pointer(phase, target: target, focus: focus, mouse: mouse)
-        )
+        return mouse
+    }
+
+    func hit(at point: CGPoint) -> DocumentHitRegion? {
+        let cssPoint = request.zoom.cssPoint(for: point)
+        return inputRegions.last { $0.contains(cssPoint) }
+    }
+
+    func viewport(at point: CGPoint) -> DocumentViewport? {
+        let cssPoint = request.zoom.cssPoint(for: point)
+        return documentViewports.last { $0.contains(cssPoint) }
+    }
+
+    func documentID(forFocusTarget id: ObjectIdentifier) -> ObjectIdentifier? {
+        focusDocuments[id]
     }
 }
 
@@ -104,10 +116,27 @@ extension NSEvent {
 }
 
 extension NSCursor {
+    @MainActor private static let invisible = NSCursor(
+        image: NSImage(size: CGSize(width: 1, height: 1), flipped: false) { _ in true },
+        hotSpot: .zero
+    )
+    @MainActor private static let help = symbolCursor("questionmark.circle")
+    @MainActor private static let progress = symbolCursor("cursorarrow.rays")
+    @MainActor private static let wait = symbolCursor("hourglass")
+    @MainActor private static let move = symbolCursor("arrow.up.and.down.and.arrow.left.and.right")
+
+    @MainActor
+    private static func symbolCursor(_ name: String) -> NSCursor {
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
+            return .arrow
+        }
+        return NSCursor(image: image, hotSpot: CGPoint(x: image.size.width / 2, y: image.size.height / 2))
+    }
+
     @MainActor
     static func forCSS(_ value: String?) -> NSCursor {
-        let keyword = value?.split(separator: ",").last?.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch keyword?.lowercased() {
+        switch value {
+        case "none": return .invisible
         case "pointer": return .pointingHand
         case "text": return .iBeam
         case "vertical-text": return .iBeamCursorForVerticalLayout
@@ -118,10 +147,24 @@ extension NSCursor {
         case "copy": return .dragCopy
         case "alias": return .dragLink
         case "context-menu": return .contextualMenu
+        case "help": return .help
+        case "progress": return .progress
+        case "wait": return .wait
+        case "move", "all-scroll": return .move
         case "zoom-in": return .zoomIn
         case "zoom-out": return .zoomOut
-        case "ew-resize", "e-resize", "w-resize", "col-resize": return .columnResize
-        case "ns-resize", "n-resize", "s-resize", "row-resize": return .rowResize
+        case "ew-resize", "col-resize": return .columnResize
+        case "ns-resize", "row-resize": return .rowResize
+        case "e-resize": return .columnResize(directions: .right)
+        case "w-resize": return .columnResize(directions: .left)
+        case "n-resize": return .rowResize(directions: .up)
+        case "s-resize": return .rowResize(directions: .down)
+        case "ne-resize": return .frameResize(position: .topRight, directions: .outward)
+        case "nw-resize": return .frameResize(position: .topLeft, directions: .outward)
+        case "se-resize": return .frameResize(position: .bottomRight, directions: .outward)
+        case "sw-resize": return .frameResize(position: .bottomLeft, directions: .outward)
+        case "nesw-resize": return .frameResize(position: .topRight, directions: .all)
+        case "nwse-resize": return .frameResize(position: .topLeft, directions: .all)
         default: return .arrow
         }
     }

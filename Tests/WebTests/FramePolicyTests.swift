@@ -1,4 +1,5 @@
 import Foundation
+import Graphics
 import Networking
 import Synchronization
 import Testing
@@ -15,7 +16,10 @@ struct FramePolicyTests {
         let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
         let policy = FramePolicy(
             embedderURL: embedder,
-            policyHeaders: ["frame-src https://child.example.test"],
+            policy: ScriptPolicy(
+                documentURL: embedder,
+                headerValues: ["frame-src https://child.example.test"]
+            ),
             sandbox: "allow-scripts"
         )
         let loaded = try await policy.load(URL(string: "https://child.example.test/allowed")!, using: session)
@@ -76,10 +80,222 @@ struct FramePolicyTests {
             )
         }
     }
+
+    @Test("Frame requests use the top-level site for cookies and constrain the referrer")
+    func separatesTopLevelCookiesFromTheEmbedderAndLimitsReferrers() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let child = URL(string: "https://child.example.test/allowed")!
+        await session.setDocumentCookie("strict=1; Path=/; SameSite=Strict", for: child)
+        let nested = FramePolicy(
+            embedderURL: URL(string: "https://parent.example.test/nested")!,
+            ancestorURLs: [URL(string: "https://outer.other.test/document")!],
+            sandbox: "allow-scripts"
+        )
+        _ = try await nested.load(child, using: session)
+        #expect(FramePolicyProtocol.cookies.withLock { $0.allSatisfy { $0 == nil } })
+        #expect(FramePolicyProtocol.referrers.withLock { $0.last } == "https://parent.example.test/")
+
+        let privateEmbedder = URL(string: "https://embedder.example.test/private?token=secret#fragment")!
+        let restricted = FramePolicy(embedderURL: privateEmbedder, referrerPolicy: .noReferrer)
+        _ = try await restricted.load(child, using: session)
+        let referrers = FramePolicyProtocol.referrers.withLock { $0 }
+        #expect(referrers.count == 2)
+        #expect(referrers[1].map { _ in false } ?? true)
+    }
+
+    @Test("Rejected frame responses cannot set cookies")
+    func rejectedFrameResponsesDoNotStoreCookies() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let policy = FramePolicy(embedderURL: embedder)
+        await #expect(throws: BrowserSessionError.policyRejected) {
+            try await policy.load(URL(string: "https://child.example.test/deny-cookie")!, using: session)
+        }
+        _ = try await session.fetch(URL(string: "https://child.example.test/check")!)
+        #expect(FramePolicyProtocol.cookies.withLock { $0.allSatisfy { $0 == nil } })
+    }
+
+    @Test("A redirect can tighten the frame referrer policy")
+    func redirectsApplyResponseReferrerPolicy() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let policy = FramePolicy(
+            embedderURL: URL(string: "https://embedder.example.test/path?token=secret#fragment")!
+        )
+
+        _ = try await policy.load(
+            URL(string: "https://child.example.test/redirect-referrer")!,
+            using: session
+        )
+
+        #expect(
+            FramePolicyProtocol.referrers.withLock { $0 }
+                == ["https://embedder.example.test/", nil]
+        )
+    }
+
+    @Test("External frame content uses the child response URL and policy loader")
+    func loadsExternalFrameIntoItsOwnDocument() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html:
+                "<style>body{margin:0}iframe{display:block;width:40px;height:20px;border:0}</style><iframe src='https://child.example.test/document'></iframe>",
+            url: embedder
+        )
+        try await page.prepare(session: session)
+        let result = page.layout(viewport: CGSize(width: 80, height: 40))
+
+        #expect(
+            result.displayList.commands.contains {
+                if case .fill(let rect, let color, _) = $0 {
+                    return rect == CGRect(x: 0, y: 0, width: 40, height: 20) && color == Color(0, 1, 0, 1)
+                }
+                return false
+            }
+        )
+        #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/document"])
+    }
+
+    @Test("Frames inserted by a timer load independently and removal cancels an outstanding request")
+    func navigatesAfterParentLoadAndCancelsRemovedFrames() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <body><script>
+                const pending = document.createElement('iframe');
+                const child = document.createElement('iframe');
+                window.onload = () => setTimeout(() => {
+                    pending.src = '/held';
+                    child.src = 'https://child.example.test/redirect-referrer';
+                    child.addEventListener('load', () => {
+                        document.title = 'loaded';
+                        pending.remove();
+                    });
+                    document.body.append(pending, child);
+                }, 0);
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.needsLayout == true)
+        let (stream, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        defer { wake.finish() }
+        let pending = page.observeTasks(wake)
+        try #require(pending.fetching || pending.deadline != nil)
+        let end = ContinuousClock.now.advanced(by: .seconds(4))
+        // A navigation that never responds must not prevent its sibling from committing.
+        while FramePolicyProtocol.requests.withLock({ $0.count }) < 3, ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(FramePolicyProtocol.requests.withLock { $0.contains("embedder.example.test/held") })
+        if pending.deadline != nil { wake.yield() }
+        let alarm = Task {
+            try await Task.sleep(until: end, clock: .continuous)
+            wake.finish()
+        }
+        defer { alarm.cancel() }
+        for await _ in stream {
+            guard let update = try await page.runDueTask(session: session) else { continue }
+            #expect(update.needsLayout)
+            #expect(update.title == "loaded")
+            break
+        }
+        #expect(page.title == "loaded")
+        #expect(page.url == embedder)
+        #expect(page.inlineFrameCount == 1)
+        let child = try #require(page.inlineFrames.values.first)
+        #expect(child.page.url.absoluteString == "https://other.example.test/final")
+        #expect(child.page.title == "child")
+        #expect(try await page.runDueTask(session: session)?.title == nil)
+        #expect(child.page.title == "timer")
+        #expect(page.title == "loaded")
+        while !FramePolicyProtocol.cancelled.withLock({ $0 }), ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(FramePolicyProtocol.cancelled.withLock { $0 })
+        #expect(!page.observeTasks(wake).fetching)
+    }
+
+    @Test("Replacing a child with srcdoc releases its timers and does not navigate the parent")
+    func replacesChildDocument() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <body><iframe id=child src=/final></iframe>
+                <script>
+                let loads = 0;
+                const child = document.getElementById("child");
+                child.addEventListener("load", () => {
+                    if (++loads === 1) child.srcdoc = "<p>replacement</p>";
+                    else document.title = "replaced";
+                });
+                </script>
+                """,
+            url: embedder
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "replaced")
+        #expect(page.url == embedder)
+        #expect(page.inlineFrames.values.first?.page.document.textContent == "replacement")
+        #expect(page.nextTaskDeadline == nil)
+        #expect(FramePolicyProtocol.requests.withLock { $0 } == ["embedder.example.test/final"])
+    }
+
+    @Test("The iframe referrer attribute takes priority over document policy")
+    func frameRequestReferrer() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <meta name=referrer content=no-referrer>
+                <iframe src=/inherited></iframe><iframe src=/override referrerpolicy=origin></iframe>
+                """,
+            url: embedder
+        )
+        try await page.prepare(session: session)
+        let headers = FramePolicyProtocol.headers.withLock { $0 }
+        #expect(headers["/inherited"] == "")
+        #expect(headers["/override"] == "https://embedder.example.test/")
+    }
+
+    @Test("Frame load is delivered before the embedding document load")
+    func deliversFrameLoadBeforeParentLoad() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <script>
+                const frame = document.createElement('iframe');
+                frame.src = 'https://child.example.test/document';
+                frame.addEventListener('load', () => { document.title = 'frame'; });
+                document.body.append(frame);
+                window.addEventListener('load', () => { document.title += '-parent'; });
+                </script>
+                """,
+            url: embedder
+        )
+
+        try await page.prepare(session: session)
+
+        #expect(page.title == "frame-parent")
+        #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/document"])
+    }
 }
 
 private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
     static let requests = Mutex<[String]>([])
+    static let referrers = Mutex<[String?]>([])
+    static let cookies = Mutex<[String?]>([])
+    static let headers = Mutex<[String: String]>([:])
+    static let cancelled = Mutex(false)
 
     static func configuration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
@@ -87,19 +303,40 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         return configuration
     }
 
-    static func reset() { requests.withLock { $0.removeAll() } }
+    static func reset() {
+        requests.withLock { $0.removeAll() }
+        referrers.withLock { $0.removeAll() }
+        cookies.withLock { $0.removeAll() }
+        headers.withLock { $0.removeAll() }
+        cancelled.withLock { $0 = false }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
+    override func stopLoading() {
+        if request.url?.path == "/held" { Self.cancelled.withLock { $0 = true } }
+    }
 
     override func startLoading() {
         guard let url = request.url else { return }
         Self.requests.withLock { $0.append("\(url.host ?? "")\(url.path)") }
+        Self.referrers.withLock { $0.append(request.value(forHTTPHeaderField: "Referer")) }
+        Self.cookies.withLock { $0.append(request.value(forHTTPHeaderField: "Cookie")) }
+        Self.headers.withLock { $0[url.path] = request.value(forHTTPHeaderField: "Referer") ?? "" }
+        guard url.path != "/held" else { return }
         let response: HTTPURLResponse
         switch (url.host, url.path) {
         case ("child.example.test", "/redirect"):
             response = makeResponse(url, 302, ["Location": "https://blocked.example.test/final"])
+        case ("child.example.test", "/redirect-referrer"):
+            response = makeResponse(
+                url,
+                302,
+                [
+                    "Location": "https://other.example.test/final",
+                    "Referrer-Policy": "no-referrer",
+                ]
+            )
         case ("child.example.test", "/ancestors"):
             response = makeResponse(
                 url,
@@ -117,6 +354,15 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             )
         case ("child.example.test", "/deny"):
             response = makeResponse(url, 200, ["X-Frame-Options": "DENY"])
+        case ("child.example.test", "/deny-cookie"):
+            response = makeResponse(
+                url,
+                200,
+                [
+                    "X-Frame-Options": "DENY",
+                    "Set-Cookie": "leaked=1; Path=/; SameSite=None; Secure",
+                ]
+            )
         case ("child.example.test", "/same-origin"):
             response = makeResponse(url, 200, ["X-Frame-Options": "SAMEORIGIN"])
         case ("child.example.test", "/csp-overrides-xfo"):
@@ -132,6 +378,19 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/final" {
+            let html = "<script>document.title='child';setTimeout(() => document.title='timer',0)</script>"
+            client?.urlProtocol(self, didLoad: Data(html.utf8))
+        }
+        if url.path == "/document" {
+            client?.urlProtocol(
+                self,
+                didLoad: Data(
+                    "<style>body{margin:0}div{width:100%;height:20px;background:#00ff00}</style><div></div>"
+                        .utf8
+                )
+            )
+        }
         client?.urlProtocolDidFinishLoading(self)
     }
 

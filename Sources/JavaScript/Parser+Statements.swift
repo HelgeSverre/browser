@@ -34,7 +34,14 @@ extension JSParser {
     }
 
     private func statement(_ position: Position) throws -> JSStatement {
-        try recursing { try unguardedStatement(position) }
+        let start = index
+        let result = try recursing { try unguardedStatement(position) }
+        guard let sourcePositions else { return result }
+        switch result {
+        case .throw, .expression, .return, .variable, .classDeclaration:
+            return .located(sourcePositions[start], result)
+        default: return result
+        }
     }
 
     private func unguardedStatement(_ position: Position) throws -> JSStatement {
@@ -343,11 +350,12 @@ extension JSParser {
     }
 
     func functionDeclaration(_ position: Position, isAsync: Bool = false) throws -> JSStatement {
-        guard !isAsync || position == .list else {
-            throw JSSyntaxFailure("an async function declaration must be in a statement list")
-        }
         advance()
-        if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator function") }
+        let isGenerator = consume("*")
+        guard position == .list || (!isAsync && !isGenerator) else {
+            throw JSSyntaxFailure("this function declaration requires a statement list")
+        }
+        if isAsync, isGenerator { throw JSSyntaxFailure.unsupported("an async generator function") }
         guard case .identifier(let name) = current.kind else {
             throw JSSyntaxFailure("expected function name")
         }
@@ -358,7 +366,7 @@ extension JSParser {
             guard position == .list || !state.strict else {
                 throw JSSyntaxFailure("a function declaration cannot be labelled in strict mode code")
             }
-            let node = try function(name: name, isMethod: false, isAsync: isAsync)
+            let node = try function(name: name, isMethod: false, isAsync: isAsync, isGenerator: isGenerator)
             try declareFunction(node)
             return .function(node)
         case .ifBody:
@@ -368,7 +376,7 @@ extension JSParser {
             let scope = BlockState()
             state.blocks.append(scope)
             defer { state.blocks.removeLast() }
-            let node = try function(name: name, isMethod: false, isAsync: isAsync)
+            let node = try function(name: name, isMethod: false, isAsync: isAsync, isGenerator: isGenerator)
             try declareFunction(node)
             return .block(JSBlockNode(statements: [.function(node)], declarations: scope.declarations))
         case .body: throw JSSyntaxFailure("a function declaration cannot be a statement body")

@@ -6,7 +6,7 @@ package struct FontFaceRule: Sendable {
     package let source: String
     package let media: MediaQuery?
     package private(set) var unicodeRange: RangeSet<UInt32>?
-    package private(set) var weight: ClosedRange<Double> = 400...400
+    package private(set) var weight = CSSFontWeight.normal...CSSFontWeight.normal
     package private(set) var italic = false
 
     init?(body: String, media: MediaQuery?) {
@@ -22,16 +22,8 @@ package struct FontFaceRule: Sendable {
             case "unicode-range":
                 if let parsed = Self.parseUnicodeRanges(value) { unicodeRange = parsed.ranges }
             case "font-weight":
-                let tokens = splitWhitespace(value.lowercased())
-                let weights = tokens.compactMap { token -> Double? in
-                    switch token {
-                    case "normal": return 400
-                    case "bold": return 700
-                    default:
-                        guard let weight = Double(token), (1...1000).contains(weight) else { return nil }
-                        return weight
-                    }
-                }
+                let tokens = splitWhitespace(value)
+                let weights = tokens.compactMap(CSSFontWeight.absolute)
                 if (1...2).contains(tokens.count), weights.count == tokens.count,
                     let low = weights.min(), let high = weights.max()
                 {

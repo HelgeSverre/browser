@@ -47,22 +47,81 @@ public struct StyleSheet: Sendable {
     /// have lower cascade priority than author rules, so author `color: inherit`
     /// correctly replaces a default link color.
     public init(author css: String, userAgent userAgentCSS: String, viewportWidth: Double) {
+        self.init(authorSources: [css], userAgent: userAgentCSS, viewportWidth: viewportWidth)
+    }
+
+    package init(
+        authorSheets: [ParsedAuthorStyleSheet],
+        userAgent userAgentCSS: String,
+        viewportWidth: Double
+    ) {
+        var author = ParsedStyleSheet()
+        for sheet in authorSheets { author += sheet.parsed }
+        self.init(author: author, userAgent: userAgentCSS, viewportWidth: viewportWidth)
+    }
+
+    package init(authorSources: [String], userAgent userAgentCSS: String, viewportWidth: Double) {
+        self.init(
+            author: Self.parseAuthorSources(authorSources, viewportWidth: viewportWidth),
+            userAgent: userAgentCSS,
+            viewportWidth: viewportWidth
+        )
+    }
+
+    private init(author: ParsedStyleSheet, userAgent userAgentCSS: String, viewportWidth: Double) {
         self.viewportWidth = viewportWidth
         let ua = CSSParser(userAgentCSS, viewportWidth: viewportWidth).parse(origin: .userAgent)
-        let author = CSSParser(css, viewportWidth: viewportWidth).parse(origin: .author)
         fontFaces = ua.fontFaces + author.fontFaces
         registrationRules = ua.registrations + author.registrations
         registeredProperties = Self.activeRegistrations(registrationRules, at: viewportWidth)
         rulesByKey = Self.index(ua.rules + author.rules, actions: &userActions, generated: &generatedElements)
     }
 
+    package static func parseAuthorSheet(
+        _ css: String,
+        viewportWidth: Double,
+        unsupported: ((String, Int, Int) -> Void)? = nil
+    ) -> ParsedAuthorStyleSheet {
+        var parser = CSSParser(css, viewportWidth: viewportWidth)
+        if let unsupported {
+            // Walk the normalized input once, up to the last reported property.
+            let source = parser.input
+            var cursor = source.startIndex
+            var line = 1
+            var column = 1
+            parser.unsupported = { name, offset in
+                let end = source.utf8.index(source.startIndex, offsetBy: offset)
+                for scalar in source.unicodeScalars[cursor..<end] {
+                    if scalar == "\n" {
+                        line += 1
+                        column = 1
+                    } else {
+                        column += scalar.utf16.count
+                    }
+                }
+                cursor = end
+                unsupported(name, line, column)
+            }
+        }
+        return ParsedAuthorStyleSheet(parser.parse(origin: .author))
+    }
+
+    private static func parseAuthorSources(_ sources: [String], viewportWidth: Double) -> ParsedStyleSheet {
+        var layers = LayerRegistry()
+        var parsed = ParsedStyleSheet()
+        for source in sources {
+            parsed += CSSParser(source, viewportWidth: viewportWidth).parse(origin: .author, layers: &layers)
+        }
+        return parsed
+    }
+
     /// Gather possible consumers once, including media and user actions which
     /// can become active without another document load. Only match selectors
     /// for rules that actually reference a background resource.
     package func referencedResources(in nodes: [Node]) -> (images: Set<String>, fonts: [FontFaceRule]) {
-        var images = Set<String>()
+        var imageValues: [String: Set<String>] = [:]
         var fontValues = Set<String>()
-        var pending: [String: [(selector: Selector, urls: Set<String>)]] = [:]
+        var pending: [String: [(selector: Selector, declaration: Declaration)]] = [:]
 
         func collect(_ declarations: [Declaration], for selector: Selector? = nil) {
             for declaration in declarations {
@@ -70,20 +129,21 @@ public struct StyleSheet: Sendable {
                 if name == "font-family", !fontFaces.isEmpty {
                     fontValues.insert(declaration.value)
                 } else if name == "background-image" || name.hasPrefix("--") {
-                    let urls = Set(cssResourceURLs(in: declaration.value).map(\.value))
-                    guard !urls.isEmpty else { continue }
-                    if name == "background-image", let selector {
-                        pending[selector.indexKey, default: []].append((selector, urls))
+                    let value = declaration.value
+                    guard value.contains("(") else { continue }
+                    let folded = value.lowercased()
+                    guard folded.contains("url(") || folded.contains("var(") else { continue }
+                    if let selector {
+                        pending[selector.indexKey, default: []].append((selector, declaration))
                     } else {
-                        // Custom properties can be substituted in another rule.
-                        images.formUnion(urls)
+                        imageValues[name, default: []].insert(value)
                     }
                 }
             }
         }
 
         for rules in rulesByKey.values {
-            for rule in rules where rule.origin == .author {
+            for rule in rules where rule.origin == .author && rule.selector.pseudoElement != "selection" {
                 collect(rule.declarations, for: rule.selector)
             }
         }
@@ -96,10 +156,23 @@ public struct StyleSheet: Sendable {
                     guard !selector.userActions.isEmpty || selector.matchesOriginating(node) else {
                         return false
                     }
-                    images.formUnion(candidate.urls)
+                    let declaration = candidate.declaration
+                    imageValues[declaration.name, default: []].insert(declaration.value)
                     return true
                 }
                 if pending[key]?.isEmpty == true { pending[key] = nil }
+            }
+        }
+
+        // A URL in a custom property only becomes a potential image through
+        // substitution. Consume each property once, even for cyclic definitions.
+        var images = Set<String>()
+        var needed = ["background-image"]
+        while let name = needed.popLast() {
+            guard let values = imageValues.removeValue(forKey: name) else { continue }
+            for value in values {
+                images.formUnion(cssResourceURLs(in: value).map(\.value))
+                needed.append(contentsOf: value.referencedCustomProperties)
             }
         }
 
@@ -213,12 +286,35 @@ public struct StyleSheet: Sendable {
         )
     }
 
-    public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
+    /// Resolve highlight colors for a DOM element after its ordinary style.
+    package func selectionStyle(
+        for node: Node,
+        originatingStyle: [String: String],
+        inheriting parent: SelectionStyle = SelectionStyle()
+    ) -> SelectionStyle {
+        let matched = match(node, pseudoElement: "selection")
+        guard !matched.isEmpty else { return parent }
+        let candidates = cascadeCandidates(for: matched) { declaration in
+            let name = declaration.name
+            return name == "color" || name == "background-color" || name.hasPrefix("--")
+        }
+        return SelectionStyle(
+            declarations: candidates.compactMapValues { Candidate.highlightWinner($0)?.declaration },
+            originatingStyle: originatingStyle,
+            inheriting: parent,
+            registrations: registeredProperties
+        )
+    }
+
+    private func cascadeCandidates(
+        for matched: MatchedRules,
+        including includes: (Declaration) -> Bool = { _ in true }
+    ) -> [String: [Candidate]] {
         var candidates: [String: [Candidate]] = [:]
         var sourceOrder = 0
         for rule in matched.rules where rule.mediaMatches(viewportWidth) {
             let specificity = rule.selector.specificity
-            for declaration in rule.declarations {
+            for declaration in rule.declarations where includes(declaration) {
                 sourceOrder += 1
                 candidates[declaration.name, default: []].append(
                     Candidate(
@@ -233,7 +329,7 @@ public struct StyleSheet: Sendable {
             }
         }
 
-        for declaration in matched.inline {
+        for declaration in matched.inline where includes(declaration) {
             sourceOrder += 1
             candidates[declaration.name, default: []].append(
                 Candidate(
@@ -246,6 +342,11 @@ public struct StyleSheet: Sendable {
                 )
             )
         }
+        return candidates
+    }
+
+    public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
+        let candidates = cascadeCandidates(for: matched)
         var result: [String: String] = [:]
         var deferred: [Declaration] = []
         for property in inheritedProperties {
@@ -274,7 +375,21 @@ public struct StyleSheet: Sendable {
                 if keyword.contains("var(") { deferred.append(winner.declaration) }
             }
         }
-        guard !deferred.isEmpty else { return resolvingFloat(in: result) }
+        if !deferred.isEmpty {
+            resolveVariables(deferred, in: &result, inheriting: parent)
+        }
+        result["font-weight"] = CSSFontWeight.computed(
+            result["font-weight"],
+            inheriting: parent["font-weight"]
+        )
+        return resolvingFloat(in: result)
+    }
+
+    private func resolveVariables(
+        _ deferred: [Declaration],
+        in result: inout [String: String],
+        inheriting parent: [String: String]
+    ) {
         var resolver = CustomPropertyResolver(values: result, registrations: registeredProperties)
         // A shorthand with var() participates in the cascade as individual
         // longhands, but its token stream can only be parsed after substitution.
@@ -294,7 +409,6 @@ public struct StyleSheet: Sendable {
             }
             result[name] = expansions[shorthand]?.first { $0.name == name }?.value ?? inherited
         }
-        return resolvingFloat(in: result)
     }
 
     private func resolvingFloat(in style: [String: String]) -> [String: String] {
@@ -506,11 +620,22 @@ private struct ParsedStyleSheet: Sendable {
     var rules: [Rule] = []
     var registrations: [RegisteredPropertyRule] = []
     var fontFaces: [FontFaceRule] = []
+    var hasLayers = false
 
     static func += (lhs: inout ParsedStyleSheet, rhs: ParsedStyleSheet) {
         lhs.rules += rhs.rules
         lhs.registrations += rhs.registrations
         lhs.fontFaces += rhs.fontFaces
+        lhs.hasLayers = lhs.hasLayers || rhs.hasLayers
+    }
+}
+
+package struct ParsedAuthorStyleSheet: Sendable {
+    fileprivate let parsed: ParsedStyleSheet
+    package var hasLayers: Bool { parsed.hasLayers }
+
+    fileprivate init(_ parsed: ParsedStyleSheet) {
+        self.parsed = parsed
     }
 }
 
@@ -533,6 +658,26 @@ private struct Candidate {
     let origin: Origin
     let specificity: Int
     let order: Int
+
+    static func highlightWinner(_ candidates: [Candidate]) -> Candidate? {
+        var remaining = candidates
+        while let winner = remaining.max(by: { $0.precedes($1) }) {
+            switch winner.declaration.value.lowercased() {
+            case "revert":
+                remaining.removeAll { $0.origin.rawValue >= winner.origin.rawValue }
+            case "revert-layer":
+                // Skip this layer and the cascade levels between its important
+                // and normal declarations.
+                remaining.removeAll {
+                    $0.important || ($0.origin == winner.origin && $0.layer >= winner.layer)
+                }
+            default:
+                return winner
+            }
+        }
+        return nil
+    }
+
     func precedes(_ other: Candidate) -> Bool {
         if important != other.important { return !important && other.important }
         if origin != other.origin {
@@ -549,6 +694,7 @@ private struct Candidate {
 
 private struct CSSParser {
     enum Purpose { case cascade, cssOM }
+    var unsupported: ((String, Int) -> Void)?
     let purpose: Purpose
     let input: String
     let viewportWidth: Double
@@ -562,11 +708,16 @@ private struct CSSParser {
 
     func parse(origin: Origin = .author) -> ParsedStyleSheet {
         var layers = LayerRegistry()
+        return parse(origin: origin, layers: &layers)
+    }
+
+    func parse(origin: Origin = .author, layers: inout LayerRegistry) -> ParsedStyleSheet {
         return parseRules(input, layer: .unlayered, media: nil, layers: &layers, origin: origin, depth: 0)
     }
 
     private func parseRules(
         _ source: String,
+        offset: Int = 0,
         layer: Layer,
         media: MediaQuery?,
         layers: inout LayerRegistry,
@@ -589,6 +740,7 @@ private struct CSSParser {
             let keyword = prelude.prefix(6).lowercased()
             let suffix = prelude.dropFirst(6)
             let isLayer = keyword == "@layer" && (suffix.isEmpty || suffix.first?.isWhitespace == true)
+            parsed.hasLayers = parsed.hasLayers || isLayer
             if source[boundary] == ";" {
                 // Statements and blocks establish order at their first appearance.
                 if isLayer {
@@ -613,6 +765,7 @@ private struct CSSParser {
                 continue
             }
             let close = matchingBrace(in: source, from: boundary) ?? source.endIndex
+            let bodyOffset = offset + source[..<index].utf8.count
             let body = String(source[index..<close])
             index = close == source.endIndex ? close : source.index(after: close)
             // The qualified-rule algorithm discards a dashed identifier
@@ -629,6 +782,7 @@ private struct CSSParser {
                 let combined = media.map { $0.combined(with: query) } ?? query
                 parsed += parseRules(
                     body,
+                    offset: bodyOffset,
                     layer: layer,
                     media: combined,
                     layers: &layers,
@@ -640,6 +794,7 @@ private struct CSSParser {
                 guard let child = layers.resolve(name, in: layer) else { continue }
                 parsed += parseRules(
                     body,
+                    offset: bodyOffset,
                     layer: child,
                     media: media,
                     layers: &layers,
@@ -659,6 +814,7 @@ private struct CSSParser {
                 guard !selectors.isEmpty else { continue }
                 appendStyleRules(
                     in: body,
+                    offset: bodyOffset,
                     selectors: selectors,
                     to: &parsed.rules,
                     layer: layer,
@@ -673,6 +829,7 @@ private struct CSSParser {
 
     private func appendStyleRules(
         in body: String,
+        offset: Int,
         selectors: [Selector],
         to rules: inout [Rule],
         layer: Layer,
@@ -684,7 +841,11 @@ private struct CSSParser {
         for item in CSSComponentScanner.styleBlock(body) {
             switch item {
             case .declarations(let text):
-                let declarations = Self.declarations(text)
+                let declarations = Self.declarations(
+                    String(text),
+                    offset: offset + body[..<text.startIndex].utf8.count,
+                    unsupported: unsupported
+                )
                 if !declarations.isEmpty {
                     rules.append(
                         Rule(
@@ -701,7 +862,8 @@ private struct CSSParser {
                     let query = MediaQuery(String(prelude.dropFirst(6)))
                     let combined = media.map { $0.combined(with: query) } ?? query
                     appendStyleRules(
-                        in: content,
+                        in: String(content),
+                        offset: offset + body[..<content.startIndex].utf8.count,
                         selectors: selectors,
                         to: &rules,
                         layer: layer,
@@ -713,7 +875,8 @@ private struct CSSParser {
                     let children = Selector.nestedList(prelude, parents: selectors)
                     guard !children.isEmpty else { continue }
                     appendStyleRules(
-                        in: content,
+                        in: String(content),
+                        offset: offset + body[..<content.startIndex].utf8.count,
                         selectors: children,
                         to: &rules,
                         layer: layer,
@@ -769,8 +932,14 @@ private struct CSSParser {
     }
 
     static func declarations(_ text: String) -> [Declaration] {
+        declarations(text, offset: 0, unsupported: nil)
+    }
+
+    private static func declarations(_ text: String, offset: Int, unsupported: ((String, Int) -> Void)?)
+        -> [Declaration]
+    {
         var output: [Declaration] = []
-        forEachDeclaration(in: text) { declaration in
+        forEachDeclaration(in: text, offset: offset, unsupported: unsupported) { declaration in
             output += expand(
                 name: declaration.name,
                 value: declaration.value,
@@ -812,7 +981,7 @@ private struct CSSParser {
             for item in CSSComponentScanner.styleBlock(body) {
                 switch item {
                 case .declarations(let text):
-                    let declarations = specifiedDeclarations(text)
+                    let declarations = specifiedDeclarations(String(text))
                     if children.isEmpty {
                         leading.append(contentsOf: declarations)
                     } else if !declarations.isEmpty {
@@ -825,7 +994,7 @@ private struct CSSParser {
                         )
                     }
                 case .rule(let child, let content):
-                    if let rule = declarationRule(prelude: child, body: content, depth: depth + 1) {
+                    if let rule = declarationRule(prelude: child, body: String(content), depth: depth + 1) {
                         children.append(rule)
                     }
                 }
@@ -855,16 +1024,22 @@ private struct CSSParser {
     private static func forEachDeclaration(
         in text: String,
         serialize: Bool = false,
+        offset: Int = 0,
+        unsupported: ((String, Int) -> Void)? = nil,
         _ visit: (CSSSpecifiedDeclaration) -> Void
     ) {
-        for item in CSSComponentScanner.declarationItems(in: text) {
+        for slice in CSSComponentScanner.declarationItems(in: text) {
+            let item = String(slice)
             guard let colon = firstTopLevelColon(item) else { continue }
             let rawName = CSSComponentScanner.strippingComments(String(item[..<colon]))
                 .trimmingCharacters(in: .cssWhitespace)
             guard let unescaped = cssUnescapeIdentifier(rawName) else { continue }
             let custom = unescaped.hasPrefix("--")
             let name = custom ? unescaped : unescaped.lowercased()
-            guard isSupportedProperty(name) else { continue }
+            guard isSupportedProperty(name) else {
+                unsupported?(name, offset + text[..<slice.startIndex].utf8.count)
+                continue
+            }
             let raw = String(item[item.index(after: colon)...])
             let rawValue = (custom ? raw : CSSComponentScanner.strippingComments(raw))
                 .trimmingCharacters(in: .cssWhitespace)
@@ -905,6 +1080,13 @@ private struct CSSParser {
             }
         }
         switch name {
+        case "user-select", "-webkit-user-select":
+            let keyword = value.lowercased()
+            guard
+                ["auto", "text", "none", "all", "contain"].contains(keyword)
+                    || CSSPropertyValue.cssWideKeywords.contains(keyword) || keyword.contains("var(")
+            else { return [] }
+            return [declaration("user-select", value)]
         case "float":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return [] }
             return [declaration(name, value)]
@@ -1047,14 +1229,21 @@ private struct CSSParser {
                 }
             }
             return background(value, make: declaration)
-        case "font" where ["inherit", "initial", "unset"].contains(value.lowercased()):
-            return [
+        case "font":
+            let properties = [
                 "font-style", "font-variant", "font-weight", "font-stretch", "font-size", "line-height",
                 "font-family",
-            ].map {
-                declaration($0, value)
+            ]
+            let lower = value.lowercased()
+            if lower.contains("var(") {
+                return properties.map {
+                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
+                }
             }
-        case "font": return font(value, make: declaration)
+            if CSSPropertyValue.cssWideKeywords.contains(lower) {
+                return properties.map { declaration($0, value) }
+            }
+            return font(value, make: declaration)
         default: return [declaration(name, value)]
         }
     }
@@ -1296,7 +1485,7 @@ private func font(_ value: String, make: (String, String) -> Declaration) -> [De
             "semi-expanded", "expanded", "extra-expanded", "ultra-expanded":
             stretch = token
         default:
-            if let number = Double(token), (1...1000).contains(number) {
+            if CSSFontWeight.number(token) != nil {
                 weight = token
                 continue
             }
@@ -1369,7 +1558,8 @@ package func splitWhitespace(_ value: String) -> [String] {
 }
 
 func cssDescriptors(in body: String) -> [(name: String, value: String)] {
-    CSSComponentScanner.declarationItems(in: body).compactMap { item in
+    CSSComponentScanner.declarationItems(in: body).compactMap { slice in
+        let item = String(slice)
         guard let colon = firstTopLevelColon(item) else { return nil }
         let name = CSSComponentScanner.strippingComments(String(item[..<colon]))
             .trimmingCharacters(in: .cssWhitespace).lowercased()

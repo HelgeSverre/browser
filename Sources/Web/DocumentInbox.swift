@@ -5,7 +5,7 @@ import Synchronization
 final class DocumentInbox<Message: Sendable>: Sendable {
     private struct State {
         var replies: [(message: Message, ready: ContinuousClock.Instant)] = []
-        var wake: AsyncStream<Void>.Continuation?
+        var wake: (@Sendable () -> Void)?
     }
 
     private let state = Mutex(State())
@@ -16,7 +16,7 @@ final class DocumentInbox<Message: Sendable>: Sendable {
         state.withLock { $0.replies.first?.ready }
     }
 
-    func observe(_ wake: AsyncStream<Void>.Continuation) {
+    func observe(_ wake: @escaping @Sendable () -> Void) {
         state.withLock { $0.wake = wake }
     }
 
@@ -25,7 +25,7 @@ final class DocumentInbox<Message: Sendable>: Sendable {
             $0.replies.append((message, time))
             return $0.wake
         }
-        wake?.yield()
+        wake?()
     }
 
     func take(before deadline: ContinuousClock.Instant?) -> Message? {

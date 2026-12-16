@@ -71,9 +71,15 @@ package struct KeyboardEventDetails: Sendable {
 /// A mutable event object. It is deliberately independent of JavaScript and
 /// rendering so host bindings can adapt it without retaining a script realm.
 public final class DOMEvent {
-    public let type: String
-    public let bubbles: Bool
-    public let cancelable: Bool
+    public private(set) var type: String
+    public private(set) var bubbles: Bool
+    public private(set) var cancelable: Bool
+    package let created = ContinuousClock.now
+    package var composed = false
+    package var isTrusted = true
+    package var initialized = true
+    package fileprivate(set) var path: [DOMEventTarget] = []
+    fileprivate var dispatchObjects: [AnyObject] = []
     package var mouse: MouseEventDetails?
     package var keyboard: KeyboardEventDetails?
     package var relatedTarget: DOMEventTarget?
@@ -83,8 +89,8 @@ public final class DOMEvent {
     public fileprivate(set) var eventPhase: DOMEventPhase = .none
     public private(set) var defaultPrevented = false
 
-    fileprivate var dispatching = false
-    fileprivate var propagationStopped = false
+    package fileprivate(set) var dispatching = false
+    package fileprivate(set) var propagationStopped = false
     fileprivate var immediatePropagationStopped = false
     fileprivate var passiveListener = false
 
@@ -96,6 +102,26 @@ public final class DOMEvent {
 
     public func stopPropagation() {
         propagationStopped = true
+    }
+
+    /// A wrapper created by one listener must survive until the last listener runs,
+    /// even if no listener has saved a reference to it.
+    package func retainDuringDispatch(_ object: AnyObject) {
+        if dispatching { dispatchObjects.append(object) }
+    }
+
+    /// DOM's legacy event initialization keeps the original timestamp and composed flag.
+    package func initialize(type: String, bubbles: Bool, cancelable: Bool) {
+        guard !dispatching else { return }
+        initialized = true
+        isTrusted = false
+        propagationStopped = false
+        immediatePropagationStopped = false
+        defaultPrevented = false
+        target = nil
+        self.type = type
+        self.bubbles = bubbles
+        self.cancelable = cancelable
     }
 
     public func stopImmediatePropagation() {
@@ -155,6 +181,8 @@ public class DOMEventTarget {
         event.dispatching = true
         event.target = targetOverride ?? self
         defer {
+            event.path = []
+            event.dispatchObjects = []
             event.currentTarget = nil
             event.eventPhase = .none
             event.propagationStopped = false
@@ -165,6 +193,7 @@ public class DOMEventTarget {
         // Listeners may change the tree during either traversal.
         var path: [DOMEventTarget] = [self]
         while let ancestor = path.last?.eventParent(for: event) { path.append(ancestor) }
+        event.path = path
 
         for node in path.reversed() {
             if event.propagationStopped { break }

@@ -2,15 +2,17 @@ import Foundation
 import JavaScript
 import Networking
 
-/// Promise capabilities stay on the document executor. Only plain requests
+/// Promise capabilities stay on the owning realm's executor. Only plain requests
 /// and responses cross the boundary to the network session.
-final class DocumentFetches {
+final class ScriptFetches {
     private struct Request: Sendable {
         let id: Int
         let url: URL
-        let document: URL
+        let client: URL
+        let referrer: RequestReferrer?
         let credentials: ScriptCredentials
         let policy: ResourceRequestPolicy
+        let inspector: NetworkLog.Source?
     }
 
     private struct Reply: Sendable {
@@ -33,6 +35,10 @@ final class DocumentFetches {
     }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
+        observe { wake.yield() }
+    }
+
+    func observe(_ wake: @escaping @Sendable () -> Void) {
         if hasPending { inbox.observe(wake) }
     }
 
@@ -43,28 +49,43 @@ final class DocumentFetches {
     func enqueue(
         _ promise: JSHostPromise,
         url: URL,
-        document: URL,
+        client: URL,
+        referrer: RequestReferrer?,
         credentials: ScriptCredentials,
-        policy: ResourceRequestPolicy
+        policy: ResourceRequestPolicy,
+        inspector: NetworkLog.Source? = nil
     ) throws {
-        guard promises.count < 32, remainingBytes > 0 else { throw JSError.type("Fetch capacity exceeded") }
+        guard promises.count < 32, remainingBytes > 0 else {
+            inspector?.begin(url).fail(URLError(.dataLengthExceedsMaximum))
+            throw JSError.type("Fetch capacity exceeded")
+        }
         nextID &+= 1
         promises[nextID] = promise
         pending.append(
-            Request(id: nextID, url: url, document: document, credentials: credentials, policy: policy)
+            Request(
+                id: nextID,
+                url: url,
+                client: client,
+                referrer: referrer,
+                credentials: credentials,
+                policy: policy,
+                inspector: inspector
+            )
         )
     }
 
-    /// Start only after document.cookie writes from this turn have committed.
+    /// Start at a task boundary, after any document.cookie writes have committed.
     func startPending(session: BrowserSession, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         while !pending.isEmpty && active.count < 6 {
             let request = pending.removeFirst()
             active[request.id] = Task { [inbox] in
-                let response = try? await session.fetchForScript(
+                let response = try? await session.fetchScriptResource(
                     request.url,
-                    from: request.document,
+                    from: request.client,
                     credentials: request.credentials,
-                    requestPolicy: request.policy
+                    referrer: request.referrer,
+                    requestPolicy: request.policy,
+                    inspector: request.inspector
                 )
                 guard !Task.isCancelled else { return }
                 inbox.post(Reply(id: request.id, response: response), at: now())

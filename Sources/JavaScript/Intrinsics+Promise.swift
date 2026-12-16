@@ -150,6 +150,7 @@ private final class JSPromiseCombinatorHandler: JSReferenceHolder {
 
 enum JSJob {
     case callback(JSObject, JSValue, [JSValue])
+    case hostMicrotask(() throws -> Void)
     case promiseReaction(JSPromiseReaction, JSValue)
     case promiseResolveThenable(JSObject, JSObject, JSObject)
 }
@@ -159,6 +160,8 @@ extension JSInterpreter {
         switch job {
         case .callback(let callback, let receiver, let arguments):
             _ = try invoke(callback, this: receiver, arguments)
+        case .hostMicrotask(let operation):
+            try operation()
         case .promiseReaction(let reaction, let argument):
             try runPromiseReaction(reaction, argument: argument)
         case .promiseResolveThenable(let promise, let thenable, let then):

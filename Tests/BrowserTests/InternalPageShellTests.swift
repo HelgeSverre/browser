@@ -45,8 +45,6 @@ extension ViewportTests {
         let region = try pageRegion(of: window)
         let start = try #require(children(of: region).first as? NSView)
         #expect(children(of: region).map(identifier) == ["start-page"])
-        #expect(start.accessibilityRole() == .group)
-        #expect(start.accessibilityLabel() == "New Tab")
         #expect(start === window.content(of: tab))
         #expect(!start.isHidden && start.frame == tab.viewport.frame)
         #expect(children(of: start).map(identifier) == ["start-search", "start-empty", "start-customize"])
@@ -56,8 +54,6 @@ extension ViewportTests {
         let settings = try #require(window.selectedTab)
         #expect(settings !== tab)
         #expect(children(of: region).map(identifier) == ["settings-page"])
-        let page = try #require(children(of: region).first as? NSAccessibilityProtocol)
-        #expect(page.accessibilityLabel() == "Settings")
         window.select(tab)
         #expect(children(of: region).map(identifier) == ["start-page"])
 

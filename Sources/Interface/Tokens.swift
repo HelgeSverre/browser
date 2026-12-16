@@ -149,6 +149,9 @@ public struct HueColors: Sendable, Hashable {
 public struct Palette: Sendable, Equatable {
     public let window, page, surface, raised, field, tile, card, hover, border, outline: RGBA
     public let text, text2, text3, textMenu, accent, onAccent, glow, danger, onDanger, track, disabled: RGBA
+    /// The colours of a message log: the text and the tint of a whole row for an error and for a
+    /// warning, the colours of a string, a number and a keyword in code, and the rule between rows.
+    public let error, errorRow, warning, warningRow, string, number, keyword, rule: RGBA
 
     /// Every token with its name, in declaration order.
     public var named: [(name: String, color: RGBA)] {
@@ -158,6 +161,8 @@ public struct Palette: Sendable, Equatable {
             ("text", text), ("text2", text2), ("text3", text3), ("textMenu", textMenu), ("accent", accent),
             ("onAccent", onAccent), ("glow", glow), ("danger", danger), ("onDanger", onDanger),
             ("track", track), ("disabled", disabled),
+            ("error", error), ("errorRow", errorRow), ("warning", warning), ("warningRow", warningRow),
+            ("string", string), ("number", number), ("keyword", keyword), ("rule", rule),
         ]
     }
 
@@ -185,7 +190,15 @@ public struct Palette: Sendable, Equatable {
                 danger: RGBA(0xFF8A80),
                 onDanger: RGBA(0x2A0B09),
                 track: RGBA(0x4A4E57),
-                disabled: RGBA(0x5C606A)
+                disabled: RGBA(0x5C606A),
+                error: RGBA(0xFF8A80),
+                errorRow: RGBA(0xFF6B6B, alpha: Double(0x14) / 255),
+                warning: RGBA(0xF2C46D),
+                warningRow: RGBA(0xF2C46D, alpha: Double(0x12) / 255),
+                string: RGBA(0x7DD3A0),
+                number: RGBA(0xB79CFF),
+                keyword: RGBA(0x8AB4FF),
+                rule: RGBA(0x202226)
             )
         case .light:
             Palette(
@@ -209,7 +222,15 @@ public struct Palette: Sendable, Equatable {
                 danger: RGBA(0xB3261E),
                 onDanger: RGBA(0xFFFFFF),
                 track: RGBA(0xB4B8C1),
-                disabled: RGBA(0x9A9EA7)
+                disabled: RGBA(0x9A9EA7),
+                error: RGBA(0xB3261E),
+                errorRow: RGBA(0xB3261E, alpha: Double(0x0F) / 255),
+                warning: RGBA(0x8A5A00),
+                warningRow: RGBA(0x8A5A00, alpha: Double(0x12) / 255),
+                string: RGBA(0x1F7A46),
+                number: RGBA(0x7445C7),
+                keyword: RGBA(0x2F5FD0),
+                rule: RGBA(0xECEDF0)
             )
         }
     }
@@ -236,7 +257,15 @@ public struct Palette: Sendable, Equatable {
             danger: danger,
             onDanger: onDanger,
             track: track,
-            disabled: disabled
+            disabled: disabled,
+            error: error,
+            errorRow: errorRow,
+            warning: warning,
+            warningRow: warningRow,
+            string: string,
+            number: number,
+            keyword: keyword,
+            rule: rule
         )
     }
 }
@@ -336,6 +365,33 @@ public enum TextStyle: Sendable, CaseIterable {
     public var lineHeight: CGFloat { size * 1.3 }
 
     public var font: NSFont { .systemFont(ofSize: size, weight: weight) }
+}
+
+/// Code and the text of a message log: the system's monospaced face at 12 points on an 18 point line.
+public enum CodeText {
+    public static let size: CGFloat = 12
+    public static let lineHeight: CGFloat = 18
+    public static var font: NSFont { NSFont.monospacedSystemFont(ofSize: size, weight: .regular) }
+
+    /// How far a line's text is raised so that it sits in the middle of the line.
+    public static var baselineOffset: CGFloat {
+        let natural = font.ascender - font.descender + font.leading
+        return ((lineHeight - natural) / 2).rounded(.down)
+    }
+
+    /// The attributes of code in a colour, wrapped at words and inside a word too long for a line.
+    public static func attributes(ink: RGBA) -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = lineHeight
+        paragraph.maximumLineHeight = lineHeight
+        paragraph.lineBreakMode = .byWordWrapping
+        return [
+            .font: font,
+            .foregroundColor: ink.nsColor,
+            .paragraphStyle: paragraph,
+            .baselineOffset: baselineOffset,
+        ]
+    }
 }
 
 /// A drop shadow with the one-pixel ring the design draws around floating surfaces.
