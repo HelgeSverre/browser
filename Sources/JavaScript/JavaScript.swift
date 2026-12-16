@@ -160,6 +160,23 @@ public final class JSContext {
         try perform { try interpreter.run(try interpreter.parse(source, sourceName: sourceName)) }
     }
 
+    /// Evaluates a standalone module with bindings isolated from the global script environment.
+    /// Module linking is not implemented yet, so import and export declarations are rejected.
+    @discardableResult
+    package func evaluateModule(_ source: String, sourceName: String, importMeta: JSObject) throws -> JSValue
+    {
+        try perform {
+            guard importMeta.realm == nil || importMeta.realm === interpreter.realm else {
+                throw JSError.type("import metadata belongs to a different context")
+            }
+            interpreter.realm.adopt(.object(importMeta))
+            return try interpreter.runModule(
+                try interpreter.parseModule(source, sourceName: sourceName),
+                importMeta: importMeta
+            )
+        }
+    }
+
     /// Parse without instantiating declarations or executing any statements.
     package func checkSyntax(_ source: String, sourceName: String? = nil) throws {
         _ = try perform { try interpreter.parse(source, sourceName: sourceName) }

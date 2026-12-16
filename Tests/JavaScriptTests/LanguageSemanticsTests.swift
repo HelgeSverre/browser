@@ -50,6 +50,48 @@ struct LanguageSemanticsTests {
         } catch JSError.syntax {}
     }
 
+    @Test("standalone modules are strict, isolate bindings, and expose host metadata")
+    func standaloneModules() throws {
+        let context = JSContext()
+        let metadata = JSObject()
+        metadata["url"] = .string("memory:entry")
+        context.setGlobal("shared", value: .number(2))
+
+        #expect(
+            try context.evaluateModule(
+                "var shared = 3; const nested = () => import.meta.url; this === undefined && nested()",
+                sourceName: "entry.js",
+                importMeta: metadata
+            ).description == "memory:entry"
+        )
+        #expect(try context.evaluate("shared").description == "2")
+        #expect(try context.evaluate("typeof nested").description == "undefined")
+        #expect(throws: (any Error).self) {
+            try context.evaluateModule("010", sourceName: "strict.js", importMeta: JSObject())
+        }
+    }
+
+    @Test("module-only and unresolved module syntax is rejected explicitly")
+    func moduleSyntaxBoundaries() throws {
+        #expect(throws: (any Error).self) {
+            try JSContext().evaluateModule(
+                "import value from 'dependency'",
+                sourceName: "entry.js",
+                importMeta: JSObject()
+            )
+        }
+        #expect(throws: (any Error).self) {
+            try JSContext().evaluateModule(
+                "export const value = 1",
+                sourceName: "entry.js",
+                importMeta: JSObject()
+            )
+        }
+        #expect(throws: (any Error).self) {
+            try JSContext().evaluate("import.meta")
+        }
+    }
+
     @Test("Sloppy block functions retain the Annex B declaration extension")
     func sloppyBlockFunctionsRemainValid() throws {
         try JSContext().checkSyntax("{ function value() {} function value() {} }")

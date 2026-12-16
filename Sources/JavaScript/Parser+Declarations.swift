@@ -15,7 +15,7 @@ extension JSParser {
                 throw JSSyntaxFailure("'await' cannot be bound in an async function")
             }
             let outer = state
-            let inner = FunctionState(strict: outer.strict, isFunction: true)
+            let inner = FunctionState(strict: outer.strict, isFunction: true, isModule: outer.isModule)
             inner.isAsync = isAsync
             inner.allowsSuperProperty = isMethod
             inner.allowsSuperCall = kind == .derivedConstructor
@@ -277,7 +277,7 @@ extension JSParser {
     {
         try nested {
             let outer = state
-            let inner = FunctionState(strict: true, isFunction: true)
+            let inner = FunctionState(strict: true, isFunction: true, isModule: outer.isModule)
             inner.allowsSuperProperty = true
             inner.allowsNewTarget = true
             inner.forbidsArguments = true
@@ -350,7 +350,7 @@ extension JSParser {
     func arrowFunction(_ head: ArrowHead, allowIn: Bool) throws -> JSExpression {
         try nested {
             let outer = state
-            let inner = FunctionState(strict: outer.strict, isFunction: true)
+            let inner = FunctionState(strict: outer.strict, isFunction: true, isModule: outer.isModule)
             inner.allowsSuperProperty = outer.allowsSuperProperty
             inner.allowsSuperCall = outer.allowsSuperCall
             inner.allowsNewTarget = outer.allowsNewTarget
