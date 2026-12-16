@@ -11,6 +11,8 @@ final class JSParser {
         let isFunction: Bool
         var isAsync = false
         var allowsAwait = false
+        var isGenerator = false
+        var allowsYield = false
         var usesArguments = false
         /// The body has its own `"use strict"` directive.
         var hasStrictDirective = false
@@ -357,6 +359,9 @@ final class JSParser {
     func checkBindingName(_ name: String) throws {
         if state.isAsync, name == "await" {
             throw JSSyntaxFailure("'await' cannot be bound in an async function")
+        }
+        if state.isGenerator, name == "yield" {
+            throw JSSyntaxFailure("'yield' cannot be bound in a generator function")
         }
         if state.strict, name == "eval" || name == "arguments" {
             throw JSSyntaxFailure("'\(name)' cannot be bound in strict mode code")
