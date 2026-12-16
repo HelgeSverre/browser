@@ -125,7 +125,7 @@ final class SelectionPaint {
                         }
                     }
                 default:
-                    painted.append(command.offset(origin))
+                    painted.append(command.offset(origin, snappingFillYTo: scale))
                 }
             }
             backgrounds.append(contentsOf: painted)

@@ -137,10 +137,11 @@ extension ScriptBridge {
 let cssOMCommonProperties: Set<String> = [
     "background-color", "border-bottom-color", "border-left-color", "border-right-color", "border-top-color",
     "color", "display", "float", "font-family", "font-size", "font-style", "font-weight", "height",
-    "line-height",
+    "font-width", "font-stretch", "line-height",
     "margin-bottom", "margin-left", "margin-right", "margin-top", "opacity", "padding-bottom", "padding-left",
     "padding-right", "padding-top", "position", "text-wrap-mode", "visibility", "white-space",
     "white-space-collapse", "white-space-trim", "width", "z-index", "background-image",
+    "image-rendering",
 ]
 
 func cssOMPropertyNames(_ name: String) -> [String] {

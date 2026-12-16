@@ -1,5 +1,11 @@
 import Foundation
 
+package func canonicalCSSProperty(_ property: String) -> String {
+    guard !property.hasPrefix("--") else { return property }
+    let lower = property.lowercased()
+    return lower == "font-stretch" ? "font-width" : lower
+}
+
 /// An author rule. A declaration run following a child rule is a separate
 /// CSSNestedDeclarations object, keeping the original cascade order intact.
 package struct CSSRule: Sendable {
@@ -91,7 +97,7 @@ package struct CSSStyleDeclaration: Sendable {
         value: String,
         important: Bool
     ) -> CSSStyleDeclaration {
-        let name = normalizedProperty(property)
+        let name = canonicalCSSProperty(property)
         var updated = declarations
         let declaration = CSSSpecifiedDeclaration(name: name, value: value, important: important)
         if let index = indices[name] {
@@ -103,15 +109,11 @@ package struct CSSStyleDeclaration: Sendable {
     }
 
     package func removing(property: String) -> CSSStyleDeclaration {
-        let name = normalizedProperty(property)
+        let name = canonicalCSSProperty(property)
         return CSSStyleDeclaration(declarations.filter { $0.name != name })
     }
 
     private func selectedDeclaration(for property: String) -> CSSSpecifiedDeclaration? {
-        indices[normalizedProperty(property)].map { declarations[$0] }
-    }
-
-    private func normalizedProperty(_ property: String) -> String {
-        property.hasPrefix("--") ? property : property.lowercased()
+        indices[canonicalCSSProperty(property)].map { declarations[$0] }
     }
 }
