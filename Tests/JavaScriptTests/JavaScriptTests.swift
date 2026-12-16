@@ -374,6 +374,37 @@ struct JavaScriptTests {
         let overflow = try fanout.performMicrotaskCheckpoint()
         #expect(overflow.uncaughtErrors == [.budgetExceeded("maximumQueuedJobs reached")])
         #expect(overflow.pendingJobs == 2)
+
+        let pending = JSContext(limits: .init(maximumQueuedJobs: 1))
+        _ = try pending.evaluate("var release; var pending = new Promise(resolve => release = resolve); pending.then(() => {});")
+        #expect(throws: JSError.budgetExceeded("maximumQueuedJobs reached")) {
+            try pending.evaluate("pending.then(() => {})")
+        }
+
+        let resolvedThenExhausted = JSContext(limits: .init(maximumSteps: 64, maximumQueuedJobs: 4, maximumJobsPerCheckpoint: 4))
+        _ = try resolvedThenExhausted.evaluate(
+            """
+            var result = '';
+            new Promise(resolve => resolve({ then(resolve) { resolve('settled'); while (true) {} } }))
+                .then(value => { result = value; });
+            """)
+        let exhausted = try resolvedThenExhausted.performMicrotaskCheckpoint()
+        #expect(exhausted.uncaughtErrors == [.budgetExceeded("maximumSteps reached")])
+        #expect(exhausted.pendingJobs == 1)
+        _ = try resolvedThenExhausted.performMicrotaskCheckpoint()
+        #expect(try resolvedThenExhausted.evaluate("result").description == "settled")
+
+        let hardFailure = JSContext()
+        hardFailure.setHostFunction("failAfterResolve") { _ in throw JSError.host("bridge") }
+        _ = try hardFailure.evaluate(
+            """
+            var result = '';
+            new Promise(resolve => resolve({ then(resolve) { resolve('settled'); failAfterResolve(); } }))
+                .then(value => { result = value; });
+            """)
+        let propagated = try hardFailure.performMicrotaskCheckpoint()
+        #expect(propagated.uncaughtErrors == [.host("bridge")])
+        #expect(try hardFailure.evaluate("result").description == "settled")
     }
 
     @Test("invalidating a context discards queued callbacks before releasing its realm")

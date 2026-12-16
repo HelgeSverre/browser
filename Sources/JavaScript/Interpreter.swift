@@ -99,7 +99,10 @@ final class JSInterpreter {
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
-    private var jobs: [JSJob] = []
+    /// A FIFO with a moving read index. Cleared slots release consumed callbacks and reactions eagerly;
+    /// compaction only moves the remaining suffix after enough entries have been consumed.
+    private var jobs: [JSJob?] = []
+    private var nextJobIndex = 0
     private var isPerformingMicrotaskCheckpoint = false
 
     private struct WeakScope { weak var scope: JSScope? }
@@ -180,7 +183,7 @@ final class JSInterpreter {
         nativeErrorPrototypes = [:]
         hostFunctions = [:]
         symbolRegistry = [:]
-        jobs.removeAll()
+        discardJobs()
         evalFunction = nil
         throwTypeError = nil
         arrayValues = nil
@@ -285,7 +288,7 @@ final class JSInterpreter {
     }
 
     private func enqueueJob(_ job: JSJob) throws {
-        guard jobs.count < limits.maximumQueuedJobs else {
+        guard pendingJobCount < limits.maximumQueuedJobs else {
             throw JSError.budgetExceeded("maximumQueuedJobs reached")
         }
         jobs.append(job)
@@ -293,11 +296,27 @@ final class JSInterpreter {
 
     func discardJobs() {
         jobs.removeAll()
+        nextJobIndex = 0
+    }
+
+    private var pendingJobCount: Int { jobs.count - nextJobIndex }
+
+    private func dequeueJob() -> JSJob? {
+        guard nextJobIndex < jobs.count else { return nil }
+        let job = jobs[nextJobIndex]
+        jobs[nextJobIndex] = nil
+        nextJobIndex += 1
+        if nextJobIndex >= 256, nextJobIndex * 2 >= jobs.count {
+            jobs.removeFirst(nextJobIndex)
+            nextJobIndex = 0
+        }
+        return job
     }
 
     func performMicrotaskCheckpoint() -> JSJobCheckpoint {
         guard !isPerformingMicrotaskCheckpoint else {
-            return JSJobCheckpoint(jobsRun: 0, pendingJobs: jobs.count, uncaughtErrors: [], reachedJobLimit: false)
+            return JSJobCheckpoint(
+                jobsRun: 0, pendingJobs: pendingJobCount, uncaughtErrors: [], reachedJobLimit: false)
         }
 
         isPerformingMicrotaskCheckpoint = true
@@ -310,8 +329,7 @@ final class JSInterpreter {
 
         var jobsRun = 0
         var uncaughtErrors: [JSError] = []
-        while jobsRun < limits.maximumJobsPerCheckpoint, !jobs.isEmpty {
-            let job = jobs.removeFirst()
+        while jobsRun < limits.maximumJobsPerCheckpoint, let job = dequeueJob() {
             jobsRun += 1
             do {
                 try run(job)
@@ -326,9 +344,9 @@ final class JSInterpreter {
         }
         return JSJobCheckpoint(
             jobsRun: jobsRun,
-            pendingJobs: jobs.count,
+            pendingJobs: pendingJobCount,
             uncaughtErrors: uncaughtErrors,
-            reachedJobLimit: jobsRun == limits.maximumJobsPerCheckpoint && !jobs.isEmpty)
+            reachedJobLimit: jobsRun == limits.maximumJobsPerCheckpoint && pendingJobCount > 0)
     }
 
     // MARK: Property access

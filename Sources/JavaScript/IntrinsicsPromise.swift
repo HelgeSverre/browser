@@ -2,7 +2,7 @@ import Foundation
 
 /// The internal slots and reactions retained by a Promise object.
 final class JSPromise {
-    enum State {
+    enum State: Equatable {
         case pending
         case fulfilled
         case rejected
@@ -50,9 +50,12 @@ final class JSPromiseReaction {
 
 private final class JSPromiseResolvingFunctions {
     var alreadyResolved = false
-    let promise: JSObject
+}
 
-    init(promise: JSObject) { self.promise = promise }
+private struct JSPromiseResolvers {
+    let state: JSPromiseResolvingFunctions
+    let resolve: JSObject
+    let reject: JSObject
 }
 
 enum JSJob {
@@ -81,29 +84,34 @@ extension JSInterpreter {
         return promise
     }
 
-    func requirePromise(_ value: JSValue, _ operation: String) throws -> JSObject {
-        guard case .object(let promise) = value, promise.kind == .promise, promise.promise != nil else {
-            throw JSError.type("(operation) requires a Promise")
+    func requirePromise(_ value: JSValue, _ operation: String) throws -> (object: JSObject, slots: JSPromise) {
+        guard case .object(let promise) = value, promise.kind == .promise, let slots = promise.promise else {
+            throw JSError.type("\(operation) requires a Promise")
         }
-        return promise
+        return (promise, slots)
     }
 
     func newPromiseCapability(prototype: JSObject? = nil) -> JSPromiseCapability {
         let promise = makePromise(prototype: prototype)
-        let functions = JSPromiseResolvingFunctions(promise: promise)
+        let resolvers = makePromiseResolvers(for: promise)
+        return JSPromiseCapability(promise: promise, resolve: resolvers.resolve, reject: resolvers.reject)
+    }
+
+    private func makePromiseResolvers(for promise: JSObject) -> JSPromiseResolvers {
+        let state = JSPromiseResolvingFunctions()
         let resolve = makeBuiltin("", 1) { interpreter, _, arguments, _ in
-            guard !functions.alreadyResolved else { return .undefined }
-            functions.alreadyResolved = true
+            guard !state.alreadyResolved else { return .undefined }
+            state.alreadyResolved = true
             try interpreter.resolvePromise(promise, with: arguments.at(0))
             return .undefined
         }
         let reject = makeBuiltin("", 1) { interpreter, _, arguments, _ in
-            guard !functions.alreadyResolved else { return .undefined }
-            functions.alreadyResolved = true
+            guard !state.alreadyResolved else { return .undefined }
+            state.alreadyResolved = true
             try interpreter.rejectPromise(promise, reason: arguments.at(0))
             return .undefined
         }
-        return JSPromiseCapability(promise: promise, resolve: resolve, reject: reject)
+        return JSPromiseResolvers(state: state, resolve: resolve, reject: reject)
     }
 
     func resolvePromise(_ promise: JSObject, with resolution: JSValue) throws {
@@ -120,7 +128,8 @@ extension JSInterpreter {
         do {
             then = try get(thenable, "then")
         } catch {
-            try rejectPromise(promise, reason: exceptionValue(for: error))
+            guard let reason = catchValue(for: error) else { throw error }
+            try rejectPromise(promise, reason: reason)
             return
         }
         guard case .object(let callable) = then, callable.callable != nil else {
@@ -131,27 +140,28 @@ extension JSInterpreter {
     }
 
     func fulfillPromise(_ promise: JSObject, value: JSValue) throws {
-        guard let slots = promise.promise, slots.state == .pending else { return }
-        slots.state = .fulfilled
-        slots.result = value
-        let reactions = slots.fulfillReactions
-        slots.fulfillReactions = []
-        slots.rejectReactions = []
-        for reaction in reactions { try enqueuePromiseReaction(reaction, argument: value) }
+        try settlePromise(promise, as: .fulfilled, with: value)
     }
 
     func rejectPromise(_ promise: JSObject, reason: JSValue) throws {
+        try settlePromise(promise, as: .rejected, with: reason)
+    }
+
+    private func settlePromise(_ promise: JSObject, as state: JSPromise.State, with result: JSValue) throws {
         guard let slots = promise.promise, slots.state == .pending else { return }
-        slots.state = .rejected
-        slots.result = reason
-        let reactions = slots.rejectReactions
+        slots.state = state
+        slots.result = result
+        let reactions = state == .fulfilled ? slots.fulfillReactions : slots.rejectReactions
         slots.fulfillReactions = []
         slots.rejectReactions = []
-        for reaction in reactions { try enqueuePromiseReaction(reaction, argument: reason) }
+        for reaction in reactions { try enqueuePromiseReaction(reaction, argument: result) }
     }
 
     func performPromiseThen(_ promise: JSObject, onFulfilled: JSValue, onRejected: JSValue) throws -> JSObject {
-        let slots = try requirePromise(.object(promise), "Promise.prototype.then").promise!
+        let slots = try requirePromise(.object(promise), "Promise.prototype.then").slots
+        if slots.state == .pending, slots.fulfillReactions.count >= limits.maximumQueuedJobs {
+            throw JSError.budgetExceeded("maximumQueuedJobs reached")
+        }
         let capability = newPromiseCapability()
         let fulfillReaction = JSPromiseReaction(
             kind: .fulfill, handler: JSInterpreter.isCallable(onFulfilled) ? onFulfilled : nil,
@@ -182,48 +192,35 @@ extension JSInterpreter {
         do {
             try resolvePromise(reaction.capability.promise, with: call(handler, this: .undefined, [argument]))
         } catch {
-            try rejectPromise(reaction.capability.promise, reason: exceptionValue(for: error))
+            guard let reason = catchValue(for: error) else { throw error }
+            try rejectPromise(reaction.capability.promise, reason: reason)
         }
     }
 
     private func runPromiseResolveThenableJob(_ promise: JSObject, thenable: JSObject, then: JSObject) throws {
-        let resolvingFunctions = JSPromiseResolvingFunctions(promise: promise)
-        let resolve = makeBuiltin("", 1) { interpreter, _, arguments, _ in
-            guard !resolvingFunctions.alreadyResolved else { return .undefined }
-            resolvingFunctions.alreadyResolved = true
-            try interpreter.resolvePromise(promise, with: arguments.at(0))
-            return .undefined
-        }
-        let reject = makeBuiltin("", 1) { interpreter, _, arguments, _ in
-            guard !resolvingFunctions.alreadyResolved else { return .undefined }
-            resolvingFunctions.alreadyResolved = true
-            try interpreter.rejectPromise(promise, reason: arguments.at(0))
-            return .undefined
-        }
+        let resolvers = makePromiseResolvers(for: promise)
         do {
-            _ = try call(.object(then), this: .object(thenable), [.object(resolve), .object(reject)])
+            _ = try call(.object(then), this: .object(thenable), [.object(resolvers.resolve), .object(resolvers.reject)])
         } catch {
-            guard !resolvingFunctions.alreadyResolved else { return }
-            resolvingFunctions.alreadyResolved = true
-            try rejectPromise(promise, reason: exceptionValue(for: error))
+            guard let reason = catchValue(for: error) else { throw error }
+            guard !resolvers.state.alreadyResolved else { return }
+            resolvers.state.alreadyResolved = true
+            try rejectPromise(promise, reason: reason)
         }
     }
 
-    private func exceptionValue(for error: Error) -> JSValue {
-        if let thrown = error as? JSThrow { return thrown.value }
-        guard let error = hostError(for: error) as? JSError else {
-            return .object(makeError("Error", String(describing: error)))
+    private func makeFinallyHandler(_ onFinally: JSValue, forwardsRejection: Bool) -> JSObject {
+        makeBuiltin("", 0) { interpreter, _, arguments, _ in
+            let preserved = arguments.at(0)
+            let result = try interpreter.call(onFinally, this: .undefined, [])
+            let settled = try interpreter.promiseResolve(result)
+            let forward = interpreter.makeBuiltin("", 0) { _, _, _, _ in
+                if forwardsRejection { throw JSThrow(value: preserved) }
+                return preserved
+            }
+            return .object(try interpreter.performPromiseThen(
+                settled, onFulfilled: .object(forward), onRejected: .undefined))
         }
-        let name: String
-        let message: String
-        switch error {
-        case .syntax(let detail): (name, message) = ("SyntaxError", detail)
-        case .reference(let detail): (name, message) = ("ReferenceError", detail)
-        case .type(let detail): (name, message) = ("TypeError", detail)
-        case .range(let detail): (name, message) = ("RangeError", detail)
-        case .budgetExceeded(let detail), .host(let detail): (name, message) = ("Error", detail)
-        }
-        return .object(makeError(name, message))
     }
 
     // MARK: Intrinsics
@@ -237,8 +234,9 @@ extension JSInterpreter {
             do {
                 _ = try interpreter.call(executor, this: .undefined, [.object(capability.resolve), .object(capability.reject)])
             } catch {
+                guard let reason = interpreter.catchValue(for: error) else { throw error }
                 _ = try interpreter.call(
-                    .object(capability.reject), this: .undefined, [interpreter.exceptionValue(for: error)])
+                    .object(capability.reject), this: .undefined, [reason])
             }
             return .object(capability.promise)
         }
@@ -261,35 +259,25 @@ extension JSInterpreter {
         }
 
         method(promisePrototype, "then", 2) { interpreter, this, arguments, _ in
-            .object(try interpreter.performPromiseThen(
-                try interpreter.requirePromise(this, "Promise.prototype.then"),
+            let record = try interpreter.requirePromise(this, "Promise.prototype.then")
+            return .object(try interpreter.performPromiseThen(
+                record.object,
                 onFulfilled: arguments.at(0), onRejected: arguments.at(1)))
         }
         method(promisePrototype, "catch", 1) { interpreter, this, arguments, _ in
-            .object(try interpreter.performPromiseThen(
-                try interpreter.requirePromise(this, "Promise.prototype.catch"),
+            let record = try interpreter.requirePromise(this, "Promise.prototype.catch")
+            return .object(try interpreter.performPromiseThen(
+                record.object,
                 onFulfilled: .undefined, onRejected: arguments.at(0)))
         }
         method(promisePrototype, "finally", 1) { interpreter, this, arguments, _ in
-            let promise = try interpreter.requirePromise(this, "Promise.prototype.finally")
+            let promise = try interpreter.requirePromise(this, "Promise.prototype.finally").object
             guard JSInterpreter.isCallable(arguments.at(0)) else {
                 return .object(try interpreter.performPromiseThen(promise, onFulfilled: arguments.at(0), onRejected: arguments.at(0)))
             }
             let onFinally = arguments.at(0)
-            let fulfill = interpreter.makeBuiltin("", 0) { interpreter, _, arguments, _ in
-                let value = arguments.at(0)
-                let result = try interpreter.call(onFinally, this: .undefined, [])
-                let settled = try interpreter.promiseResolve(result)
-                let forward = interpreter.makeBuiltin("", 0) { _, _, _, _ in value }
-                return .object(try interpreter.performPromiseThen(settled, onFulfilled: .object(forward), onRejected: .undefined))
-            }
-            let reject = interpreter.makeBuiltin("", 0) { interpreter, _, arguments, _ in
-                let reason = arguments.at(0)
-                let result = try interpreter.call(onFinally, this: .undefined, [])
-                let settled = try interpreter.promiseResolve(result)
-                let forward = interpreter.makeBuiltin("", 0) { _, _, _, _ in throw JSThrow(value: reason) }
-                return .object(try interpreter.performPromiseThen(settled, onFulfilled: .object(forward), onRejected: .undefined))
-            }
+            let fulfill = interpreter.makeFinallyHandler(onFinally, forwardsRejection: false)
+            let reject = interpreter.makeFinallyHandler(onFinally, forwardsRejection: true)
             return .object(try interpreter.performPromiseThen(promise, onFulfilled: .object(fulfill), onRejected: .object(reject)))
         }
     }
