@@ -101,6 +101,11 @@ public struct ParsedArguments: Sendable {
     public internal(set) var helpRequested = false
     var values: [ParameterDefinition: [any Sendable]] = [:]
 
+    /// Report validation errors using the same command and usage as parsing errors.
+    public func error(_ message: String) -> CommandError {
+        CommandError(command: command, description: message)
+    }
+
     public subscript(_ flag: Flag) -> Bool { values[flag.definition] != nil }
     public subscript<T>(_ argument: Argument<T>) -> T? { values[argument.definition]?.first as? T }
     public subscript(_ arguments: RemainingArguments) -> [String] {

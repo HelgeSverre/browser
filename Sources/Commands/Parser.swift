@@ -14,10 +14,6 @@ struct Parser {
         tokens = arguments[...]
     }
 
-    private func error(_ message: String) -> CommandError {
-        CommandError(command: result.command, description: message)
-    }
-
     private mutating func prepare(_ command: Command) throws(CommandError) {
         result.command = command
         options.removeAll()
@@ -26,28 +22,28 @@ struct Parser {
                 !option.name.contains(where: { $0.isWhitespace || $0 == "=" }),
                 option.short != "-", option.short != "=", option.short?.isWhitespace != true
             else {
-                throw error("Invalid option declaration '\(option.name)'. Use names without leading dashes.")
+                throw result.error("Invalid option declaration '\(option.name)'. Use names without leading dashes.")
             }
             for spelling in option.spellings {
                 guard options.updateValue(option, forKey: spelling) == nil else {
-                    throw error("Duplicate option declaration '\(spelling)'.")
+                    throw result.error("Duplicate option declaration '\(spelling)'.")
                 }
             }
         }
         if !command.subcommands.isEmpty && !command.positionals.isEmpty {
-            throw error("A command with subcommands cannot declare positional arguments.")
+            throw result.error("A command with subcommands cannot declare positional arguments.")
         }
         if Set(command.subcommands.map(\.name)).count != command.subcommands.count {
-            throw error("Subcommand names must be unique.")
+            throw result.error("Subcommand names must be unique.")
         }
         var optional = false
         for (index, parameter) in command.positionals.enumerated() {
             switch parameter.kind {
             case .argument(let required):
-                if optional && required { throw error("Required arguments must precede optional arguments.") }
+                if optional && required { throw result.error("Required arguments must precede optional arguments.") }
                 optional = !required
             case .remaining where index != command.positionals.count - 1:
-                throw error("Remaining arguments must come last.")
+                throw result.error("Remaining arguments must come last.")
             default: break
             }
         }
@@ -69,11 +65,11 @@ struct Parser {
             if !command.subcommands.isEmpty {
                 guard let child = command.subcommands.first(where: { $0.name == token }) else {
                     let names = command.subcommands.map(\.name).joined(separator: ", ")
-                    throw error("Unknown command '\(token)'. Choose \(names).")
+                    throw result.error("Unknown command '\(token)'. Choose \(names).")
                 }
                 return try parse(command.selecting(child))
             }
-            guard let parameter = positionals.first else { throw error("Unexpected argument '\(token)'.") }
+            guard let parameter = positionals.first else { throw result.error("Unexpected argument '\(token)'.") }
             try store(token, for: parameter, label: "<\(parameter.name)>")
             if case .argument = parameter.kind { positionals.removeFirst() }
             if let rest = positionals.first, case .remaining(passthrough: true) = rest.kind {
@@ -81,10 +77,10 @@ struct Parser {
             }
         }
         if !command.subcommands.isEmpty {
-            throw error("Missing command. See '\(command.path.joined(separator: " ")) --help'.")
+            throw result.error("Missing command. See '\(command.path.joined(separator: " ")) --help'.")
         }
         if let missing = positionals.first, case .argument(required: true) = missing.kind {
-            throw error("Missing required argument <\(missing.name)>.")
+            throw result.error("Missing required argument <\(missing.name)>.")
         }
     }
 
@@ -92,7 +88,7 @@ struct Parser {
         throws(CommandError)
     {
         guard let value = parameter.convert(text) else {
-            throw error("Invalid value '\(text)' for \(label).")
+            throw result.error("Invalid value '\(text)' for \(label).")
         }
         result.values[parameter, default: []].append(value)
     }
@@ -104,10 +100,10 @@ struct Parser {
             let name = long ? suffix.prefix { $0 != "=" } : suffix.prefix(1)
             suffix = suffix.dropFirst(name.count)
             let spelling = (long ? "--" : "-") + name
-            guard let option = options[spelling] else { throw error("Unknown option '\(spelling)'.") }
+            guard let option = options[spelling] else { throw result.error("Unknown option '\(spelling)'.") }
             switch option.kind {
             case .flag:
-                guard suffix.first != "=" else { throw error("Flag '\(spelling)' does not take a value.") }
+                guard suffix.first != "=" else { throw result.error("Flag '\(spelling)' does not take a value.") }
                 if option == Command.helpFlag.definition {
                     result.helpRequested = true
                     return
@@ -115,14 +111,14 @@ struct Parser {
                 result.values[option] = [true]
             case .option(let valueName, let repeatable):
                 if !repeatable && result.values[option] != nil {
-                    throw error("Option '--\(option.name)' may only be specified once.")
+                    throw result.error("Option '--\(option.name)' may only be specified once.")
                 }
                 let value: String
                 if !suffix.isEmpty {
                     value = String(suffix.first == "=" ? suffix.dropFirst() : suffix)
                 } else {
                     guard let next = tokens.first, next != "--", options[next] == nil else {
-                        throw error("Option '\(spelling)' requires <\(valueName)>.")
+                        throw result.error("Option '\(spelling)' requires <\(valueName)>.")
                     }
                     value = tokens.removeFirst()
                 }
