@@ -39,4 +39,11 @@ describe("async methods", () => {
         };
         expect(object.async()).toBe(7);
     });
+
+    test("async declarations in switch clauses remain lexical", () => {
+        expect(() => {
+            switch (0) { default: async function hidden() {} }
+            hidden;
+        }).toThrow(ReferenceError);
+    });
 });

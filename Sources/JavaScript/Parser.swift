@@ -278,6 +278,9 @@ final class JSParser {
         if token.escaped, JSLexer.keywords.contains(name) {
             throw JSSyntaxFailure("the reserved word '\(name)' cannot be spelled with an escape")
         }
+        if state.isAsync, name == "await" {
+            throw JSSyntaxFailure("'await' cannot be used in an async function")
+        }
         if state.strict, JSParser.strictReservedWords.contains(name) {
             throw JSSyntaxFailure("'\(name)' is reserved in strict mode code")
         }
@@ -359,11 +362,11 @@ final class JSParser {
                 throw JSSyntaxFailure("'\(name)' has already been declared")
             }
             block.functionNames.insert(name)
-            // Annex B.3.3: in sloppy code a block-level function is also a `var` of the function.
+            // Annex B.3.3 only applies to ordinary block-level function declarations.
             let conflicts = state.blocks.dropLast().contains {
                 $0.lexicalNames.contains(name) || $0.catchParameters.contains(name)
             }
-            if !state.strict, !conflicts, !state.parameters.contains(name) {
+            if !state.strict, !node.isAsync, !conflicts, !state.parameters.contains(name) {
                 node.hoistsToVarScope = true
                 if state.varSet.insert(name).inserted { state.varNames.append(name) }
             }
@@ -974,6 +977,9 @@ final class JSParser {
         -> JSFunctionNode
     {
         try nested {
+            if isAsync, name == "await" {
+                throw JSSyntaxFailure("'await' cannot be bound in an async function")
+            }
             let outer = state
             let inner = FunctionState(strict: outer.strict, isFunction: true)
             inner.isAsync = isAsync
