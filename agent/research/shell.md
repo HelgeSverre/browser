@@ -10,6 +10,85 @@
 
 Nothing was built or run. Repo facts below were read from the working tree at `748c01c1`. AppKit title-bar, child-panel and offscreen-layer behaviour is from memory and is gated by the spike (M6) and by the M5 acceptance check.
 
+## Title bar and panel spike (M6, #211)
+
+Run on macOS 15.6 with a throwaway AppKit binary, real `CGEvent` input and screen captures. macOS 26 was not available and nothing here is verified there.
+
+**Outcome, binding for M7 and M8**
+- Title bar: option (b), an empty `.unifiedCompact` toolbar, with `window.isMovable = false`. The strip height is measured (38 on macOS 15, not the kit's 40) and passed to `ChromeLayout`. D20 is not triggered.
+- Dragging: `performDrag(with:)` from empty strip and toolbar space is the primary design, not a fallback. A double-click on empty space reads the system preference and zooms or miniaturizes; on a tab it does nothing.
+- Right clicks in the strip are routed from a `sendEvent` override on the window, because the toolbar view swallows them.
+- Tab dragging uses a tracking loop inside `mouseDown`; `mouseDragged` overrides lose `mouseUp` when the pointer leaves the bar.
+- Full screen returns `[.fullScreen, .autoHideMenuBar, .autoHideToolbar]` from the delegate; the strip stays beneath the system overlay.
+- Interactive child panels turn the parent's traffic lights grey on macOS 15. The shell uses public API only, so this is accepted; the strip itself follows main status and keeps its active look. The private key-state override is not used.
+- Interactive panels dismiss on their own `didResignKey`.
+- Rendered probes use `layer.render(in:)` with the view hosted in an unshown window, which returns exact sRGB values.
+
+### M6 spike handoff: title bar and child panels (macOS 15 only)
+
+Tested on macOS 15.6 (24G84), Swift 6.2.4, two 1920x1200 @1x displays, with a throwaway `swiftc` AppKit binary (not committed). Windows were really shown; input was real `CGEvent` mouse events posted at the HID tap (Accessibility granted) plus `window.sendEvent` with synthetic `NSEvent`s; looks were read from `screencapture` pixels. **macOS 26 was not tested at all** (no such machine in this session), and nothing was tested at 2x.
+
+Options: (a) `[.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]`, transparent title bar, hidden title, `standardWindowButton` frames re-set by hand; (b) the same plus an empty `.unifiedCompact` `NSToolbar`.
+
+**Recommendation: option (b)**, with `window.isMovable = false` and all window moves through `performDrag(with:)`. D20 is not triggered: both options can be made to work on macOS 15.
+
+#### Results
+
+| Behaviour | (a) re-set button frames | (b) empty unifiedCompact toolbar | How tested | Confidence |
+|---|---|---|---|---|
+| Title-bar height (`frame.height - contentLayoutRect.height`) | 28 | 38 (not 40) | measured, shown window | high |
+| Traffic-light frames in `NSTitlebarView` | default (7,6) (27,6) (47,6), 14x16; centred in a 40 pt strip they sit at y=0, the lowest position the 28 pt container allows | (12,11) (32,11) (52,11), 14x16, system-centred | measured | high |
+| Frames after `setFrame`, animated `setFrame`, title change, real live resize, `zoom`, full-screen exit | RESET to default every time | kept (0 resets) | frames read after each step; live resize by real drag | high |
+| Frames after miniaturize/deminiaturize, key/main change, orderOut/orderFront, appearance change | kept | kept | same | high |
+| Re-placement from a run-loop `beforeWaiting` observer | end state always right, but lights were visible at the default position in 3 of 6 screenshots during an animated `setFrame` | not needed | screenshots from a background thread | medium |
+| Hover glyphs | tracking rect stays at the old place until `updateTrackingAreas()` is called on the buttons' superview; then correct | correct | pointer glide + pixels | high |
+| Content-view strip gets `mouseDown`/`mouseDragged`/`mouseUp` | yes | yes for horizontal drags; when the pointer leaves the bar downward the `mouseUp` (sometimes `mouseDragged`) never reaches the view (3 of 3 runs). A tracking loop in `mouseDown` (`nextEvent(matching:)`) gets everything (5 of 5) | real events, window-level `sendEvent` spy | high |
+| `rightMouseDown` | delivered | never delivered: hit-testing returns `NSToolbarView` for right clicks. Routing it from an `NSWindow.sendEvent` override works | real + synthetic | high |
+| Window moves while dragging a tab (`mouseDownCanMoveWindow == false`, `isMovable == true`) | yes in the top 28 pt, no in the lower 12 pt | yes in all 38 pt | real drag | high |
+| Same with `isMovable = false` | no move anywhere | no move anywhere | real drag | high |
+| `performDrag(with:)` from empty strip | works, also with `isMovable = false`; returns at once, `mouseUp` still arrives | same | real drag, window delta checked | high |
+| Double-click | never zooms by itself; view sees `clickCount == 2` | with `isMovable == true` the system zooms even on a tab and swallows the second `mouseUp`; with `isMovable = false` it does nothing and the view sees `clickCount == 2` | real double-clicks, pref "Maximize" | high |
+| Strip inside `NSTitlebarView` or an accessory controller | honours `mouseDownCanMoveWindow`, but is clipped to 28 pt | honours it, 38 pt; right click still lost | real events | high |
+| Full screen, idle | title-bar height 0, nothing covers the content | an opaque 38 pt bar stays over the content unless the delegate returns `.autoHideToolbar`; then height 0 and nothing covers | measured + screenshots | high |
+| Full screen, menu-bar reveal | menu bar 24 + opaque 28 pt bar cover the top 52 pt; no layout signal | menu bar 24 + 38 pt bar cover the top 62 pt; no layout signal | pointer to screen top + screenshots | medium |
+| Minimum size 480x600 | held by a real resize | `minSize` read back as 480x610 and the window grew to 610 | real resize | medium |
+| Clicks on the lights with a content strip beneath | hit the buttons | hit the buttons | real click (miniaturize, zoom to full screen) | high |
+
+Child panels (same for both options, run on (a)):
+
+| Behaviour | Result | Confidence |
+|---|---|---|
+| Passive, borderless child `NSPanel`, `canBecomeKey == false` | parent stays key and main, no notifications, field editor keeps typed keys, clicks reach the panel's views without a key change, panel follows the parent. `.nonactivatingPanel` made no difference inside the app | high |
+| Interactive, `canBecomeKey == true`, after `makeKey()` | parent `isMainWindow` stays true; only `didResignKey` fires (no `didResignMain`); typing goes to the panel | high |
+| Parent traffic lights while the interactive panel is key | **grey (inactive)**. The plan's "lights follow main status" is wrong on macOS 15: they follow key appearance | high |
+| Ways to keep the lights active | `NSPopover` (parent stays key); overriding private `_sharesParentKeyState` on the panel; overriding private `_hasKeyAppearance` on the parent; an in-window overlay view instead of a panel (public API) | high |
+| Dismissal | a click in the parent makes it key and leaves the panel visible, so dismiss on the panel's `didResignKey`; `orderOut` returns key to the parent with its first responder intact | high |
+
+Offscreen capture of layer-backed views (`CALayer` fill, `borderWidth`, `cornerRadius`, `CAShapeLayer` sublayer, a `draw(_:)` subview, an `updateLayer` subview):
+
+| Method | Result |
+|---|---|
+| `cacheDisplay(in:to:)` | captures everything with no window, in an unshown window and in a shown one, but colours come back converted (sRGB #ff0000 read as #ff2600, #0000ff as #0433ff) |
+| `layer.render(in:)` | exact sRGB values for fills, borders and shape layers in every case; `draw(_:)` and `updateLayer` content only appears when the view is in a window (unshown is enough) and `displayIfNeeded()` ran first |
+
+#### Why (b)
+- The system owns the lights: no resets, right hover, no visible jump during animated frame changes. Under (a) the frames are reset by six common operations and the jump was captured in screenshots; I found no hook that prevents it.
+- Under (a) a 40 pt strip is exactly the tallest the 28 pt button container allows, so any change in container or button size on another OS version breaks hit-testing of the lights.
+- Every problem found under (b) has a workaround that was run: `isMovable = false`, right-click routing in `sendEvent`, tracking loops for tab drags, `.autoHideToolbar`.
+- Cost: the strip is 38 pt, not 40, and three kinds of events are intercepted by the private toolbar view.
+
+#### Still unverified
+- Everything on macOS 26: heights, button frames and sizes, whether an empty toolbar draws its own backdrop, toolbar hit-testing, full-screen overlay, panel key appearance, the private selectors.
+- Window tiling and Stage Manager: both are off on this machine and no tiling menu items appeared in a bare Window menu; drag-to-edge tiling with `performDrag` was not exercised.
+- 2x displays, the notch, right-to-left layout, drag-and-drop destinations and accessibility hit-testing under the toolbar view.
+- Whether the lights jump in (a) is visible to the eye (seen only in screenshots), and why (b) loses `mouseUp` on vertical drags (cause not isolated; the tracking loop avoids it).
+- Whether `cacheDisplay` colours can be made exact by drawing into an sRGB bitmap.
+
+#### Decision for the owner
+Interactive popovers grey out the parent's traffic lights. Choose between the private `_sharesParentKeyState` override on the panel, in-window overlay views for popovers that take text input, or accepting grey lights while such a popover is open.
+
+No commit, branch or PR: the probe lives outside the checkout and was not merged. The findings still need to be written into `agent/research/shell.md` by the integrator, and the macOS 26 column filled in by hand.
+
 ## 0. Verified facts and corrections to the inputs
 
 | Claim in the inputs | Finding |
