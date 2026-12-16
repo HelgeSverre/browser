@@ -103,7 +103,7 @@ final class JSInterpreter {
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
     var generatorPrototypeObject = JSObject(prototype: nil)
-    var generators: [ObjectIdentifier: JSGeneratorEntry] = [:]
+    var generatorFunctionPrototype = JSObject(prototype: nil)
     var promiseConstructor: JSObject?
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
@@ -1140,7 +1140,10 @@ final class JSInterpreter {
     }
 
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
-        let function = makeObject(prototype: functionPrototype, kind: .function)
+        let function = makeObject(
+            prototype: node.isGenerator ? generatorFunctionPrototype : functionPrototype,
+            kind: .function
+        )
         var closure = scope
         if let referrer = node.dynamicImportReferrer {
             closure = makeScope(parent: closure)
@@ -1175,7 +1178,9 @@ final class JSInterpreter {
             let prototype = makeObject(
                 prototype: node.isGenerator ? generatorPrototypeObject : objectPrototype
             )
-            prototype.defineOwn("constructor", .hidden(.object(function)))
+            // Generator iterators inherit their constructor from %GeneratorPrototype%.
+            // An own constructor here would keep the function and its closure alive.
+            if !node.isGenerator { prototype.defineOwn("constructor", .hidden(.object(function))) }
             function.defineOwn(
                 "prototype",
                 JSProperty(slot: .data(.object(prototype)), enumerable: false, configurable: false)
@@ -1191,11 +1196,6 @@ final class JSInterpreter {
         this: JSValue,
         _ arguments: [JSValue]
     ) throws -> JSValue {
-        if node.isGenerator {
-            return .object(
-                try startGeneratorUser(node, closure: closure, function: function, this: this, arguments)
-            )
-        }
         if node.isAsync {
             return .object(
                 try startAsyncUser(node, closure: closure, function: function, this: this, arguments)
@@ -1282,6 +1282,12 @@ final class JSInterpreter {
             newTarget: newTarget
         )
 
+        // EvaluateGeneratorBody instantiates parameters before creating the iterator.
+        // Only the statements wait until the first next().
+        if node.isGenerator {
+            let iterator = try makeGenerator(node, function: function, scope: environments.body)
+            return (.object(iterator), environments.function)
+        }
         for statement in node.body {
             if case .returned(let value) = try execute(statement, in: environments.body) {
                 return (value, environments.function)

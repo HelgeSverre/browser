@@ -1,5 +1,36 @@
 #!/usr/bin/env -S js --test
 describe("synchronous generators", () => {
+    test("parameters are bound before the iterator is created", () => {
+        const original = values.prototype;
+        const replacement = Object.create(original);
+        function* values({ n } = (values.prototype = replacement, { n: 4 })) {
+            yield n;
+        }
+        const iterator = values();
+        expect(Object.getPrototypeOf(iterator)).toBe(replacement);
+        expect(iterator.next().value).toBe(4);
+        const input = { n: 1 };
+        const second = values(input);
+        input.n = 2;
+        expect(second.next().value).toBe(1);
+        expect(() => values(null)).toThrow(TypeError);
+        function* invalid(n = n) {}
+        expect(() => invalid()).toThrow(ReferenceError);
+    });
+
+    test("only the suspended iterator can be resumed", () => {
+        function* values() {
+            expect(() => iterator.next()).toThrow(TypeError);
+            yield 1;
+            expect(() => iterator.return()).toThrow(TypeError);
+            return 2;
+        }
+        const iterator = values();
+        expect(() => iterator.next.call(Object.create(iterator))).toThrow(TypeError);
+        expect(iterator.next().value).toBe(1);
+        expect(iterator.next().value).toBe(2);
+    });
+
     test("start lazily and retain yielded state", () => {
         let trace = [];
         function* values() {
@@ -103,6 +134,8 @@ describe("synchronous generators", () => {
             .toEqual([1, 2, 3]);
         const iterator = object.values();
         expect(Object.getPrototypeOf(iterator)).toBe(object.values.prototype);
+        expect(Object.hasOwn(object.values.prototype, "constructor")).toBe(false);
+        expect(iterator.constructor).toBe(Object.getPrototypeOf(expression));
         expect(iterator[Symbol.iterator]()).toBe(iterator);
         expect(() => new expression()).toThrow(TypeError);
     });

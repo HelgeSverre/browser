@@ -1,19 +1,22 @@
 import Foundation
 
-/// Drives one async function body. It holds the lexical environment created at
-/// invocation and resumes through ordinary Promise reaction jobs.
+/// Drives an async or generator body through Promise reactions or iterator resumes.
 final class JSAsyncExecution {
     private enum AssignmentReference {
         case binding(String, JSScope?)
         case property(JSValue, JSPropertyKey)
     }
 
-    private let interpreter: JSInterpreter
+    // Async jobs own their interpreter. A generator can only resume through its
+    // originating interpreter, so a suspended iterator need not keep it alive.
+    private unowned let interpreter: JSInterpreter
+    private let asyncOwner: JSInterpreter?
     private let statements: [JSStatement]
     private let scope: JSScope
     private let capability: JSPromiseCapability?
     private let strict: Bool
-    private let onYield: ((JSValue, @escaping (Result<JSValue, Error>) -> Void) -> Void)?
+    private weak var generator: JSGeneratorExecution?
+    private let parent: JSAsyncExecution?
     private var index = 0
     private var completed = false
 
@@ -23,14 +26,27 @@ final class JSAsyncExecution {
         scope: JSScope,
         capability: JSPromiseCapability? = nil,
         strict: Bool,
-        onYield: ((JSValue, @escaping (Result<JSValue, Error>) -> Void) -> Void)? = nil
+        generator: JSGeneratorExecution? = nil,
+        parent: JSAsyncExecution? = nil
     ) {
         self.interpreter = interpreter
+        self.asyncOwner = generator == nil ? interpreter : nil
         self.statements = statements
         self.scope = scope
         self.capability = capability
         self.strict = strict
-        self.onYield = onYield
+        self.generator = generator
+        self.parent = generator == nil ? nil : parent
+    }
+
+    /// The suspended iterator owns this chain of frames. Report each frame's
+    /// stored scope once. Other values captured by continuations stay pinned.
+    func visitGeneratorScopes(_ graph: inout JSReferenceGraph) {
+        var frame: JSAsyncExecution? = self
+        while let current = frame {
+            graph.visit(current.scope)
+            frame = current.parent
+        }
     }
 
     func start() { run(finish) }
@@ -468,7 +484,8 @@ final class JSAsyncExecution {
                     scope: currentScope,
                     capability: capability,
                     strict: strict,
-                    onYield: onYield
+                    generator: generator,
+                    parent: self
                 )
                 guard
                     let result = immediate(
@@ -538,7 +555,8 @@ final class JSAsyncExecution {
             scope: scope,
             capability: capability,
             strict: strict,
-            onYield: onYield
+            generator: generator,
+            parent: self
         ).run(completion)
     }
 
@@ -703,19 +721,20 @@ final class JSAsyncExecution {
                 }
             }
         case .yield(let operand):
-            guard let onYield else {
+            guard let generator else {
                 completion(.failure(JSError.syntax("yield outside a generator function")))
                 return
             }
             if let operand {
-                evaluate(operand) { result in
+                evaluate(operand) { [weak generator] result in
                     switch result {
                     case .failure(let error): completion(.failure(error))
-                    case .success(let value): onYield(value, completion)
+                    case .success(let value):
+                        generator?.suspend(self, value: value, continuation: completion)
                     }
                 }
             } else {
-                onYield(.undefined, completion)
+                generator.suspend(self, value: .undefined, continuation: completion)
             }
         case .sequence(let expressions):
             evaluateSequence(expressions, completion: completion)
