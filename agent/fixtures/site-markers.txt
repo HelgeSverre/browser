@@ -2,6 +2,7 @@ helgesver.re
 helgesverre
 helge sverre
 crescat
+hubspot
 sema-lang
 sema.run
 acidtests.org

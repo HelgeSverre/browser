@@ -16,6 +16,7 @@ let package = Package(
         .target(name: "HTML", dependencies: ["DOM"]),
         .target(name: "CSS", dependencies: ["DOM"]),
         .target(name: "JavaScript"),
+        .target(name: "WebAssembly"),
         .target(
             name: "JavaScriptTesting",
             dependencies: ["JavaScript"],
@@ -41,10 +42,15 @@ let package = Package(
             dependencies: ["Commands", "JavaScript", "JavaScriptTesting"],
             resources: [.copy("../../VERSION")]
         ),
-        .executableTarget(name: "Snapshot", dependencies: ["Web", "Layout", "Rendering", "PixelTest"]),
-        .executableTarget(name: "SpecGen"),
+        .executableTarget(
+            name: "Snapshot",
+            dependencies: ["Commands", "Web", "Layout", "Rendering", "PixelTest"]
+        ),
+        .executableTarget(name: "SpecGen", dependencies: ["Commands"]),
         .testTarget(name: "CommandsTests", dependencies: ["Commands"]),
         .testTarget(name: "JavaScriptShellTests", dependencies: ["JavaScriptShell"]),
+        .testTarget(name: "SnapshotTests", dependencies: ["Snapshot", "PixelTest"]),
+        .testTarget(name: "SpecGenTests", dependencies: ["SpecGen"]),
         .testTarget(name: "HTMLTests", dependencies: ["HTML", "DOM"]),
         .testTarget(name: "CSSTests", dependencies: ["CSS", "DOM"]),
         .testTarget(
@@ -52,6 +58,7 @@ let package = Package(
             dependencies: ["JavaScript", "JavaScriptTesting"],
             exclude: ["Runtime"]
         ),
+        .testTarget(name: "WebAssemblyTests", dependencies: ["WebAssembly"]),
         .testTarget(name: "NetworkingTests", dependencies: ["Networking"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),

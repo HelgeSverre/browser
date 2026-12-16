@@ -10,12 +10,16 @@ extension Command {
         var specs = options.flatMap { option in
             option.spellings.map { spelling in
                 let label = "[\(field(option.help))]"
-                if case .option(let valueName, let repeatable) = option.kind {
-                    let prefix = repeatable ? "*" : "(\(option.spellings.joined(separator: " ")))"
+                let once = "(\(option.spellings.joined(separator: " ")))"
+                switch option.kind {
+                case .option(let valueName, let repeatable):
                     let join = spelling.hasPrefix("--") ? "=" : "+"
-                    return "\(prefix)\(spelling)\(join)\(label):\(field(valueName)):"
+                    return "\(repeatable ? "*" : once)\(spelling)\(join)\(label):\(field(valueName)):"
+                case .values(let names):
+                    return once + spelling + label + names.map { ":\(field($0)):_files" }.joined()
+                default:
+                    return spelling + label
                 }
-                return spelling + label
             }
         }
         var flags = "-s -S"

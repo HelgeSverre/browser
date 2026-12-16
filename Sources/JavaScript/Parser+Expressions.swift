@@ -295,7 +295,16 @@ extension JSParser {
             return try functionExpression(isAsync: true)
         case .keyword("class"): return try classExpression()
         case .keyword("super"): return try superExpression()
-        case .keyword("import"): throw JSSyntaxFailure.unsupported("module syntax")
+        case .keyword("import"):
+            guard goal == .module else {
+                throw JSSyntaxFailure("'import.meta' is only valid in modules")
+            }
+            advance()
+            guard consume("."), case .identifier("meta") = current.kind, !current.escaped else {
+                throw JSSyntaxFailure.unsupported("module declarations")
+            }
+            advance()
+            return .importMeta
         case .punctuator("("):
             let start = index
             advance()

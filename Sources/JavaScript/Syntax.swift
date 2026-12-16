@@ -201,6 +201,7 @@ indirect enum JSExpression {
     case function(JSFunctionNode)
     case unary(String, JSExpression)
     case `await`(JSExpression)
+    case importMeta
     case binary(JSExpression, String, JSExpression)
     case sequence([JSExpression])
     case assignment(JSExpression, String, JSExpression)

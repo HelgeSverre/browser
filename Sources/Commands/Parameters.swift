@@ -9,6 +9,7 @@ public final class ParameterDefinition: Sendable, Hashable {
     enum Kind {
         case flag
         case option(valueName: String, repeatable: Bool)
+        case values(names: [String])
         case argument(required: Bool)
         case remaining(passthrough: Bool)
     }
@@ -38,7 +39,7 @@ public final class ParameterDefinition: Sendable, Hashable {
 
     var spellings: [String] {
         switch kind {
-        case .flag, .option: (short.map { ["-\($0)"] } ?? []) + ["--\(name)"]
+        case .flag, .option, .values: (short.map { ["-\($0)"] } ?? []) + ["--\(name)"]
         case .argument, .remaining: []
         }
     }
@@ -81,6 +82,15 @@ public struct Option<Value: Sendable>: CommandParameter {
             kind: .option(valueName: valueName, repeatable: repeatable),
             convert: transform
         )
+    }
+}
+
+/// An option followed by a fixed number of separate values, as in '--compare old.png new.png'.
+public struct MultiValueOption: CommandParameter {
+    public let definition: ParameterDefinition
+
+    public init(_ name: String, short: Character? = nil, valueNames: [String], help: String) {
+        definition = ParameterDefinition(name, short: short, help: help, kind: .values(names: valueNames))
     }
 }
 
@@ -134,6 +144,9 @@ public struct ParsedArguments: Sendable {
 
     /// For repeatable options this returns the last value. Use values(for:) for all occurrences.
     public subscript<T>(_ option: Option<T>) -> T? { values[option.definition]?.last as? T }
+
+    /// The values in declaration order, or nil when the option is absent.
+    public subscript(_ option: MultiValueOption) -> [String]? { values[option.definition] as? [String] }
 
     public func values<T>(for option: Option<T>) -> [T] { values[option.definition] as? [T] ?? [] }
 }

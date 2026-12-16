@@ -2,12 +2,26 @@ import CSS
 import CoreGraphics
 import DOM
 import Foundation
+import HTML
 import Testing
 
 @testable import Layout
 
 @Suite("CSS Grid layout")
 struct GridTests {
+    @Test("grid ignores preserved whitespace-only anonymous items")
+    func ignoresPreservedWhitespaceOnlyItems() throws {
+        let document = HTMLParser.parse("<code><span>A</span>\n\t<span>B</span>\n\n<span>C</span>D</code>")
+        let result = LayoutEngine.render(
+            document,
+            css: "body{margin:0}code{display:grid;white-space:pre;font:10px/10px Menlo}",
+            viewport: CGSize(width: 100, height: 100)
+        )
+        let code = try #require(document.descendants.first { $0.tag == "code" })
+
+        #expect(result.frames[ObjectIdentifier(code)]?.height == 40)
+    }
+
     @Test("fixed and flexible columns share the available inline space")
     func sizesFlexibleTracks() {
         let engine = makeEngine()
@@ -28,6 +42,31 @@ struct GridTests {
         #expect(first.frame.width == 100)
         #expect(second.frame.minX == 110)
         #expect(second.frame.width == 200)
+    }
+
+    @Test(
+        "percentage tracks resolve against the container before gaps",
+        arguments: [200.0, 320.0],
+        ["50%", "minmax(50%, 1fr)"]
+    )
+    func percentageTracksIncludeGaps(width: Double, column: String) {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "\(column) 50%", "column-gap": "10px",
+            ],
+            engine: engine
+        )
+        let first = box("div", engine: engine, parent: grid)
+        let second = box("div", engine: engine, parent: grid)
+        grid.children = [first, second]
+
+        _ = engine.grid(grid, width: width, height: nil)
+
+        #expect(Double(first.frame.width) == width / 2)
+        #expect(Double(second.frame.minX) == width / 2 + 10)
+        #expect(Double(second.frame.width) == width / 2)
     }
 
     @Test("automatic placement fills explicit columns before implicit rows")

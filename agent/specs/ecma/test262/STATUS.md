@@ -494,7 +494,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/assignment` | 109 | 191 | 4 | 0 |
 | `language/expressions/assignment/destructuring` | 8 | 11 | 0 | 4 |
 | `language/expressions/assignment/dstr` | 368 | 581 | 59 | 0 |
-| `language/expressions/assignmenttargettype` | 324 | 613 | 12 | 8 |
+| `language/expressions/assignmenttargettype` | 324 | 615 | 12 | 6 |
 | `language/expressions/bitwise-and` | 30 | 47 | 12 | 0 |
 | `language/expressions/bitwise-not` | 16 | 28 | 4 | 0 |
 | `language/expressions/bitwise-or` | 30 | 47 | 12 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 47904 | 14367 | 689 |
+| **Total** | 32537 | 47906 | 14367 | 687 |
 
 ## Skipped
 
@@ -784,7 +784,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| unsupported-syntax | 444 |
+| unsupported-syntax | 442 |
 | limit | 110 |
 | assertion | 45 |
 | exception: ReferenceError | 42 |

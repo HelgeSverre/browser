@@ -1,6 +1,9 @@
 import Foundation
 
 final class JSParser {
+    enum Goal { case script, module }
+    let goal: Goal
+
     /// Declaration and control-flow state of the function, or script, that is being parsed.
     final class FunctionState {
         var strict: Bool
@@ -154,11 +157,18 @@ final class JSParser {
         var privateNames: Set<String> = []
     }
 
-    init(tokens: [JSToken], maximumTokens: Int, strict: Bool = false, context: EvalContext = EvalContext()) {
+    init(
+        tokens: [JSToken],
+        maximumTokens: Int,
+        strict: Bool = false,
+        goal: Goal = .script,
+        context: EvalContext = EvalContext()
+    ) {
         self.stackLimit = JSStackLimit()
         self.tokens = tokens
         self.maximumTokens = maximumTokens
-        self.state = FunctionState(strict: strict, isFunction: false)
+        self.goal = goal
+        self.state = FunctionState(strict: strict || goal == .module, isFunction: false)
         self.state.allowsSuperProperty = context.allowsSuperProperty
         self.state.allowsSuperCall = context.allowsSuperCall
         self.state.allowsNewTarget = context.allowsNewTarget
@@ -173,13 +183,14 @@ final class JSParser {
         self.tokens = tokens
         self.maximumTokens = parent.maximumTokens
         self.stackLimit = parent.stackLimit
+        self.goal = parent.goal
         self.state = parent.state
         self.privateNames = parent.privateNames
         self.nesting = parent.nesting
         self.recursion = parent.recursion
     }
 
-    /// Parses a script or the source given to `eval`.
+    /// Parses a script, a module or the source given to `eval`.
     func parseProgram() throws -> JSProgramNode {
         let top = BlockState(isFunctionTop: true)
         state.blocks = [top]
@@ -275,6 +286,10 @@ final class JSParser {
     func checkIdentifier(_ name: String, token: JSToken) throws {
         if token.escaped, JSLexer.keywords.contains(name) {
             throw JSSyntaxFailure("the reserved word '\(name)' cannot be spelled with an escape")
+        }
+        if goal == .module, name == "await" {
+            if !state.isFunction { throw JSSyntaxFailure.unsupported("top-level await") }
+            throw JSSyntaxFailure("'await' is reserved in modules")
         }
         if state.isAsync, name == "await" {
             throw JSSyntaxFailure("'await' cannot be used in an async function")

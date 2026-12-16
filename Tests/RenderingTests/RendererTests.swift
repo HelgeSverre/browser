@@ -189,6 +189,25 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
 
+    func testMetalSamplesFractionalRoundedGradientCoverage() throws {
+        try requireMetal()
+        let list = LayoutEngine.render(
+            HTMLParser.parse("<div></div>"),
+            css: """
+                body { margin:0; background:white }
+                div {
+                  position:absolute; left:10.25px; top:12.5px; width:83.5px; height:53.5px;
+                  border-radius:16.25px 10.75px 13.5px 7.25px / 9.5px 15.25px 6.75px 12.5px;
+                  background:linear-gradient(37deg, #143b70 0%, #143b70 48%, #219653 48%, #219653 100%);
+                }
+                """,
+            viewport: CGSize(width: 110, height: 80)
+        ).displayList
+        let image = try MetalRenderer().render(list)
+        // A 4 × 4 sample grid covers fourteen subsamples at this curved edge.
+        XCTAssertEqual(pixel(image, x: 18, y: 14), [61, 163, 105, 255])
+    }
+
     func testSoftwareRendererUsesTopLeftCSSCoordinates() throws {
         let image = try SoftwareRenderer.render(
             DisplayList(
@@ -217,6 +236,48 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 2, y: 2), [255, 0, 0, 255])
         XCTAssertEqual(pixel(image, x: 0, y: 0), [0, 0, 255, 255])
         XCTAssertEqual(pixel(image, x: 7, y: 7), [0, 255, 0, 255])
+    }
+
+    func testChildDisplayListsTranslateGroupsAndClipToTheirViewports() throws {
+        let child = DisplayList(
+            size: CGSize(width: 5, height: 4),
+            commands: [
+                .fill(CGRect(x: 0, y: 0, width: 5, height: 4), color(1, 0, 0), radius: 0),
+                .clip(CGRect(x: 1, y: 1, width: 3, height: 2), radius: 0),
+                .group(
+                    bounds: CGRect(x: 0, y: 0, width: 5, height: 4),
+                    effects: GroupEffects(opacity: 0.5),
+                    commands: [.fill(CGRect(x: 0, y: 0, width: 5, height: 4), color(0, 0, 1), radius: 0)]
+                ),
+                .restore,
+            ]
+        )
+        let second = DisplayList(
+            size: CGSize(width: 2, height: 2),
+            commands: [.fill(CGRect(x: 0, y: 0, width: 2, height: 2), color(0, 1, 0), radius: 0)]
+        )
+        var list = DisplayList(
+            size: CGSize(width: 14, height: 8),
+            commands: [.fill(CGRect(x: 0, y: 0, width: 14, height: 8), color(1, 1, 1), radius: 0)]
+        )
+        list.append(child, at: CGPoint(x: 2, y: 2), clippedTo: CGRect(x: 3, y: 3, width: 3, height: 2))
+        list.append(second, at: CGPoint(x: 10, y: 0), clippedTo: CGRect(x: 0, y: 0, width: 14, height: 8))
+
+        func check(_ image: CGImage, scale: Int) {
+            XCTAssertEqual(pixel(image, x: 3 * scale, y: 3 * scale), [127, 0, 128, 255])
+            XCTAssertEqual(pixel(image, x: 2 * scale, y: 3 * scale), [255, 255, 255, 255])
+            XCTAssertEqual(pixel(image, x: 6 * scale, y: 3 * scale), [255, 255, 255, 255])
+            XCTAssertEqual(pixel(image, x: 10 * scale, y: 0), [0, 255, 0, 255])
+        }
+        for scale in [1, 2] {
+            let software = try SoftwareRenderer.render(list, scale: Double(scale))
+            check(software, scale: scale)
+            if MTLCreateSystemDefaultDevice() != nil {
+                let metal = try MetalRenderer().render(list, scale: Double(scale))
+                check(metal, scale: scale)
+                XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+            }
+        }
     }
 
     func testOpacityCompositesOverlappingDescendantsAsOneGroup() throws {

@@ -192,6 +192,7 @@ final class JSInterpreter {
     func parse(
         _ source: String,
         sourceName: String? = nil,
+        goal: JSParser.Goal = .script,
         strict: Bool = false,
         context: JSParser.EvalContext = JSParser.EvalContext()
     ) throws -> JSProgramNode {
@@ -207,6 +208,7 @@ final class JSInterpreter {
                 tokens: tokens,
                 maximumTokens: limits.maximumTokens,
                 strict: strict,
+                goal: goal,
                 context: context
             )
             .parseProgram()
@@ -227,6 +229,28 @@ final class JSInterpreter {
         }
         try instantiateGlobalDeclarations(of: program)
         if case .normal(let value) = try executeList(program.body, in: globalScope) {
+            return value ?? .undefined
+        }
+        return .undefined
+    }
+
+    /// Evaluates an already-parsed module in its own environment record. The scope remains the
+    /// closure parent of functions created by the module, but its bindings never become globals.
+    func runModule(_ program: JSProgramNode, importMeta: JSObject) throws -> JSValue {
+        beginActivation()
+        let savedStrict = strict
+        strict = true
+        defer {
+            activations -= 1
+            strict = savedStrict
+        }
+
+        let scope = makeScope(parent: globalScope)
+        scope.isVarScope = true
+        scope.thisValue = .undefined
+        scope.importMeta = importMeta
+        instantiateModuleDeclarations(of: program, in: scope)
+        if case .normal(let value) = try executeList(program.body, in: scope) {
             return value ?? .undefined
         }
         return .undefined
@@ -1304,6 +1328,13 @@ final class JSInterpreter {
         }
     }
 
+    private func instantiateModuleDeclarations(of program: JSProgramNode, in scope: JSScope) {
+        for name in program.varNames {
+            scope.declare(name, .undefined)
+        }
+        instantiate(program.declarations, in: scope)
+    }
+
     /// `GlobalDeclarationInstantiation`.
     private func instantiateGlobalDeclarations(of program: JSProgramNode) throws {
         let functionNames = program.declarations.functions.compactMap(\.name)
@@ -1451,6 +1482,15 @@ final class JSInterpreter {
             current = candidate.parent
         }
         return .undefined
+    }
+
+    func importMeta(in scope: JSScope) throws -> JSValue {
+        var current: JSScope? = scope
+        while let candidate = current {
+            if let metadata = candidate.importMeta { return .object(metadata) }
+            current = candidate.parent
+        }
+        throw JSError.syntax("'import.meta' is only valid in modules")
     }
 
     func varScope(of scope: JSScope) -> JSScope {

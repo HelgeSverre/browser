@@ -351,8 +351,6 @@ language/expressions/assignmenttargettype/direct-import.meta.js	sloppy	unsupport
 language/expressions/assignmenttargettype/direct-import.meta.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/direct-primaryexpression-generatorexpression.js	sloppy	unsupported-syntax
 language/expressions/assignmenttargettype/direct-primaryexpression-generatorexpression.js	strict	unsupported-syntax
-language/expressions/assignmenttargettype/parenthesized-import.meta.js	sloppy	unsupported-syntax
-language/expressions/assignmenttargettype/parenthesized-import.meta.js	strict	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-primaryexpression-generatorexpression.js	sloppy	unsupported-syntax
 language/expressions/assignmenttargettype/parenthesized-primaryexpression-generatorexpression.js	strict	unsupported-syntax
 language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-generator-function-declaration.js	sloppy	unsupported-syntax

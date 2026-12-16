@@ -389,7 +389,7 @@ extension JSInterpreter {
         defer { expressionDepth -= 1 }
 
         switch expression {
-        case .literal, .identifier, .this, .class, .superMember, .superCall, .newTarget, .regExp:
+        case .literal, .identifier, .this, .class, .superMember, .superCall, .newTarget, .importMeta, .regExp:
             return try evaluateTerminal(expression, in: scope)
         case .privateMember, .optionalPrivateMember, .privateIn:
             return try evaluatePrivate(expression, in: scope)
@@ -422,6 +422,7 @@ extension JSInterpreter {
         case .literal(let value): return value
         case .identifier(let name): return try readIdentifier(name, in: scope)
         case .this: return try thisValue(in: scope)
+        case .importMeta: return try importMeta(in: scope)
         case .class(let node): return try evaluateClass(node, in: scope)
         case .superMember(let key):
             let reference = try superReference(key, in: scope)

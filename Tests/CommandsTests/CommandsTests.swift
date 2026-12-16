@@ -93,6 +93,32 @@ struct CommandsTests {
         expectError(shell, tokens, reason)
     }
 
+    @Test("an option with several values consumes exactly that many separate arguments")
+    func multipleValues() throws {
+        let range = MultiValueOption(
+            "range",
+            short: "r",
+            valueNames: ["first", "last"],
+            help: "Limit lines."
+        )
+        let command = Command("cut", summary: "Select lines.", parameters: [range, check, file])
+        let parsed = try command.parse(["-r", "-3", "9", "notes", "-c"])
+        #expect(parsed[range] == ["-3", "9"])
+        #expect(parsed[file] == "notes")
+        #expect(parsed[check])
+        #expect(try command.parse(["notes"])[range] == nil)
+        #expect(command.help.contains("-r, --range <first> <last>"))
+        #expect(command.zshCompletion.contains("--range[Limit lines.]:first:_files:last:_files"))
+        for (tokens, reason) in [
+            (["--range", "1"], "Option '--range' requires <first> <last>"),
+            (["--range", "1", "--check"], "Option '--range' requires <first> <last>"),
+            (["--range=1", "2"], "Option '--range' takes <first> <last> as separate arguments"),
+            (["-r", "1", "2", "-r", "3", "4"], "Option '--range' may only be specified once"),
+        ] {
+            expectError(command, tokens, reason)
+        }
+    }
+
     @Test("invalid declarations report ambiguous usage before parsing tokens")
     func invalidDeclarations() {
         let duplicate = Flag("copy", short: "c", help: "Copy files.")
