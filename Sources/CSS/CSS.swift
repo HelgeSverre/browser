@@ -567,6 +567,7 @@ private let inheritedProperties: Set<String> = [
     "font-variant",
     "font-weight", "font-width", "letter-spacing", "line-height", "text-align", "text-indent",
     "text-transform", "visibility", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
+    "text-underline-offset", "text-underline-position",
     "word-spacing", "word-break", "overflow-wrap",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes",
     "image-rendering",

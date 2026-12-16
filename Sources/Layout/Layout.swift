@@ -705,7 +705,9 @@ final class Engine {
     private static let textInheritedProperties = [
         "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
         "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
-        "text-transform", "text-decoration", "text-decoration-line", "overflow-wrap", "word-break",
+        "text-transform", "text-decoration", "text-decoration-line", "text-decoration-color",
+        "text-decoration-thickness", "text-underline-offset", "text-underline-position",
+        "overflow-wrap", "word-break",
         "cursor", "pointer-events", "visibility",
     ]
 
