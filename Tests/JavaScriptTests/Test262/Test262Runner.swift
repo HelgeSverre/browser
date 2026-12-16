@@ -35,7 +35,7 @@ struct Test262Runner {
         "class-fields-public", "class-fields-private", "class-methods-private",
         "class-static-fields-public", "class-static-fields-private", "class-static-methods-private",
         "class-static-block", "class-fields-private-in", "hashbang",
-        "error-cause", "Error.isError", "Promise", "u180e",
+        "error-cause", "Error.isError", "Promise", "async-functions", "u180e",
         "regexp-named-groups", "regexp-lookbehind", "regexp-dotall", "regexp-match-indices",
         "regexp-duplicate-named-groups", "regexp-modifiers", "regexp-v-flag", "String.prototype.matchAll",
         "String.prototype.replaceAll",
@@ -46,12 +46,14 @@ struct Test262Runner {
         "Reflect.setPrototypeOf", "for-in-order", "Symbol.unscopables", "__proto__",
     ]
 
-    /// Flags that require host behaviour the engine does not have: module loading, an event loop
-    /// and shared memory agents.
-    static let unsupportedFlags: Set<String> = ["module", "async", "CanBlockIsFalse", "CanBlockIsTrue"]
+    /// Flags that require host behaviour the engine does not have: module loading and shared-memory agents.
+    static let unsupportedFlags: Set<String> = ["module", "CanBlockIsFalse", "CanBlockIsTrue"]
 
     /// The engine's default limits. A test that exhausts them is a failure in the `limit` category.
     static let limits = JSExecutionLimits()
+    /// Test262's asynchronous completion protocol has no event-loop timeout. Bound a scenario by
+    /// the same number of jobs that one realm may retain, while allowing several normal checkpoints.
+    static let maximumAsyncJobs = limits.maximumQueuedJobs
 
     let harnessDirectory: URL
 
@@ -73,7 +75,8 @@ struct Test262Runner {
         let context = JSContext(limits: Test262Runner.limits)
         let interpreter = context.interpreter
         defer { interpreter.releaseObjectGraph() }
-        interpreter.installTest262Host()
+        let completion = metadata.flags.contains("async") ? Test262Completion() : nil
+        interpreter.installTest262Host(completion: completion)
 
         if !metadata.flags.contains("raw") {
             for name in ["assert.js", "sta.js"] + metadata.includes {
@@ -138,7 +141,57 @@ struct Test262Runner {
         if let negative = metadata.negative {
             return .fail(category: "missing-runtime-error", detail: "expected \(negative.type) to be thrown")
         }
+        if let completion {
+            return finishAsyncScenario(context: context, interpreter: interpreter, completion: completion)
+        }
         return .pass
+    }
+
+    /// Delivers microtasks until the async harness finishes and the queue is quiet. A completed
+    /// test is not accepted before this catches a second `$DONE` or a later uncaught callback error.
+    private func finishAsyncScenario(
+        context: JSContext,
+        interpreter: JSInterpreter,
+        completion: Test262Completion
+    ) -> Test262Outcome {
+        var jobsRun = 0
+        while true {
+            let checkpoint: JSJobCheckpoint
+            do {
+                checkpoint = try context.performMicrotaskCheckpoint()
+            } catch {
+                return failure(for: error, interpreter: interpreter)
+            }
+            jobsRun += checkpoint.jobsRun
+
+            if let error = checkpoint.uncaughtErrors.first {
+                return failure(for: error, interpreter: interpreter)
+            }
+            if jobsRun >= Test262Runner.maximumAsyncJobs && checkpoint.pendingJobs > 0 {
+                return .fail(
+                    category: "async-liveness",
+                    detail: "completion did not quiesce within \(Test262Runner.maximumAsyncJobs) jobs"
+                )
+            }
+            if checkpoint.pendingJobs > 0 { continue }
+
+            switch completion.result {
+            case .success:
+                return .pass
+            case .failure(let value):
+                return .fail(category: "async-failure", detail: describe(value, interpreter))
+            case .duplicate:
+                return .fail(category: "async-duplicate-completion", detail: "$DONE called more than once")
+            case .pending:
+                return .fail(category: "async-incomplete", detail: "$DONE was not called")
+            }
+        }
+    }
+
+    private func failure(for error: Error, interpreter: JSInterpreter) -> Test262Outcome {
+        let thrown = describe(error, interpreter)
+        if thrown.isLimit { return .fail(category: "limit", detail: thrown.detail) }
+        return .fail(category: "async-exception: \(thrown.type)", detail: thrown.detail)
     }
 
     private struct Thrown {
@@ -185,5 +238,18 @@ struct Test262Runner {
         if case .string(let text)? = try? interpreter.get(object, "message") { message = text }
         let isLimit = type == "RangeError" && limitMarkers.contains(where: message.contains)
         return Thrown(type: type, detail: "\(type): \(message)", isLimit: isLimit)
+    }
+
+    private func describe(_ value: JSValue, _ interpreter: JSInterpreter) -> String {
+        guard case .object(let object) = value else { return "threw \(value.description)" }
+        var type = "object"
+        if case .object(let constructor)? = try? interpreter.get(object, "constructor"),
+            case .string(let name)? = try? interpreter.get(constructor, "name")
+        {
+            type = name
+        }
+        var message = ""
+        if case .string(let text)? = try? interpreter.get(object, "message") { message = text }
+        return "\(type): \(message)"
     }
 }
