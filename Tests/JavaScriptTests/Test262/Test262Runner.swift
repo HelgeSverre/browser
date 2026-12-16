@@ -24,7 +24,8 @@ struct Test262Runner {
         "logical-assignment-operators", "exponentiation", "numeric-separator-literal",
         "optional-catch-binding", "globalThis", "computed-property-names", "json-superset",
         "string-trimming", "Object.is", "Array.prototype.includes", "String.prototype.includes",
-        "String.prototype.endsWith", "Symbol", "Symbol.toPrimitive", "Symbol.hasInstance",
+        "String.prototype.endsWith", "String.prototype.trimStart", "String.prototype.trimEnd",
+        "String.prototype.at", "String.fromCodePoint", "Symbol", "Symbol.toPrimitive", "Symbol.hasInstance",
         "Symbol.toStringTag", "Symbol.prototype.description", "Symbol.asyncIterator", "Symbol.match",
         "Symbol.matchAll", "Symbol.replace", "Symbol.search", "Symbol.split", "Symbol.species",
         "Symbol.isConcatSpreadable",
@@ -35,6 +36,9 @@ struct Test262Runner {
         "class-static-fields-public", "class-static-fields-private", "class-static-methods-private",
         "class-static-block", "class-fields-private-in", "hashbang",
         "error-cause", "Error.isError", "Promise", "u180e",
+        "regexp-named-groups", "regexp-lookbehind", "regexp-dotall", "regexp-match-indices",
+        "regexp-duplicate-named-groups", "regexp-modifiers", "regexp-v-flag", "String.prototype.matchAll",
+        "String.prototype.replaceAll",
     ]
 
     /// Flags that require host behaviour the engine does not have: module loading, an event loop
