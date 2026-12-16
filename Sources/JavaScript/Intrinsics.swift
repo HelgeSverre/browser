@@ -46,6 +46,19 @@ extension JSInterpreter {
         makeBuiltin("get \(name)", 0, body)
     }
 
+    /// Links a built-in constructor and its prototype without exposing a global binding.
+    func makeConstructor(
+        _ name: String,
+        _ length: Int,
+        prototype: JSObject,
+        _ body: @escaping JSBuiltinBody
+    ) -> JSObject {
+        let function = makeBuiltin(name, length, constructs: true, body)
+        function.defineOwn("prototype", .constant(.object(prototype)))
+        prototype.defineOwn("constructor", .hidden(.object(function)))
+        return function
+    }
+
     /// Creates a constructor, links it to `prototype` and publishes it on its namespace.
     @discardableResult
     func constructor(
@@ -55,9 +68,7 @@ extension JSInterpreter {
         on namespace: JSObject? = nil,
         _ body: @escaping JSBuiltinBody
     ) -> JSObject {
-        let function = makeBuiltin(name, length, constructs: true, body)
-        function.defineOwn("prototype", .constant(.object(prototype)))
-        prototype.defineOwn("constructor", .hidden(.object(function)))
+        let function = makeConstructor(name, length, prototype: prototype, body)
         (namespace ?? globalObject).defineOwn(name, .hidden(.object(function)))
         return function
     }
@@ -668,9 +679,8 @@ extension JSInterpreter {
         case .date: return "[object Date]"
         case .regExp: return "[object RegExp]"
         case .arrayBuffer: return "[object ArrayBuffer]"
-        case .typedArray: return "[object Uint8Array]"
         case .dataView: return "[object DataView]"
-        case .function, .ordinary, .symbol, .promise: return "[object Object]"
+        case .function, .ordinary, .symbol, .promise, .typedArray: return "[object Object]"
         }
     }
 
