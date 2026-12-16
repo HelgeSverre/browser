@@ -244,10 +244,7 @@ final class Box {
     }
     func value(_ key: String, _ basis: Double) -> Double? { length(self[key], basis) }
     func dimension(_ axis: String, _ basis: Double, percentagesAreAuto: Bool = false) -> Double? {
-        if percentagesAreAuto {
-            let specified = self[axis].isEmpty ? node[axis] ?? "" : self[axis]
-            if specified.contains("%") { return nil }
-        }
+        if percentagesAreAuto && self[axis].contains("%") { return nil }
         let extra = axis.hasSuffix("width") ? extras.width : extras.height
         if let size = value(axis, basis) {
             return max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
@@ -255,8 +252,7 @@ final class Box {
         guard self[axis].isEmpty, ["width", "height"].contains(axis),
             let hint = node[axis], ["img", "table", "td", "th", "svg", "iframe", "video"].contains(node.tag)
         else { return nil }
-        guard let hintSize = length(hint, basis), hintSize >= 0 else { return nil }
-        return hintSize
+        return DimensionHint(html: hint)?.resolved(against: basis, percentagesAreAuto: percentagesAreAuto)
     }
 
     init(

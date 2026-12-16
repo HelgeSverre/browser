@@ -401,12 +401,7 @@ extension Engine {
         return constrained
     }
 
-    fileprivate enum WidthHint {
-        case length(Double)
-        case percentage(Double)
-    }
-
-    fileprivate func parseWidthHint(_ box: Box, basis: Double) -> WidthHint? {
+    fileprivate func parseWidthHint(_ box: Box, basis: Double) -> DimensionHint? {
         let css = box["width"].trimmingCharacters(in: .whitespacesAndNewlines)
         if !css.isEmpty {
             if css.hasSuffix("%"), let percentage = Double(css.dropLast()) {
@@ -414,21 +409,11 @@ extension Engine {
             }
             if let length = box.length(css, basis) { return .length(length) }
         }
-        guard let legacy = box.node["width"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !legacy.isEmpty
-        else { return nil }
-        if legacy.hasSuffix("%"), let percentage = Double(legacy.dropLast()) {
-            return .percentage(max(0, percentage))
-        }
-        return Double(legacy.replacingOccurrences(of: "px", with: "")).map(WidthHint.length)
+        return box.node["width"].flatMap(DimensionHint.init(html:))
     }
 
     fileprivate func tableWidthHint(_ box: Box, basis: Double) -> Double? {
-        switch parseWidthHint(box, basis: basis) {
-        case .length(let length): return length
-        case .percentage(let percentage): return basis * percentage / 100
-        case nil: return nil
-        }
+        parseWidthHint(box, basis: basis)?.resolved(against: basis)
     }
 
     fileprivate func tableVerticalAlignment(of cell: Box) -> String {

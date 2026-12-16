@@ -31,6 +31,24 @@ import Testing
         #expect(second.minY == first.minY + Double(height))
     }
 
+    @Test func htmlDimensionHintsAcceptNumbersWhereCSSLengthsDoNot() throws {
+        let document = HTMLParser.parse(
+            """
+            <img width="46" height="12" style="width:37">
+            <img width="25%" height="12" style="height:18px">
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 } img { display:block }",
+            viewport: CGSize(width: 240, height: 120)
+        )
+        let sizes = document.descendants.filter { $0.tag == "img" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.size
+        }
+        #expect(sizes == [CGSize(width: 46, height: 12), CGSize(width: 60, height: 18)])
+    }
+
     @Test func replacedElementPrefersItsNaturalRatioOnlyWithAuto() throws {
         let document = HTMLParser.parse(
             """
