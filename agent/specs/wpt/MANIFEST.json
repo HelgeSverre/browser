@@ -357,6 +357,76 @@
     }
    },
    "dom": {
+    "events": {
+     "CustomEvent.html": [
+      "87050943f9bffac8c17b85e1dba977eaebc78ec5",
+      [
+       null,
+       {}
+      ]
+     ],
+     "Event-constructors.any.js": [
+      "faa623ea92991b72742477a18471449f5382f1a8",
+      [
+       "dom/events/Event-constructors.any.html",
+       {
+        "script_metadata": [
+         [
+          "title",
+          "Event constructors"
+         ]
+        ]
+       }
+      ],
+      [
+       "dom/events/Event-constructors.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "title",
+          "Event constructors"
+         ]
+        ]
+       }
+      ]
+     ],
+     "Event-dispatch-reenter.html": [
+      "71f8517bdd9dbebdd407452bc13a27f53303faa3",
+      [
+       null,
+       {}
+      ]
+     ],
+     "Event-isTrusted.any.js": [
+      "00bcecd0ed67a07128a2555820d6e12f72aee990",
+      [
+       "dom/events/Event-isTrusted.any.html",
+       {}
+      ],
+      [
+       "dom/events/Event-isTrusted.any.worker.html",
+       {}
+      ]
+     ],
+     "EventTarget-constructible.any.js": [
+      "4125d23f0c965066c91d95c9ba83ac711fdabbc3",
+      [
+       "dom/events/EventTarget-constructible.any.html",
+       {}
+      ],
+      [
+       "dom/events/EventTarget-constructible.any.worker.html",
+       {}
+      ]
+     ],
+     "EventTarget-dispatchEvent-returnvalue.html": [
+      "c4466e0d6cdada90be82a95a208c1ee025cfb96a",
+      [
+       null,
+       {}
+      ]
+     ]
+    },
     "nodes": {
      "MutationObserver-callback-arguments.html": [
       "d64758cb4fa00d25ad3dafe576a0098c902922b7",

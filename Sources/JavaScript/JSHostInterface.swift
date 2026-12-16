@@ -23,14 +23,36 @@ package final class JSHostInterface {
     }
 
     package func getter(_ name: String, _ body: @escaping (JSValue) throws -> JSValue) {
-        let getter = interpreter.getter(prototype, name) { _, receiver, _, _ in
-            try body(receiver)
+        accessor(name, get: body, set: nil)
+    }
+
+    package func accessor(
+        _ name: String,
+        get: @escaping (JSValue) throws -> JSValue,
+        set: ((JSValue, JSValue) throws -> Void)?
+    ) {
+        let getter = interpreter.getter(prototype, name) { _, receiver, _, _ in try get(receiver) }
+        let setter = set.map { set in
+            interpreter.makeBuiltin("set \(name)", 1) { _, receiver, arguments, _ in
+                try set(receiver, arguments.at(0))
+                return .undefined
+            }
         }
-        prototype.defineOwn(name, JSProperty(slot: .accessor(getter: getter, setter: nil)))
+        prototype.defineOwn(name, JSProperty(slot: .accessor(getter: getter, setter: setter)))
     }
 }
 
 extension JSContext {
+    /// Web IDL LegacyUnforgeable attributes use the same accessor on every instance.
+    package func unforgeableGetter(
+        _ name: String,
+        _ body: @escaping (JSValue) throws -> JSValue
+    ) -> (JSObject) -> Void {
+        let getter = interpreter.makeBuiltin("get \(name)", 0) { _, receiver, _, _ in try body(receiver) }
+        let property = JSProperty(slot: .accessor(getter: getter, setter: nil), configurable: false)
+        return { $0.defineOwn(name, property) }
+    }
+
     /// Register a host interface whose instances are supplied by the embedder.
     /// Its intrinsic prototype remains valid if script replaces the global.
     package func installHostInterface(
@@ -64,11 +86,16 @@ extension JSContext {
     package func installHostInterface(
         _ name: String,
         length: Int,
+        inheriting parent: JSObject? = nil,
         initialize: @escaping (JSObject, [JSValue]) throws -> Void
     ) -> JSHostInterface {
-        let prototype = interpreter.makeObject(prototype: interpreter.objectPrototype)
+        let prototype = interpreter.makeObject(prototype: parent ?? interpreter.objectPrototype)
         interpreter.defineTag(prototype, name)
-        interpreter.constructor(name, length, prototype: prototype) { interpreter, _, arguments, newTarget in
+        let constructor = interpreter.constructor(name, length, prototype: prototype) {
+            interpreter,
+            _,
+            arguments,
+            newTarget in
             guard let newTarget else { throw JSError.type("\(name) requires 'new'") }
             let instance = interpreter.makeObject(
                 prototype: try interpreter.prototype(forNew: newTarget, default: prototype)
@@ -81,6 +108,9 @@ extension JSContext {
                 arguments: arguments
             )
         }
+        if case .object(let inherited) = parent?["constructor"] {
+            constructor.prototype = inherited
+        }
         return JSHostInterface(prototype: prototype, interpreter: interpreter)
     }
 
@@ -90,4 +120,22 @@ extension JSContext {
         return interpreter.makeObject()
     }
 
+}
+
+/// A script value held privately by a host wrapper. Like a private field,
+/// the reference participates in cycle collection even when it points back to the wrapper.
+package struct JSHostSlot {
+    private let key: JSPrivateName
+
+    package init(_ name: String) {
+        key = JSPrivateName(name)
+    }
+
+    package subscript(_ object: JSObject) -> JSValue? {
+        get {
+            guard case .data(let value) = object.privateElements[key]?.slot else { return nil }
+            return value
+        }
+        nonmutating set { object.privateElements[key] = newValue.map(JSProperty.constant) }
+    }
 }

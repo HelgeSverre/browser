@@ -136,14 +136,14 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.setInterruptionCheck(stopped)
             DOMException.install(in: context)
             textEncoding = TextEncodingInstaller(context: context)
-            let scope = context.installHostInterface("WorkerGlobalScope")
+            let interfaces = EventInterfaces(context: context)
+            let scope = context.installHostInterface(
+                "WorkerGlobalScope",
+                inheriting: interfaces.targetPrototype
+            )
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
             Navigator.worker.install(in: context)
-            events = WorkerEvents(
-                context: context,
-                object: context.globalObject,
-                messagePrototype: context.installHostInterface("MessageEvent")
-            )
+            events = WorkerEvents(object: context.globalObject, events: interfaces)
             context.setGlobal("self", value: .object(context.globalObject))
             context.setHostFunction("close") { [weak self] _ in
                 self?.closeRequested = true

@@ -29,21 +29,19 @@ final class ScriptEventListeners {
         self.invoke = invoke
     }
 
-    func install(on object: JSObject, target: DOMEventTarget) {
-        for (name, adding) in [("addEventListener", true), ("removeEventListener", false)] {
-            object.defineHostFunction(name) { [weak self, weak target] arguments in
-                guard let self, let target else { return .undefined }
-                guard arguments.count >= 2 else { throw JSError.type("Missing event type or listener") }
-                try update(
-                    arguments[1],
-                    for: try context.string(arguments[0]),
-                    on: target,
-                    adding: adding,
-                    options: DOMEventListenerOptions(arguments.dropFirst(2).first, adding: adding)
-                )
-                return .undefined
-            }
-        }
+    func update(_ arguments: [JSValue], on target: DOMEventTarget, adding: Bool) throws {
+        guard arguments.count >= 2 else { throw JSError.type("Missing event type or listener") }
+        try update(
+            arguments[1],
+            for: try context.string(arguments[0]),
+            on: target,
+            adding: adding,
+            options: try DOMEventListenerOptions(
+                arguments.dropFirst(2).first,
+                adding: adding,
+                context: context
+            )
+        )
     }
 
     func update(
@@ -117,12 +115,12 @@ final class ScriptEventListeners {
 }
 
 extension DOMEventListenerOptions {
-    fileprivate init(_ value: JSValue?, adding: Bool) {
-        if case .object(let dictionary) = value {
-            self.init(
-                capture: dictionary["capture"]?.isTruthy ?? false,
-                once: adding && dictionary["once"]?.isTruthy == true,
-                passive: adding && dictionary["passive"]?.isTruthy == true
+    fileprivate init(_ value: JSValue?, adding: Bool, context: JSContext) throws {
+        if let value, case .object = value {
+            try self.init(
+                capture: context.property("capture", of: value).isTruthy,
+                once: adding && context.property("once", of: value).isTruthy,
+                passive: adding && context.property("passive", of: value).isTruthy
             )
         } else {
             self.init(capture: value?.isTruthy ?? false)

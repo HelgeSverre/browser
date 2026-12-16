@@ -43,22 +43,11 @@ final class ScriptBridge {
     let windowTarget = DOMEventTarget()
     var window: JSObject { context.globalObject }
     var readyState: ReadyState = .loading
-    lazy var eventListeners = ScriptEventListeners(context: context) { [weak self] callback, event in
-        guard let self else { return }
-        defer { checkpoint() }
-        do {
-            try context.invoke(callback, this: wrap(event.currentTarget), arguments: [.object(wrap(event))])
-        } catch {
-            reportException()
-        }
-    }
+    let events: EventInterfaces
+    var eventListeners: ScriptEventListeners { events.listeners }
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
     var reportException: () -> Void = {}
-    let eventObjects = NSMapTable<DOMEvent, JSObject>(
-        keyOptions: [.weakMemory, .objectPointerPersonality],
-        valueOptions: .weakMemory
-    )
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
@@ -101,7 +90,13 @@ final class ScriptBridge {
         location = DocumentLocation(url: url)
         ruleInterfaces = RuleInterfaces(context)
         textEncoding = TextEncodingInstaller(context: context)
-        messages = ScriptMessageQueue(context: context)
+        messages = ScriptMessageQueue()
+        events = EventInterfaces(context: context)
+        events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
+        events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
+        events.afterCallback = { [weak self] in self?.checkpoint() }
+        events.reportException = { [weak self] _ in self?.reportException() }
+        context.installGlobalInterface("Window", inheriting: events.targetPrototype)
         let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
         document.documentWindow = windowTarget
         objects[ObjectIdentifier(document)] = host
@@ -117,14 +112,14 @@ final class ScriptBridge {
         window["opener"] = .null
         installWindowNames()
         location.install(document: host, window: window)
-        eventListeners.install(on: host, target: document)
+        host.hostState = document
         installSelectors(on: host, scope: document)
         installNodeFactory(on: host)
         installNodeOperations(on: host, node: document)
         installDocumentWrites(on: host)
         installDocumentFocus(on: host)
         installStyleSheets(on: host)
-        eventListeners.install(on: window, target: windowTarget)
+        window.hostState = windowTarget
         eventListeners.installHandler("load", on: window, target: windowTarget)
         installMediaQueries()
         installComputedStyle()
@@ -134,7 +129,7 @@ final class ScriptBridge {
         workers = WorkerHost(
             context: context,
             base: url,
-            messagePrototype: messages.prototype,
+            events: events,
             policy: { [weak self] in self?.policy ?? policy },
             loader: workerScriptLoader
         )
@@ -215,7 +210,7 @@ final class ScriptBridge {
         // takes that turn before a timer, while a sustained chain lets timers run.
         if case .ready = continuation { return }
         if messages.hasPending {
-            try messages.deliver(in: context, target: windowTarget, source: window, at: location.url)
+            try messages.deliver(in: context, events: events, source: window, at: location.url)
         } else if try workers?.deliverNext() != true,
             try !modules.deliver(before: timers.nextDeadline, now: timers.now()),
             try !fetches.deliver(before: timers.nextDeadline, in: context)
@@ -258,7 +253,6 @@ final class ScriptBridge {
         modules.cancelDynamicImports()
         mutationObservers.close()
         context.invalidate()
-        eventObjects.removeAllObjects()
         objects.removeAll()
         nodes.removeAll()
         styleSheetObjects.removeAll()
@@ -300,7 +294,7 @@ final class ScriptBridge {
         let object = context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
         objects[id] = object
         nodes[ObjectIdentifier(object)] = node
-        eventListeners.install(on: object, target: node)
+        object.hostState = node
         if !node.tag.hasPrefix("#") { installSelectors(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
         let setText: (JSValue) -> Void = { [weak self] value in

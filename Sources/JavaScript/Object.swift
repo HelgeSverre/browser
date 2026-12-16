@@ -155,6 +155,8 @@ public final class JSObject: CustomStringConvertible {
     var realm: JSRealm?
     var prototype: JSObject?
     private var hostProperties: HostProperties?
+    /// Internal data for a native wrapper, independent of its mutable JavaScript prototype.
+    package var hostState: AnyObject?
 
     private struct HostProperties {
         let keys: () -> [String]
@@ -527,6 +529,7 @@ public final class JSObject: CustomStringConvertible {
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
     func releaseReferences() {
         hostProperties = nil
+        hostState = nil
         storage = [:]
         symbolStorage = [:]
         privateElements = [:]
