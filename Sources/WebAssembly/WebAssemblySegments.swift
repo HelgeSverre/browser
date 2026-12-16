@@ -26,7 +26,15 @@ public enum WebAssemblyDataSegmentMode: Sendable, Equatable {
 
 public struct WebAssemblyElementSegment: Sendable, Equatable {
     public let mode: WebAssemblyElementSegmentMode
-    public let functionIndices: [UInt32]
+    public let type: WebAssemblyReferenceType
+    public let initializers: [WebAssemblyConstantExpression]
+
+    public var functionIndices: [UInt32] {
+        initializers.compactMap {
+            if case .refFunction(let index) = $0 { return index }
+            return nil
+        }
+    }
 }
 
 public struct WebAssemblyDataSegment: Sendable, Equatable {
@@ -46,18 +54,12 @@ public struct WebAssemblySegments: Sendable, Equatable {
 
 extension WebAssemblyModule {
     public func decodeSegments(using declarations: WebAssemblyDeclarations) throws -> WebAssemblySegments {
-        let importedTables = declarations.imports.compactMap { descriptor -> WebAssemblyTableType? in
-            if case .table(let table) = descriptor.descriptor { return table }
-            return nil
-        }
+        let importedTables = declarations.importedTables
         let importedMemories = declarations.imports.compactMap { descriptor -> WebAssemblyMemoryType? in
             if case .memory(let memory) = descriptor.descriptor { return memory }
             return nil
         }
-        let importedGlobals = declarations.imports.compactMap { descriptor -> WebAssemblyGlobalType? in
-            if case .global(let global) = descriptor.descriptor { return global }
-            return nil
-        }
+        let importedGlobals = declarations.importedGlobals
         let functionCount =
             declarations.indexSpaces.importedFunctionCount
             + declarations.indexSpaces.definedFunctionCount
@@ -96,14 +98,21 @@ extension WebAssemblyModule {
             }
         }
 
-        try Self.validateLimits(importedTables.map(\.limits) + tables.map(\.limits))
+        let allTables = importedTables + tables
+        try Self.validateLimits(allTables.map(\.limits))
+        for table in allTables where (table.limits.maximum ?? table.limits.minimum) > UInt32.max {
+            throw WebAssemblyBinaryError.invalidLimitRange
+        }
         try Self.validateMemoryLimits(importedMemories.map(\.limits) + memories.map(\.limits))
 
-        let tableCount = importedTables.count + tables.count
+        let tableCount = allTables.count
         let memoryCount = importedMemories.count + memories.count
         for element in elements {
             if case .active(let index, let offset) = element.mode {
                 guard index < tableCount else { throw WebAssemblyBinaryError.invalidTableIndex(index) }
+                guard allTables[Int(index)].element == element.type else {
+                    throw WebAssemblyBinaryError.invalidInitializerType
+                }
                 try Self.validateConstantExpression(
                     offset,
                     expected: .i32,
@@ -111,8 +120,16 @@ extension WebAssemblyModule {
                     functionCount: functionCount
                 )
             }
-            for function in element.functionIndices where function >= functionCount {
-                throw WebAssemblyBinaryError.invalidElementFunctionIndex(function)
+            for value in element.initializers {
+                if case .refFunction(let function) = value, function >= functionCount {
+                    throw WebAssemblyBinaryError.invalidElementFunctionIndex(function)
+                }
+                try Self.validateConstantExpression(
+                    value,
+                    expected: .reference(element.type),
+                    importedGlobals: importedGlobals,
+                    functionCount: functionCount
+                )
             }
         }
         for segment in data {
@@ -130,11 +147,7 @@ extension WebAssemblyModule {
             throw WebAssemblyBinaryError.dataCountMismatch(expected: dataCount, actual: data.count)
         }
         if let start {
-            let imported = declarations.imports.compactMap {
-                if case .function(let type) = $0.descriptor { return type }
-                return nil
-            }
-            let types = imported + declarations.definedFunctionTypeIndices
+            let types = declarations.functionTypeIndices
             guard start < types.count else { throw WebAssemblyBinaryError.invalidStartFunctionIndex(start) }
             let signature = declarations.functionTypes[Int(types[Int(start)])]
             guard signature.parameters.isEmpty, signature.results.isEmpty else {
@@ -197,7 +210,7 @@ extension WebAssemblyModule {
             }
         case .refNull(let heap):
             guard case .reference(let reference) = expected,
-                heap == reference.heapType || heap == .none
+                reference.isNullable, heap == reference.heapType
             else { throw WebAssemblyBinaryError.invalidInitializerType }
         case .i32 where expected == .i32,
             .i64 where expected == .i64,
@@ -252,56 +265,57 @@ extension BinaryReader {
 
     fileprivate mutating func readConstantExpression() throws -> WebAssemblyConstantExpression {
         let opcode = try readByte(or: .truncatedSectionContents)
-        let value: WebAssemblyConstantExpression
-        switch opcode {
-        case 0x41: value = .i32(try readSignedLEB32(or: .truncatedSectionContents))
-        case 0x42: value = .i64(try readSignedLEB64(or: .truncatedSectionContents))
-        case 0x43: value = .f32(try readFloat32Bits())
-        case 0x44: value = .f64(try readFloat64Bits())
-        case 0x23: value = .globalGet(try readUnsignedLEB32(or: .truncatedSectionContents))
-        case 0xd0: value = .refNull(try readHeapType())
-        case 0xd2: value = .refFunction(try readUnsignedLEB32(or: .truncatedSectionContents))
-        default: throw WebAssemblyBinaryError.invalidConstantExpression
-        }
+        let value = try readConstantOperand(opcode)
         guard try readByte(or: .truncatedSectionContents) == 0x0b else {
             throw WebAssemblyBinaryError.invalidConstantExpression
         }
         return value
     }
 
+    mutating func readConstantOperand(_ opcode: UInt8) throws -> WebAssemblyConstantExpression {
+        switch opcode {
+        case 0x41: return .i32(try readSignedLEB32(or: .truncatedSectionContents))
+        case 0x42: return .i64(try readSignedLEB64(or: .truncatedSectionContents))
+        case 0x43: return .f32(try readFloat32Bits())
+        case 0x44: return .f64(try readFloat64Bits())
+        case 0x23: return .globalGet(try readUnsignedLEB32(or: .truncatedSectionContents))
+        case 0xd0: return .refNull(try readHeapType())
+        case 0xd2: return .refFunction(try readUnsignedLEB32(or: .truncatedSectionContents))
+        default: throw WebAssemblyBinaryError.invalidConstantExpression
+        }
+    }
+
     fileprivate mutating func readElement(limits: WebAssemblyDecodingLimits) throws
         -> WebAssemblyElementSegment
     {
         let flags = try readUnsignedLEB32(or: .truncatedSectionContents)
+        guard flags < 8 else { throw WebAssemblyBinaryError.invalidElementSegmentFlags(flags) }
         let mode: WebAssemblyElementSegmentMode
-        switch flags {
-        case 0:
-            mode = .active(tableIndex: 0, offset: try readConstantExpression())
-        case 1:
-            guard try readByte(or: .truncatedSectionContents) == 0 else {
-                throw WebAssemblyBinaryError.invalidElementSegmentFlags(flags)
-            }
-            mode = .passive
+        switch flags & 3 {
+        case 0: mode = .active(tableIndex: 0, offset: try readConstantExpression())
+        case 1: mode = .passive
         case 2:
             let table = try readUnsignedLEB32(or: .truncatedSectionContents)
-            let offset = try readConstantExpression()
-            guard try readByte(or: .truncatedSectionContents) == 0 else {
-                throw WebAssemblyBinaryError.invalidElementSegmentFlags(flags)
-            }
-            mode = .active(tableIndex: table, offset: offset)
-        case 3:
-            guard try readByte(or: .truncatedSectionContents) == 0 else {
-                throw WebAssemblyBinaryError.invalidElementSegmentFlags(flags)
-            }
-            mode = .declared
-        default: throw WebAssemblyBinaryError.invalidElementSegmentFlags(flags)
+            mode = .active(tableIndex: table, offset: try readConstantExpression())
+        default: mode = .declared
         }
-        return WebAssemblyElementSegment(
-            mode: mode,
-            functionIndices: try readVector(limits: limits) {
-                try $0.readUnsignedLEB32(or: .truncatedSectionContents)
+        let expressions = flags & 4 != 0
+        var type = WebAssemblyReferenceType(isNullable: true, heapType: .function)
+        if flags & 3 != 0 {
+            if expressions {
+                guard case .reference(let reference) = try readValueType() else {
+                    throw WebAssemblyBinaryError.invalidTableElementType
+                }
+                type = reference
+            } else if try readByte(or: .truncatedSectionContents) != 0 {
+                throw WebAssemblyBinaryError.invalidElementSegmentFlags(flags)
             }
-        )
+        }
+        let initializers: [WebAssemblyConstantExpression] = try readVector(limits: limits) { reader in
+            if expressions { return try reader.readConstantExpression() }
+            return .refFunction(try reader.readUnsignedLEB32(or: .truncatedSectionContents))
+        }
+        return WebAssemblyElementSegment(mode: mode, type: type, initializers: initializers)
     }
 
     fileprivate mutating func readData(limits: WebAssemblyDecodingLimits) throws -> WebAssemblyDataSegment {
