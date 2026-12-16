@@ -22,8 +22,8 @@ private struct EnvelopeHeader: Decodable {
 /// generation that is not newer than the last one written, so a late queued write cannot replace newer data.
 final class ProfileFiles: @unchecked Sendable {
     let directory: URL
-    /// Another open descriptor holds `profile.lock`, so this profile reads its files and never changes them.
-    let isReadOnly: Bool
+    /// Only the owner of an exclusive lock may change the profile.
+    var isReadOnly: Bool { lockDescriptor < 0 }
     private let lockDescriptor: Int32
     private let lock = NSLock()
     private var states: [String: FileState] = [:]
@@ -39,13 +39,10 @@ final class ProfileFiles: @unchecked Sendable {
         self.directory = directory
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let path = directory.appending(path: "profile.lock").path(percentEncoded: false)
-        let descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
+        let descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o644)
         if descriptor >= 0, flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
             lockDescriptor = descriptor
-            isReadOnly = false
         } else {
-            // A lock that cannot be taken for another reason leaves the profile writable; writes report errors.
-            isReadOnly = descriptor >= 0 && errno == EWOULDBLOCK
             if descriptor >= 0 {
                 close(descriptor)
             }
@@ -75,24 +72,59 @@ final class ProfileFiles: @unchecked Sendable {
         Value
     > {
         let file = url(name)
-        guard FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else {
-            return Loaded(value: nil, failure: nil)
+        let primary: Data?
+        do {
+            primary = try Self.readFile(file)
+        } catch {
+            // An inaccessible file may still be valid. Never quarantine or overwrite it.
+            return Loaded(value: nil, failure: .locked)
         }
-        switch Self.decode(type, from: try? Data(contentsOf: file), migrations: migrations) {
+        if let primary {
+            switch Self.decode(type, from: primary, migrations: migrations) {
+            case .current(let value):
+                return Loaded(value: value, failure: nil)
+            case .newer(let value):
+                return Loaded(value: value, failure: .newerVersion)
+            case .unreadable:
+                if !isReadOnly { quarantine(file, name: name) }
+            }
+        }
+
+        // A previous launch may have stopped after quarantine. The backup must survive a quit
+        // without edits and remain available even if repairing the primary fails.
+        guard let backup = try? Self.readFile(backupURL(name)) else {
+            return Loaded(value: nil, failure: primary == nil ? nil : .corrupt)
+        }
+        switch Self.decode(type, from: backup, migrations: migrations) {
         case .current(let value):
-            return Loaded(value: value, failure: nil)
+            if !isReadOnly {
+                guard !FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else {
+                    return Loaded(value: value, failure: .locked)
+                }
+                try? writeDurably(backup, to: file)
+            }
+            return Loaded(value: value, failure: .corrupt)
         case .newer(let value):
             return Loaded(value: value, failure: .newerVersion)
         case .unreadable:
-            if !isReadOnly {
-                quarantine(file, name: name)
-            }
-            let backup = try? Data(contentsOf: backupURL(name))
-            if case .current(let value) = Self.decode(type, from: backup, migrations: migrations) {
-                return Loaded(value: value, failure: .corrupt)
-            }
             return Loaded(value: nil, failure: .corrupt)
         }
+    }
+
+    /// Only a missing file counts as an empty store. Directories and links belong to someone else.
+    private static func regularFileExists(at file: URL) throws -> Bool {
+        var info = stat()
+        guard lstat(file.path(percentEncoded: false), &info) == 0 else {
+            if errno == ENOENT { return false }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnknown) }
+        return true
+    }
+
+    private static func readFile(_ file: URL) throws -> Data? {
+        guard try regularFileExists(at: file) else { return nil }
+        return try Data(contentsOf: file)
     }
 
     enum Decoded<Value> {
@@ -171,41 +203,48 @@ final class ProfileFiles: @unchecked Sendable {
         }
     }
 
-    /// Writes `data` beside the file, then renames it over the file. Only after the new contents are on disk
-    /// does the old file become the backup, through a hard link, so a complete file exists at every moment.
+    /// Keep the previous contents available until the new file is ready to install.
     private func replace(_ name: String, with data: Data) throws {
-        let manager = FileManager.default
-        let file = url(name)
-        let backup = backupURL(name)
-        let staged = directory.appending(path: name + ".json.tmp")
-        do {
-            try Self.writeDurably(data, to: staged)
-            if manager.fileExists(atPath: file.path(percentEncoded: false)) {
-                try? manager.removeItem(at: backup)
-                do {
-                    try manager.linkItem(at: file, to: backup)
-                } catch {
-                    try manager.copyItem(at: file, to: backup)
-                }
-            }
-            guard rename(staged.path(percentEncoded: false), file.path(percentEncoded: false)) == 0 else {
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            }
-        } catch {
-            try? manager.removeItem(at: staged)
-            throw error
+        try writeDurably(data, to: url(name), backup: backupURL(name))
+    }
+
+    /// Keep the old backup until its replacement is ready. Filesystems without hard links
+    /// take the same staged write path as the primary.
+    private func saveBackup(of file: URL, to backup: URL) throws {
+        let staged = stagingPath()
+        if link(file.path(percentEncoded: false), staged) == 0 {
+            defer { unlink(staged) }
+            try Self.install(staged, at: backup)
+        } else if let bytes = try Self.readFile(file) {
+            try writeDurably(bytes, to: backup)
         }
     }
 
-    /// Writes `data` to a new file and waits until it reaches the disk.
-    private static func writeDurably(_ data: Data, to url: URL) throws {
-        guard FileManager.default.createFile(atPath: url.path(percentEncoded: false), contents: nil) else {
-            throw CocoaError(.fileWriteNoPermission)
-        }
-        let handle = try FileHandle(forWritingTo: url)
-        defer { try? handle.close() }
+    private func stagingPath() -> String {
+        directory.appending(path: ".\(UUID().uuidString).tmp").path(percentEncoded: false)
+    }
+
+    /// Cleanup owns only the file created here. Neither unlink nor a file rename can remove a directory.
+    private func writeDurably(_ data: Data, to file: URL, backup: URL? = nil) throws {
+        let staged = stagingPath()
+        let descriptor = open(staged, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { unlink(staged) }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         try handle.write(contentsOf: data)
         try handle.synchronize()
+        try handle.close()
+        if let backup, try Self.regularFileExists(at: file) {
+            try saveBackup(of: file, to: backup)
+        }
+        try Self.install(staged, at: file)
+    }
+
+    private static func install(_ staged: String, at file: URL) throws {
+        _ = try regularFileExists(at: file)
+        guard rename(staged, file.path(percentEncoded: false)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     private func quarantine(_ file: URL, name: String) {
