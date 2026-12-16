@@ -31,7 +31,7 @@ let package = Package(
         .target(
             name: "Web",
             dependencies: [
-                "DOM", "HTML", "CSS", "JavaScript", "Networking", "Layout", "Graphics",
+                "DOM", "HTML", "CSS", "JavaScript", "WebAssemblyBindings", "Networking", "Layout", "Graphics",
             ]
         ),
         .executableTarget(

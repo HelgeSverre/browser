@@ -3,6 +3,7 @@ import Foundation
 import HTML
 import JavaScript
 import Networking
+import WebAssemblyBindings
 
 extension JSExecutionLimits {
     /// A dense script can have many short tokens. With a 40-byte token and
@@ -65,6 +66,7 @@ final class ScriptBridge {
     private lazy var nodeInterfaces = NodeInterfaces(self)
     let ruleInterfaces: RuleInterfaces
     let textEncoding: TextEncodingInstaller
+    let webAssembly: WebAssemblyHost
     var styleSheetObjects:
         [ObjectIdentifier: (source: String, href: String?, originClean: Bool, object: JSObject)] = [:]
 
@@ -101,6 +103,7 @@ final class ScriptBridge {
         location = DocumentLocation(url: url)
         ruleInterfaces = RuleInterfaces(context)
         textEncoding = TextEncodingInstaller(context: context)
+        webAssembly = WebAssemblyHost(context: context)
         messages = ScriptMessageQueue(context: context)
         let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
         document.documentWindow = windowTarget

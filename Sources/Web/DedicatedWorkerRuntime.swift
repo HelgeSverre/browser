@@ -2,6 +2,7 @@ import Dispatch
 import Foundation
 import JavaScript
 import Synchronization
+import WebAssemblyBindings
 
 /// The observable result of one task executed in a dedicated worker realm.
 ///
@@ -65,6 +66,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private var closeRequested = false
         private var events: WorkerEvents?
         private var textEncoding: TextEncodingInstaller?
+        private var webAssembly: WebAssemblyHost?
         private let emit: @Sendable (DedicatedWorkerEvent) -> Void
 
         init(limits: DedicatedWorkerLimits, emit: @escaping @Sendable (DedicatedWorkerEvent) -> Void) {
@@ -125,6 +127,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         func invalidate() {
             events = nil
             textEncoding = nil
+            webAssembly = nil
             context?.invalidate()
             context = nil
         }
@@ -134,6 +137,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.setInterruptionCheck(stopped)
             DOMException.install(in: context)
             textEncoding = TextEncodingInstaller(context: context)
+            webAssembly = WebAssemblyHost(context: context)
             let scope = context.installHostInterface("WorkerGlobalScope")
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
             events = WorkerEvents(

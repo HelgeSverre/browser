@@ -21,7 +21,9 @@ public enum WebAssemblyValue: Equatable {
 
 /// Opaque identity supplied by the embedding application.
 public final class WebAssemblyExternalReference: Equatable {
-    public init() {}
+    package let payload: AnyObject?
+    public init() { payload = nil }
+    package init(payload: AnyObject) { self.payload = payload }
     public static func == (lhs: WebAssemblyExternalReference, rhs: WebAssemblyExternalReference) -> Bool {
         lhs === rhs
     }
@@ -41,6 +43,7 @@ public final class WebAssemblyGlobalInstance {
     public let type: WebAssemblyGlobalType
     public var value: WebAssemblyValue { cell.value.resolved }
     private let cell: Cell
+    package var identity: ObjectIdentifier { ObjectIdentifier(cell) }
     private let retainedOwner: WebAssemblyInstance?
 
     public convenience init(_ value: WebAssemblyValue, mutable: Bool = false) {
@@ -78,6 +81,19 @@ public final class WebAssemblyFunction: Equatable {
         case stored(StoredFunction)
     }
     let body: Body
+
+    /// Re-reading a table may materialize a new handle for the same guest function.
+    package var identity: Identity {
+        if case .guest(let instance, let index) = body {
+            return Identity(owner: ObjectIdentifier(instance), index: index)
+        }
+        return Identity(owner: ObjectIdentifier(self), index: nil)
+    }
+
+    package struct Identity: Hashable {
+        let owner: ObjectIdentifier
+        let index: Int?
+    }
 
     public init(type: WebAssemblyFunctionType, callback: @escaping Callback) {
         self.type = type
