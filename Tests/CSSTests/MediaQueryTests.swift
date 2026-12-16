@@ -30,6 +30,18 @@ struct MediaQueryTests {
         #expect(!MediaQuery("not screen and (width >= 50em)").matches(viewportWidth: 800))
     }
 
+    @Test("A desktop pointer retains its capabilities in narrow windows")
+    func pointerCapabilities() {
+        for width in [180.0, 960.0] {
+            #expect(MediaQuery("screen and (hover) and (pointer: fine)").matches(viewportWidth: width))
+            #expect(MediaQuery("(any-hover: hover) and (any-pointer)").matches(viewportWidth: width))
+            #expect(MediaQuery("not (any-pointer: coarse)").matches(viewportWidth: width))
+            #expect(!MediaQuery("(hover: none), (pointer: coarse)").matches(viewportWidth: width))
+            #expect(!MediaQuery("not (hover: fine)").matches(viewportWidth: width))
+            #expect(MediaQuery("(hover: hover) and (width > 200px)").matches(viewportWidth: width) == (width > 200))
+        }
+    }
+
     @Test("unknown and malformed conditions do not match")
     func invalidConditions() {
         #expect(!MediaQuery("(width 500px)").matches(viewportWidth: 800))

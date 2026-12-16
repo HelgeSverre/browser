@@ -326,7 +326,7 @@ private indirect enum MediaExpression: Sendable {
 private struct MediaQueryClause: Sendable {
     let negate: Bool
     let mediaType: MediaType
-    let conditions: [WidthCondition]
+    let conditions: [MediaCondition]
     let valid: Bool
 
     init(_ source: String) {
@@ -354,8 +354,8 @@ private struct MediaQueryClause: Sendable {
             mediaType = parsedType
             conditionTerms.removeFirst()
         }
-        let conditions = conditionTerms.map(WidthCondition.init)
-        guard conditions.allSatisfy(\.isValid) else {
+        let conditions = conditionTerms.compactMap(MediaCondition.init)
+        guard conditions.count == conditionTerms.count else {
             self = .invalid
             return
         }
@@ -367,7 +367,7 @@ private struct MediaQueryClause: Sendable {
 
     static let invalid = MediaQueryClause(negate: false, mediaType: .unknown, conditions: [], valid: false)
 
-    private init(negate: Bool, mediaType: MediaType, conditions: [WidthCondition], valid: Bool) {
+    private init(negate: Bool, mediaType: MediaType, conditions: [MediaCondition], valid: Bool) {
         self.negate = negate
         self.mediaType = mediaType
         self.conditions = conditions
@@ -404,62 +404,64 @@ private enum MediaType: Sendable {
     }
 }
 
-private struct WidthCondition: Sendable {
-    let comparisons: [(Double, MediaComparison, Bool)]
-    let isValid: Bool
+private enum MediaCondition: Sendable {
+    case width([(Double, MediaComparison, Bool)])
+    case capability(Bool)
 
-    init(_ source: String) {
+    init?(_ source: String) {
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.first == "(", text.last == ")",
             let close = matchingParen(in: text, from: text.startIndex),
             text.index(after: close) == text.endIndex
-        else {
-            self = .invalid
-            return
-        }
+        else { return nil }
         let content = String(text[text.index(after: text.startIndex)..<close])
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if let condition = WidthCondition.legacy(content) ?? WidthCondition.range(content) {
-            self = condition
-        } else {
-            self = .invalid
-        }
+        guard let condition = Self.feature(content) ?? Self.range(content)
+        else { return nil }
+        self = condition
     }
 
-    static let invalid = WidthCondition(comparisons: [], isValid: false)
-
-    private init(comparisons: [(Double, MediaComparison, Bool)], isValid: Bool) {
-        self.comparisons = comparisons
-        self.isValid = isValid
-    }
-
-    private static func legacy(_ content: String) -> WidthCondition? {
-        let parts = content.split(separator: ":", maxSplits: 1).map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    private static func feature(_ content: String) -> Self? {
+        let parts = content.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard parts.count == 2, let value = mediaLength(parts[1]) else { return nil }
-        switch parts[0] {
+        guard let name = parts.first else { return nil }
+        let argument = parts.count == 2 ? parts[1] : nil
+        // A desktop mouse or trackpad supports precise hovering at any width.
+        switch name {
+        case "hover", "any-hover":
+            guard let argument else { return .capability(true) }
+            guard ["hover", "none"].contains(argument) else { return nil }
+            return .capability(argument == "hover")
+        case "pointer", "any-pointer":
+            guard let argument else { return .capability(true) }
+            guard ["fine", "coarse", "none"].contains(argument) else { return nil }
+            return .capability(argument == "fine")
+        default: break
+        }
+        guard let argument, let value = mediaLength(argument) else { return nil }
+        switch name {
         case "min-width":
-            return WidthCondition(comparisons: [(value, .greaterThanOrEqual, false)], isValid: true)
+            return .width([(value, .greaterThanOrEqual, false)])
         case "max-width":
-            return WidthCondition(comparisons: [(value, .lessThanOrEqual, false)], isValid: true)
-        case "width": return WidthCondition(comparisons: [(value, .equal, false)], isValid: true)
+            return .width([(value, .lessThanOrEqual, false)])
+        case "width": return .width([(value, .equal, false)])
         default: return nil
         }
     }
 
-    private static func range(_ content: String) -> WidthCondition? {
+    private static func range(_ content: String) -> MediaCondition? {
         let tokens = mediaComparisonTokens(content)
         if tokens.count == 3 {
             if tokens[0] == "width", let comparison = MediaComparison(rawValue: tokens[1]),
                 let value = mediaLength(tokens[2])
             {
-                return WidthCondition(comparisons: [(value, comparison, false)], isValid: true)
+                return .width([(value, comparison, false)])
             }
             if let value = mediaLength(tokens[0]), let comparison = MediaComparison(rawValue: tokens[1]),
                 tokens[2] == "width"
             {
-                return WidthCondition(comparisons: [(value, comparison, true)], isValid: true)
+                return .width([(value, comparison, true)])
             }
         }
         if tokens.count == 5,
@@ -467,18 +469,19 @@ private struct WidthCondition: Sendable {
             tokens[2] == "width", let upperComparison = MediaComparison(rawValue: tokens[3]),
             let upper = mediaLength(tokens[4])
         {
-            return WidthCondition(
-                comparisons: [(lower, lowerComparison, true), (upper, upperComparison, false)],
-                isValid: true)
+            return .width([(lower, lowerComparison, true), (upper, upperComparison, false)])
         }
         return nil
     }
 
     func matches(_ width: Double) -> Bool {
-        isValid
-            && comparisons.allSatisfy { value, comparison, reversed in
+        switch self {
+        case .capability(let supported): return supported
+        case .width(let comparisons):
+            return comparisons.allSatisfy { value, comparison, reversed in
                 reversed ? comparison.matches(value, width) : comparison.matches(width, value)
             }
+        }
     }
 }
 
