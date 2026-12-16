@@ -25,7 +25,7 @@ public enum DrawCommand {
     case fill(CGRect, Color, radius: Double)
     case stroke(CGRect, Color, width: Double, radius: Double)
     case shadow(BoxShadow)
-    case text(String, CTFont, Color, origin: CGPoint, spacing: Double)
+    case text(String, CTFont, Color, origin: CGPoint, spacing: TextSpacing)
     case image(CGImage, CGRect)
     case tile(CGImage, CGRect, pattern: TilePattern)
     case gradient(Gradient, CGRect)

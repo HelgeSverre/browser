@@ -470,7 +470,7 @@ func roundedPath(_ rect: CGRect, radius: Double) -> CGPath {
   return CGPath(roundedRect: normalized, cornerWidth: capped, cornerHeight: capped, transform: nil)
 }
 
-func makeTextLine(_ string: String, font: CTFont, color: Color, spacing: Double) -> CTLine {
+func makeTextLine(_ string: String, font: CTFont, color: Color, spacing: TextSpacing) -> CTLine {
   let text = attributedText(string, font: font, spacing: spacing, color: cgColor(color))
   return CTLineCreateWithAttributedString(text)
 }

@@ -73,7 +73,7 @@ private struct TextTextureKey: Hashable {
   let text: String
   let font: ObjectIdentifier
   let color: Color
-  let spacing: Double
+  let spacing: TextSpacing
   let scale: Double
   let phase: SIMD2<Double>
 }
@@ -270,7 +270,7 @@ final class GPUCompositor {
           texture: texture, clips: clips, context: context)
       case .text(let string, let font, let color, let origin, let spacing):
         let position = SIMD2(origin.x, origin.y) * scale
-        guard position.x.isFinite, position.y.isFinite, spacing.isFinite,
+        guard position.x.isFinite, position.y.isFinite, spacing.letter.isFinite, spacing.word.isFinite,
           color.x.isFinite, color.y.isFinite, color.z.isFinite, color.w.isFinite
         else { continue }
         let pixels = position.rounded(.down)
@@ -361,7 +361,7 @@ final class GPUCompositor {
 }
 
 private func rasterizeText(
-  _ string: String, font: CTFont, color: Color, origin: CGPoint, spacing: Double, scale: Double
+  _ string: String, font: CTFont, color: Color, origin: CGPoint, spacing: TextSpacing, scale: Double
 ) throws -> PositionedRaster {
   let line = makeTextLine(string, font: font, color: color, spacing: spacing)
   var ascent: CGFloat = 0

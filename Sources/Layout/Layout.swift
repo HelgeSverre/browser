@@ -87,7 +87,7 @@ final class Box {
     let zeroAdvance: Double
     let fontSize: Double
     let lineHeight: Double
-    let spacing: Double
+    let spacing: TextSpacing
     var color: Color
     var image: CGImage?
     var isReplaced: Bool { image != nil || node.tag == "svg" }
@@ -176,8 +176,14 @@ final class Box {
         } else {
             lineHeight = fontMetrics.normalHeight
         }
+        // A descendant with a different font inherits the computed length.
+        func resolvedSpacing(_ property: String) -> Double {
+            guard let value = style[property], let pixels = lengths.resolve(value, basis: size) else { return 0 }
+            computed[property] = "\(pixels)px"
+            return pixels
+        }
+        spacing = TextSpacing(letter: resolvedSpacing("letter-spacing"), word: resolvedSpacing("word-spacing"))
         self.style = computed
-        spacing = lengths.resolve(style["letter-spacing"] ?? "", basis: size) ?? 0
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0,0,0,1)
         if let source = node.imageSource { image = engine.images[source] }
     }
@@ -221,7 +227,7 @@ final class Engine {
         if node.tag == "#text" {
             style = [:]
             for property in [
-                "font-family", "font-size", "font-weight", "font-style", "color", "letter-spacing", "line-height",
+                "font-family", "font-size", "font-weight", "font-style", "color", "letter-spacing", "word-spacing", "line-height",
                 "white-space-collapse", "text-wrap-mode", "text-wrap-style", "text-transform", "text-decoration",
                 "text-decoration-line", "overflow-wrap", "word-break",
             ] {
@@ -245,7 +251,7 @@ final class Engine {
             style["margin-left"] = style["margin-left"] ?? "auto"
             style["margin-right"] = style["margin-right"] ?? "auto"
         }
-        let responsiveFont = ["font-size", "line-height", "letter-spacing"].contains { key in
+        let responsiveFont = ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
             guard let value = style[key]?.lowercased() else { return false }
             return value.contains("vw") || value.contains("vh") || value.contains("vmin") || value.contains("vmax")
         }

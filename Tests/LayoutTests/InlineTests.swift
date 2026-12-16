@@ -30,6 +30,26 @@ struct InlineTests {
         #expect(abs(tracked.origin.x - next.origin.x - 4) < 0.01)
     }
 
+    @Test(arguments: [
+        "A A", "A   A", "A\u{00A0}A", "A\u{1361}A", "A\u{10100}A", "A\u{10101}A", "A\u{1039F}A", "A\u{1091F}A",
+    ])
+    func wordSpacingExpandsEachSurvivingWordSeparator(text: String) throws {
+        let markup = "<span>\(text)</span><span>B</span>"
+        let normal = try #require(render(markup).runs.last)
+        let expanded = try #require(render(markup, style: "word-spacing:6px").runs.last)
+        #expect(abs(expanded.origin.x - normal.origin.x - 6) < 0.01)
+    }
+
+    @Test func wordSpacingInheritsAsALengthAndAffectsWrapping() throws {
+        let markup = "<span style='font-size:8px'>A A</span><span>B</span>"
+        let normal = try #require(render(markup).runs.last)
+        let inherited = try #require(render(markup, style: "word-spacing:0.5em").runs.last)
+        #expect(abs(inherited.origin.x - normal.origin.x - 8) < 0.01)
+
+        let wrapped = render("A A", style: "line-height:20px; word-spacing:6px", width: 30).runs
+        #expect(try #require(wrapped.last?.origin.y) - #require(wrapped.first?.origin.y) == 20)
+    }
+
     @Test func emergencyWrappingPreservesWholeGraphemes() {
         let word = "e\u{301}👩‍💻z"
         let line = render(word, style: "overflow-wrap:anywhere", width: 1)

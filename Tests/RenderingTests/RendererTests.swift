@@ -154,7 +154,7 @@ final class RendererTests: XCTestCase {
     let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
     func sample(
       _ text: String = "Leaf gy", x: Double = 8.25, y: Double = 19.25,
-      ink: Color = SIMD4(1, 0, 0, 1), spacing: Double = 0.25
+      ink: Color = SIMD4(1, 0, 0, 1), spacing: TextSpacing = .init(letter: 0.25)
     ) -> DisplayList {
       DisplayList(
         size: CGSize(width: 88, height: 32),
@@ -171,7 +171,8 @@ final class RendererTests: XCTestCase {
       guard let renderer else { continue }
       let frames = [
         sample(), sample(x: 11.25, y: 22.25), sample(x: 8), sample(y: 19.75),
-        sample("Wind"), sample(ink: color(0, 0, 1)), sample(spacing: 1),
+        sample("Wind"), sample(ink: color(0, 0, 1)), sample(spacing: .init(letter: 1)),
+        sample(spacing: .init(letter: 0.25, word: 3)),
       ]
       for (index, frame) in frames.enumerated() {
         let gpu = try renderer.render(frame, scale: scale)
