@@ -514,6 +514,8 @@ final class Engine {
             preferred = max(0, ratio.width(forHeight: height) - box.extras.width)
         } else if let control = box.select {
             preferred = control.widestLabel
+        } else if let diameter = box.radioDiameter {
+            preferred = diameter
         } else if let size = box.naturalSize {
             preferred = size.width
         } else if box.isTable {
@@ -581,9 +583,11 @@ final class Engine {
         let h = fixed.map { max(0, $0 - extra.height) }
         var natural = 0.0
         if box.node.tag == "#text" {
-            natural = inline([box], in: box, y: 0, width: w)
+            natural = inline([(box, nil)], in: box, y: 0, width: w)
         } else if box.isReplaced {
             natural = h ?? 0
+        } else if let diameter = box.radioDiameter {
+            natural = diameter
         } else if box.display.contains("grid") {
             natural = grid(box, width: w, height: h)
         } else if box.display.contains("flex") {

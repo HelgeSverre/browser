@@ -40,7 +40,7 @@ extension Engine {
     /// coordinate within the containing box's content area.
     @discardableResult
     func inline(
-        _ children: [Box],
+        _ children: [(Box, InlineContext?)],
         in container: Box,
         y: Double,
         width: Double,
@@ -83,38 +83,19 @@ extension Engine {
             }
         }
 
-        func visit(_ item: Box, context: InlineContext? = nil) {
+        for (item, context) in children {
             if item.node.tag == "#text" {
                 addText(item.node.data, from: item, context: context)
-                return
-            }
-            if item.node.tag == "br" {
+            } else if item.node.tag == "br" {
                 output.flush(.forced)
                 collapsingSpace = true
-                return
-            }
-            if isAtomicInline(item) {
+            } else {
                 output.add(.atomic(item, context: context))
                 collapsingSpace = false
-                return
             }
-            let childContext = item.display == "inline" ? InlineContext(item, parent: context) : context
-            for child in item.children where child.display != "none" {
-                visit(child, context: childContext)
-            }
-        }
-
-        for child in children where child.display != "none" {
-            visit(child)
         }
         output.flush(.end)
         return output.cursor - y
-    }
-
-    private func isAtomicInline(_ box: Box) -> Bool {
-        let display = box.display
-        return box.isReplaced || box.isTable || display == "inline-block" || display == "inline-flex"
-            || display == "inline-grid"
     }
 
     fileprivate func whitespaceMode(of box: Box) -> InlineWhitespace {
@@ -201,7 +182,7 @@ private enum InlinePiece {
     case `break`
 }
 
-private final class InlineContext {
+final class InlineContext {
     struct Group {
         let box: Box
         let effects: GroupEffects
@@ -493,10 +474,8 @@ private struct InlineLineAccumulator {
                 trackedX = spaced ? trackedX + itemWidth.layoutUnit(.up) : x
             case .atomic(let box, _):
                 let itemWidth = measure(item)
-                let itemHeight = atomicHeight(box)
                 let outerTop = position.group.offset + position.top
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
-                box.frame.size = CGSize(width: max(0, itemWidth - box.margin.horizontal), height: itemHeight)
                 if let owner = interactionOwner(for: box.node) {
                     container.interactionFragments.append((box.frame, owner))
                 }
@@ -514,22 +493,10 @@ private struct InlineLineAccumulator {
         case .text(let string, let box, _, _):
             return engine.textWidth(string, box: box)
         case .atomic(let box, _):
-            let content: Double
-            if box.frame.width > 0 {
-                content = box.frame.width
-            } else if let explicit = box.value("width", width) {
-                content = explicit
-            } else {
-                content = box.image.map { Double($0.naturalSize.width) } ?? box.fontSize
-            }
-            return content + box.margin.horizontal
+            // Atomic layout ran before measuring. A zero size, including an
+            // empty inline-block without a native appearance, is meaningful.
+            return box.frame.width + box.margin.horizontal
         }
-    }
-
-    private func atomicHeight(_ box: Box) -> Double {
-        if box.frame.height > 0 { return box.frame.height }
-        if let explicit = box.value("height", 0) { return explicit }
-        return box.image.map { Double($0.naturalSize.height) } ?? box.lineHeight
     }
 
     private func canBreakLongWords(_ box: Box) -> Bool {
@@ -569,7 +536,7 @@ private struct InlineLineAccumulator {
                 parentPosition = InlinePosition(group: root, top: -strut, baseline: 0)
             }
 
-            let height = atomic ? atomicHeight(box) + box.margin.vertical : box.lineHeight
+            let height = atomic ? box.frame.height + box.margin.vertical : box.lineHeight
             let baseline = atomic ? inlineBaseline(box) : box.fontMetrics.baseline(lineHeight: height)
             var group = parentPosition.group
             let top: Double
@@ -616,7 +583,7 @@ private struct InlineLineAccumulator {
     }
 
     private func inlineBaseline(_ box: Box) -> Double {
-        let height = atomicHeight(box)
+        let height = box.frame.height
         if box.display == "inline-flex" || box.display == "inline-grid", let first = box.firstBaseline {
             return box.margin.top + first
         }

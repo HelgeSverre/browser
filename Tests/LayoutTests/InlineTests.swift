@@ -8,6 +8,32 @@ import Testing
 
 @Suite("Inline layout")
 struct InlineTests {
+    @Test func blockDescendantsSplitInlineAncestorsAndResumeTheLine() throws {
+        let line = render(
+            "<span>a<span><span style='display:block;height:37px'></span></span>b</span>",
+            style: "line-height:20px"
+        )
+        let before = try #require(line.runs.first { $0.text == "a" })
+        let after = try #require(line.runs.first { $0.text == "b" })
+        #expect(after.origin.x == before.origin.x)
+        #expect(after.origin.y - before.origin.y == 57)
+    }
+
+    @Test func radioButtonUsesNativeSizeOnlyForAutomaticDimensions() throws {
+        let document = HTMLParser.parse(
+            "<input type=RADIO><input type=radio style='appearance:none'><input type=radio style='width:22px'>"
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: "body{margin:0}",
+            viewport: CGSize(width: 160, height: 60)
+        )
+        let controls = document.descendants.filter { $0.tag == "input" }
+        let frames = controls.compactMap { result.frames[ObjectIdentifier($0)] }
+        #expect(frames.map(\.size) == [CGSize(width: 13, height: 13), .zero, CGSize(width: 22, height: 13)])
+        #expect(frames.map(\.minX) == [5, 26, 34])
+    }
+
     @Test(arguments: [100, 131])
     func centerAlignmentYieldsToAuthorStyles(width: Int) throws {
         let line = render("<center>AA</center><center style='text-align:right'>AA</center>", width: width)

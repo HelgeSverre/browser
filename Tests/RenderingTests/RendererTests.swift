@@ -10,6 +10,25 @@ import XCTest
 @testable import Rendering
 
 final class RendererTests: XCTestCase {
+    func testRadioButtonCheckedStateAndAuthorAppearance() throws {
+        let document = HTMLParser.parse(
+            "<input type=radio><input type=radio checked><input type=radio checked style='appearance:none'>"
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0; background:lime }
+                input { margin:0; width:20px; height:20px; vertical-align:top; accent-color:red }
+                """,
+            viewport: CGSize(width: 60, height: 20)
+        ).displayList
+        let image = try SoftwareRenderer.render(list)
+        XCTAssertEqual(pixel(image, x: 0, y: 0), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(image, x: 10, y: 10), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(image, x: 30, y: 10), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 50, y: 10), [0, 255, 0, 255])
+    }
+
     func testTiledImagesRetainPhaseAndPixelOrder() throws {
         let tile = try rgbaImage(
             width: 2,

@@ -10,7 +10,7 @@ extension Engine {
         var context = FloatContext(width: width)
         var y = 0.0
         var adjoining = AdjoiningMargins()
-        var inlineRun: [Box] = []
+        var inlineRun: [(Box, InlineContext?)] = []
         var hasInFlowBox = false
 
         func flushInlineRun() {
@@ -31,7 +31,7 @@ extension Engine {
             inlineRun.removeAll(keepingCapacity: true)
         }
 
-        for child in box.children where !child.outOfFlow {
+        func visit(_ child: Box, parent: InlineContext? = nil) {
             // Float participation is determined before inline collection.
             // CSS 2.2 blockifies an inline-level floated box, so an inline
             // `span { float:left }` establishes a block-level float rather
@@ -43,11 +43,21 @@ extension Engine {
                 // margin box. The float remains out of flow, so retain the
                 // pending margin for a later ordinary sibling.
                 placeFloat(child, in: &context, at: y + adjoining.value, height: height)
-                continue
+                return
+            }
+            // CSS 2 §9.2.1.1: an in-flow block splits the surrounding inline
+            // ancestors. Keep the original tree for painting and positioning,
+            // and carry the inline context only for the runs on either side.
+            if child.display == "inline", !child.isReplaced, !child.isTable,
+                child.node.tag != "#text", child.node.tag != "br"
+            {
+                let inlineParent = InlineContext(child, parent: parent)
+                for item in child.children where !item.outOfFlow { visit(item, parent: inlineParent) }
+                return
             }
             if child.display.hasPrefix("inline") || child.node.tag == "#text" {
-                inlineRun.append(child)
-                continue
+                inlineRun.append((child, parent))
+                return
             }
             flushInlineRun()
 
@@ -68,7 +78,7 @@ extension Engine {
                     grandchild.frame.origin.y -= origin.y
                 }
                 adjoining.include(margin.bottom)
-                continue
+                return
             }
 
             // A normal-flow block box keeps its containing block's width and
@@ -99,6 +109,7 @@ extension Engine {
             }
             adjoining.include(margin.bottom)
         }
+        for child in box.children where !child.outOfFlow { visit(child) }
         flushInlineRun()
 
         let containsFloats =
