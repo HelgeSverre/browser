@@ -77,14 +77,11 @@ extension AcidTests {
         // Bound both virtual time and real work even if a callback reschedules indefinitely.
         let start = ContinuousClock.now
         let clock = Mutex(start)
-        try await page.prepare(session: session, now: { clock.withLock { $0 } })
-        let root = try #require(page.document.descendants.first { $0.tag == "html" })
         // Observe the same queued messages as WPT's numbered-tests.html. No scripts are added to the page.
-        let bridge = try #require(page.scripts)
         var count: Int?
         var outcomes: [Acid3Progress.Outcome] = []
-        let listener = bridge.windowTarget.addEventListener("message") { [weak bridge] event in
-            guard case .object(let data) = bridge?.wrap(event)["data"] else { return }
+        let listener = page.windowTarget.addEventListener("message") { [weak page] event in
+            guard case .object(let data) = page?.scripts?.wrap(event)["data"] else { return }
             if case .number(let total) = data["num_tests"] {
                 count = Int(exactly: total)
             } else if case .number(let index) = data["test"], let test = Int(exactly: index),
@@ -95,7 +92,9 @@ extension AcidTests {
                 )
             }
         }
-        defer { bridge.windowTarget.removeEventListener("message", token: listener) }
+        defer { page.windowTarget.removeEventListener("message", token: listener) }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        let root = try #require(page.document.descendants.first { $0.tag == "html" })
         var tasks = 0
         var timedOut = false
         func waiting() -> Bool {

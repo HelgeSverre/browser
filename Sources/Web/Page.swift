@@ -15,6 +15,8 @@ public final class Page {
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
+    // Native observers can subscribe before script and frame loads start dispatching events.
+    private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
@@ -318,6 +320,7 @@ public final class Page {
             scripting && scriptingEnabled
             ? ScriptBridge(
                 document: document,
+                windowTarget: windowTarget,
                 authorSheets: authorSheets,
                 url: url,
                 policy: policy,

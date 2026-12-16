@@ -41,7 +41,7 @@ final class ScriptBridge {
         }
     }
     var titleChanged = false
-    let windowTarget = DOMEventTarget()
+    let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
     var readyState: ReadyState = .loading
     let events: EventInterfaces
@@ -73,6 +73,7 @@ final class ScriptBridge {
 
     init(
         document: Node,
+        windowTarget: DOMEventTarget = DOMEventTarget(),
         authorSheets: DocumentStyleSheets,
         url: URL,
         policy: ScriptPolicy,
@@ -83,6 +84,7 @@ final class ScriptBridge {
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
         self.policy = policy
+        self.windowTarget = windowTarget
         timers = ScriptTimers(now: now)
         self.document = document
         self.authorSheets = authorSheets
