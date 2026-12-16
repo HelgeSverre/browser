@@ -1,8 +1,48 @@
-import CSS
 import DOM
 import Testing
 
+@testable import CSS
+
 @Suite struct SelectorTests {
+    @Test func nestedSelectorsReuseParentsAndNormalizeImplicitDescendants() throws {
+        let document = Node(tag: "#document")
+        let wrapper = Node(tag: "div", attributes: ["class": "wrapper"])
+        let section = Node(tag: "section", attributes: ["id": "primary", "class": "active"])
+        let direct = Node(tag: "p", attributes: ["class": "item"])
+        let nestedWrapper = Node(tag: "div")
+        let indirect = Node(tag: "p", attributes: ["class": "item"])
+        document.append(wrapper)
+        wrapper.append(section)
+        section.append(direct)
+        section.append(nestedWrapper)
+        nestedWrapper.append(indirect)
+
+        let parents = Selector.list(".notice, #primary")
+        let descendant = try #require(Selector.nestedList(".item", parents: parents).first)
+        let child = try #require(Selector.nestedList("> .item", parents: parents).first)
+        let sameElement = try #require(Selector.nestedList("&.active", parents: parents).first)
+        let ancestorBeforeParent = try #require(Selector.nestedList(".wrapper &", parents: parents).first)
+        let generated = try #require(Selector.nestedList("&::before", parents: parents).first)
+
+        #expect(descendant.matches(direct))
+        #expect(descendant.matches(indirect))
+        #expect(child.matches(direct))
+        #expect(!child.matches(indirect))
+        #expect(sameElement.matches(section))
+        #expect(ancestorBeforeParent.matches(section))
+        #expect(generated.pseudoElement == "before")
+        #expect(sameElement.specificity == 10_100)
+        #expect(Selector.list("&.active").isEmpty)
+        #expect(Selector.nestedList("& >", parents: parents).isEmpty)
+        #expect(Selector.nestedList("&", parents: []).isEmpty)
+        #expect(
+            ElementSelector.serializedNested(".item, > .item, &.active")
+                == "& .item, & > .item, &.active"
+        )
+        #expect(ElementSelector.serializedNested(".wrapper &") == ".wrapper &")
+        #expect(ElementSelector.serializedNested("& >") == nil)
+    }
+
     @Test func selectorRelationships() {
         let root = Node(tag: "div")
         let span = Node(tag: "span")
