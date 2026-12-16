@@ -1,10 +1,12 @@
 import AppKit
 import Carbon.HIToolbox
+import DOM
 import Networking
 import Synchronization
 import Testing
 
 @testable import Browser
+@testable import Web
 
 @MainActor
 @Suite("Browser viewport", .serialized)
@@ -135,6 +137,74 @@ struct ViewportTests {
         #expect(viewport.frameData?.request.scroll == 0)
         try #require(window.makeFirstResponder(nil))
         #expect(viewport.focusedTargetID == nil)
+    }
+
+    @Test func inlineFramesRoutePointerAndTabTraversalAcrossDocumentBoundaries() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 240, height: 140),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let viewport = Viewport()
+        window.contentView = viewport
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        <style>body{margin:0}iframe{display:block;width:100px;height:24px;border:0}</style>
+        <a href="/before">Before</a>
+        <iframe srcdoc='<style>body{margin:0}a{display:block;height:12px}</style><a href="/inside">Inside</a><a href="/second">Second</a>'></iframe>
+        <a href="/after">After</a>
+        """.write(to: file, atomically: true, encoding: .utf8)
+        _ = try await viewport.content.navigate(to: file)
+        var activated: [String] = []
+        viewport.onLink = { href, _ in activated.append(href) }
+        viewport.startPage()
+        await viewport.drawing?.value
+        try #require(window.makeFirstResponder(viewport))
+        let first = try #require(viewport.frameData)
+        #expect(first.focusTargets.map(\.href) == ["/before", "/inside", "/second", "/after"])
+        let before = try #require(first.focusTargets.first)
+        let inside = try #require(first.focusTargets.dropFirst().first)
+        let second = try #require(first.focusTargets.dropFirst(2).first)
+        let after = try #require(first.focusTargets.last)
+        let childLink = try #require(
+            first.inputRegions.filter {
+                $0.documentID != first.documentID && $0.focusID == inside.id
+                    && $0.rect.intersects(first.documentViewports.first!.rect)
+            }.min { $0.rect.minY < $1.rect.minY }
+        )
+        try click(viewport, at: childLink.rect)
+        await viewport.pageTasks?.value
+        #expect(activated == ["/inside"])
+
+        viewport.moveFocus(.backward)
+        await viewport.pageTasks?.value
+        #expect(viewport.focusedTargetID == before.id)
+        viewport.moveFocus(.forward)
+        await viewport.pageTasks?.value
+        #expect(viewport.focusedTargetID == inside.id)
+        viewport.moveFocus(.forward)
+        await viewport.pageTasks?.value
+        #expect(viewport.focusedTargetID == second.id)
+        viewport.moveFocus(.forward)
+        await viewport.pageTasks?.value
+        #expect(viewport.focusedTargetID == after.id)
+        viewport.moveFocus(.backward)
+        await viewport.pageTasks?.value
+        #expect(viewport.focusedTargetID == second.id)
+
+        viewport.pausePageTasks()
+        try "<a href='/replacement'>Replacement</a>".write(to: file, atomically: true, encoding: .utf8)
+        _ = try await viewport.content.navigate(to: file)
+        #expect(
+            try await viewport.content.nextTask(
+                input: DocumentInput(documentID: childLink.documentID, action: .focus(childLink.focusID))
+            ) == nil
+        )
     }
 
     private func makeBrowser() -> Browser {

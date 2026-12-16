@@ -1,4 +1,6 @@
+import CoreGraphics
 import DOM
+import Layout
 
 /// Only identities and input data cross the window/document actor boundary.
 package struct DocumentInput: Sendable {
@@ -17,13 +19,42 @@ package struct DocumentInput: Sendable {
         case key(KeyboardEventDetails, down: Bool)
     }
 
-    let documentID: ObjectIdentifier
+    package let documentID: ObjectIdentifier
     package let action: Action
 
     package init(documentID: ObjectIdentifier, action: Action) {
         self.documentID = documentID
         self.action = action
     }
+}
+
+/// A painted input target translated into the embedding viewport. The owning
+/// document remains an opaque identity to the window process.
+package struct DocumentHitRegion: Sendable {
+    package let documentID: ObjectIdentifier
+    package let nodeID: ObjectIdentifier?
+    package let focusID: ObjectIdentifier?
+    package let rect: CGRect
+    package let viewportOrigin: CGPoint
+    package let cursor: String
+
+    package func contains(_ point: CGPoint) -> Bool { rect.contains(point) }
+
+    package func mouse(_ mouse: MouseEventDetails) -> MouseEventDetails {
+        var result = mouse
+        result.clientX -= viewportOrigin.x
+        result.clientY -= viewportOrigin.y
+        return result
+    }
+}
+
+/// A document viewport is enough to route wheel input; no child DOM object or
+/// layout object leaves the web process.
+package struct DocumentViewport: Sendable {
+    package let documentID: ObjectIdentifier
+    package let rect: CGRect
+
+    package func contains(_ point: CGPoint) -> Bool { rect.contains(point) }
 }
 
 /// Owns the pointer paths, including the original press while dragging. A

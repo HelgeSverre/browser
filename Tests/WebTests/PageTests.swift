@@ -1567,4 +1567,52 @@ import Web
 
         #expect(page.inlineFrameCount == 32)
     }
+
+    @Test func inlineFrameRoutesInputScrollAndSequentialFocusWithoutRetainingRemovedDocuments() async throws {
+        let page = Page(
+            html: """
+                <style>body{margin:0}iframe{display:block;width:80px;height:12px;border:0}</style>
+                <a href="/before">Before</a>
+                <iframe srcdoc='<style>body{margin:0}div{height:30px}a{display:block;height:12px}</style><a href="/inside">Inside</a><div></div><a href="/after-scroll">After</a>'></iframe>
+                <a href="/after">After</a>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let viewport = CGSize(width: 120, height: 80)
+        let first = page.layout(viewport: viewport)
+        let focus = page.compositedFocusTargets(in: first).focus
+        #expect(focus.count == 4)
+        #expect(focus.map(\.href) == ["/before", "/inside", "/after-scroll", "/after"])
+
+        let inside = try #require(page.inputRegions(in: first).last { $0.nodeID != nil && $0.rect.minY < 20 })
+        var mouse = MouseEventDetails()
+        mouse.clientX = inside.rect.midX
+        mouse.clientY = inside.rect.midY
+        let down = DocumentInput(
+            documentID: inside.documentID,
+            action: .pointer(.down, target: inside.nodeID, focus: inside.focusID, mouse: inside.mouse(mouse))
+        )
+        let up = DocumentInput(
+            documentID: inside.documentID,
+            action: .pointer(.up, target: inside.nodeID, focus: inside.focusID, mouse: inside.mouse(mouse))
+        )
+        _ = try await page.runDueTask(session: BrowserSession(), input: down)
+        #expect(try await page.runDueTask(session: BrowserSession(), input: up)?.link?.href == "/inside")
+
+        let child = try #require(page.documentViewports(in: first).first)
+        #expect(page.scrollInlineDocument(child.documentID, by: 30))
+        let scrolled = page.layout(viewport: viewport)
+        #expect(
+            page.inputRegions(in: scrolled).contains {
+                $0.nodeID != nil
+                    && $0.rect.intersects(try! #require(page.documentViewports(in: scrolled).first).rect)
+            }
+        )
+
+        let iframe = try #require(page.document.descendants.first { $0.tag == "iframe" })
+        #expect(iframe.parent?.remove(iframe) == true)
+        _ = page.layout(viewport: viewport)
+        #expect(try await page.runDueTask(session: BrowserSession(), input: up) == nil)
+    }
 }

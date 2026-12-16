@@ -26,8 +26,16 @@ struct ViewportInput {
 }
 
 extension Frame {
-    func hit(at point: CGPoint) -> HitRegion? {
-        hitRegions.last { $0.contains(point) }
+    func hit(at point: CGPoint) -> DocumentHitRegion? {
+        inputRegions.last { $0.contains(point) }
+    }
+
+    func viewport(at point: CGPoint) -> DocumentViewport? {
+        documentViewports.last { $0.contains(point) }
+    }
+
+    func documentID(forFocusTarget id: ObjectIdentifier) -> ObjectIdentifier? {
+        focusDocuments[id]
     }
 }
 

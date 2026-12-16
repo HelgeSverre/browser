@@ -17,6 +17,8 @@ public struct LayoutResult {
     public var frames: [ObjectIdentifier: CGRect]
     /// Content rectangles available to embedded documents after replacement sizing.
     public var embeddedViewports: [ObjectIdentifier: CGRect]
+    /// Embedded document paint order, used when their visible areas overlap.
+    public internal(set) var embeddedViewportOrder: [ObjectIdentifier] = []
     public var contentHeight: Double
     public var links: [LinkRegion]
     public internal(set) var focusTargets: [FocusTarget] = []
