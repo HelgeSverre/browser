@@ -434,6 +434,27 @@ struct StyleSheetTests {
         #expect(style["content"] == #""var(--literal)""#)
         #expect(style["color"] == "red")
     }
+
+    @Test("custom-property substitution preserves adjacent token boundaries")
+    func customPropertySubstitutionSeparatesRetokenizedValues() {
+        let node = Node(tag: "div", attributes: ["class": "sample"])
+        let sheet = StyleSheet(
+            """
+            .sample {
+              --word: north; --number: 12; --unit: px; --symbol: /;
+              --combined: var(--word)var(--number); --dimension: var(--number)var(--unit);
+              --comment: var(--symbol)*; --string: 'north'var(--word);
+            }
+            """,
+            viewportWidth: 320
+        )
+        let style = sheet.style(for: node)
+
+        #expect(style["--combined"] == "north/**/12")
+        #expect(style["--dimension"] == "12/**/px")
+        #expect(style["--comment"] == "//**/*")
+        #expect(style["--string"] == "'north'north")
+    }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {

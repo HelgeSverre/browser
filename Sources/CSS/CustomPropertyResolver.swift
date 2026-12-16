@@ -68,9 +68,10 @@ struct CustomPropertyResolver {
                 replacement = substitute(fallback, depth: depth + 1)
             }
             if let replacement {
-                output += value[cursor..<start]
-                guard output.utf8.count + replacement.utf8.count <= 131_072 else { return nil }
-                output += replacement
+                guard output.appendSerialized(value[cursor..<start]), output.appendSerialized(replacement)
+                else {
+                    return nil
+                }
             } else {
                 // Later references can still put other properties in this cycle.
                 invalid = true
@@ -79,9 +80,125 @@ struct CustomPropertyResolver {
         }
         guard !invalid else { return nil }
         if count == 0 { return value }
-        output += value[cursor...]
+        guard output.appendSerialized(value[cursor...]) else { return nil }
         return output.utf8.count <= 131_072 ? output : nil
     }
+}
+
+extension String {
+    /// CSS Variables substitutes component values, then serializes the combined
+    /// token list. Directly concatenating two serialized values can create a
+    /// different token, such as an identifier or a dimension. A preserved
+    /// comment is the shortest unambiguous separator.
+    fileprivate mutating func appendSerialized<S: StringProtocol>(_ fragment: S) -> Bool
+    where S.SubSequence == Substring {
+        let incoming = String(fragment)
+        guard !incoming.isEmpty else { return true }
+        guard !isEmpty else {
+            self = incoming
+            return utf8.count <= 131_072
+        }
+
+        let left = trimmingTrailingBoundaryTrivia()
+        let right = incoming.trimmingLeadingBoundaryTrivia()
+        self = left
+        guard !right.isEmpty else { return utf8.count <= 131_072 }
+        if needsSerializedSeparator(after: left, before: right) { append("/**/") }
+        append(right)
+        return utf8.count <= 131_072
+    }
+
+    private func trimmingLeadingBoundaryTrivia() -> String {
+        var index = startIndex
+        while index < endIndex, self[index] == "/", let close = commentEnd(startingAt: index) {
+            index = close == endIndex ? endIndex : self.index(after: close)
+        }
+        return String(self[index...])
+    }
+
+    private func trimmingTrailingBoundaryTrivia() -> String {
+        var lastContent = startIndex
+        var index = startIndex
+        var quote: Character?
+        var escaped = false
+
+        while index < endIndex {
+            let character = self[index]
+            if escaped {
+                escaped = false
+                lastContent = self.index(after: index)
+                index = self.index(after: index)
+                continue
+            }
+            if let activeQuote = quote {
+                if character == "\\" { escaped = true }
+                if character == activeQuote { quote = nil }
+                lastContent = self.index(after: index)
+                index = self.index(after: index)
+                continue
+            }
+            if character == "\"" || character == "'" {
+                quote = character
+                lastContent = self.index(after: index)
+                index = self.index(after: index)
+            } else if character == "/", let close = commentEnd(startingAt: index) {
+                index = close == endIndex ? endIndex : self.index(after: close)
+            } else {
+                lastContent = self.index(after: index)
+                index = self.index(after: index)
+            }
+        }
+        return String(self[..<lastContent])
+    }
+
+    private func commentEnd(startingAt start: Index) -> Index? {
+        let slash = index(after: start)
+        guard slash < endIndex, self[slash] == "*" else { return nil }
+        var cursor = index(after: slash)
+        while cursor < endIndex {
+            guard self[cursor] == "*" else {
+                cursor = index(after: cursor)
+                continue
+            }
+            let next = index(after: cursor)
+            if next < endIndex, self[next] == "/" { return next }
+            cursor = next
+        }
+        return endIndex
+    }
+}
+
+private func needsSerializedSeparator(after left: String, before right: String) -> Bool {
+    guard let previous = left.last, let next = right.first else { return false }
+    if previous == ")" || previous == "]" || previous == "}" || previous == "\"" || previous == "'" {
+        return false
+    }
+    if next == "\"" || next == "'" { return false }
+    if previous == "/" && next == "*" { return true }
+
+    let nextName = isCSSNameCodePoint(next)
+    let nextNumber = startsCSSNumber(right)
+    if isCSSNameCodePoint(previous) {
+        return nextName || next == "(" || next == "-" || nextNumber
+    }
+    if previous == "@" || previous == "#" { return nextName || next == "-" }
+    if previous == "-" { return nextName || next == "-" || nextNumber || next == ">" }
+    if previous == "." || previous == "+" { return nextNumber }
+    if previous.isNumber { return nextName || next.isNumber || next == "." || next == "%" }
+    return false
+}
+
+private func isCSSNameCodePoint(_ character: Character) -> Bool {
+    character == "_" || character == "\\" || character == "-" || character.isLetter || !character.isASCII
+}
+
+private func startsCSSNumber(_ source: String) -> Bool {
+    guard let first = source.first else { return false }
+    if first.isNumber { return true }
+    if first == "." { return source.dropFirst().first?.isNumber == true }
+    guard first == "+" || first == "-" else { return false }
+    let rest = source.dropFirst()
+    return rest.first?.isNumber == true || (rest.first == "." && rest.dropFirst().first?.isNumber == true)
 }
 
 private func isCustomPropertyReference(_ name: String) -> Bool {
