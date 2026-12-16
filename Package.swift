@@ -10,6 +10,7 @@ let package = Package(
         .executable(name: "SpecGen", targets: ["SpecGen"]),
     ],
     targets: [
+        .target(name: "Commands"),
         .target(name: "DOM"),
         .target(name: "HTML", dependencies: ["DOM"]),
         .target(name: "CSS", dependencies: ["DOM"]),
@@ -29,6 +30,7 @@ let package = Package(
         .executableTarget(name: "Browser", dependencies: ["Web", "Rendering", "Networking", "Layout", "DOM"]),
         .executableTarget(name: "Snapshot", dependencies: ["Web", "Layout", "Rendering", "PixelTest"]),
         .executableTarget(name: "SpecGen"),
+        .testTarget(name: "CommandsTests", dependencies: ["Commands"]),
         .testTarget(name: "HTMLTests", dependencies: ["HTML", "DOM"]),
         .testTarget(name: "CSSTests", dependencies: ["CSS", "DOM"]),
         .testTarget(
