@@ -9,11 +9,15 @@ struct CustomPropertyResolver {
     }
 
     private let values: [String: String]
+    private let registrations: [String: PropertyRegistration]
     private var states: [String: State] = [:]
     private var path: [String] = []
     private var cyclic: Set<String> = []
 
-    init(values: [String: String]) { self.values = values }
+    init(values: [String: String], registrations: [String: PropertyRegistration] = [:]) {
+        self.values = values
+        self.registrations = registrations
+    }
 
     mutating func resolve(_ name: String, depth: Int = 0) -> String? {
         switch states[name] {
@@ -25,7 +29,7 @@ struct CustomPropertyResolver {
             return nil
         case nil: break
         }
-        guard let value = values[name] else { return nil }
+        guard let value = values[name] ?? registrations[name]?.initialValue else { return nil }
         states[name] = .evaluating(path.count)
         path.append(name)
         let replacement = substitute(value, depth: depth)

@@ -5,6 +5,8 @@ import Foundation
 /// Values are preserved as CSS text because parsing every CSS value belongs to the layout and paint layers.
 public struct StyleSheet: Sendable {
     private let rulesByKey: [String: [SelectorRule]]
+    private let registrationRules: [RegisteredPropertyRule]
+    private var registeredProperties: [String: PropertyRegistration]
     package private(set) var userActions: UserActionState = []
     private var generatedElements = Set<String>()
     private var viewportWidth: Double
@@ -14,6 +16,7 @@ public struct StyleSheet: Sendable {
     public func resized(to width: Double) -> StyleSheet {
         var updated = self
         updated.viewportWidth = width
+        updated.registeredProperties = Self.activeRegistrations(updated.registrationRules, at: width)
         return updated
     }
 
@@ -21,6 +24,7 @@ public struct StyleSheet: Sendable {
     /// hidden elements. Between boundaries reflow can reuse the cascaded styles.
     public func mediaChanges(at width: Double) -> Bool {
         guard width != viewportWidth else { return false }
+        if registeredProperties != Self.activeRegistrations(registrationRules, at: width) { return true }
         return rulesByKey.values.contains { rules in
             rules.contains { rule in
                 guard let media = rule.media else { return false }
@@ -31,8 +35,10 @@ public struct StyleSheet: Sendable {
 
     public init(_ css: String, viewportWidth: Double) {
         self.viewportWidth = viewportWidth
-        let rules = CSSParser(css, viewportWidth: viewportWidth).parse()
-        rulesByKey = Self.index(rules, actions: &userActions, generated: &generatedElements)
+        let parsed = CSSParser(css, viewportWidth: viewportWidth).parse()
+        registrationRules = parsed.registrations
+        registeredProperties = Self.activeRegistrations(parsed.registrations, at: viewportWidth)
+        rulesByKey = Self.index(parsed.rules, actions: &userActions, generated: &generatedElements)
     }
 
     /// Builds a sheet with an explicit user-agent origin. User-agent normal rules
@@ -42,7 +48,9 @@ public struct StyleSheet: Sendable {
         self.viewportWidth = viewportWidth
         let ua = CSSParser(userAgentCSS, viewportWidth: viewportWidth).parse(origin: .userAgent)
         let author = CSSParser(css, viewportWidth: viewportWidth).parse(origin: .author)
-        rulesByKey = Self.index(ua + author, actions: &userActions, generated: &generatedElements)
+        registrationRules = ua.registrations + author.registrations
+        registeredProperties = Self.activeRegistrations(registrationRules, at: viewportWidth)
+        rulesByKey = Self.index(ua.rules + author.rules, actions: &userActions, generated: &generatedElements)
     }
 
     /// Returns computed textual values. Custom properties are included so a caller can inherit them.
@@ -111,13 +119,31 @@ public struct StyleSheet: Sendable {
         for property in inheritedProperties {
             if let value = parent[property] { result[property] = value }
         }
-        // Custom properties inherit universally, including properties unknown to this implementation.
+        // Unregistered custom properties inherit universally. A registration can
+        // opt out while still exposing its initial value to var().
         for (name, value) in parent where name.hasPrefix("--") {
-            result[name] = value
+            if registeredProperties[name]?.inherits ?? true { result[name] = value }
         }
         for (name, choices) in candidates {
             guard let winner = choices.max(by: { $0.precedes($1) }) else { continue }
             let keyword = winner.declaration.value.lowercased()
+            if name.hasPrefix("--"), let registration = registeredProperties[name] {
+                switch keyword {
+                case "inherit":
+                    setCustomProperty(name, to: parent[name] ?? registration.initialValue, in: &result)
+                case "initial":
+                    setCustomProperty(name, to: registration.initialValue, in: &result)
+                case "unset":
+                    let value =
+                        registration.inherits
+                        ? parent[name] ?? registration.initialValue : registration.initialValue
+                    setCustomProperty(name, to: value, in: &result)
+                default:
+                    result[name] = winner.declaration.value
+                    if keyword.contains("var(") { deferred.append(winner.declaration) }
+                }
+                continue
+            }
             switch keyword {
             case "inherit":
                 if let inherited = parent[name] {
@@ -139,7 +165,7 @@ public struct StyleSheet: Sendable {
             }
         }
         guard !deferred.isEmpty else { return result }
-        var resolver = CustomPropertyResolver(values: result)
+        var resolver = CustomPropertyResolver(values: result, registrations: registeredProperties)
         // A shorthand with var() participates in the cascade as individual
         // longhands, but its token stream can only be parsed after substitution.
         var expansions: [String: [Declaration]] = [:]
@@ -204,6 +230,15 @@ public struct StyleSheet: Sendable {
         return index
     }
 
+    private static func activeRegistrations(
+        _ rules: [RegisteredPropertyRule],
+        at width: Double
+    ) -> [String: PropertyRegistration] {
+        rules.reduce(into: [:]) { registrations, rule in
+            if rule.mediaMatches(width) { registrations[rule.name] = rule.registration }
+        }
+    }
+
     private func matchingRules(for node: Node) -> [SelectorRule] {
         var keys = ["*"]
         if let id = node["id"], !id.isEmpty { keys.append("i:\(id)") }
@@ -212,6 +247,14 @@ public struct StyleSheet: Sendable {
         }
         keys.append("t:\(node.tag.lowercased())")
         return keys.flatMap { rulesByKey[$0] ?? [] }.sorted { $0.sourceOrder < $1.sourceOrder }
+    }
+}
+
+private func setCustomProperty(_ name: String, to value: String?, in values: inout [String: String]) {
+    if let value {
+        values[name] = value
+    } else {
+        values.removeValue(forKey: name)
     }
 }
 
@@ -323,6 +366,30 @@ private struct Rule: Sendable {
     let origin: Origin
     func mediaMatches(_ width: Double) -> Bool { media?.matches(width) ?? true }
 }
+
+struct PropertyRegistration: Sendable, Equatable {
+    let inherits: Bool
+    let initialValue: String?
+}
+
+private struct RegisteredPropertyRule: Sendable {
+    let name: String
+    let registration: PropertyRegistration
+    let media: MediaQuery?
+
+    func mediaMatches(_ width: Double) -> Bool { media?.matches(width) ?? true }
+}
+
+private struct ParsedStyleSheet: Sendable {
+    var rules: [Rule] = []
+    var registrations: [RegisteredPropertyRule] = []
+
+    static func += (lhs: inout ParsedStyleSheet, rhs: ParsedStyleSheet) {
+        lhs.rules += rhs.rules
+        lhs.registrations += rhs.registrations
+    }
+}
+
 private struct SelectorRule: Sendable {
     let selector: Selector
     let declarations: [Declaration]
@@ -585,7 +652,7 @@ private struct CSSParser {
         self.viewportWidth = viewportWidth
     }
 
-    func parse(origin: Origin = .author) -> [Rule] {
+    func parse(origin: Origin = .author) -> ParsedStyleSheet {
         var layers = LayerRegistry()
         return parseRules(input, layer: .unlayered, media: nil, layers: &layers, origin: origin, depth: 0)
     }
@@ -597,9 +664,9 @@ private struct CSSParser {
         layers: inout LayerRegistry,
         origin: Origin,
         depth: Int
-    ) -> [Rule] {
-        guard depth < Self.maximumRuleNesting else { return [] }
-        var rules: [Rule] = []
+    ) -> ParsedStyleSheet {
+        guard depth < Self.maximumRuleNesting else { return ParsedStyleSheet() }
+        var parsed = ParsedStyleSheet()
         var index = source.startIndex
         while let boundary = ruleBoundary(in: source, from: index) {
             let prelude = source[index..<boundary].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -628,7 +695,7 @@ private struct CSSParser {
             if keyword == "@media" {
                 let query = MediaQuery(String(suffix))
                 let combined = media.map { $0.combined(with: query) } ?? query
-                rules += parseRules(
+                parsed += parseRules(
                     body,
                     layer: layer,
                     media: combined,
@@ -639,7 +706,7 @@ private struct CSSParser {
             } else if isLayer {
                 let name = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let child = layers.resolve(name, in: layer) else { continue }
-                rules += parseRules(
+                parsed += parseRules(
                     body,
                     layer: child,
                     media: media,
@@ -647,11 +714,17 @@ private struct CSSParser {
                     origin: origin,
                     depth: depth + 1
                 )
+            } else if let propertyName = registeredPropertyName(in: prelude) {
+                if let registration = Self.propertyRegistration(in: body) {
+                    parsed.registrations.append(
+                        RegisteredPropertyRule(name: propertyName, registration: registration, media: media)
+                    )
+                }
             } else if !prelude.hasPrefix("@") {
                 let declarations = Self.declarations(body)
                 let selectors = Selector.list(prelude)
                 if !selectors.isEmpty && !declarations.isEmpty {
-                    rules.append(
+                    parsed.rules.append(
                         Rule(
                             selectors: selectors,
                             declarations: declarations,
@@ -663,7 +736,52 @@ private struct CSSParser {
                 }
             }
         }
-        return rules
+        return parsed
+    }
+
+    private func registeredPropertyName(in prelude: String) -> String? {
+        let text = prelude.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard
+            text.count > 9,
+            text.prefix(9).lowercased() == "@property",
+            text[text.index(text.startIndex, offsetBy: 9)].isWhitespace
+        else { return nil }
+        let name = text.dropFirst(9).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isSupportedProperty(name), name.hasPrefix("--") else { return nil }
+        return name
+    }
+
+    private static func propertyRegistration(in body: String) -> PropertyRegistration? {
+        var syntax: String?
+        var inherits: Bool?
+        var initialValue: String?
+        for item in splitTopLevel(body, separator: ";") {
+            guard let colon = firstTopLevelColon(item) else { continue }
+            let name = item[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let value = item[item.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            switch name {
+            case "syntax":
+                syntax = String(value)
+            case "inherits":
+                switch value.lowercased() {
+                case "true": inherits = true
+                case "false": inherits = false
+                default: return nil
+                }
+            case "initial-value":
+                initialValue = String(value)
+            default:
+                continue
+            }
+        }
+        guard let syntax, isUniversalSyntax(syntax), let inherits else { return nil }
+        return PropertyRegistration(inherits: inherits, initialValue: initialValue)
+    }
+
+    private static func isUniversalSyntax(_ value: String) -> Bool {
+        guard value.count >= 2, let quote = value.first, quote == "\"" || quote == "'", value.last == quote
+        else { return false }
+        return value.dropFirst().dropLast() == "*"
     }
 
     static func declarations(_ text: String) -> [Declaration] {
