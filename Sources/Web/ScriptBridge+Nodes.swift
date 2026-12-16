@@ -24,6 +24,7 @@ extension ScriptBridge {
     }
 
     func installNodeOperations(on object: JSObject, node: Node) {
+        installNodeTraversal(on: object, node: node)
         object.defineAccessor(
             "parentNode",
             getter: { [weak self, weak node] in

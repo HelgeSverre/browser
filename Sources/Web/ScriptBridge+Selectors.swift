@@ -95,7 +95,7 @@ extension ScriptBridge {
 
     /// NodeList snapshots and live HTMLCollections share indexed access. The
     /// caller supplies a frozen list or a query against the current document.
-    private func makeCollection(named: Bool = true, nodes: @escaping () -> [Node]) -> JSValue {
+    func makeCollection(named: Bool = true, nodes: @escaping () -> [Node]) -> JSValue {
         func namedItem(_ key: String) -> Node? {
             guard named, !key.isEmpty else { return nil }
             return nodes().first { $0["id"] == key || ($0.namespace == .html && $0["name"] == key) }
