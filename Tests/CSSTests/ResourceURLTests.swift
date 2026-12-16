@@ -10,6 +10,7 @@ struct ResourceURLTests {
         #expect(cssSerializedURL(#"url( "map.svg" )"#) == #"url("map.svg")"#)
         #expect(cssSerializedURL("url(icon\\20 file.svg)") == #"url("icon file.svg")"#)
         #expect(cssSerializedURL("url(icon.svg") == #"url("icon.svg")"#)
+        #expect(cssSerializedURL("url(\"a\\\nb.svg\")") == #"url("ab.svg")"#)
         #expect(cssSerializedURL("url(") == #"url("")"#)
     }
 
@@ -24,11 +25,13 @@ struct ResourceURLTests {
     func rejectsMalformedURLValues() {
         #expect(CSSPropertyValue.normalized(#"url("unterminated)"#, for: "background-image") == nil)
         #expect(CSSPropertyValue.normalized("url(file name.svg)", for: "background-image") == nil)
+        #expect(CSSPropertyValue.normalized("url(a b,c)", for: "background-image") == nil)
+        #expect(CSSPropertyValue.normalized("url(a),", for: "background-image") == nil)
         #expect(
             CSSPropertyValue.normalized(
                 "url(icon.svg), linear-gradient(red, blue)",
                 for: "background-image"
-            ) != nil
+            ) == #"url("icon.svg"), linear-gradient(red, blue)"#
         )
         #expect(CSSPropertyValue.normalized(#"linear-gradient(red, blue)"#, for: "background-image") != nil)
     }

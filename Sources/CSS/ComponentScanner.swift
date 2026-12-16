@@ -268,29 +268,31 @@ func cssUnescapeIdentifier(_ source: String) -> String? {
             continue
         }
 
-        let escaped = source.index(after: index)
-        guard escaped < source.endIndex, !isCSSNewline(source[escaped]) else { return nil }
-        if let first = cssHexValue(source[escaped]) {
-            var value = first
-            var count = 1
-            var cursor = source.index(after: escaped)
-            while cursor < source.endIndex, count < 6, let digit = cssHexValue(source[cursor]) {
-                value = value * 16 + digit
-                count += 1
-                cursor = source.index(after: cursor)
-            }
-            if cursor < source.endIndex, isCSSWhitespace(source[cursor]) {
-                cursor = source.index(after: cursor)
-            }
-            let scalar = Unicode.Scalar(value == 0 ? 0xFFFD : value) ?? "\u{FFFD}"
-            output.unicodeScalars.append(scalar)
-            index = cursor
-        } else {
-            output.append(source[escaped])
-            index = source.index(after: escaped)
-        }
+        guard let escaped = cssEscape(in: source, at: index) else { return nil }
+        output.append(escaped.character)
+        index = escaped.end
     }
     return output
+}
+
+/// Consumes a simple or hexadecimal escape and its optional whitespace terminator.
+/// The caller handles newlines and EOF according to the token being consumed.
+func cssEscape(in source: String, at slash: String.Index) -> (character: Character, end: String.Index)? {
+    let start = source.index(after: slash)
+    guard start < source.endIndex, !isCSSNewline(source[start]) else { return nil }
+    guard var value = cssHexValue(source[start]) else {
+        return (source[start], source.index(after: start))
+    }
+    var end = source.index(after: start)
+    var count = 1
+    while count < 6, end < source.endIndex, let digit = cssHexValue(source[end]) {
+        value = value * 16 + digit
+        count += 1
+        end = source.index(after: end)
+    }
+    if end < source.endIndex, isCSSWhitespace(source[end]) { end = source.index(after: end) }
+    let scalar = Unicode.Scalar(value == 0 ? 0xFFFD : value) ?? "\u{FFFD}"
+    return (Character(scalar), end)
 }
 
 private func cssHexValue(_ character: Character) -> UInt32? {
@@ -303,10 +305,10 @@ private func cssHexValue(_ character: Character) -> UInt32? {
     }
 }
 
-private func isCSSWhitespace(_ character: Character) -> Bool {
-    character == " " || character == "\t" || character == "\n" || character == "\r" || character == "\u{000C}"
+func isCSSWhitespace(_ character: Character) -> Bool {
+    character == " " || character == "\t" || isCSSNewline(character)
 }
 
-private func isCSSNewline(_ character: Character) -> Bool {
-    character == "\n" || character == "\r" || character == "\u{000C}"
+func isCSSNewline(_ character: Character) -> Bool {
+    character == "\n" || character == "\r" || character == "\r\n" || character == "\u{000C}"
 }

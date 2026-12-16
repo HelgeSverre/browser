@@ -14,11 +14,11 @@ package func cssResourceURLs(in css: String) -> [CSSResourceURL] {
     var index = css.startIndex
 
     while index < css.endIndex {
-        if css[index...].hasPrefix("/*") {
-            index = css[index...].range(of: "*/")?.upperBound ?? css.endIndex
+        if css[index] == "/", let end = css.cssCommentEnd(startingAt: index) {
+            index = end < css.endIndex ? css.index(after: end) : end
         } else if css[index] == "\"" || css[index] == "'" {
-            index = skipQuotedCSS(css, from: index) ?? css.endIndex
-        } else if beginsURLFunction(css, at: index), let url = parseURLFunction(css, from: index) {
+            index = quotedString(in: css, from: index)?.end ?? css.endIndex
+        } else if let url = parseURLFunction(css, from: index) {
             if !url.value.isEmpty, !url.value.hasPrefix("#") {
                 result.append(CSSResourceURL(range: index..<url.end, value: url.value))
             }
@@ -32,8 +32,8 @@ package func cssResourceURLs(in css: String) -> [CSSResourceURL] {
 
 /// CSSOM serializes a specified URL as a quoted URL function. This parser
 /// accepts EOF after an unquoted URL token, as required by CSS Syntax.
-package func cssSerializedURL(_ source: String) -> String? {
-    let input = source.trimmingCharacters(in: .cssWhitespace)
+func cssSerializedURL(_ source: String) -> String? {
+    let input = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
     guard let url = parseURLFunction(input, from: input.startIndex), url.end == input.endIndex else {
         return nil
     }
@@ -60,26 +60,19 @@ private func parseURLFunction(_ css: String, from start: String.Index) -> (value
     var index = css.index(start, offsetBy: 4)
     skipCSSWhitespace(css, &index)
 
-    if index == css.endIndex { return ("", index) }
-    if css[index] == "\"" || css[index] == "'" {
-        let quote = css[index]
-        guard let end = skipQuotedCSS(css, from: index), css[css.index(before: end)] == quote else {
-            return nil
-        }
-        let value = String(css[css.index(after: index)..<css.index(before: end)])
-        index = end
+    if index < css.endIndex, css[index] == "\"" || css[index] == "'" {
+        guard let string = quotedString(in: css, from: index) else { return nil }
+        index = string.end
         skipCSSWhitespace(css, &index)
-        guard index < css.endIndex, css[index] == ")" else { return nil }
-        return (decodeCSSEscapes(value), css.index(after: index))
+        guard index == css.endIndex || css[index] == ")" else { return nil }
+        return (string.value, index == css.endIndex ? index : css.index(after: index))
     }
 
-    let valueStart = index
-    var valueEnd = index
+    var value = ""
     while index < css.endIndex {
         let character = css[index]
         if character == ")" { break }
         if isCSSWhitespace(character) {
-            valueEnd = index
             skipCSSWhitespace(css, &index)
             guard index == css.endIndex || css[index] == ")" else { return nil }
             break
@@ -88,81 +81,64 @@ private func parseURLFunction(_ css: String, from start: String.Index) -> (value
             return nil
         }
         if character == "\\" {
-            guard let end = endOfCSSEscape(css, startingAt: index) else { return nil }
-            index = end
+            if css.index(after: index) == css.endIndex { return (value + "\u{FFFD}", css.endIndex) }
+            guard let escape = cssEscape(in: css, at: index) else { return nil }
+            value.append(escape.character)
+            index = escape.end
         } else {
+            value.append(character)
             index = css.index(after: index)
         }
-        valueEnd = index
     }
-
-    let value = String(css[valueStart..<valueEnd])
-    if index < css.endIndex, css[index] == ")" {
-        return (decodeCSSEscapes(value), css.index(after: index))
-    }
-    // EOF closes an unquoted URL token. The empty `url(` form is valid too.
-    return (decodeCSSEscapes(value), index)
+    return (value, index == css.endIndex ? index : css.index(after: index))
 }
 
 private func skipCSSWhitespace(_ source: String, _ index: inout String.Index) {
-    while index < source.endIndex, isCSSWhitespace(source[index]) {
-        index = source.index(after: index)
-    }
+    while index < source.endIndex, isCSSWhitespace(source[index]) { index = source.index(after: index) }
 }
 
-private func skipQuotedCSS(_ source: String, from opening: String.Index) -> String.Index? {
+private func quotedString(in source: String, from opening: String.Index) -> (
+    value: String, end: String.Index
+)? {
     let quote = source[opening]
+    var value = ""
     var index = source.index(after: opening)
     while index < source.endIndex {
-        if source[index] == "\\" {
+        let character = source[index]
+        if character == quote { return (value, source.index(after: index)) }
+        if isCSSNewline(character) { return nil }
+        if character == "\\" {
             let next = source.index(after: index)
-            guard next < source.endIndex, !isCSSNewline(source[next]) else { return nil }
-            index = source.index(after: next)
-        } else if source[index] == quote {
-            return source.index(after: index)
-        } else if isCSSNewline(source[index]) {
-            return nil
+            guard next < source.endIndex else { return nil }
+            if isCSSNewline(source[next]) {
+                index = source.index(after: next)
+            } else if let escape = cssEscape(in: source, at: index) {
+                value.append(escape.character)
+                index = escape.end
+            } else {
+                return nil
+            }
         } else {
+            value.append(character)
             index = source.index(after: index)
         }
     }
     return nil
 }
 
-private func decodeCSSEscapes(_ value: String) -> String {
-    cssUnescapeIdentifier(value) ?? value
-}
-
-/// Advances over a valid CSS escape, including the optional whitespace that
-/// terminates a hexadecimal escape.
-private func endOfCSSEscape(_ source: String, startingAt slash: String.Index) -> String.Index? {
-    var index = source.index(after: slash)
-    guard index < source.endIndex, !isCSSNewline(source[index]) else { return nil }
-    guard source[index].isHexDigit else { return source.index(after: index) }
-
-    var digits = 0
-    while index < source.endIndex, source[index].isHexDigit, digits < 6 {
-        index = source.index(after: index)
-        digits += 1
-    }
-    if index < source.endIndex, isCSSWhitespace(source[index]) {
-        index = source.index(after: index)
-    }
-    return index
-}
-
 private func serializeURLString(_ value: String) -> String {
-    value.reduce(into: "") { result, character in
-        switch character {
-        case "\\", "\"":
+    var result = ""
+    for scalar in value.unicodeScalars {
+        switch scalar.value {
+        case 0: result.append("\u{FFFD}")
+        case 1...31, 127: result += "\\\(String(scalar.value, radix: 16)) "
+        case 34, 92:
             result.append("\\")
-            result.append(character)
-        case "\n": result.append("\\A ")
-        case "\r": result.append("\\D ")
-        case "\u{000C}": result.append("\\C ")
-        default: result.append(character)
+            result.unicodeScalars.append(scalar)
+        default: result.unicodeScalars.append(scalar)
         }
     }
+    return result
 }
 
 private func isURLControl(_ character: Character) -> Bool {
@@ -171,14 +147,6 @@ private func isURLControl(_ character: Character) -> Bool {
     }
     return scalar.value <= 0x08 || scalar.value == 0x0B || (0x0E...0x1F).contains(scalar.value)
         || scalar.value == 0x7F
-}
-
-private func isCSSWhitespace(_ character: Character) -> Bool {
-    character == " " || character == "\t" || character == "\n" || character == "\r" || character == "\u{000C}"
-}
-
-private func isCSSNewline(_ character: Character) -> Bool {
-    character == "\n" || character == "\r" || character == "\u{000C}"
 }
 
 private func isCSSIdentifier(_ character: Character) -> Bool {
