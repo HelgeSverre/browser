@@ -700,7 +700,7 @@ import Web
             url: origin
         )
         try await page.prepare(session: session, now: { now })
-        #expect(page.diagnostics == [.scriptRuntimeFailure])
+        #expect(page.diagnostics == [.scriptResourceLimit])
         for _ in 0..<6 { _ = try await page.runDueTask(session: session) }
         #expect(page.title == "ticks......")
         #expect(page.nextTaskDeadline == now + .milliseconds(4))

@@ -498,6 +498,8 @@ public final class Page {
             record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure)
         } catch JSError.syntax {
             record(.scriptSyntaxFailure)
+        } catch JSError.budgetExceeded {
+            record(.scriptResourceLimit)
         } catch {
             record(.scriptRuntimeFailure)
         }

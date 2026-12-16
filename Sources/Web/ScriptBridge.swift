@@ -4,6 +4,12 @@ import HTML
 import JavaScript
 import Networking
 
+extension JSExecutionLimits {
+    /// A dense script can have many short tokens. With a 40-byte token and
+    /// an 8-byte source offset, this allows 12 MiB of entries at full capacity.
+    static let webContent = Self(maximumTokens: 256 * 1024)
+}
+
 /// Installs the browser host objects in a fresh realm per document.
 final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
@@ -13,7 +19,7 @@ final class ScriptBridge {
         let type: String
     }
 
-    let context = JSContext()
+    let context = JSContext(limits: .webContent)
     let document: Node
     let authorSheets: DocumentStyleSheets
     let timers: DocumentTimers
