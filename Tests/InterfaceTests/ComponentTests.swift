@@ -3,9 +3,16 @@ import Testing
 
 @testable import Interface
 
-/// The kit's controls, so that one test can cover each of them.
+/// How assistive technology or automation operates a component.
+enum ControlAction: Sendable {
+    case none, press, increment
+}
+
+/// Every kit component that is an accessibility element, so that one test can cover each of them.
 enum Control: String, CaseIterable, Sendable {
     case button, iconButton, tabItem, pill, itemButton, spinner
+    case textField, toggle, checkbox, radio, segmentedControl, slider, dropdown, tile, swatchPicker
+    case listPanel, menuPanel, treeView, panelSurface, card, settingsRow, sectionHeader, emptyState, tooltip
 
     @MainActor func make() -> NSView {
         switch self {
@@ -15,25 +22,91 @@ enum Control: String, CaseIterable, Sendable {
         case .pill: Pill("Work", hue: .orange, count: 4)
         case .itemButton: ItemButton("Docs", leading: .icon(.folder))
         case .spinner: Spinner()
+        case .textField: TextField("example.org", label: "Home page")
+        case .toggle: Switch(label: "Compact tabs", isOn: true)
+        case .checkbox: Checkbox("Open links in a new tab", isChecked: true)
+        case .radio: Radio("In the same group", isSelected: true)
+        case .segmentedControl: SegmentedControl(["Light", "Dark"], label: "Colour mode")
+        case .slider: Slider(label: "Page zoom", value: 0.5)
+        case .dropdown: Dropdown(["Top", "Bottom"], label: "Bookmarks position")
+        case .tile: Tile("Docs", leading: .letter("Docs", .blue))
+        case .swatchPicker: SwatchPicker(label: "Accent colour")
+        case .listPanel: ListPanel([.row(ListRow(id: 0, title: "Top"))], label: "Bookmarks position")
+        case .menuPanel:
+            ListPanel([.row(ListRow(id: 0, title: "New tab"))], label: "Window menu", semantics: .menu)
+        case .treeView: TreeView([TreeNode(id: 0, title: "Docs")], label: "Bookmarks")
+        case .panelSurface: PanelSurface(content: ListPanel(label: "Suggestions"))
+        case .card: Self.card()
+        case .settingsRow: SettingsRow("Compact tabs", help: "Shrink tabs to their icon.")
+        case .sectionHeader: SectionHeader("Favorites")
+        case .emptyState: EmptyState(title: "No favorites yet", message: "Pages you open often show up here.")
+        case .tooltip: TooltipView("Reload", shortcut: "⌘R")
         }
+    }
+
+    @MainActor private static func card() -> Card {
+        let card = Card(rows: [SettingsRow("Compact tabs")])
+        card.label = "Toolbar"
+        return card
+    }
+
+    /// The view that stands for the component in the accessibility tree.
+    /// A system text field is represented by its cell.
+    @MainActor func element(of view: NSView) -> any NSAccessibilityProtocol {
+        (view as? TextField)?.editor.cell ?? view
     }
 
     var role: NSAccessibility.Role {
         switch self {
-        case .button, .iconButton, .pill, .itemButton: .button
-        case .tabItem: .radioButton
+        case .button, .iconButton, .pill, .itemButton, .tile: .button
+        case .tabItem, .radio: .radioButton
         case .spinner: .progressIndicator
+        case .textField: .textField
+        case .toggle, .checkbox: .checkBox
+        case .segmentedControl, .swatchPicker: .radioGroup
+        case .slider: .slider
+        case .dropdown: .popUpButton
+        case .listPanel: .list
+        case .menuPanel: .menu
+        case .treeView: .outline
+        case .panelSurface, .card, .settingsRow, .emptyState: .group
+        case .sectionHeader, .tooltip: .staticText
         }
     }
 
-    var height: CGFloat {
+    /// Whether the component reports a value.
+    var hasValue: Bool {
         switch self {
-        case .button: 32
-        case .iconButton: 30
+        case .iconButton, .tabItem, .textField, .toggle, .checkbox, .radio, .segmentedControl, .slider,
+            .dropdown, .swatchPicker, .sectionHeader, .tooltip:
+            true
+        default: false
+        }
+    }
+
+    var action: ControlAction {
+        switch self {
+        case .button, .iconButton, .tabItem, .pill, .itemButton, .toggle, .checkbox, .radio, .dropdown, .tile:
+            .press
+        case .slider: .increment
+        default: .none
+        }
+    }
+
+    /// The height the design gives the component, when it has one.
+    var height: CGFloat? {
+        switch self {
+        case .button, .textField: 32
+        case .iconButton, .segmentedControl, .dropdown: 30
         case .tabItem: 28
-        case .pill: 22
+        case .pill, .toggle: 22
         case .itemButton: 24
         case .spinner: 12
+        case .checkbox, .radio, .slider: 18
+        case .tile: 84
+        case .swatchPicker: 20
+        case .settingsRow: 60
+        default: nil
         }
     }
 }
@@ -44,16 +117,52 @@ struct ComponentTests {
     @Test(arguments: Control.allCases)
     func reportsARoleAndALabel(control: Control) {
         let view = control.make()
-        #expect(view.isAccessibilityElement())
-        #expect(view.accessibilityRole() == control.role)
-        #expect(view.accessibilityLabel()?.isEmpty == false)
+        let element = control.element(of: view)
+        #expect(element.isAccessibilityElement())
+        #expect(element.accessibilityRole() == control.role)
+        #expect(element.accessibilityLabel()?.isEmpty == false)
     }
 
     @Test(arguments: Control.allCases)
+    func reportsAValueWhenItHasOne(control: Control) {
+        let element = control.element(of: control.make())
+        #expect((element.accessibilityValue() != nil) == control.hasValue)
+    }
+
+    @Test(arguments: Control.allCases)
+    func offersItsAction(control: Control) {
+        let element = control.element(of: control.make())
+        switch control.action {
+        case .press:
+            #expect(element.accessibilityPerformPress())
+        case .increment:
+            let before = element.accessibilityValue() as? Double
+            #expect(element.accessibilityPerformIncrement())
+            #expect((element.accessibilityValue() as? Double ?? 0) > (before ?? 0))
+            #expect(element.accessibilityPerformDecrement())
+            #expect(element.accessibilityValue() as? Double == before)
+        case .none:
+            break
+        }
+    }
+
+    @Test(arguments: Control.allCases)
+    func keepsItsAutomationIdentifier(control: Control) {
+        let view = control.make()
+        #expect(view.automationIdentifier == nil)
+        view.automationIdentifier = "kit.sample"
+        #expect(view.automationIdentifier == "kit.sample")
+        #expect(control.element(of: view).accessibilityIdentifier() == "kit.sample")
+        // AppKit's own setter is the same mechanism.
+        view.setAccessibilityIdentifier("kit.other")
+        #expect(control.element(of: view).accessibilityIdentifier() == "kit.other")
+    }
+
+    @Test(arguments: Control.allCases.filter { $0.height != nil })
     func fitsItsDesignHeight(control: Control) {
         let size = control.make().fittingSize
         #expect(size.height == control.height)
-        #expect(size.width >= control.height || control == .spinner)
+        #expect(size.width >= size.height || control == .spinner)
     }
 
     @Test func fittingSizesFollowTheContent() {

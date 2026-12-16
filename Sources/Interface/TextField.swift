@@ -46,7 +46,7 @@ public final class TextField: KitView, NSTextFieldDelegate {
 
     /// The name of the field, read by assistive technology.
     public var label: String {
-        didSet { editor.setAccessibilityLabel(label) }
+        didSet { describe() }
     }
 
     /// Why the content is not accepted. The field is drawn as invalid while this is set.
@@ -54,7 +54,7 @@ public final class TextField: KitView, NSTextFieldDelegate {
         didSet {
             message.text = invalidMessage ?? ""
             message.isHidden = invalidMessage == nil
-            editor.setAccessibilityHelp(invalidMessage)
+            describe()
             invalidateIntrinsicContentSize()
             needsLayout = true
             needsDisplay = true
@@ -109,13 +109,22 @@ public final class TextField: KitView, NSTextFieldDelegate {
         field.cell?.wraps = false
         field.cell?.isScrollable = true
         field.delegate = self
-        field.setAccessibilityLabel(label)
         field.onFocus = { [weak self] in self?.isFocused = true }
         message.isHidden = true
         addSubview(chrome)
         addSubview(field)
         addSubview(message)
         setAccessibilityElement(false)
+        message.setAccessibilityElement(false)
+        describe()
+    }
+
+    /// A system field is represented to assistive technology by its cell, so both are described.
+    private func describe() {
+        for element in [editor, editor.cell].compactMap({ $0 as (any NSAccessibilityProtocol)? }) {
+            element.setAccessibilityLabel(label)
+            element.setAccessibilityHelp(invalidMessage)
+        }
     }
 
     public var state: FieldChromeState {
@@ -176,6 +185,7 @@ public final class TextField: KitView, NSTextFieldDelegate {
     // The system field is the accessibility element, so it carries the identifier.
     public override func setAccessibilityIdentifier(_ identifier: String?) {
         editor.setAccessibilityIdentifier(identifier)
+        editor.cell?.setAccessibilityIdentifier(identifier)
     }
 
     public override func accessibilityIdentifier() -> String { editor.accessibilityIdentifier() }

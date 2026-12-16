@@ -138,6 +138,111 @@ struct ProbeTests {
         #expect(row.contains { $0.contrast(against: theme.palette.hover) > 2 })
     }
 
+    @Test(arguments: Scheme.allCases, [Hue.blue, .purple])
+    func toggleSliderAndFieldFills(scheme: Scheme, accent: Hue) throws {
+        let on = Switch(label: "On", isOn: true)
+        on.frame = NSRect(x: 10, y: 20, width: 36, height: 22)
+        let off = Switch(label: "Off")
+        off.frame = NSRect(x: 60, y: 20, width: 36, height: 22)
+        let checked = Checkbox("Checked", isChecked: true)
+        checked.frame = NSRect(x: 110, y: 22, width: 18, height: 18)
+        let unchecked = Checkbox("Unchecked")
+        unchecked.frame = NSRect(x: 140, y: 22, width: 18, height: 18)
+        let radio = Radio("Selected", isSelected: true)
+        radio.frame = NSRect(x: 170, y: 22, width: 18, height: 18)
+        let slider = Slider(label: "Zoom", value: 0.5)
+        slider.frame = NSRect(x: 200, y: 22, width: 180, height: 18)
+        let field = TextField("example.org", label: "Address")
+        field.invalidMessage = "Not found."
+        field.frame = NSRect(x: 400, y: 4, width: 150, height: 54)
+        let focused = Switch(label: "Focused")
+        focused.interactionOverride = .focused
+        focused.frame = NSRect(x: 570, y: 20, width: 36, height: 22)
+        let views: [NSView] = [on, off, checked, unchecked, radio, slider, field, focused]
+        for case let control as KitControl in views where control !== focused {
+            control.interactionOverride = []
+        }
+        let (bitmap, theme) = try render(scheme, accent: accent, size: NSSize(width: 620, height: 62), views)
+        let palette = theme.palette
+        // The track on the side away from the knob, then the knob itself.
+        expectClose(try pixel(bitmap, in: on, x: 6, y: 11), palette.accent, "switch on")
+        expectClose(try pixel(bitmap, in: on, x: 25, y: 11), palette.onAccent, "knob on")
+        expectClose(try pixel(bitmap, in: off, x: 30, y: 11), palette.track, "switch off")
+        expectClose(try pixel(bitmap, in: off, x: 11, y: 11), .white, "knob off")
+        expectClose(try pixel(bitmap, in: checked, x: 3, y: 4), palette.accent, "checked box")
+        expectClose(try pixel(bitmap, in: unchecked, x: 9, y: 9), palette.field, "unchecked box")
+        expectClose(try pixel(bitmap, in: unchecked, x: 0, y: 9), palette.text3, "unchecked ring")
+        expectClose(try pixel(bitmap, in: radio, x: 3, y: 9), palette.accent, "radio")
+        expectClose(try pixel(bitmap, in: radio, x: 9, y: 9), palette.onAccent, "radio dot")
+        // Before the thumb the track is the accent; after it, the track colour; the thumb is white.
+        expectClose(try pixel(bitmap, in: slider, x: 30, y: 9), palette.accent, "slider fill")
+        expectClose(try pixel(bitmap, in: slider, x: 150, y: 9), palette.track, "slider track")
+        expectClose(try pixel(bitmap, in: slider, x: 90, y: 9), .white, "slider thumb")
+        // The field is at the top of its view, with a ring in the danger colour while invalid.
+        expectClose(try pixel(bitmap, in: field, x: 4, y: 16), palette.field, "field fill")
+        expectClose(try pixel(bitmap, in: field, x: 0, y: 16), palette.danger, "invalid ring")
+        // The focus glow is drawn outside the control, over the window.
+        expectClose(
+            try pixel(bitmap, in: focused, x: -2, y: 11),
+            palette.glow.composited(over: palette.window),
+            "focus glow"
+        )
+    }
+
+    @Test(arguments: Scheme.allCases)
+    func listCardTileAndSwatchFills(scheme: Scheme) throws {
+        let list = ListPanel(
+            [
+                .row(ListRow(id: 0, title: "Top", check: .on)),
+                .row(ListRow(id: 1, title: "Bottom", check: .off)),
+            ],
+            label: "Position"
+        )
+        list.interactionOverride = []
+        list.highlightedID = 0
+        let surface = PanelSurface(content: list)
+        surface.frame = NSRect(x: 10, y: 80, width: 180, height: surface.fittingSize.height)
+        let folder = ListPanel(
+            [.row(ListRow(id: 0, title: "Docs")), .row(ListRow(id: 1, title: "Mail"))],
+            label: "Folder",
+            highlight: .hover
+        )
+        folder.interactionOverride = []
+        folder.highlightedID = 1
+        let folderSurface = PanelSurface(content: folder)
+        folderSurface.frame = NSRect(x: 210, y: 80, width: 180, height: folderSurface.fittingSize.height)
+        let toggle = Switch(label: "Compact tabs", isOn: true)
+        let card = Card(rows: [SettingsRow("Compact tabs", accessory: toggle), SettingsRow("Pinned tabs")])
+        card.frame = NSRect(x: 410, y: 20, width: 260, height: 121)
+        let tile = Tile("Docs", leading: .letter("Docs", .green))
+        tile.interactionOverride = []
+        tile.frame = NSRect(x: 10, y: 4, width: 120, height: 64)
+        let picker = SwatchPicker(label: "Accent", selected: .orange)
+        picker.frame = NSRect(x: 160, y: 30, width: 180, height: 20)
+        let (bitmap, theme) = try render(
+            scheme,
+            size: NSSize(width: 690, height: 160),
+            [surface, folderSurface, card, tile, picker]
+        )
+        let palette = theme.palette
+        expectClose(try pixel(bitmap, in: surface, x: 3, y: 20), palette.raised, "surface")
+        expectClose(try pixel(bitmap, in: surface, x: 0, y: 20), palette.outline, "surface ring")
+        // The first row starts 6 in and is 28 high; the second is not highlighted.
+        expectClose(try pixel(bitmap, in: surface, x: 10, y: 10), palette.accent, "accent highlight")
+        expectClose(try pixel(bitmap, in: surface, x: 10, y: 38), palette.raised, "plain row")
+        expectClose(try pixel(bitmap, in: folderSurface, x: 10, y: 38), palette.hover, "hover highlight")
+        expectClose(try pixel(bitmap, in: card, x: 6, y: 20), palette.card, "card")
+        expectClose(try pixel(bitmap, in: card, x: 0, y: 20), palette.border, "card ring")
+        // The rule between two rows of 60.
+        expectClose(try pixel(bitmap, in: card, x: 100, y: 60), palette.border, "card rule")
+        expectClose(try pixel(bitmap, in: tile, x: 6, y: 32), palette.tile, "tile")
+        // Swatches are 32 apart. The chosen one has a ring 2 out and 2 wide in its own colour.
+        expectClose(try pixel(bitmap, in: picker, x: 10, y: 10), palette.accent, "blue swatch")
+        expectClose(try pixel(bitmap, in: picker, x: 42, y: 10), theme.hue(.orange).solid, "orange swatch")
+        expectClose(try pixel(bitmap, in: picker, x: 29, y: 10), theme.hue(.orange).solid, "chosen ring")
+        expectClose(try pixel(bitmap, in: picker, x: 61, y: 10), palette.window, "no ring on the next swatch")
+    }
+
     @Test func aSubtreeCanShowTheOtherScheme() throws {
         // Dark and light halves in one window, as the gallery shows them.
         let halves = Scheme.allCases.map { scheme in
