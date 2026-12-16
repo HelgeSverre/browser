@@ -9,9 +9,22 @@ public struct ElementSelector: Sendable {
         selectors = Selector.list(source)
     }
 
-    public func matches(_ node: Node) -> Bool {
-        !node.tag.hasPrefix("#") && selectors.contains { $0.matches(node) }
+    /// Parses a selector list for DOM APIs, where an invalid list is an error
+    /// instead of a selector that simply has no matches.
+    public init?(validating source: String) {
+        let selectors = Selector.list(source)
+        guard !selectors.isEmpty else { return nil }
+        self.selectors = selectors
     }
+
+    public func matches(_ node: Node, scope: Node? = nil) -> Bool {
+        !node.tag.hasPrefix("#") && selectors.contains { $0.matches(node, scope: scope) }
+    }
+}
+
+private struct MatchContext {
+    let scope: Node?
+    var remaining = 8_192
 }
 
 /// Compile selectors once. A restyle only checks the predicates and relationships
@@ -44,40 +57,40 @@ struct Selector: Sendable {
         specificity = parts.reduce(0) { $0 + $1.specificity }
     }
 
-    func matches(_ node: Node) -> Bool {
+    func matches(_ node: Node, scope: Node? = nil) -> Bool {
         guard !components.isEmpty else { return false }
-        var remaining = 8_192
-        return matches(node, index: components.count - 1, remaining: &remaining)
+        var context = MatchContext(scope: scope)
+        return matches(node, index: components.count - 1, context: &context)
     }
 
-    private func matches(_ node: Node, index: Int, remaining: inout Int) -> Bool {
-        guard remaining > 0 else { return false }
-        remaining -= 1
+    private func matches(_ node: Node, index: Int, context: inout MatchContext) -> Bool {
+        guard context.remaining > 0 else { return false }
+        context.remaining -= 1
         let component = components[index]
-        guard component.matches(node, remaining: &remaining) else { return false }
+        guard component.matches(node, context: &context) else { return false }
         if index == 0 { return true }
         guard let parent = node.parent else { return false }
         switch component.relation {
         case ">":
-            return matches(parent, index: index - 1, remaining: &remaining)
+            return matches(parent, index: index - 1, context: &context)
         case "+", "~":
             guard let i = parent.children.firstIndex(where: { $0 === node }) else { return false }
             for sibling in parent.children[..<i].reversed() where !sibling.tag.hasPrefix("#") {
-                if matches(sibling, index: index - 1, remaining: &remaining) { return true }
-                if component.relation == "+" || remaining == 0 { return false }
+                if matches(sibling, index: index - 1, context: &context) { return true }
+                if component.relation == "+" || context.remaining == 0 { return false }
             }
         default:
             var ancestor: Node? = parent
-            while let current = ancestor, remaining > 0 {
-                if matches(current, index: index - 1, remaining: &remaining) { return true }
+            while let current = ancestor, context.remaining > 0 {
+                if matches(current, index: index - 1, context: &context) { return true }
                 ancestor = current.parent
             }
         }
         return false
     }
 
-    fileprivate func matches(_ node: Node, remaining: inout Int) -> Bool {
-        !components.isEmpty && matches(node, index: components.count - 1, remaining: &remaining)
+    fileprivate func matches(_ node: Node, context: inout MatchContext) -> Bool {
+        !components.isEmpty && matches(node, index: components.count - 1, context: &context)
     }
 }
 
@@ -96,7 +109,7 @@ private struct Compound: Sendable {
         return "*"
     }
 
-    func matches(_ node: Node, remaining: inout Int) -> Bool {
+    func matches(_ node: Node, context: inout MatchContext) -> Bool {
         if let type, type != node.tag { return false }
         if let id, id != node["id"] { return false }
         if !classes.isEmpty {
@@ -105,7 +118,7 @@ private struct Compound: Sendable {
             for name in classes where !names.contains(Substring(name)) { return false }
         }
         for condition in conditions {
-            if !condition.matches(node, remaining: &remaining) { return false }
+            if !condition.matches(node, context: &context) { return false }
         }
         return true
     }
@@ -118,7 +131,7 @@ private enum Condition: Sendable {
     case pseudo(String)
     case never
 
-    func matches(_ node: Node, remaining: inout Int) -> Bool {
+    func matches(_ node: Node, context: inout MatchContext) -> Bool {
         switch self {
         case let .attribute(name, operation, expected, insensitive):
             guard let raw = node[name] else { return false }
@@ -134,8 +147,8 @@ private enum Condition: Sendable {
             default: return false
             }
         case let .alternatives(selectors, negated):
-            for selector in selectors where selector.matches(node, remaining: &remaining) { return !negated }
-            return negated && remaining > 0
+            for selector in selectors where selector.matches(node, context: &context) { return !negated }
+            return negated && context.remaining > 0
         case let .nth(a, b, reversed, sameType):
             guard let parent = node.parent else { return false }
             var count = 0
@@ -150,6 +163,9 @@ private enum Condition: Sendable {
             return (n - b).isMultiple(of: a) && (n - b) / a >= 0
         case .pseudo(let name):
             switch name {
+            case "scope":
+                if let scope = context.scope, scope.tag != "#document" { return node === scope }
+                return node.parent?.tag == "#document"
             case "root": return node.parent?.tag == "#document"
             case "link", "any-link": return (node.tag == "a" || node.tag == "area") && node["href"] != nil
             case "empty": return !node.children.contains { $0.tag != "#comment" }

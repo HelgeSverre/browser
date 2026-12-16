@@ -41,6 +41,7 @@ final class ScriptBridge {
         context.setGlobal("document", value: .object(host))
         location.install(in: context, document: host, window: window)
         installListeners(on: host, target: document)
+        installSelectors(on: host, scope: document)
         installListeners(on: window, target: windowTarget)
         installTimers()
         defineMethod("queueMicrotask", on: window) { [weak self] arguments in
@@ -146,6 +147,7 @@ final class ScriptBridge {
         let object = JSObject()
         objects[id] = object
         installListeners(on: object, target: node)
+        installSelectors(on: object, scope: node)
         object.defineAccessor(
             "textContent", getter: { .string(node.textContent) },
             setter: { [weak self] value in

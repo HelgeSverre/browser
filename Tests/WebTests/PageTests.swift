@@ -40,6 +40,31 @@ import Web
         #expect(await session.documentCookie(for: origin) == "theme=dark")
     }
 
+    @Test func selectorsUseDocumentOrderScopeAndStableNodeIdentity() async throws {
+        let page = Page(html: """
+            <section id=scope><p id=first class=pick>first</p><div><p id=second class=pick>second</p></div></section>
+            <p id=outside class=pick>outside</p>
+            <script>
+              let scope = document.querySelector('#scope');
+              let first = scope.querySelector(':scope > .pick');
+              let all = document.querySelectorAll('.pick');
+              let contained = scope.querySelectorAll('.pick');
+              let direct = scope.querySelectorAll(':is(:scope) > .pick');
+              first.className = 'chosen';
+              let chosen = document.querySelectorAll('.chosen');
+              let invalid = (() => { try { document.querySelector('['); return 'missed'; } catch (error) { return error.name; } })();
+              if (all.length === 3 && contained.length === 2 && direct.length === 1 &&
+                  first === all[0] && first === direct.item(0) && all.item(3) === null &&
+                  scope.querySelector('#scope') === null && first.matches('.chosen:scope') &&
+                  first.closest('#scope') === scope && chosen[0] === first)
+                document.title = all[1].id + ':' + invalid;
+            </script>
+            """, url: origin)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "second:SyntaxError")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test(arguments: [
         "<script type='application/json'>", "<script type='application/ld+json'>", "<script nomodule>",
     ])
