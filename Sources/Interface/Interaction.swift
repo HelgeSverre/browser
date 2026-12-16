@@ -12,8 +12,22 @@ public struct InteractionOverride: OptionSet, Hashable, Sendable {
     public static let disabled = InteractionOverride(rawValue: 1 << 3)
 }
 
+/// When a control takes keyboard focus.
+public enum KeyboardFocus: Sendable, CaseIterable {
+    /// Only with full keyboard access, like a system button, so a click never moves focus away from
+    /// the content.
+    case fullKeyboardAccess
+    /// Always, like a control on a page, which Tab reaches whatever the system setting.
+    case always
+
+    /// Whether an enabled control with this rule takes focus now.
+    @MainActor var isAvailable: Bool {
+        self == .always || NSApplication.shared.isFullKeyboardAccessEnabled
+    }
+}
+
 /// Width of the glow drawn outside a focused control.
-let focusGlowWidth: CGFloat = 3
+public let focusGlowWidth: CGFloat = 3
 
 /// The ring of a focus glow. It takes no pointer events and is not an accessibility element.
 final class GlowView: NSView {
@@ -46,7 +60,7 @@ public class KitView: NSView, ThemeFollowing {
     /// Resolves the style for the current state and theme and applies it. Tests may call it directly.
     public func refresh() {}
 
-    func themeDidChange() { needsDisplay = true }
+    public func themeDidChange() { needsDisplay = true }
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -142,6 +156,9 @@ public class KitControl: NSControl, ThemeFollowing {
     /// Called on a press, before the target receives the action.
     public var onPress: (() -> Void)?
 
+    /// When the control joins the key loop.
+    public var keyboardFocus = KeyboardFocus.fullKeyboardAccess
+
     // A control without a cell has nowhere to keep these, so they are stored here.
     private weak var storedTarget: AnyObject?
     private var storedAction: Selector?
@@ -193,7 +210,7 @@ public class KitControl: NSControl, ThemeFollowing {
     /// Resolves the style for the current state and theme and applies it. Tests may call it directly.
     public func refresh() {}
 
-    func themeDidChange() { needsDisplay = true }
+    public func themeDidChange() { needsDisplay = true }
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -271,10 +288,13 @@ public class KitControl: NSControl, ThemeFollowing {
         performPress()
     }
 
-    // Like a system button, a kit control takes keyboard focus only with full keyboard access, so a
-    // click never takes focus away from the content.
     public override var acceptsFirstResponder: Bool {
-        isEnabled && NSApplication.shared.isFullKeyboardAccessEnabled
+        isEnabled && keyboardFocus.isAvailable
+    }
+
+    // AppKit asks a control's cell whether Tab may reach it, and a kit control has none.
+    public override var canBecomeKeyView: Bool {
+        acceptsFirstResponder && !isHiddenOrHasHiddenAncestor
     }
 
     public override func becomeFirstResponder() -> Bool {

@@ -1,8 +1,8 @@
 import AppKit
 
-/// A view that is told when the theme above it changes.
+/// A view that is told when the theme above it changes: the accent of its `ThemeRoot`, or the scheme.
 @MainActor
-protocol ThemeFollowing: AnyObject {
+public protocol ThemeFollowing: AnyObject {
     func themeDidChange()
 }
 

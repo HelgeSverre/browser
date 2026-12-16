@@ -23,7 +23,7 @@ public final class Label: NSTextField, ThemeFollowing {
     }
 
     /// A text field's cell insets its text by this much on each side.
-    static let inset: CGFloat = 2
+    public static let inset: CGFloat = 2
 
     public var text: String {
         didSet { if text != oldValue { update() } }
@@ -93,7 +93,7 @@ public final class Label: NSTextField, ThemeFollowing {
     /// Places the label so its text starts at `x`, takes at most `width`, and is centred on the height
     /// of an unflipped parent. With `centered`, text narrower than `width` sits in the middle of it.
     /// The frame hugs the text because a centred paragraph style makes the cell ask for more room.
-    func place(textX x: CGFloat, width: CGFloat, parentHeight: CGFloat, centered: Bool = false) {
+    public func place(textX x: CGFloat, width: CGFloat, parentHeight: CGFloat, centered: Bool = false) {
         let height = fittingSize.height
         let available = max(0, width)
         let used = min(textWidth, available)
@@ -106,7 +106,7 @@ public final class Label: NSTextField, ThemeFollowing {
         )
     }
 
-    func themeDidChange() { update() }
+    public func themeDidChange() { update() }
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()

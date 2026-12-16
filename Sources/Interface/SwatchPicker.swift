@@ -82,6 +82,9 @@ public final class SwatchPicker: InteractiveView {
         didSet { needsDisplay = true }
     }
 
+    /// When the picker joins the key loop.
+    public var keyboardFocus = KeyboardFocus.fullKeyboardAccess
+
     /// Called after the user chooses another colour.
     public var onChange: ((Hue) -> Void)?
 
@@ -157,7 +160,7 @@ public final class SwatchPicker: InteractiveView {
     }
 
     public override var acceptsFirstResponder: Bool {
-        isEnabled && NSApplication.shared.isFullKeyboardAccessEnabled
+        isEnabled && keyboardFocus.isAvailable
     }
 
     public override func becomeFirstResponder() -> Bool {
