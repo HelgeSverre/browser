@@ -56,6 +56,18 @@ public struct StyleSheet: Sendable {
         rulesByKey = Self.index(ua.rules + author.rules, actions: &userActions, generated: &generatedElements)
     }
 
+    /// The specified declarations in ordinary style rules. This is separate
+    /// from cascade output because CSSOM exposes author input before matching,
+    /// inheritance, shorthand expansion, and value resolution.
+    package static func cssRules(in source: String, viewportWidth: Double) -> [CSSStyleRule] {
+        CSSParser(source, viewportWidth: viewportWidth).parse().rules.filter(\.isTopLevel).map { rule in
+            CSSStyleRule(
+                selectorText: rule.selectorText,
+                style: CSSStyleDeclaration(rule.specifiedDeclarations)
+            )
+        }
+    }
+
     /// Returns computed textual values. Custom properties are included so a caller can inherit them.
     public func style(for node: Node, inheriting parent: [String: String] = [:]) -> [String: String] {
         style(for: match(node), inheriting: parent)
@@ -332,8 +344,11 @@ private struct LayerRegistry {
 }
 
 private struct Rule: Sendable {
+    let selectorText: String
     let selectors: [Selector]
     let declarations: [Declaration]
+    let specifiedDeclarations: [CSSSpecifiedDeclaration]
+    let isTopLevel: Bool
     let layer: Layer
     let media: MediaQuery?
     let origin: Origin
@@ -703,8 +718,11 @@ private struct CSSParser {
                 if !selectors.isEmpty && !declarations.isEmpty {
                     parsed.rules.append(
                         Rule(
+                            selectorText: String(prelude),
                             selectors: selectors,
                             declarations: declarations,
+                            specifiedDeclarations: Self.specifiedDeclarations(body),
+                            isTopLevel: depth == 0,
                             layer: layer,
                             media: media,
                             origin: origin
@@ -772,6 +790,24 @@ private struct CSSParser {
             output += expand(name: name, value: value, important: priority.important)
         }
         return output
+    }
+
+    /// Parses declarations once for CSSOM's specified-value view. Rendering
+    /// intentionally uses `declarations(_:)`, which expands shorthands into
+    /// the properties the layout engine understands.
+    static func specifiedDeclarations(_ text: String) -> [CSSSpecifiedDeclaration] {
+        splitTopLevel(text, separator: ";").compactMap { item in
+            guard let colon = firstTopLevelColon(item) else { return nil }
+            let rawName = item[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = rawName.hasPrefix("--") ? String(rawName) : rawName.lowercased()
+            var value = String(
+                item[item.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            guard isSupportedProperty(name), !value.isEmpty, let priority = extractImportant(from: value)
+            else { return nil }
+            value = priority.value
+            return CSSSpecifiedDeclaration(name: name, value: value, important: priority.important)
+        }
     }
 
     static func expand(name: String, value: String, important: Bool) -> [Declaration] {

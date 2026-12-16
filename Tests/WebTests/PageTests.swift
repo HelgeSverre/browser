@@ -102,6 +102,40 @@ import Web
         #expect(await session.documentCookie(for: origin) == "theme=dark")
     }
 
+    @Test func styleRulesExposeSpecifiedValuesWithoutResolvingTheCascade() async throws {
+        let page = Page(
+            html: """
+                <style>.tile, .other {
+                    color: red;
+                    color: blue !important;
+                    background-color: lime;
+                    --accent: teal;
+                }</style>
+                <style>.later { color: black; }</style>
+                <script>
+                    const sheet = document.styleSheets.item(0);
+                    const later = document.styleSheets.item(1);
+                    const rule = sheet.cssRules.item(0);
+                    const declaration = rule.style;
+                    document.title = document.styleSheets.length + '|' +
+                        (sheet === document.querySelector('style').sheet) + '|' +
+                        later.cssRules.item(0).selectorText + '|' +
+                        (rule === sheet.cssRules.item(0)) + '|' +
+                        rule.selectorText + '|' + declaration.color + '|' +
+                        declaration.backgroundColor + '|' +
+                        declaration.getPropertyValue('--accent') + '|' +
+                        declaration.getPropertyPriority('color') + '|' +
+                        declaration.item(0) + '|' + declaration.length;
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "2|true|.later|true|.tile, .other|blue|lime|teal|important|color|3")
+    }
+
     @Test func mediaQueriesReportOnlyMatchingStateTransitions() async throws {
         let page = Page(
             html: """
