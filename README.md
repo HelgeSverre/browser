@@ -72,6 +72,8 @@ Follow the [project board](https://github.com/users/HelgeSverre/projects/3) and 
 
 ## Verify
 
+Run `swift test --filter WebPlatformTests` for the [pinned Web Platform Tests](agent/specs/wpt/PROVENANCE.md). The offline runner loads the original pages, executes upstream `testharness.js` in the Swift engine and compares reftests pixel for pixel. Set `BROWSER_WPT_FILTER` to part of a test path to narrow the run.
+
 The [Acid fixtures](agent/fixtures/acid) have two independent checks. The regular suite verifies the pinned files and guards against visual regressions. `BROWSER_STRICT_ACID=1 swift test --filter AcidTests` requires zero differing pixels for both pages. `just acid` writes the full-size renders, references, differences and a progress report to `agent/output/acid/`.
 
 Run `swift run SpecGen --check` to verify pinned inputs and generated Swift. Use `swift run SpecGen` to regenerate after an intentional standards refresh. Use `swift test --filter Test262ConformanceTests` for the [pinned JavaScript suite](agent/specs/ecma/test262/STATUS.md) or `swift test --skip Test262ConformanceTests` for a faster local loop.

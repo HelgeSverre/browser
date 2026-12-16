@@ -1,0 +1,105 @@
+import CoreGraphics
+import Foundation
+import Networking
+import PixelTest
+import Rendering
+import Testing
+import Web
+
+@Suite("Web Platform Tests", .serialized)
+struct WebPlatformTests {
+    private let viewport = CGSize(width: 800, height: 600)
+
+    @Test("Pinned upstream cases", arguments: try Manifest.loaded.get().tests)
+    func run(_ test: Manifest.Test) async throws {
+        let session = OfflineTransport.session()
+        let page = try await load(test.path, session: session)
+        if let reference = test.reference {
+            let expected = try await load(reference, session: session)
+            let actual = try render(page)
+            let target = try render(expected)
+            let difference = try PixelDifference(actual, target)
+            #expect(difference.count == 0, "\(test.path) vs \(reference)")
+            print("\(test.path) — \(difference.count) differing pixels")
+        } else {
+            let report = try await completion(of: page, session: session)
+            #expect(report.status == 0, Comment(rawValue: report.message ?? "Harness error"))
+            try #require(!report.tests.isEmpty, "No subtests were reported")
+            let failures = report.tests.filter { $0.status != 0 }
+            print("\(test.path) — \(report.tests.count - failures.count)/\(report.tests.count) passed")
+            for failure in failures {
+                Issue.record(
+                    Comment(rawValue: "\(failure.name) [\(failure.status)] \(failure.message ?? "")")
+                )
+            }
+        }
+    }
+
+    @Test("The reporter preserves failed assertions and waits for asynchronous tests")
+    func reporting() async throws {
+        let session = OfflineTransport.session()
+        let page = Page(
+            html: """
+                <script src="/resources/testharness.js"></script>
+                <script src="/resources/testharnessreport.js"></script>
+                <script>
+                  test(() => assert_equals(2, 3), "failing assertion");
+                  async_test(t => setTimeout(t.step_func_done(() => assert_true(true)), 0), "timer");
+                </script>
+                """,
+            url: OfflineTransport.origin
+        )
+        try await page.prepare(session: session)
+        try #require(page.diagnostics.isEmpty)
+        let report = try await completion(of: page, session: session)
+        #expect(report.status == 0)
+        #expect(report.tests.map(\.status) == [1, 0])
+    }
+
+    private func load(_ path: String, session: BrowserSession) async throws -> sending Page {
+        let url = OfflineTransport.origin.appending(path: path)
+        let page = try await Page.load(url, session: session, viewportWidth: viewport.width)
+        try #require(page.url == url)
+        try #require(page.diagnostics.isEmpty, "\(path) \(page.diagnostics)")
+        return page
+    }
+
+    private func render(_ page: Page) throws -> CGImage {
+        let image = try SoftwareRenderer.render(page.layout(viewport: viewport).displayList)
+        let bytes = try #require(image.dataProvider?.data as Data?)
+        try #require(image.bitsPerPixel == 32 && image.bytesPerRow == image.width * 4)
+        let hasContent = bytes.enumerated().contains { offset, byte in byte != bytes[offset % 4] }
+        try #require(hasContent, "Unexpected solid image for \(page.url)")
+        return image
+    }
+
+    private func completion(of page: Page, session: BrowserSession) async throws -> Report {
+        let deadline = ContinuousClock.now + .seconds(4)
+        repeat {
+            if let report = try? JSONDecoder().decode(Report.self, from: Data(page.title.utf8)) {
+                return report
+            }
+            guard let next = page.nextTaskDeadline, next <= deadline else { break }
+            try await Task.sleep(until: next, clock: .continuous)
+            _ = try await page.runDueTask(session: session)
+            try #require(page.diagnostics.isEmpty, "\(page.url) \(page.diagnostics)")
+        } while ContinuousClock.now < deadline
+        throw NoCompletion(url: page.url)
+    }
+
+    private struct NoCompletion: Error {
+        let url: URL
+    }
+
+    private struct Report: Decodable {
+        let status: Int
+        let message: String?
+        let tests: [Subtest]
+
+        struct Subtest: Decodable {
+            let name: String
+            let status: Int
+            let message: String?
+        }
+    }
+}

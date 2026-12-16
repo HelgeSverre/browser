@@ -1,0 +1,183 @@
+{
+ "items": {
+  "reftest": {
+   "css": {
+    "css-syntax": {
+     "missing-semicolon.html": [
+      "d8e70e631591c05d2025d1800b1201ce80550fed",
+      [
+       null,
+       [
+        [
+         "/css/css-syntax/missing-semicolon-ref.html",
+         "=="
+        ]
+       ],
+       {}
+      ]
+     ]
+    },
+    "css-variables": {
+     "css-vars-custom-property-case-sensitive-001.html": [
+      "df2b352702311f0a2ae55160cb9fbc2bde576dd0",
+      [
+       null,
+       [
+        [
+         "/css/reference/ref-filled-green-100px-square.xht",
+         "=="
+        ]
+       ],
+       {}
+      ]
+     ]
+    },
+    "mediaqueries": {
+     "mq-range-001.html": [
+      "0aacc17564fd6796f5a9eb2875ab141008f54391",
+      [
+       null,
+       [
+        [
+         "/css/reference/ref-filled-green-100px-square.xht",
+         "=="
+        ]
+       ],
+       {}
+      ]
+     ]
+    }
+   }
+  },
+  "support": {
+   "LICENSE.md": [
+    "39c46d03ac2988226f949ee7ab3c7347d5481bd8",
+    []
+   ],
+   "css": {
+    "css-syntax": {
+     "missing-semicolon-ref.html": [
+      "ef8251e9e11b32c1fd016d240df76c7fd91b82f5",
+      []
+     ],
+     "support": {
+      "missing-semicolon.css": [
+       "0d9a0bbda757b8b4197d6e060f08657d12cf9e93",
+       []
+      ]
+     }
+    },
+    "reference": {
+     "ref-filled-green-100px-square.xht": [
+      "05a13794482a94f6c10bd9d4c98704e63ef60331",
+      []
+     ]
+    }
+   },
+   "resources": {
+    "testharness.js": [
+     "dd841a084662637b32b7f064b1816ab0b35f89d1",
+     []
+    ]
+   }
+  },
+  "testharness": {
+   "css": {
+    "css-cascade": {
+     "layer-basic.html": [
+      "e214bffc25f5fc3b56480ec9c8704a80bf109c17",
+      [
+       null,
+       {}
+      ]
+     ],
+     "layer-important.html": [
+      "23bfd167fd2ae7c3523fd99f30c4c0fb6231c04f",
+      [
+       null,
+       {}
+      ]
+     ],
+     "layer-vs-inline-style.html": [
+      "9ddfbc39075413fd421f4e8df3e65a2dd3b45f55",
+      [
+       null,
+       {}
+      ]
+     ]
+    },
+    "css-syntax": {
+     "declarations-trim-whitespace.html": [
+      "a7d69d149e7bbf854efc2ef19af132af372ff521",
+      [
+       null,
+       {}
+      ]
+     ],
+     "invalid-margin-trim-block-balancing.html": [
+      "7602acf6d871bb11aff2c37db6d27b53b4c79e11",
+      [
+       null,
+       {}
+      ]
+     ],
+     "invalid-shape-block-balancing.html": [
+      "409f8ac7fa38cb7e6fbf61ae4eccad83d9d0b893",
+      [
+       null,
+       {}
+      ]
+     ],
+     "unclosed-constructs.html": [
+      "3d7940387c810572159bd55fcc79fc10626221dc",
+      [
+       null,
+       {}
+      ]
+     ],
+     "unicode-range-selector.html": [
+      "db09540bb08c47f62b4255be6ba72b289987d64c",
+      [
+       null,
+       {}
+      ]
+     ],
+     "var-with-blocks.html": [
+      "915a2467e3ada9a8773f2981f309966040ac0fca",
+      [
+       null,
+       {}
+      ]
+     ]
+    },
+    "css-variables": {
+     "custom-properties-inherit.html": [
+      "160930a808a38896846285f0080df3480bf1648c",
+      [
+       null,
+       {}
+      ]
+     ],
+     "variable-cycles.html": [
+      "06b270d3b6603ed64036d743a535f3e00cb20b1e",
+      [
+       null,
+       {}
+      ]
+     ]
+    },
+    "selectors": {
+     "is-where-not.html": [
+      "f3d27db317cee1316efaba3f89d8812f726f09c7",
+      [
+       null,
+       {}
+      ]
+     ]
+    }
+   }
+  }
+ },
+ "url_base": "/",
+ "version": 9
+}
