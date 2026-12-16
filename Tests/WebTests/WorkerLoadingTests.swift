@@ -152,11 +152,45 @@ struct WorkerLoadingTests {
         #expect(WorkerTransport.requests.withLock { $0.isEmpty })
     }
 
-    @Test(arguments: ["pending.js", "wait.js", "wait-module.js"])
+    @Test func concurrentDynamicImportsReuseStaticBindingsAfterTheCurrentJob() async throws {
+        let page = try await load(
+            """
+            document.cookie = 'key=red; Path=/';
+            const worker = new Worker('dynamic.js', {type:'module', credentials:'omit'});
+            worker.onmessage = e => document.title = e.data;
+            """
+        )
+        try await drain(page, until: "sync/job/module/1/true/true")
+        let requests = WorkerTransport.requests.withLock { $0 }
+        #expect(requests.filter { $0.url?.path == "/lib/value.js" }.count == 1)
+        #expect(requests.filter { $0.url?.path == "/lib/lazy.js" }.count == 1)
+        #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Cookie") == nil })
+        #expect(
+            requests.last?.value(forHTTPHeaderField: "Referer")
+                == "https://scripts.example.test/lib/importer.js"
+        )
+    }
+
+    @Test func classicWorkerDynamicImportRejectsFailuresAndRetainsThrownValues() async throws {
+        let page = try await load(
+            """
+            const worker = new Worker('errors.js');
+            worker.onmessage = e => document.title = e.data;
+            """
+        )
+        try await drain(page, until: "true/TypeError/TypeError/TypeError")
+        let requests = WorkerTransport.requests.withLock { $0 }
+        #expect(!requests.contains { $0.url?.host == "other.example.test" })
+        #expect(requests.filter { $0.url?.path == "/dir/missing.js" }.count == 1)
+    }
+
+    @Test(arguments: ["pending.js", "wait.js", "wait-module.js", "wait-dynamic.js"])
     func ownerShutdownCancelsNetworkRequests(_ entry: String) async throws {
         let page = try await load(
             """
             const worker = new Worker('\(entry)', {type:'\(entry == "wait-module.js" ? "module" : "classic")'});
+            worker.onmessage = e => document.title = e.data;
+            setTimeout(() => worker.postMessage(null), 0);
             """
         )
         let deadline = ContinuousClock.now + .seconds(2)
@@ -164,6 +198,14 @@ struct WorkerLoadingTests {
             ContinuousClock.now < deadline
         {
             try await Task.sleep(for: .milliseconds(1))
+        }
+        if entry == "wait-dynamic.js" {
+            while page.title != "responsive", ContinuousClock.now < deadline {
+                if try await page.runDueTask(session: session) == nil {
+                    try await Task.sleep(for: .milliseconds(1))
+                }
+            }
+            #expect(page.title == "responsive")
         }
         page.close()
         while !WorkerTransport.cancelled.withLock({ $0 }), ContinuousClock.now < deadline {
@@ -196,6 +238,34 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         var headers = ["Content-Type": "text/javascript"]
         var body = ""
         switch url.path {
+        case "/dir/dynamic.js":
+            body = "import './redirect-importer.js'"
+        case "/dir/redirect-importer.js":
+            status = 302
+            headers["Location"] = "/lib/importer.js"
+        case "/lib/importer.js":
+            body = """
+                import * as values from './value.js';
+                self.order = 'sync';
+                Promise.all([import('./lazy.js'), import('./lazy.js'), import('./value.js')])
+                  .then(all => postMessage([self.order, self.calls, all[0] === all[1], all[2] === values].join('/')));
+                Promise.resolve().then(() => self.order += '/job');
+                """
+        case "/lib/lazy.js":
+            body = "self.order += '/module'; self.calls = (self.calls || 0) + 1"
+        case "/dir/errors.js":
+            headers["Content-Security-Policy"] = "script-src 'self'"
+            body = """
+                self.token = {};
+                const reason = url => import(url).catch(e => e.name);
+                Promise.all([import('./reject.js').catch(e => e === self.token),
+                             reason('./wrong.js'), reason('./missing.js'),
+                             reason('https://other.example.test/hidden.js')])
+                  .then(items => reason('./missing.js').then(() => postMessage(items.join('/'))));
+                """
+        case "/dir/reject.js": body = "throw self.token"
+        case "/dir/wait-dynamic.js":
+            body = "import('./pending.js'); onmessage = () => postMessage('responsive')"
         case "/dir/remote.js":
             body = "import 'https://other.example.test/dependency.js'; postMessage('loaded')"
         case "/dependency.js", "/nested.js":
