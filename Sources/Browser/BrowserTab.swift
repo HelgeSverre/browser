@@ -86,6 +86,25 @@ final class BrowserTab: Hashable {
         if case .settings = page { true } else { false }
     }
 
+    /// Whether the tab holds an address from a saved session that it has not loaded yet.
+    private(set) var awaitsRestoredLoad = false
+
+    /// Take the address and title a saved session kept for this tab, without loading anything.
+    /// The address is the tab's first history entry, so it is saved again and Reload works even
+    /// when the tab is never selected or its load fails.
+    func restore(_ url: URL, title: String) {
+        history.commit(url)
+        awaitsRestoredLoad = true
+        self.title = title.isEmpty ? url.host ?? url.absoluteString : title
+        addressText = url.absoluteString
+    }
+
+    /// Load the restored address. The window calls this when the tab is first selected.
+    func loadRestored() {
+        guard awaitsRestoredLoad, let entry = history.current else { return }
+        navigate(entry.url, replacing: entry)
+    }
+
     nonisolated static func == (lhs: BrowserTab, rhs: BrowserTab) -> Bool { lhs === rhs }
 
     nonisolated func hash(into hasher: inout Hasher) {
@@ -182,6 +201,7 @@ final class BrowserTab: Hashable {
     private func show(_ page: InternalPage, replacing entry: NavigationHistory.Entry?) {
         loading?.cancel()
         loading = nil
+        awaitsRestoredLoad = false
         // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
         viewport.stop()
         diagnostics = nil
@@ -216,6 +236,7 @@ final class BrowserTab: Hashable {
             return
         }
         loading?.cancel()
+        awaitsRestoredLoad = false
         viewport.pausePageTasks()
         // An internal page stays in front, with the keyboard, until the document has loaded.
         if page == nil { request(.page) }

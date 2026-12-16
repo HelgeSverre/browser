@@ -10,6 +10,8 @@ final class Browser: NSObject, NSApplicationDelegate {
     let profile: UserProfile
     private(set) var windows: [BrowserWindow] = []
     var tabs: Set<BrowserTab> { Set(windows.flatMap(\.tabs.values)) }
+    /// The open windows as the profile saves them for the next launch.
+    let windowSession: WindowSession
     private var themeObservation: Profile.Observation?
     private var reportedProfileProblem = false
     /// How the user learns that the profile is not saving normally. Called at most once per launch.
@@ -31,6 +33,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     ) {
         self.session = session
         self.profile = profile
+        windowSession = WindowSession(profile: profile)
         super.init()
         themeObservation = ThemeBridge.follow(profile.settings, override: appearance) { [weak self] in
             self?.windows.compactMap(\.window) ?? []
@@ -90,12 +93,39 @@ final class Browser: NSObject, NSApplicationDelegate {
         let menus = MenuCommands.mainMenu()
         NSApp.mainMenu = menus.main
         NSApp.windowsMenu = menus.window
-        let first = openTab()
+        openInitialWindows(address: Self.initialAddress(in: CommandLine.arguments))
         NSApp.activate(ignoringOtherApps: true)
-        if let input = Self.initialAddress(in: CommandLine.arguments) {
-            first.addressText = input
-            first.go()
+    }
+
+    /// Open the windows the last session saved, or one window with a start tab when it saved none.
+    /// An address given at launch loads in that start tab, or in a new tab of the front restored
+    /// window.
+    func openInitialWindows(address: String?) {
+        let restored = windowSession.restore { snapshot in
+            let window = makeWindow()
+            window.restore(snapshot)
+            let screens = NSScreen.screens.map(\.visibleFrame)
+            show(
+                window,
+                frame: WindowSession.placement(
+                    of: snapshot.frame,
+                    on: screens,
+                    minimum: WindowChrome.minimumSize
+                )
+            )
+            return window
         }
+        guard restored.isEmpty || address != nil else { return }
+        let tab = openTab()
+        if let address {
+            tab.addressText = address
+            tab.go()
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        windowSession.isTerminating = true
+        return .terminateNow
     }
 
     nonisolated static func initialAddress(in arguments: [String]) -> String? {
@@ -164,7 +194,10 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     /// The most important problem among the profile's stores: read-only states first.
     var profileProblem: StoreFailure? {
-        let failures = [profile.settings.failure, profile.bookmarks.failure, profile.favorites.failure]
+        let failures = [
+            profile.settings.failure, profile.bookmarks.failure, profile.favorites.failure,
+            windowSession.failure,
+        ]
         let order: [StoreFailure] = [.locked, .newerVersion, .write, .corrupt]
         return order.first { failures.contains($0) }
     }
@@ -219,9 +252,12 @@ final class Browser: NSObject, NSApplicationDelegate {
         return window
     }
 
-    private func show(_ controller: BrowserWindow) {
+    /// - Parameter frame: Where a restored window goes. Nil places a new window by the last one.
+    private func show(_ controller: BrowserWindow, frame: NSRect? = nil) {
         guard let window = controller.window else { return }
-        if let anchor = windows.last(where: { $0 !== controller })?.window {
+        if let frame {
+            window.setFrame(frame, display: false)
+        } else if let anchor = windows.last(where: { $0 !== controller })?.window {
             window.setFrameTopLeftPoint(NSPoint(x: anchor.frame.minX + 24, y: anchor.frame.maxY - 24))
         } else {
             window.center()
