@@ -756,12 +756,13 @@ extension ViewportTests {
         #expect(view.selectedID == nil && view.table.rows.map(\.label).first == "one, 200, Document, 0 B")
         #expect(view.table.rows.count == 2 && view.skipCache.isChecked)
 
-        // A tab given another log shows that one, and the one before is no longer listened to.
+        // Replacing a feed ends both recording and listening on the old one.
         let fresh = FakeNetwork()
         fresh.add("fresh", .document)
         first.networkFeed = fresh.feed()
         await eventually { one.subscriptions == 0 && two.subscriptions == 0 }
         #expect(one.subscriptions == 0 && two.subscriptions == 0)
+        #expect(!one.isRecording && two.isRecording)
         #expect(view.table.rows.map(\.label) == ["fresh, 200, Document, 0 B"] && fresh.isRecording)
 
         // A page the shell draws makes no requests: the tab is dimmed and the Console stands in.
@@ -1024,6 +1025,45 @@ extension ViewportTests {
         await until(tab.viewport.networkLog) { log in
             log.snapshot.count == count && log.snapshot.allSatisfy { $0.state != .pending }
         }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func networkRecordingFollowsTheReceivingWindow(inspecting: Bool, lastTab: Bool) async throws {
+        let browser = shopBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let source = browser.openWindow()
+        let tab = try #require(source.selectedTab)
+        try await load("/plain", in: tab)
+        _ = showNetwork(in: source)
+        let log = tab.viewport.networkLog
+        log.preserveLog = true
+        try await load("/plain", in: tab)
+        let recorded = log.snapshot
+        try #require(log.isRecording && recorded.count == 1)
+        if !lastTab { source.openTab() }
+
+        let destination = browser.openWindow()
+        if inspecting {
+            let other = try #require(destination.selectedTab)
+            try await load("/plain", in: other)
+            _ = showNetwork(in: destination)
+        }
+        browser.move(tab, to: destination, at: 0)
+        #expect(destination.selectedTab === tab)
+        #expect(log.isRecording == inspecting)
+        #expect(log.snapshot == recorded)
+        #expect(source.developer.network.model.feed == nil)
+
+        if !lastTab { source.window?.close() }
+        #expect(!browser.windows.contains { $0 === source })
+        #expect(log.isRecording == inspecting)
+        try await load("/plain", in: tab)
+        #expect(log.snapshot.count == (inspecting ? 2 : 1))
+        #expect(log.snapshot.first == recorded.first)
+
+        destination.window?.close()
+        #expect(!log.isRecording)
+        #expect(destination.developer.network.model.subscription == nil)
     }
 
     @Test(.timeLimit(.minutes(1)))

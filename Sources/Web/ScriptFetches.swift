@@ -10,6 +10,7 @@ final class ScriptFetches {
         let url: URL
         let client: URL
         let referrer: RequestReferrer?
+        let method: FetchMethod
         let credentials: ScriptCredentials
         let policy: ResourceRequestPolicy
         let inspector: NetworkLog.Source?
@@ -51,12 +52,13 @@ final class ScriptFetches {
         url: URL,
         client: URL,
         referrer: RequestReferrer?,
+        method: FetchMethod,
         credentials: ScriptCredentials,
         policy: ResourceRequestPolicy,
         inspector: NetworkLog.Source? = nil
     ) throws {
         guard promises.count < 32, remainingBytes > 0 else {
-            inspector?.begin(url).fail(URLError(.dataLengthExceedsMaximum))
+            inspector?.begin(url, method: method.name).fail(URLError(.dataLengthExceedsMaximum))
             throw JSError.type("Fetch capacity exceeded")
         }
         nextID &+= 1
@@ -67,6 +69,7 @@ final class ScriptFetches {
                 url: url,
                 client: client,
                 referrer: referrer,
+                method: method,
                 credentials: credentials,
                 policy: policy,
                 inspector: inspector
@@ -85,6 +88,7 @@ final class ScriptFetches {
                     credentials: request.credentials,
                     referrer: request.referrer,
                     requestPolicy: request.policy,
+                    method: request.method,
                     inspector: request.inspector
                 )
                 guard !Task.isCancelled else { return }

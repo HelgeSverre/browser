@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Networking
 import Synchronization
 import Testing
@@ -31,7 +32,7 @@ struct ResourceLoadingTests {
         try await drainImports(on: page, session: session)
         let entries = page.console.snapshot.filter { $0.category == .network }
         let missing = try #require(entries.first { $0.network?.status == 404 })
-        #expect(missing.network?.method == "GET")
+        #expect(missing.network?.method == "POST")
         #expect(missing.network?.address == "https://example.test/missing")
         #expect(
             entries.contains {
@@ -66,6 +67,7 @@ struct ResourceLoadingTests {
         #expect(ok.transferredSize == 5)
         #expect(log.body(for: ok.id)?.data == Data("hello".utf8))
         let missing = try #require(requests.first { $0.status == 404 })
+        #expect(missing.method == "POST")
         #expect(missing.state == .failed("HTTP error"))
         #expect(missing.initiator == "https://example.test/script")
         #expect(missing.line == 2)
@@ -85,6 +87,107 @@ struct ResourceLoadingTests {
         #expect(log.body(for: ok.id) == nil)
         log.clear()
         #expect(log.snapshot.isEmpty)
+    }
+
+    @Test func postBodiesCannotFollowRedirectsToAnotherOrigin() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <script>
+                  fetch('/move-away', {method: 'POST', body: 'private'})
+                    .catch(error => document.title = error.name);
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "TypeError")
+        #expect(ModuleLoadingProtocol.paths == ["/move-away"])
+    }
+
+    @Test(arguments: [301, 302, 303])
+    func fetchMethodFollowsTheRequestAcrossRedirects(rewrite: Int) async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        let listener = try NWListener(using: parameters)
+        defer { listener.cancel() }
+        let queue = DispatchQueue(label: "loopback")
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            Self.respond(to: connection, rewrite: rewrite)
+        }
+        let ready = AsyncThrowingStream<NWEndpoint.Port, Error> { continuation in
+            listener.stateUpdateHandler = { [weak listener] state in
+                switch state {
+                case .ready:
+                    if let port = listener?.port { continuation.yield(port) }
+                    continuation.finish()
+                case .failed(let error): continuation.finish(throwing: error)
+                default: break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        var iterator = ready.makeAsyncIterator()
+        let port = try #require(try await iterator.next())
+        let url = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)/"))
+        let session = BrowserSession()
+        let log = NetworkLog()
+        log.isRecording = true
+        let page = try await Page.load(url, session: session, networkLog: log)
+        try await drainImports(on: page, session: session)
+        let hops = log.snapshot.filter { $0.kind == .fetch }
+        #expect(hops.map(\.method) == ["POST", "POST", "POST", "GET"])
+        #expect(hops.map(\.status) == [307, 308, rewrite, 200])
+        #expect(page.title == "200")
+        let last = try #require(hops.last)
+        #expect(log.body(for: last.id)?.charset == "iso-8859-1")
+    }
+
+    /// Accept the redirect only when the previous request arrived with its expected method and body.
+    private static func respond(to connection: NWConnection, rewrite: Int, prefix: Data = Data()) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { part, _, done, error in
+            guard let part, error == nil, !done, prefix.count < 8192 else {
+                connection.cancel()
+                return
+            }
+            let bytes = prefix + part
+            let text = String(decoding: bytes, as: UTF8.self)
+            guard text.contains("\r\n\r\n"), !text.hasPrefix("POST ") || text.hasSuffix("hello") else {
+                respond(to: connection, rewrite: rewrite, prefix: bytes)
+                return
+            }
+            var headers = "200 OK"
+            var body = ""
+            if text.hasPrefix("GET / ") {
+                headers += "\r\nContent-Type: text/html"
+                body =
+                    "<script>fetch('/a',{method:'POST',body:'hello'}).then(r=>document.title=r.status)</script>"
+            } else if text.hasPrefix("POST "),
+                text.lowercased().contains("content-type: text/plain;charset=utf-8"),
+                text.lowercased().contains("origin: http://127.0.0.1:")
+            {
+                if text.hasPrefix("POST /a ") {
+                    headers = "307 Temporary Redirect\r\nLocation: /b"
+                } else if text.hasPrefix("POST /b ") {
+                    headers = "308 Permanent Redirect\r\nLocation: /c"
+                } else {
+                    headers = "\(rewrite) Redirect\r\nLocation: /result"
+                }
+            } else if text.hasPrefix("GET /result "), !text.lowercased().contains("content-type:") {
+                headers += "\r\nContent-Type: text/plain; charset=iso-8859-1"
+                body = "ok"
+            } else {
+                headers = "400 Bad Request"
+            }
+            let response =
+                "HTTP/1.1 \(headers)\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+            connection.send(
+                content: Data(response.utf8),
+                completion: .contentProcessed { _ in connection.cancel() }
+            )
+        }
     }
 
     private func moduleSession() -> BrowserSession {
@@ -503,10 +606,11 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
                     200, ["Content-Type": "text/javascript"],
                     """
                     fetch('/text');
-                    fetch('/missing');
+                    fetch('/missing', {method: 'post'});
                     fetch('https://other.test/blocked').catch(()=>{});
                     """
                 )
+            case "/move-away": (307, ["Location": "https://other.test/blocked"], "")
             case "/text": (200, ["Content-Type": "text/plain"], "hello")
             case "/entry.js": (302, ["Location": "/rewritten/main.js"], "")
             case "/rewritten/main.js":

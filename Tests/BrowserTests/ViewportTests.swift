@@ -1326,7 +1326,7 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 <script>
                   const url = location.search === '?cors' || location.search === '?mode'
                     ? 'https://elsewhere.test/private' : '/private';
-                  const options = location.search === '?method' ? {method:'POST'}
+                  const options = location.search === '?method' ? {method:'TRACE'}
                     : location.search === '?mode' ? {mode:'same-origin'} : {};
                   fetch(url, options).then(response => { document.title = 'read'; },
                     error => { document.title = error.name; });

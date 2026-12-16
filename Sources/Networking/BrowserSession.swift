@@ -23,6 +23,7 @@ public struct Response: Sendable {
     public let url: URL
     public let status: Int
     public let mimeType: String?
+    let charset: String?
     /// Fetch's internal response policy applies even when CORS does not expose the header to script.
     package let referrerPolicy: ReferrerPolicy?
     public let navigationContext: NavigationContext
@@ -47,9 +48,10 @@ public struct Response: Sendable {
         }
         referrerPolicy = ReferrerPolicy.last(in: self.headers["referrer-policy"] ?? [])
         if let types = self.headers["content-type"] {
-            self.mimeType = Self.mediaTypeEssence(types)
+            (self.mimeType, charset) = Self.mediaType(types)
         } else {
             self.mimeType = mimeType
+            charset = nil
         }
         self.navigationContext = navigationContext
     }
@@ -238,16 +240,18 @@ public actor BrowserSession {
         referrer: RequestReferrer?,
         requestPolicy: ResourceRequestPolicy?,
         opaqueImport: Bool = false,
+        method: FetchMethod = .get,
         inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
         let script: ScriptRequest
         do {
             script = try ScriptRequest(
                 documentURL: owner,
-                credentials: opaqueImport ? .sameOrigin : credentials
+                credentials: opaqueImport ? .sameOrigin : credentials,
+                method: opaqueImport ? .get : method
             )
         } catch {
-            inspector?.begin(url).fail(error)
+            inspector?.begin(url, method: method.name).fail(error)
             throw error
         }
         return try await request(
@@ -286,7 +290,7 @@ public actor BrowserSession {
         var script = script
         var referrer = referrer
         while true {
-            let hop = inspector?.begin(current)
+            let hop = inspector?.begin(current, method: script?.method.name ?? "GET")
             var received: Response?
             do {
                 try Task.checkCancellation()
@@ -305,9 +309,7 @@ public actor BrowserSession {
                 var request = URLRequest(url: current)
                 request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
                 request.httpShouldHandleCookies = false
-                if !opaqueImport, let origin = script?.originHeader {
-                    request.setValue(origin, forHTTPHeaderField: "Origin")
-                }
+                if !opaqueImport { script?.apply(to: &request) }
                 if let header = referrer?.header(for: current) {
                     request.setValue(header, forHTTPHeaderField: "Referer")
                 }
@@ -360,6 +362,7 @@ public actor BrowserSession {
                     return response
                 }
                 redirects += 1
+                script?.redirect(status: response.status)
                 if let policy = response.referrerPolicy { referrer?.policy = policy }
                 guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
                 crossedOrigin = crossedOrigin || HTTPOrigin(current) != HTTPOrigin(redirected)

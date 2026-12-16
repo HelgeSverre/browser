@@ -14,36 +14,55 @@ extension Response {
 
     /// Fetch uses the last valid media type in the response, skipping wildcard values.
     static func mediaTypeEssence(_ values: [String]) -> String? {
-        var type: String?
-        for value in values {
-            var start = value.startIndex
-            var quoted = false
-            var escaped = false
-            for index in value.indices {
-                if escaped {
-                    escaped = false
-                    continue
-                }
-                switch value[index] {
-                case "\"": quoted.toggle()
-                case "\\" where quoted: escaped = true
-                case "," where !quoted:
-                    type = mediaTypeEssence(value[start..<index]) ?? type
-                    start = value.index(after: index)
-                default: break
-                }
-            }
-            type = mediaTypeEssence(value[start...]) ?? type
-        }
-        return type
+        mediaType(values).essence
     }
 
-    private static func mediaTypeEssence(_ value: Substring) -> String? {
-        let essence = value.prefix { $0 != ";" }.trimmingCharacters(in: httpWhitespace)
-        let tokens = essence.split(separator: "/", omittingEmptySubsequences: false)
-        guard tokens.count == 2, essence != "*/*",
-            tokens.allSatisfy({ !$0.isEmpty && $0.unicodeScalars.allSatisfy(httpTokenCharacters.contains) })
-        else { return nil }
-        return essence.lowercased()
+    /// Repeated types with the same essence can inherit the preceding charset.
+    static func mediaType(_ values: [String]) -> (essence: String?, charset: String?) {
+        var essence: String?
+        var charset: String?
+        for value in values {
+            for part in split(value[...], on: ",") {
+                let fields = split(part, on: ";")
+                guard let first = fields.first else { continue }
+                let type = first.trimmingCharacters(in: httpWhitespace).lowercased()
+                let tokens = type.split(separator: "/", omittingEmptySubsequences: false)
+                guard tokens.count == 2, type != "*/*", tokens.allSatisfy(isToken) else { continue }
+                if type != essence { charset = nil }
+                essence = type
+                for field in fields.dropFirst() {
+                    guard let separator = field.firstIndex(of: "="),
+                        field[..<separator].trimmingCharacters(in: httpWhitespace).lowercased() == "charset"
+                    else { continue }
+                    var label = field[field.index(after: separator)...].trimmingCharacters(in: httpWhitespace)
+                    if label.count >= 2, label.first == "\"", label.last == "\"" {
+                        label = label.dropFirst().dropLast().trimmingCharacters(in: httpWhitespace)
+                    }
+                    guard label.utf8.count <= 256, isToken(label[...]) else { continue }
+                    charset = label.lowercased()
+                    break
+                }
+            }
+        }
+        return (essence, charset)
+    }
+
+    private static func isToken(_ value: Substring) -> Bool {
+        !value.isEmpty && value.unicodeScalars.allSatisfy(httpTokenCharacters.contains)
+    }
+
+    /// Quoted parameter values can contain both field and parameter separators.
+    private static func split(_ value: Substring, on separator: Character) -> [Substring] {
+        var quoted = false
+        var escaped = false
+        return value.split(omittingEmptySubsequences: false) { character in
+            if escaped {
+                escaped = false
+                return false
+            }
+            if character == "\"" { quoted.toggle() }
+            if character == "\\" && quoted { escaped = true }
+            return character == separator && !quoted
+        }
     }
 }
