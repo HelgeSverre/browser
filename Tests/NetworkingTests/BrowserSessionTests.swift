@@ -9,6 +9,66 @@ final class BrowserSessionTests: XCTestCase {
         super.tearDown()
     }
 
+    func testCachedResponseTransfersNoBytes() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.requestCachePolicy = .returnCacheDataDontLoad
+        let cache = URLCache(memoryCapacity: 1_000_000, diskCapacity: 0)
+        configuration.urlCache = cache
+        let url = URL(string: "https://example.test/cached")!
+        let (http, bytes) = response(url, 200, ["Cache-Control": "max-age=600"], Data("cached".utf8))
+        cache.storeCachedResponse(CachedURLResponse(response: http, data: bytes), for: URLRequest(url: url))
+
+        let session = BrowserSession(configuration: configuration)
+        let log = NetworkLog()
+        log.isRecording = true
+        _ = try await session.fetch(url, inspector: NetworkLog.Source(log.navigate(), kind: .image))
+        let row = try XCTUnwrap(log.snapshot.first)
+        XCTAssertTrue(row.fromCache)
+        XCTAssertEqual(row.transferredSize, 0)
+        XCTAssertEqual(row.decodedSize, bytes.count)
+        XCTAssertEqual(log.body(for: row.id)?.data, bytes)
+    }
+
+    func testCaptureIsOptInAndPreviewsAreBounded() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let url = URL(string: "https://example.test/preview")!
+        StubURLProtocol.handler = { request in
+            let bypassed = request.cachePolicy == .reloadIgnoringLocalCacheData
+            return response(
+                request.url!,
+                200,
+                ["X-Large": String(repeating: "a", count: 9000)],
+                Data(repeating: 1, count: bypassed ? 100_000 : 1)
+            )
+        }
+        let log = NetworkLog()
+        log.disableCache = true
+        let source = NetworkLog.Source(log.navigate(), kind: .fetch)
+        let ordinary = try await session.fetch(url, inspector: source)
+        XCTAssertEqual(ordinary.data.count, 1)
+        XCTAssertTrue(log.snapshot.isEmpty)
+        log.isRecording = true
+        let result = try await session.fetch(url, inspector: source)
+        let row = try XCTUnwrap(log.snapshot.first)
+        XCTAssertEqual(result.data.count, 100_000)
+        XCTAssertEqual(row.decodedSize, result.data.count)
+        XCTAssertNil(row.responseHeaders["x-large"])
+        let body = try XCTUnwrap(log.body(for: row.id))
+        XCTAssertTrue(body.truncated)
+        XCTAssertEqual(body.data.count, 65_536)
+
+        let secret = URL(string: "https://name:secret@example.test/")!
+        for _ in 0..<256 { source.begin(secret).fail(BrowserSessionError.policyRejected) }
+        XCTAssertEqual(log.snapshot.count, 256)
+        XCTAssertEqual(log.snapshot.first?.address, "https://example.test/")
+        XCTAssertNil(log.body(for: row.id))
+        let pending = source.begin(url)
+        XCTAssertEqual(log.snapshot.last?.state, .pending)
+        log.clear()
+        pending.finish(result)
+        XCTAssertTrue(log.snapshot.isEmpty)
+    }
+
     func testDocumentCookiesRespectHostPathSecureExpiryAndHttpOnly() async throws {
         let session = BrowserSession(configuration: configuration())
         let document = URL(string: "https://app.example.test/account/profile")!
@@ -117,7 +177,15 @@ final class BrowserSessionTests: XCTestCase {
         }
 
         let session = BrowserSession(configuration: configuration())
-        let result = try await session.fetch(URL(string: "https://redirect.example.test/start")!)
+        let log = NetworkLog()
+        log.isRecording = true
+        let result = try await session.fetch(
+            URL(string: "https://redirect.example.test/start")!,
+            inspector: NetworkLog.Source(log.navigate(), kind: .document)
+        )
+        XCTAssertEqual(log.snapshot.map(\.status), [302, 200])
+        XCTAssertNil(log.snapshot.first?.responseHeaders["set-cookie"])
+        XCTAssertEqual(log.snapshot.last?.requestHeaders["cookie"], ["[redacted]"])
         XCTAssertEqual(result.status, 200)
         XCTAssertEqual(result.url.path, "/finish")
         XCTAssertEqual(String(decoding: result.data, as: UTF8.self), "redirect=yes")

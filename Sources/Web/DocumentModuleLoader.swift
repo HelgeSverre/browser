@@ -123,6 +123,7 @@ final class DocumentModuleLoader {
     func prepareInline(
         _ source: String,
         at base: URL,
+        sourceStart: (line: Int, column: Int)? = nil,
         credentials: ScriptCredentials,
         policy: ScriptPolicy
     ) throws -> String {
@@ -133,6 +134,9 @@ final class DocumentModuleLoader {
             source,
             identity: identity,
             base: base,
+            sourceStart: sourceStart.map {
+                JSSourcePosition(address: base.absoluteString, line: $0.line, column: $0.column)
+            },
             credentials: credentials,
             policy: policy.referrerPolicy
         )

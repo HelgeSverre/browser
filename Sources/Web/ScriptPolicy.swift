@@ -8,6 +8,7 @@ import Networking
 /// It deliberately declines nonce, hash and `strict-dynamic` policies because
 /// this engine does not yet validate element nonces or script digests.
 struct ScriptPolicy: Sendable {
+    var network: DocumentNetwork?
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
     private var attributeLists: [CSPSourceList] = []

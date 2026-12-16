@@ -32,12 +32,20 @@ extension JSInterpreter {
         return .normal(value)
     }
 
-    func execute(_ statement: JSStatement, in scope: JSScope) throws -> JSCompletion {
-        try execute(statement, in: scope, labels: [])
+    func execute(_ statement: JSStatement, in scope: JSScope, labels: [String] = []) throws -> JSCompletion {
+        // Keep the source wrapper out of the large statement dispatch frame.
+        // A location is metadata and must not consume another evaluation level.
+        if case .located(let position, let body) = statement {
+            return try at(position) { try executeStatement(body, in: scope, labels: labels) }
+        }
+        return try executeStatement(statement, in: scope, labels: labels)
     }
 
-    private func execute(_ statement: JSStatement, in scope: JSScope, labels: [String]) throws -> JSCompletion
-    {
+    private func executeStatement(
+        _ statement: JSStatement,
+        in scope: JSScope,
+        labels: [String]
+    ) throws -> JSCompletion {
         try step()
         guard statementDepth < JSInterpreter.maximumStatementDepth else {
             throw JSError.range("statement nesting is too deep")
@@ -46,6 +54,7 @@ extension JSInterpreter {
         defer { statementDepth -= 1 }
 
         switch statement {
+        case .located: preconditionFailure("location already handled")
         case .empty, .debugger, .function: break
         case .moduleDefault(let expression):
             scope.bindings["*default*"] = JSScope.Binding(value: try evaluate(expression, in: scope))
@@ -58,6 +67,19 @@ extension JSInterpreter {
             try declare(kind, declarators, in: scope)
         case .return(let expression):
             return .returned(try expression.map { try evaluate($0, in: scope) } ?? .undefined)
+        case .throw(let expression): throw JSThrow(value: try evaluate(expression, in: scope))
+        case .if, .while, .doWhile, .for, .forIn, .break, .continue, .try, .switch, .labeled, .with:
+            return try executeControlFlow(statement, in: scope, labels: labels)
+        }
+        return .normal(nil)
+    }
+
+    private func executeControlFlow(
+        _ statement: JSStatement,
+        in scope: JSScope,
+        labels: [String]
+    ) throws -> JSCompletion {
+        switch statement {
         case .if:
             // An `else if` chain runs as a loop so that its length does not consume statement depth.
             var current = statement
@@ -92,7 +114,6 @@ extension JSInterpreter {
             return try executeForIn(kind, target, object, body, isOf: isOf, in: scope, labels: labels)
         case .break(let label): return .breakTo(label, nil)
         case .continue(let label): return .continueTo(label, nil)
-        case .throw(let expression): throw JSThrow(value: try evaluate(expression, in: scope))
         case .try(let block, let parameter, let handler, let finalizer):
             return try executeTry(block, parameter, handler, finalizer, in: scope)
         case .switch(let discriminant, let cases, let declarations):
@@ -109,8 +130,8 @@ extension JSInterpreter {
             inner.object = target
             inner.isWith = true
             return completionValue(try execute(body, in: inner))
+        default: preconditionFailure("statement classification changed")
         }
-        return .normal(nil)
     }
 
     /// `UpdateEmpty(completion, undefined)`.
@@ -339,7 +360,9 @@ extension JSInterpreter {
         }
         if let finalizer {
             if let pending, catchValue(for: pending) == nil { throw pending }
+            let unwinding = sourceStack?.unwinding
             let final = try executeBlock(finalizer, in: scope)
+            sourceStack?.unwinding = unwinding
             if case .normal = final {} else { return completionValue(final) }
         }
         if let pending { throw pending }
@@ -562,21 +585,26 @@ extension JSInterpreter {
 
     private func evaluateCallExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
         switch expression {
-        case .optionalCall(let callee, let arguments):
-            let (function, receiver) = try evaluateCallee(callee, in: scope)
-            if JSInterpreter.isNullish(function) { throw JSOptionalChainExit() }
-            return try call(function, this: receiver, try evaluateList(arguments, in: scope))
-        case .call(let callee, let arguments):
-            let (function, receiver) = try evaluateCallee(callee, in: scope)
-            let values = try evaluateList(arguments, in: scope)
-            if case .identifier("eval") = callee, case .object(let object) = function, object === evalFunction
-            {
-                return try performEval(values.at(0), callerScope: scope)
+        case .optionalCall(let callee, let arguments, let position):
+            return try at(position) {
+                let (function, receiver) = try evaluateCallee(callee, in: scope)
+                if JSInterpreter.isNullish(function) { throw JSOptionalChainExit() }
+                return try call(function, this: receiver, try evaluateList(arguments, in: scope))
             }
-            guard JSInterpreter.isCallable(function) else {
-                throw JSError.type("\(JSInterpreter.describe(callee)) is not a function")
+        case .call(let callee, let arguments, let position):
+            return try at(position) {
+                let (function, receiver) = try evaluateCallee(callee, in: scope)
+                let values = try evaluateList(arguments, in: scope)
+                if case .identifier("eval") = callee, case .object(let object) = function,
+                    object === evalFunction
+                {
+                    return try performEval(values.at(0), callerScope: scope)
+                }
+                guard JSInterpreter.isCallable(function) else {
+                    throw JSError.type("\(JSInterpreter.describe(callee)) is not a function")
+                }
+                return try call(function, this: receiver, values)
             }
-            return try call(function, this: receiver, values)
         case .new(let callee, let arguments):
             let constructor = try evaluate(callee, in: scope)
             let values = try evaluateList(arguments, in: scope)

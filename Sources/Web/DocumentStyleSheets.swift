@@ -9,6 +9,7 @@ final class DocumentStyleSheets {
         let source: String
         let href: URL?
         let originClean: Bool
+        var rebased = false
     }
 
     struct Input {
