@@ -1,6 +1,9 @@
 import AppKit
+import CSS
 import CoreText
 import Foundation
+import Graphics
+import HTML
 import Testing
 
 @testable import Layout
@@ -10,7 +13,7 @@ struct FontsTests {
     @Test("CSS font-family parser retains quoted commas and removes quotes")
     func parsesFamilyList() {
         #expect(
-            FontBook.cssFamilyList("'Example, Sans', Menlo, system-ui") == [
+            cssFontFamilies("'Example, Sans', Menlo, system-ui") == [
                 "Example, Sans", "Menlo", "system-ui",
             ]
         )
@@ -51,6 +54,37 @@ struct FontsTests {
                     as String
             )
         }
+    }
+
+    @Test("Composite faces follow Unicode ranges, source order and family fallback")
+    func compositeFaceCoverage() throws {
+        func face(_ family: String) throws -> Data {
+            let font = CTFontCreateWithName(family as CFString, 16, nil)
+            let url = try #require(CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL)
+            return try Data(contentsOf: url)
+        }
+        let layout = LayoutEngine(
+            HTMLParser.parse("<p>aa0bZa</p>"),
+            css: """
+                @font-face { font-family: Sample; src: url(a); unicode-range: U+0061-0062 }
+                @media (min-width: 300px) {
+                    @font-face { font-family: Sample; src: url(b); unicode-range: U+003?, u+62 }
+                }
+                p { font-family: Sample, Times }
+                """,
+            viewport: CGSize(width: 320, height: 100),
+            images: [:],
+            fonts: ["Sample": try [face("Menlo"), face("Arial")]]
+        )
+        func runs() -> [String] {
+            layout.paint(scroll: 0).displayList.commands.compactMap { command in
+                guard case .text(let text, let font, _, _, _) = command else { return nil }
+                return "\(text) \(CTFontCopyFamilyName(font))"
+            }
+        }
+        #expect(runs() == ["aa Menlo", "0b Arial", "Z Times", "a Menlo"])
+        layout.resize(to: CGSize(width: 280, height: 100))
+        #expect(runs() == ["aa Menlo", "0 Times", "b Menlo", "Z Times", "a Menlo"])
     }
 
     @Test("a variable face preserves intermediate CSS weights on its OpenType wght axis")

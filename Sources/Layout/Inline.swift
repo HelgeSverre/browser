@@ -71,15 +71,26 @@ extension Engine {
 
     /// Measures shaped text in CSS pixels.  Tracking is encoded in the
     /// attributed string so glyph shaping and the display command agree.
-    func textWidth(_ text: String, box: Box) -> Double {
+    func textWidth(_ text: String, box: Box, onRun: (String, CTFont, Double) -> Void = { _, _, _ in })
+        -> Double
+    {
+        var advance = 0.0
+        box.fontCascade.forEachRun(in: text) { run, font in
+            onRun(run, font, advance)
+            advance += runWidth(run, font: font, spacing: box.spacing)
+        }
+        return advance
+    }
+
+    private func runWidth(_ text: String, font: CTFont, spacing: TextSpacing) -> Double {
         guard !text.isEmpty else { return 0 }
         let shouldCache = text.utf8.count <= Self.textMeasurementStringLimit
         let key =
             shouldCache
-            ? TextMeasurementKey(text: text, font: box.font, spacing: box.spacing)
+            ? TextMeasurementKey(text: text, font: font, spacing: spacing)
             : nil
         if let key, let width = textMeasurements[key] { return width }
-        let attributed = attributedText(text, font: box.font, spacing: box.spacing)
+        let attributed = attributedText(text, font: font, spacing: spacing)
         let line = CTLineCreateWithAttributedString(attributed)
         let width = CTLineGetTypographicBounds(line, nil, nil, nil)
         guard let key else { return width }
@@ -516,16 +527,17 @@ private struct InlineLineAccumulator {
                 let baseline = position.group.offset + position.baseline
                 let spaced = box.spacing != TextSpacing()
                 let paintX = spaced ? trackedX : x
-                container.lines.append(
-                    .text(
-                        string,
-                        box.font,
-                        box.color,
-                        origin: CGPoint(x: paintX, y: baseline),
-                        spacing: box.spacing
+                let itemWidth = engine.textWidth(string, box: box) { run, font, offset in
+                    container.lines.append(
+                        .text(
+                            run,
+                            font,
+                            box.color,
+                            origin: CGPoint(x: paintX + offset, y: baseline),
+                            spacing: box.spacing
+                        )
                     )
-                )
-                let itemWidth = measure(item)
+                }
                 appendTextDecorations(
                     for: box,
                     x: x,
@@ -677,7 +689,10 @@ private struct InlineLineAccumulator {
 
     private func breakText(_ text: String, box: Box, width: Double) -> [String] {
         guard !text.isEmpty else { return [] }
-        let attributed = attributedText(text, font: box.font, spacing: box.spacing)
+        let attributed = NSMutableAttributedString(string: "")
+        box.fontCascade.forEachRun(in: text) { run, font in
+            attributed.append(attributedText(run, font: font, spacing: box.spacing))
+        }
         let typesetter = CTTypesetterCreateWithAttributedString(attributed)
         let length = attributed.length
         var start = 0

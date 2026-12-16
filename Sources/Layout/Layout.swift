@@ -54,7 +54,7 @@ public final class LayoutEngine {
             sheet: sheet,
             viewport: viewport,
             images: images.mapValues(DecodedImage.init),
-            fonts: fonts,
+            fontSources: LoadedFont.sources(fonts, rules: sheet.fontFaces),
             scale: scale,
             scrollbarStyle: scrollbarStyle
         )
@@ -71,7 +71,7 @@ public final class LayoutEngine {
         sheet: StyleSheet,
         viewport: CGSize,
         images: [String: DecodedImage],
-        fonts: [String: [Data]],
+        fontSources: [LoadedFont],
         scale: Double,
         scrollbarStyle: ScrollbarStyle
     ) {
@@ -79,7 +79,7 @@ public final class LayoutEngine {
             viewport: viewport,
             sheet: sheet.resized(to: viewport.width),
             images: images,
-            fonts: FontBook(fonts: fonts),
+            fonts: FontBook(sources: fontSources, viewportWidth: viewport.width),
             scale: scale
         )
         engine.scrollbarStyle = scrollbarStyle
@@ -94,7 +94,8 @@ public final class LayoutEngine {
         let newStyle = scrollbarStyle ?? engine.scrollbarStyle
         let controlsChanged = newStyle != engine.scrollbarStyle
         guard size != engine.viewport || newScale != engine.scale || controlsChanged else { return }
-        let mediaChanged = engine.sheet.mediaChanges(at: size.width)
+        let fontsChanged = engine.fonts.resize(to: size.width)
+        let mediaChanged = fontsChanged || engine.sheet.mediaChanges(at: size.width)
         let recascade = controlsChanged || newScale != engine.scale || mediaChanged
         // A selector that was outside its media range may have changed while
         // the interaction matcher was ignoring it.
@@ -159,7 +160,8 @@ final class Box {
     let style: [String: String]
     var children: [Box] = []
     var display: String
-    let font: CTFont
+    var font: CTFont { fontCascade.primary }
+    let fontCascade: FontCascade
     let fontMetrics: FontMetrics
     let rootFontSize: Double
     let zeroAdvance: Double
@@ -275,12 +277,13 @@ final class Box {
         let lengths = CSSLength(fontSize: fontSize, viewport: engine.viewport, rootFontSize: rootFontSize)
         let weight = style["font-weight"] ?? ""
         let numericWeight = Double(weight).flatMap { (1...1000).contains($0) ? $0 : nil }
-        font = engine.fonts.font(
+        fontCascade = engine.fonts.cascade(
             family: style["font-family"] ?? "Times",
             size: max(0.01, fontSize),
             weight: numericWeight ?? (weight == "bold" ? 700 : 400),
             italic: style["font-style"] == "italic"
         )
+        let font = fontCascade.primary
         var zero: UniChar = 48
         var glyph: CGGlyph = 0
         CTFontGetGlyphsForCharacters(font, &zero, &glyph, 1)

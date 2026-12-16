@@ -35,7 +35,10 @@ public final class Page {
         return sheet
     }
     public private(set) var images: [String: DecodedImage] = [:]
-    public private(set) var fonts: [String: [Data]] = [:]
+    private var loadedFonts: [LoadedFont] = []
+    public var fonts: [String: [Data]] {
+        Dictionary(grouping: loadedFonts, by: \.family).mapValues { $0.map(\.data) }
+    }
     public var title: String {
         document.documentTitle ?? url.absoluteString
     }
@@ -91,7 +94,7 @@ public final class Page {
             sheet: styleSheet,
             viewport: viewport,
             images: images,
-            fonts: fonts,
+            fontSources: loadedFonts,
             scale: scale,
             scrollbarStyle: scrollbarStyle
         )
@@ -386,7 +389,7 @@ public final class Page {
     }
 
     private func loadAssets(using resources: inout Resources) async throws {
-        let faces = Self.fontSources(styles)
+        let faces = styleSheet.fontFaces
         let fontURLs = Set(faces.map(\.source))
         var sources = Set(cssResourceURLs(in: styles).map(\.value))
         sources.subtract(fontURLs)
@@ -399,8 +402,9 @@ public final class Page {
         let requested = sources.union(fontURLs)
         let files = try await resources.fetch(requested)
         if files.count != requested.count { record(.resourceLoadFailure) }
-        for (name, path) in faces {
-            if let file = files[path] { fonts[name, default: []].append(file.data) }
+        loadedFonts = faces.compactMap { rule in
+            guard let file = files[rule.source] else { return nil }
+            return LoadedFont(rule: rule, data: file.data)
         }
         var decoded: [URL: DecodedImage] = [:]
         for source in sources.sorted() {
@@ -539,18 +543,6 @@ public final class Page {
         if cursor == css.startIndex { return css }
         result += css[cursor...]
         return result
-    }
-
-    private static func fontSources(_ css: String) -> [(name: String, source: String)] {
-        css.matches(of: /@font-face\s*\{([^}]+)\}/.ignoresCase()).compactMap { face in
-            let content = face.output.1
-            guard
-                let name = content.firstMatch(of: /font-family\s*:\s*['"]?([^;'"\}]+)/.ignoresCase())?.output
-                    .1,
-                let source = cssResourceURLs(in: String(content)).first
-            else { return nil }
-            return (name.trimmingCharacters(in: .whitespacesAndNewlines), source.value)
-        }
     }
 }
 

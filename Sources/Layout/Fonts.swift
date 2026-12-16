@@ -1,4 +1,5 @@
 import AppKit
+import CSS
 import CoreText
 import Foundation
 
@@ -41,79 +42,121 @@ final class FontBook {
         let weight: Double
         let italic: Bool
     }
-    private var resolved: [FontKey: CTFont] = [:]
+    private var resolved: [FontKey: FontCascade] = [:]
     private struct Face {
-        let descriptor: CTFontDescriptor
+        let descriptors: [CTFontDescriptor]
+        let rule: FontFaceRule?
+    }
+    private var pageFaces: [String: [Face]] = [:]
+    private var viewportWidth: Double
+
+    convenience init(fonts: [String: [Data]]) {
+        self.init(sources: LoadedFont.sources(fonts), viewportWidth: 0)
     }
 
-    private var pageFaces: [String: [Face]] = [:]
+    init(sources: [LoadedFont], viewportWidth: Double) {
+        self.viewportWidth = viewportWidth
+        for source in sources {
+            // In-memory descriptors never install a font system-wide.
+            let descriptors =
+                CTFontManagerCreateFontDescriptorsFromData(source.data as CFData) as! [CTFontDescriptor]
+            guard !descriptors.isEmpty else { continue }
+            let key = Self.normalized(source.family)
+            pageFaces[key, default: []].append(Face(descriptors: descriptors, rule: source.rule))
+        }
+    }
 
-    init(fonts: [String: [Data]]) {
-        for (family, dataSources) in fonts {
-            let key = Self.normalized(family)
-            for data in dataSources {
-                // This is an in-memory descriptor, so it neither installs a
-                // page font persistently nor makes it visible to another page.
-                // It also handles font collections without picking their first
-                // face accidentally.
-                let descriptors = CTFontManagerCreateFontDescriptorsFromData(data as CFData) as NSArray
-                for case let descriptor as CTFontDescriptor in descriptors {
-                    pageFaces[key, default: []].append(Face(descriptor: descriptor))
+    func resize(to width: Double) -> Bool {
+        guard viewportWidth != width else { return false }
+        let changed = pageFaces.values.contains { entries in
+            entries.contains {
+                guard let media = $0.rule?.media else { return false }
+                return media.matches(viewportWidth: width) != media.matches(viewportWidth: viewportWidth)
+            }
+        }
+        if changed { resolved.removeAll(keepingCapacity: true) }
+        viewportWidth = width
+        return changed
+    }
+
+    func font(family: String, size: Double, weight: Double, italic: Bool) -> CTFont {
+        cascade(family: family, size: size, weight: weight, italic: italic).primary
+    }
+
+    func cascade(family: String, size: Double, weight: Double, italic: Bool) -> FontCascade {
+        let key = FontKey(family: family, size: size, weight: weight, italic: italic)
+        if let fonts = resolved[key] { return fonts }
+        let fonts = resolve(family: family, size: size, weight: weight, italic: italic)
+        if resolved.count >= Self.cacheLimit { resolved.removeAll(keepingCapacity: true) }
+        resolved[key] = fonts
+        return fonts
+    }
+
+    private func resolve(family: String, size: Double, weight: Double, italic: Bool) -> FontCascade {
+        let pointSize = CGFloat(max(Self.minimumPointSize, size))
+        var faces: [FontCascade.Face] = []
+        for requested in cssFontFamilies(family) {
+            let key = Self.normalized(requested)
+            if let entries = pageFaces[key] {
+                // Tied descriptors form a composite face, in reverse rule order.
+                let active = entries.reversed().filter {
+                    $0.rule?.media?.matches(viewportWidth: viewportWidth) ?? true
+                }
+                if !active.isEmpty {
+                    let ranked = active.sorted {
+                        Self.rank($0.rule, weight: weight, italic: italic)
+                            < Self.rank($1.rule, weight: weight, italic: italic)
+                    }
+                    for entry in ranked {
+                        let range = entry.rule?.weight ?? 1...1000
+                        let coordinate = min(range.upperBound, max(range.lowerBound, weight))
+                        let font = pageFont(entry, size: pointSize, weight: coordinate, italic: italic)
+                        faces.append(
+                            .init(
+                                font: font,
+                                ranges: entry.rule?.unicodeRange,
+                                coverage: CTFontCopyCharacterSet(font) as CharacterSet
+                            )
+                        )
+                    }
+                    continue
                 }
             }
-        }
-    }
-
-    /// Resolves CSS's comma-separated family list. `weight` is a CSS numeric
-    /// weight. Variable faces receive the raw OpenType `wght` coordinate.
-    func font(family: String, size: Double, weight: Double, italic: Bool) -> CTFont {
-        let key = FontKey(family: family, size: size, weight: weight, italic: italic)
-        if let font = resolved[key] { return font }
-        let font = resolve(family: family, size: size, weight: weight, italic: italic)
-        if resolved.count >= Self.cacheLimit { resolved.removeAll(keepingCapacity: true) }
-        resolved[key] = font
-        return font
-    }
-
-    private func resolve(family: String, size: Double, weight: Double, italic: Bool) -> CTFont {
-        let pointSize = CGFloat(max(Self.minimumPointSize, size))
-        let requestedFamilies = Self.cssFamilyList(family)
-
-        for requested in requestedFamilies {
-            let key = Self.normalized(requested)
-            if let pageFont = bestPageFace(named: key, size: pointSize, weight: weight, italic: italic) {
-                return pageFont
-            }
             if let systemFont = systemFont(named: key, size: pointSize, weight: weight, italic: italic) {
-                return systemFont
+                return FontCascade(faces: faces, fallback: systemFont)
             }
         }
 
-        return descriptorFont(family: "Helvetica", size: pointSize, weight: weight, italic: italic)
+        let fallback =
+            descriptorFont(family: "Helvetica", size: pointSize, weight: weight, italic: italic)
             ?? systemUI(size: pointSize, weight: weight, italic: italic)
+        return FontCascade(faces: faces, fallback: fallback)
     }
 
-    private func bestPageFace(named family: String, size: CGFloat, weight: Double, italic: Bool) -> CTFont? {
-        guard let candidates = pageFaces[family], !candidates.isEmpty else { return nil }
-
-        if let variationFont = variableFont(
-            descriptor: candidates[0].descriptor,
-            size: size,
-            cssWeight: weight
-        ) {
-            return variationFont
+    /// CSS Fonts §5.2 searches toward 500 first for requests between 400 and 500.
+    private static func rank(_ rule: FontFaceRule?, weight: Double, italic: Bool) -> (Int, Int, Double) {
+        guard let rule else { return (0, 0, 0) }
+        let style = rule.italic == italic ? 0 : 1
+        let matched = min(rule.weight.upperBound, max(rule.weight.lowerBound, weight))
+        if matched == weight { return (style, 0, 0) }
+        if (400...500).contains(weight) {
+            if matched > 500 { return (style, 3, matched) }
+            return matched > weight ? (style, 1, matched) : (style, 2, -matched)
         }
+        let preferred = weight < 400 ? matched < weight : matched > weight
+        return (style, preferred ? 1 : 2, abs(matched - weight))
+    }
 
-        // Data descriptors can represent the named instances of a variable font
-        // as independent faces. Select the closest one first. The explicit
-        // descriptor also preserves a normal face where a static font has no
-        // matching italic or bold variant to synthesize.
+    private func pageFont(_ face: Face, size: CGFloat, weight: Double, italic: Bool) -> CTFont {
+        if let variable = variableFont(descriptor: face.descriptors[0], size: size, cssWeight: weight) {
+            return variable
+        }
         let desiredWeight = Self.coreTextWeight(weight)
-        let candidate = candidates.min { lhs, rhs in
-            Self.faceDistance(lhs.descriptor, desiredWeight: desiredWeight, italic: italic)
-                < Self.faceDistance(rhs.descriptor, desiredWeight: desiredWeight, italic: italic)
+        let descriptor = face.descriptors.min {
+            Self.faceDistance($0, desiredWeight: desiredWeight, italic: italic)
+                < Self.faceDistance($1, desiredWeight: desiredWeight, italic: italic)
         }!
-        return CTFontCreateWithFontDescriptor(candidate.descriptor, size, nil)
+        return CTFontCreateWithFontDescriptor(descriptor, size, nil)
     }
 
     private func systemFont(named family: String, size: CGFloat, weight: Double, italic: Bool) -> CTFont? {
@@ -216,45 +259,6 @@ final class FontBook {
 
     private static func normalized(_ family: String) -> String {
         family.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-
-    /// Splits a CSS family list while preserving commas inside quoted names.
-    static func cssFamilyList(_ value: String) -> [String] {
-        var result: [String] = []
-        var part = ""
-        var quote: Character?
-        var escaped = false
-        for character in value {
-            if escaped {
-                part.append(character)
-                escaped = false
-                continue
-            }
-            if character == "\\" {
-                escaped = true
-                continue
-            }
-            if character == "\"" || character == "'" {
-                if quote == character {
-                    quote = nil
-                } else if quote == nil {
-                    quote = character
-                } else {
-                    part.append(character)
-                }
-                continue
-            }
-            if character == ",", quote == nil {
-                let family = part.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !family.isEmpty { result.append(family) }
-                part = ""
-            } else {
-                part.append(character)
-            }
-        }
-        let family = part.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !family.isEmpty { result.append(family) }
-        return result.isEmpty ? ["system-ui"] : result
     }
 }
 

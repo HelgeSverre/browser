@@ -5,6 +5,7 @@ import Foundation
 /// Values are preserved as CSS text because parsing every CSS value belongs to the layout and paint layers.
 public struct StyleSheet: Sendable {
     private let rulesByKey: [String: [SelectorRule]]
+    package let fontFaces: [FontFaceRule]
     private let registrationRules: [RegisteredPropertyRule]
     private var registeredProperties: [String: PropertyRegistration]
     package private(set) var userActions: UserActionState = []
@@ -36,6 +37,7 @@ public struct StyleSheet: Sendable {
     public init(_ css: String, viewportWidth: Double) {
         self.viewportWidth = viewportWidth
         let parsed = CSSParser(css, viewportWidth: viewportWidth).parse()
+        fontFaces = parsed.fontFaces
         registrationRules = parsed.registrations
         registeredProperties = Self.activeRegistrations(parsed.registrations, at: viewportWidth)
         rulesByKey = Self.index(parsed.rules, actions: &userActions, generated: &generatedElements)
@@ -48,6 +50,7 @@ public struct StyleSheet: Sendable {
         self.viewportWidth = viewportWidth
         let ua = CSSParser(userAgentCSS, viewportWidth: viewportWidth).parse(origin: .userAgent)
         let author = CSSParser(css, viewportWidth: viewportWidth).parse(origin: .author)
+        fontFaces = ua.fontFaces + author.fontFaces
         registrationRules = ua.registrations + author.registrations
         registeredProperties = Self.activeRegistrations(registrationRules, at: viewportWidth)
         rulesByKey = Self.index(ua.rules + author.rules, actions: &userActions, generated: &generatedElements)
@@ -353,10 +356,12 @@ private struct RegisteredPropertyRule: Sendable {
 private struct ParsedStyleSheet: Sendable {
     var rules: [Rule] = []
     var registrations: [RegisteredPropertyRule] = []
+    var fontFaces: [FontFaceRule] = []
 
     static func += (lhs: inout ParsedStyleSheet, rhs: ParsedStyleSheet) {
         lhs.rules += rhs.rules
         lhs.registrations += rhs.registrations
+        lhs.fontFaces += rhs.fontFaces
     }
 }
 
@@ -684,6 +689,8 @@ private struct CSSParser {
                     origin: origin,
                     depth: depth + 1
                 )
+            } else if keyword == "@font-", prelude.lowercased() == "@font-face" {
+                if let face = FontFaceRule(body: body, media: media) { parsed.fontFaces.append(face) }
             } else if let propertyName = registeredPropertyName(in: prelude) {
                 if let registration = Self.propertyRegistration(in: body) {
                     parsed.registrations.append(
@@ -725,10 +732,7 @@ private struct CSSParser {
         var syntax: String?
         var inherits: Bool?
         var initialValue: String?
-        for item in splitTopLevel(body, separator: ";") {
-            guard let colon = firstTopLevelColon(item) else { continue }
-            let name = item[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let value = item[item.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        for (name, value) in cssDescriptors(in: body) {
             switch name {
             case "syntax":
                 syntax = String(value)
@@ -1300,6 +1304,16 @@ package func splitWhitespace(_ value: String) -> [String] {
     if !token.isEmpty { output.append(token) }
     return output
 }
+
+func cssDescriptors(in body: String) -> [(name: String, value: String)] {
+    splitTopLevel(body, separator: ";").compactMap { item in
+        guard let colon = firstTopLevelColon(item) else { return nil }
+        let name = item[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let value = item[item.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return (name, value)
+    }
+}
+
 private func firstTopLevelColon(_ text: String) -> String.Index? {
     var depth = 0
     var quote: Character? = nil
