@@ -3,6 +3,7 @@ import JavaScript
 
 /// Keep the intrinsic prototypes even if script replaces their global bindings.
 struct NodeInterfaces {
+    let attributes: AttributeInterfaces
     private let document: JSObject
     private let html: JSObject
     private let canvas: JSObject
@@ -19,8 +20,10 @@ struct NodeInterfaces {
             inheriting: target,
             configure: bridge.installNodePrototype
         )
-        document = context.installHostInterface("Document", inheriting: node) { interface in
+        attributes = AttributeInterfaces(bridge, inheriting: node)
+        document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installParentNodeMethods(on: interface, forDocument: true)
+            attributes.install(onDocument: interface, in: bridge)
             interface.method("createEvent", length: 1) { [weak bridge] receiver, arguments in
                 guard let bridge, case .object(let object) = receiver,
                     bridge.nodes[ObjectIdentifier(object)] === bridge.document, let argument = arguments.first
@@ -36,7 +39,10 @@ struct NodeInterfaces {
         let element = context.installHostInterface(
             "Element",
             inheriting: node,
-            configure: bridge.installElementPrototype
+            configure: { [attributes] interface in
+                bridge.installElementPrototype(on: interface)
+                attributes.install(onElement: interface, in: bridge)
+            }
         )
         html = context.installHostInterface("HTMLElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .html)
