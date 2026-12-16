@@ -83,7 +83,7 @@ public struct StyleSheet: Sendable {
         }
 
         for rules in rulesByKey.values {
-            for rule in rules where rule.origin == .author {
+            for rule in rules where rule.origin == .author && rule.selector.pseudoElement != "selection" {
                 collect(rule.declarations, for: rule.selector)
             }
         }
@@ -213,12 +213,35 @@ public struct StyleSheet: Sendable {
         )
     }
 
-    public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
+    /// Resolve highlight colors for a DOM element after its ordinary style.
+    package func selectionStyle(
+        for node: Node,
+        originatingStyle: [String: String],
+        inheriting parent: SelectionStyle = SelectionStyle()
+    ) -> SelectionStyle {
+        let matched = match(node, pseudoElement: "selection")
+        guard !matched.isEmpty else { return parent }
+        let candidates = cascadeCandidates(for: matched) { declaration in
+            let name = declaration.name
+            return name == "color" || name == "background-color" || name.hasPrefix("--")
+        }
+        return SelectionStyle(
+            declarations: candidates.compactMapValues { Candidate.highlightWinner($0)?.declaration },
+            originatingStyle: originatingStyle,
+            inheriting: parent,
+            registrations: registeredProperties
+        )
+    }
+
+    private func cascadeCandidates(
+        for matched: MatchedRules,
+        including includes: (Declaration) -> Bool = { _ in true }
+    ) -> [String: [Candidate]] {
         var candidates: [String: [Candidate]] = [:]
         var sourceOrder = 0
         for rule in matched.rules where rule.mediaMatches(viewportWidth) {
             let specificity = rule.selector.specificity
-            for declaration in rule.declarations {
+            for declaration in rule.declarations where includes(declaration) {
                 sourceOrder += 1
                 candidates[declaration.name, default: []].append(
                     Candidate(
@@ -233,7 +256,7 @@ public struct StyleSheet: Sendable {
             }
         }
 
-        for declaration in matched.inline {
+        for declaration in matched.inline where includes(declaration) {
             sourceOrder += 1
             candidates[declaration.name, default: []].append(
                 Candidate(
@@ -246,6 +269,11 @@ public struct StyleSheet: Sendable {
                 )
             )
         }
+        return candidates
+    }
+
+    public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
+        let candidates = cascadeCandidates(for: matched)
         var result: [String: String] = [:]
         var deferred: [Declaration] = []
         for property in inheritedProperties {
@@ -546,6 +574,26 @@ private struct Candidate {
     let origin: Origin
     let specificity: Int
     let order: Int
+
+    static func highlightWinner(_ candidates: [Candidate]) -> Candidate? {
+        var remaining = candidates
+        while let winner = remaining.max(by: { $0.precedes($1) }) {
+            switch winner.declaration.value.lowercased() {
+            case "revert":
+                remaining.removeAll { $0.origin.rawValue >= winner.origin.rawValue }
+            case "revert-layer":
+                // Skip this layer and the cascade levels between its important
+                // and normal declarations.
+                remaining.removeAll {
+                    $0.important || ($0.origin == winner.origin && $0.layer >= winner.layer)
+                }
+            default:
+                return winner
+            }
+        }
+        return nil
+    }
+
     func precedes(_ other: Candidate) -> Bool {
         if important != other.important { return !important && other.important }
         if origin != other.origin {
