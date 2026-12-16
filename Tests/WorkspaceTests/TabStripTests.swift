@@ -18,6 +18,15 @@ struct TabStripTests {
         )
         #expect(TabStrip().runs.isEmpty)
         #expect(TabStrip().selected == nil)
+        // Pinned tabs are a run of their own, ahead of everything else.
+        let pinned = WorkspaceTests.strip("(1 2*) 3 A[4]")
+        #expect(
+            pinned.runs == [
+                .pinned([tab(1), tab(2)]),
+                .loose([tab(3)]),
+                .group(try #require(pinned.groups.first), [tab(4)]),
+            ]
+        )
     }
 
     @Test(
@@ -33,6 +42,9 @@ struct TabStripTests {
             ("A[1* 2] 3", 1, false, .endOfStrip, "A[1* 2] 3 9"),
             ("1* A{2 3}", 3, false, .sameGroup, "1* A{2 3 9}"),
             ("1* A{2 3}", 3, true, .sameGroup, "1 A[2 3 9*]"),
+            // A new tab is never pinned: opened from a pinned tab it goes right after the run.
+            ("(1* 2) 3", 1, false, .sameGroup, "(1* 2) 9 3"),
+            ("(1*) A[2]", 1, true, .sameGroup, "(1) 9* A[2]"),
         ] as [(String, Int?, Bool, NewTabPlacement, String)]
     )
     func insert(layout: String, after: Int?, select: Bool, placement: NewTabPlacement, expected: String) {
@@ -55,6 +67,7 @@ struct TabStripTests {
             ("1* A{2 3}", 1, "A[2* 3]"),
             ("A{1 2} 3*", 3, "A[1 2*]"),
             ("A[1*] 2", 1, "2*"),
+            ("(1 2*) 3", 2, "(1) 3*"),
         ]
     )
     func close(layout: String, closing: Int, expected: String) {
@@ -180,6 +193,13 @@ struct TabStripTests {
             ("1* B{2 3}", 1, 1, "B", "B[2 1* 3]"),
             ("1* B{2 3} 4", 4, 2, "B", "1* B{2 4 3}"),
             ("1* 2", 1, 1, "Unknown", "2 1*"),
+            // A move never crosses the end of the pinned run: the index is clamped to the tab's side,
+            // and a pinned tab joins no group.
+            ("(1* 2 3) 4", 1, 2, nil, "(2 3 1*) 4"),
+            ("(1* 2) 3 4", 1, 3, nil, "(2 1*) 3 4"),
+            ("(1*) A[2 3]", 1, 2, "A", "(1*) A[2 3]"),
+            ("(1 2) 3* 4", 4, 0, nil, "(1 2) 4 3*"),
+            ("(1) A[2 3] 4*", 4, 0, "A", "(1) A[4* 2 3]"),
         ] as [(String, Int, Int, String?, String)]
     )
     func move(layout: String, moving: Int, index: Int, joining: String?, expected: String) {
@@ -199,6 +219,8 @@ struct TabStripTests {
             ("A[1 2] B[3 4 5 6*] 7", 4, "A[1 2] B[3 4 5 6*] 7"),
             ("A[1 2] B[3 4 5 6*] 7", 6, "B[3 4 5 6*] A[1 2] 7"),
             ("1* A[2 3] 4", 3, "1* A[2 3] 4"),
+            // An anchor in the pinned run puts the group right after it.
+            ("(1* 2) 3 A[4]", 1, "(1* 2) A[4] 3"),
         ] as [(String, Int?, String)]
     )
     func moveGroup(layout: String, before: Int?, expected: String) throws {
@@ -222,6 +244,8 @@ struct TabStripTests {
             ("A[1 2 3] 4*", [2], "A[1 3] N[2] 4*"),
             ("A[1 2] 3*", [2, 1], "N[1 2] 3*"),
             ("1* A{2 3}", [3], "1* A{2} N[3]"),
+            // Pinned tabs are left out.
+            ("(1*) 2 3", [1, 2], "(1*) N[2] 3"),
         ]
     )
     func group(layout: String, members: [Int], expected: String) {
@@ -232,12 +256,35 @@ struct TabStripTests {
         #expect(violations(of: strip).isEmpty)
     }
 
-    @Test("grouping no known tab creates no group")
+    @Test("grouping no known unpinned tab creates no group")
     func groupNothing() {
-        var strip = strip("1*")
-        let id = strip.group([tab(5)], name: "N", color: .blue)
+        var strip = strip("(1*)")
+        let id = strip.group([tab(5), tab(1)], name: "N", color: .blue)
         #expect(!strip.groups.contains { $0.id == id })
-        #expect(render(strip) == "1*")
+        #expect(render(strip) == "(1*)")
+    }
+
+    @Test(
+        "pinning takes a tab out of its group to the end of the pinned run; unpinning puts it right after",
+        arguments: [
+            ("1* 2 3", true, 3, "(3) 1* 2"),
+            ("(1) 2* 3", true, 3, "(1 3) 2*"),
+            ("1 A[2* 3] 4", true, 2, "(2*) 1 A[3] 4"),
+            ("1* A[2]", true, 2, "(2) 1*"),
+            ("1* A{2 3}", true, 3, "(3) 1* A{2}"),
+            ("(1*) 2", true, 1, "(1*) 2"),
+            ("(1*) 2", true, 7, "(1*) 2"),
+            ("(1 2* 3) 4", false, 1, "(2* 3) 1 4"),
+            ("(1*) A[2]", false, 1, "1* A[2]"),
+            ("1* 2", false, 2, "1* 2"),
+        ] as [(String, Bool, Int, String)]
+    )
+    func pin(layout: String, pinning: Bool, id: Int, expected: String) {
+        var strip = strip(layout)
+        if pinning { strip.pin(tab(id)) } else { strip.unpin(tab(id)) }
+        #expect(render(strip) == expected)
+        #expect(strip.isPinned(tab(id)) == (pinning && id != 7))
+        #expect(violations(of: strip).isEmpty)
     }
 
     @Test("ungrouping keeps positions; updating changes only the given fields")

@@ -54,7 +54,7 @@ private struct Walk {
         }
         let label: String
 
-        switch Int.random(in: 0..<100, using: &random) {
+        switch Int.random(in: 0..<110, using: &random) {
         case 0..<22:
             let id = freshTab()
             let after = optionalTab(in: before)
@@ -70,8 +70,10 @@ private struct Walk {
                 index = opener + 1
                 group = before.tabs[opener].group
             }
+            index = max(index, pinnedCount(before))
             check(strip.tabs.firstIndex { $0.id == id } == index, "the new tab is not at \(index)")
             check(strip.tabs.first { $0.id == id }?.group == group, "the new tab is in the wrong group")
+            check(!strip.isPinned(id), "the new tab is pinned")
             check(order(strip, without: [id]) == order(before), "other tabs moved")
             check(strip.selected == (select || before.tabs.isEmpty ? id : before.selected), "wrong selection")
         case 22..<32:
@@ -135,8 +137,9 @@ private struct Walk {
             label = "move \(number(id)) to \(index) joining \(name(joining, in: before))"
             strip.move(id, to: index, joining: joining)
             check(order(strip, without: [id]) == order(before, without: [id]), "other tabs moved")
-            if before.tabs.contains(where: { $0.id == id }) {
-                let group = before.groups.contains { $0.id == joining } ? joining : nil
+            check(pinned(strip) == pinned(before), "the pinned tabs changed")
+            if let entry = before.tabs.first(where: { $0.id == id }) {
+                let group = !entry.isPinned && before.groups.contains { $0.id == joining } ? joining : nil
                 check(strip.tabs.first { $0.id == id }?.group == group, "the tab is in the wrong group")
             } else {
                 check(strip == before, "moving an unknown tab changed the strip")
@@ -158,7 +161,7 @@ private struct Walk {
             let name = "G\(freshNumber())"
             label = "group \(ids.map(number)) as \(name)"
             let group = strip.group(ids, name: name, color: GroupColor.allCases[nextNumber % 6])
-            let known = order(before).filter { ids.contains($0) }
+            let known = order(before).filter { ids.contains($0) && !before.isPinned($0) }
             check(
                 strip.tabs.filter { $0.group == group }.map(\.id) == known,
                 "members are not the known tabs"
@@ -194,7 +197,7 @@ private struct Walk {
             } else {
                 check(strip == before, "updating an unknown group changed the strip")
             }
-        default:
+        case 93..<100:
             let group = anyGroup(in: before)
             let value = Int.random(in: 0..<3, using: &random) > 0
             label = "set \(name(group, in: before)) collapsed \(value)"
@@ -225,6 +228,27 @@ private struct Walk {
                 check(strip == before, "a refused collapse changed the strip")
             }
             check(strip.tabs == before.tabs, "tabs changed")
+        default:
+            let id = anyTab(in: before)
+            let pinning = Bool.random(using: &random)
+            label = "\(pinning ? "pin" : "unpin") \(number(id))"
+            let changes = before.tabs.contains { $0.id == id } && before.isPinned(id) != pinning
+            if pinning { strip.pin(id) } else { strip.unpin(id) }
+            if changes {
+                // Pinning ends the pinned run and unpinning starts what follows it.
+                let index = pinnedCount(before) - (pinning ? 0 : 1)
+                check(strip.tabs.firstIndex { $0.id == id } == index, "the tab is not at \(index)")
+                check(strip.isPinned(id) == pinning, "the tab's pinned state did not change")
+                check(strip.tabs.first { $0.id == id }?.group == nil, "the tab is in a group")
+                check(order(strip, without: [id]) == order(before, without: [id]), "other tabs moved")
+                check(
+                    pinned(strip).subtracting([id]) == pinned(before).subtracting([id]),
+                    "other tabs' pinned state changed"
+                )
+                check(strip.selected == before.selected, "selection changed")
+            } else {
+                check(strip == before, "a pin that changes nothing changed the strip")
+            }
         }
 
         failures += violations(of: strip)
@@ -264,6 +288,14 @@ private struct Walk {
         guard let group else { return "nothing" }
         return strip.groups.first { $0.id == group }?.name ?? "an unknown group"
     }
+}
+
+private func pinnedCount(_ strip: TabStrip) -> Int {
+    strip.tabs.prefix { $0.isPinned }.count
+}
+
+private func pinned(_ strip: TabStrip) -> Set<TabID> {
+    Set(strip.tabs.filter(\.isPinned).map(\.id))
 }
 
 private func order(_ strip: TabStrip, without excluded: Set<TabID> = []) -> [TabID] {

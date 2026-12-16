@@ -159,7 +159,7 @@ final class TabStripView: NSView {
         var ids: [TabID] = []
         for run in runs {
             switch run {
-            case .loose(let members): ids += members
+            case .pinned(let members), .loose(let members): ids += members
             case .group(let group, let members):
                 groups.append((group, members))
                 ids += members
@@ -270,7 +270,7 @@ final class TabStripView: NSView {
         var elements: [Any] = []
         for run in runs {
             switch run {
-            case .loose(let members): elements += members.compactMap { items[$0] }
+            case .pinned(let members), .loose(let members): elements += members.compactMap { items[$0] }
             case .group(let group, _): if let element = groupElements[group.id] { elements.append(element) }
             }
         }

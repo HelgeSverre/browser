@@ -9,6 +9,8 @@ struct TabStripLayout: Equatable {
     static let minimumTabWidth: CGFloat = 72
     /// A compact tab shows only its leading mark.
     static let compactTabWidth: CGFloat = 34
+    /// A pinned tab always shows only its leading mark, as a compact one does.
+    static let pinnedTabWidth = compactTabWidth
     static let chipHeight: CGFloat = 22
     static let buttonSide: CGFloat = 28
     /// Between two tabs of one run.
@@ -41,8 +43,8 @@ struct TabStripLayout: Equatable {
     var room: CGFloat = 0
     var newTab = CGRect.zero
     var search = CGRect.zero
-    /// The width of every tab but a selected one among compact tabs, which keeps the narrowest
-    /// full width.
+    /// The width of every unpinned tab but a selected one among compact tabs, which keeps the
+    /// narrowest full width.
     var tabWidth: CGFloat = 0
     /// Whether the tabs dropped to their leading marks because the narrowest full tabs did not fit.
     var isCompact = false
@@ -50,9 +52,10 @@ struct TabStripLayout: Equatable {
     var scroll: CGFloat = 0
     var maximumScroll: CGFloat = 0
 
-    /// Tabs share the room equally, from the widest a tab may be down to the narrowest. Chips never
-    /// shrink. When the narrowest tabs do not fit and `compact` is set, every tab but the selected
-    /// one drops to its leading mark. When the row still does not fit it slides: by `scroll`, and
+    /// Tabs share the room equally, from the widest a tab may be down to the narrowest. Pinned tabs
+    /// keep the width of their mark and chips never shrink, so neither takes a share. When the
+    /// narrowest tabs do not fit and `compact` is set, every tab but the selected one drops to its
+    /// leading mark. When the row still does not fit it slides: by `scroll`, and
     /// then as much further as it takes to keep the selected tab whole.
     ///
     /// - Parameters:
@@ -76,6 +79,7 @@ struct TabStripLayout: Equatable {
     ) -> TabStripLayout {
         enum Piece {
             case tab(TabID)
+            case pinned(TabID)
             case chip(GroupID, CGFloat)
         }
         var pieces: [(piece: Piece, gap: CGFloat, run: Int)] = []
@@ -83,6 +87,7 @@ struct TabStripLayout: Equatable {
         for (index, run) in runs.enumerated() {
             var members: [Piece] = []
             switch run {
+            case .pinned(let ids): members = ids.map(Piece.pinned)
             case .loose(let ids): members = ids.map(Piece.tab)
             case .group(let group, let ids):
                 grouped.append((group, index))
@@ -119,6 +124,7 @@ struct TabStripLayout: Equatable {
             fixed += entry.gap
             switch entry.piece {
             case .tab: count += 1
+            case .pinned: fixed += pinnedTabWidth
             case .chip(_, let width): fixed += width
             }
         }
@@ -145,6 +151,10 @@ struct TabStripLayout: Equatable {
                 layout.order.append(id)
                 layout.tabs[id] = CGRect(x: x, y: tabY, width: width, height: tabHeight)
                 x += width
+            case .pinned(let id):
+                layout.order.append(id)
+                layout.tabs[id] = CGRect(x: x, y: tabY, width: pinnedTabWidth, height: tabHeight)
+                x += pinnedTabWidth
             case .chip(let id, let width):
                 chips[id] = CGRect(x: x, y: chipY, width: width, height: chipHeight)
                 x += width

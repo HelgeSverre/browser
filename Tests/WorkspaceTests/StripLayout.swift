@@ -18,23 +18,30 @@ func digits(_ number: Int) -> String {
     return String(repeating: "0", count: max(0, 12 - text.count)) + text
 }
 
-/// Builds a strip from a layout such as `1 A[2 3*] 4 B{5}`.
+/// Builds a strip from a layout such as `(1 2) 3 A[4 5*] 6 B{7}`.
 ///
-/// Numbers are tabs in strip order, `Name[…]` is an expanded group, `Name{…}` a collapsed one
-/// and `*` marks the selected tab. The strip is built through the public operations only.
+/// Numbers are tabs in strip order, `(…)` is the pinned run, `Name[…]` is an expanded group,
+/// `Name{…}` a collapsed one and `*` marks the selected tab. The strip is built through the public
+/// operations only.
 func strip(_ layout: String, sourceLocation: SourceLocation = #_sourceLocation) -> TabStrip {
     var strip = TabStrip()
     var groups: [(name: String, members: [TabID], collapsed: Bool)] = []
+    var pinned: [TabID] = []
     var open = false
+    var pinning = false
     var selected: TabID?
     for token in layout.split(separator: " ") {
         var word = Substring(token)
+        if word.hasPrefix("(") {
+            pinning = true
+            word = word.dropFirst()
+        }
         if let bracket = word.firstIndex(where: { $0 == "[" || $0 == "{" }) {
             groups.append((String(word[..<bracket]), [], word[bracket] == "{"))
             open = true
             word = word[word.index(after: bracket)...]
         }
-        let closes = word.hasSuffix("]") || word.hasSuffix("}")
+        let closes = word.hasSuffix("]") || word.hasSuffix("}") || word.hasSuffix(")")
         if closes { word = word.dropLast() }
         let isSelected = word.hasSuffix("*")
         if isSelected { word = word.dropLast() }
@@ -42,9 +49,14 @@ func strip(_ layout: String, sourceLocation: SourceLocation = #_sourceLocation) 
         strip.insert(id, after: nil, select: false, placement: .endOfStrip)
         if isSelected { selected = id }
         if open { groups[groups.count - 1].members.append(id) }
-        if closes { open = false }
+        if pinning { pinned.append(id) }
+        if closes {
+            open = false
+            pinning = false
+        }
     }
     if let selected { strip.select(selected) }
+    for id in pinned { strip.pin(id) }
     for group in groups {
         let id = strip.group(group.members, name: group.name, color: .blue)
         if group.collapsed { strip.setCollapsed(id, true) }
@@ -60,6 +72,7 @@ func render(_ strip: TabStrip) -> String {
     }
     return strip.runs.map { run in
         switch run {
+        case .pinned(let ids): "(" + labels(ids) + ")"
         case .loose(let ids): labels(ids)
         case .group(let group, let ids):
             group.name + (group.isCollapsed ? "{" : "[") + labels(ids) + (group.isCollapsed ? "}" : "]")
@@ -80,6 +93,14 @@ func violations(of strip: TabStrip) -> [String] {
     if Set(ids).count != ids.count { found.append("a tab id appears twice") }
     let groupIDs = strip.groups.map(\.id)
     if Set(groupIDs).count != groupIDs.count { found.append("a group id appears twice") }
+    let pinned = strip.tabs.prefix { $0.isPinned }
+    if strip.tabs.dropFirst(pinned.count).contains(where: \.isPinned) {
+        found.append("a pinned tab follows an unpinned one")
+    }
+    if pinned.contains(where: { $0.group != nil }) { found.append("a pinned tab is in a group") }
+    if strip.tabs.contains(where: { strip.isPinned($0.id) != $0.isPinned }) {
+        found.append("isPinned(_:) disagrees with an entry")
+    }
 
     var first: [GroupID: Int] = [:]
     var last: [GroupID: Int] = [:]
@@ -118,10 +139,16 @@ func violations(of strip: TabStrip) -> [String] {
     var previousWasLoose = false
     for run in strip.runs {
         switch run {
+        case .pinned(let members):
+            if !drawn.isEmpty || members.isEmpty { found.append("the pinned run is empty or not first") }
+            if members != pinned.map(\.id) {
+                found.append("the pinned run does not hold exactly the pinned tabs")
+            }
+            drawn += members
         case .loose(let members):
             if members.isEmpty || previousWasLoose { found.append("loose runs are empty or adjacent") }
-            if strip.tabs.contains(where: { members.contains($0.id) && $0.group != nil }) {
-                found.append("a loose run holds a grouped tab")
+            if strip.tabs.contains(where: { members.contains($0.id) && ($0.group != nil || $0.isPinned) }) {
+                found.append("a loose run holds a grouped or pinned tab")
             }
             drawn += members
             previousWasLoose = true
