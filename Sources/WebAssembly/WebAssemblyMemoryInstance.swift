@@ -1,0 +1,161 @@
+/// A 32-bit linear memory shared by reference across imports and exports.
+public final class WebAssemblyMemoryInstance {
+    public static let pageSize = 65_536
+    public let maximum: Int?
+    public var pages: Int { bytes.count / Self.pageSize }
+    private let capacity: Int
+    private var bytes: [UInt8] = []
+
+    public convenience init(
+        minimum: Int,
+        maximum: Int? = nil,
+        limits: WebAssemblyExecutionLimits = .init()
+    ) throws {
+        var budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
+        try self.init(minimum: minimum, maximum: maximum, limits: limits, budget: &budget)
+    }
+
+    init(
+        minimum: Int,
+        maximum: Int?,
+        limits: WebAssemblyExecutionLimits,
+        budget: inout WebAssemblyExecutionBudget
+    ) throws {
+        self.maximum = maximum
+        capacity = min(limits.maximumMemoryPages, maximum ?? 65_536)
+        guard minimum >= 0, (maximum ?? 0) <= 65_536, minimum <= capacity else {
+            throw WebAssemblyLinkError.resourceLimit
+        }
+        _ = try grow(minimum, limit: capacity, budget: &budget)
+    }
+
+    public func read(at offset: Int, count: Int) throws -> [UInt8] {
+        try check(offset, count)
+        return Array(bytes[offset..<(offset + count)])
+    }
+
+    public func write(_ values: [UInt8], at offset: Int) throws {
+        try check(offset, values.count)
+        bytes.replaceSubrange(offset..<(offset + values.count), with: values)
+    }
+
+    private func check(_ start: Int, _ count: Int) throws {
+        try checkRange(start, count: count, size: bytes.count, trap: .memoryOutOfBounds)
+    }
+
+    func grow(_ delta: Int, limit: Int, budget: inout WebAssemblyExecutionBudget) throws -> Int32 {
+        let oldSize = pages
+        guard delta >= 0, oldSize + delta <= min(limit, capacity) else { return -1 }
+        do {
+            try budget.transfer(delta * Self.pageSize, chunkSize: 4096) { range in
+                bytes.append(contentsOf: repeatElement(0, count: range.count))
+            }
+        } catch {
+            bytes.removeLast(bytes.count - oldSize * Self.pageSize)
+            throw error
+        }
+        return Int32(oldSize)
+    }
+
+    func initialize(
+        at destination: Int,
+        from data: ArraySlice<UInt8>,
+        source: Int,
+        count: Int,
+        budget: inout WebAssemblyExecutionBudget
+    ) throws {
+        try check(destination, count)
+        try checkRange(source, count: count, size: data.count, trap: .memoryOutOfBounds)
+        let start = data.startIndex + source
+        try budget.transfer(count, chunkSize: 4096) { range in
+            bytes.replaceSubrange(
+                (destination + range.lowerBound)..<(destination + range.upperBound),
+                with: data[(start + range.lowerBound)..<(start + range.upperBound)]
+            )
+        }
+    }
+
+    func copy(
+        to destination: Int,
+        from source: Int,
+        count: Int,
+        budget: inout WebAssemblyExecutionBudget
+    ) throws {
+        try check(destination, count)
+        try check(source, count)
+        try budget.transfer(count, chunkSize: 4096, backwards: destination > source) { range in
+            let chunk = Array(bytes[(source + range.lowerBound)..<(source + range.upperBound)])
+            bytes.replaceSubrange(
+                (destination + range.lowerBound)..<(destination + range.upperBound),
+                with: chunk
+            )
+        }
+    }
+
+    func fill(
+        at destination: Int,
+        byte: UInt8,
+        count: Int,
+        budget: inout WebAssemblyExecutionBudget
+    ) throws {
+        try check(destination, count)
+        try budget.transfer(count, chunkSize: 4096) { range in
+            bytes.replaceSubrange(
+                (destination + range.lowerBound)..<(destination + range.upperBound),
+                with: repeatElement(byte, count: range.count)
+            )
+        }
+    }
+
+    func access(_ opcode: UInt8, offset: UInt32, stack: inout [WebAssemblyValue]) throws {
+        if opcode >= 0x36 {
+            guard let value = stack.popLast() else { throw WebAssemblyTrap.typeMismatch }
+            let address = try stack.popAddress() + Int(offset)
+            switch (opcode, value) {
+            case (0x36, .i32(let bits)): try store(bits, at: address)
+            case (0x37, .i64(let bits)): try store(bits, at: address)
+            case (0x38, .f32(let bits)): try store(bits, at: address)
+            case (0x39, .f64(let bits)): try store(bits, at: address)
+            case (0x3a, .i32(let bits)): try store(UInt8(truncatingIfNeeded: bits), at: address)
+            case (0x3b, .i32(let bits)): try store(UInt16(truncatingIfNeeded: bits), at: address)
+            case (0x3c, .i64(let bits)): try store(UInt8(truncatingIfNeeded: bits), at: address)
+            case (0x3d, .i64(let bits)): try store(UInt16(truncatingIfNeeded: bits), at: address)
+            case (0x3e, .i64(let bits)): try store(UInt32(truncatingIfNeeded: bits), at: address)
+            default: throw WebAssemblyTrap.typeMismatch
+            }
+            return
+        }
+        let address = try stack.popAddress() + Int(offset)
+        switch opcode {
+        case 0x28: stack.append(.i32(try load(Int32.self, at: address)))
+        case 0x29: stack.append(.i64(try load(Int64.self, at: address)))
+        case 0x2a: stack.append(.f32(try load(UInt32.self, at: address)))
+        case 0x2b: stack.append(.f64(try load(UInt64.self, at: address)))
+        case 0x2c: stack.append(.i32(Int32(try load(Int8.self, at: address))))
+        case 0x2d: stack.append(.i32(Int32(try load(UInt8.self, at: address))))
+        case 0x2e: stack.append(.i32(Int32(try load(Int16.self, at: address))))
+        case 0x2f: stack.append(.i32(Int32(try load(UInt16.self, at: address))))
+        case 0x30: stack.append(.i64(Int64(try load(Int8.self, at: address))))
+        case 0x31: stack.append(.i64(Int64(try load(UInt8.self, at: address))))
+        case 0x32: stack.append(.i64(Int64(try load(Int16.self, at: address))))
+        case 0x33: stack.append(.i64(Int64(try load(UInt16.self, at: address))))
+        case 0x34: stack.append(.i64(Int64(try load(Int32.self, at: address))))
+        case 0x35: stack.append(.i64(Int64(try load(UInt32.self, at: address))))
+        default: throw WebAssemblyTrap.typeMismatch
+        }
+    }
+
+    private func load<T: FixedWidthInteger>(_ type: T.Type, at address: Int) throws -> T {
+        try check(address, MemoryLayout<T>.size)
+        return bytes.withUnsafeBytes {
+            T(littleEndian: $0.loadUnaligned(fromByteOffset: address, as: type))
+        }
+    }
+
+    private func store<T: FixedWidthInteger>(_ value: T, at address: Int) throws {
+        try check(address, MemoryLayout<T>.size)
+        bytes.withUnsafeMutableBytes {
+            $0.storeBytes(of: value.littleEndian, toByteOffset: address, as: T.self)
+        }
+    }
+}
