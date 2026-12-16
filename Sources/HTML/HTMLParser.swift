@@ -432,7 +432,7 @@ private struct Tokenizer {
 private final class Builder {
     /// A hostile document should not make parser state unbounded. Nodes beyond
     /// this nesting depth remain siblings of the deepest accepted element.
-    private static let maximumTreeDepth = 128
+    private static let maximumTreeDepth = Node.maximumTreeDepth
     private let tokens: [Token]
     private let scriptingEnabled: Bool
     private let document = Node(tag: "#document")

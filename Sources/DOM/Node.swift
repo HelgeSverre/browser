@@ -11,6 +11,8 @@ public enum NodeNamespace: Sendable {
 /// state belong to their own layers and reference this model through stable DOM
 /// APIs as those layers are introduced.
 public final class Node: DOMEventTarget {
+    package static let maximumTreeDepth = 128
+
     public let tag: String
     public let namespace: NodeNamespace
     public var attributes: [String: String]
@@ -40,7 +42,7 @@ public final class Node: DOMEventTarget {
     }
 
     public subscript(attribute: String) -> String? {
-        attributes[attribute.lowercased()]
+        attributes[attribute.asciiLowercased]
     }
 
     /// The image used as the replaced content of an HTML element.
@@ -65,13 +67,40 @@ public final class Node: DOMEventTarget {
         return data
     }
 
-    public func append(_ child: Node) {
+    /// Web-facing insertion checks happen before detaching the node. The HTML
+    /// parser separately applies its tree-building and depth recovery rules.
+    package func appendChild(_ child: Node) -> Bool {
+        guard child.tag != "#document" else { return false }
+        if tag == "#document" {
+            guard child.tag != "#text",
+                  child.tag == "#comment" || !children.contains(where: { !$0.tag.hasPrefix("#") })
+            else { return false }
+        } else if tag.hasPrefix("#") {
+            return false
+        }
+        var remaining = Self.maximumTreeDepth
+        var parent: Node? = self
+        while let node = parent {
+            remaining -= 1
+            parent = node.parent
+        }
+        return child.fits(depth: remaining) && append(child)
+    }
+
+    private func fits(depth: Int) -> Bool {
+        depth > 0 && children.allSatisfy { $0.fits(depth: depth - 1) }
+    }
+
+    /// Appends a child, moving it from its prior parent when necessary.
+    /// Returns false when the operation would introduce a tree cycle.
+    @discardableResult
+    public func append(_ child: Node) -> Bool {
         // A node cannot become its own descendant. Rejecting the mutation keeps
         // traversal, layout and lifetime management finite even for callers
         // outside the parser.
         var ancestor: Node? = self
         while let current = ancestor {
-            if current === child { return }
+            if current === child { return false }
             ancestor = current.parent
         }
         if let oldParent = child.parent {
@@ -79,6 +108,53 @@ public final class Node: DOMEventTarget {
         }
         child.parent = self
         children.append(child)
+        return true
+    }
+
+    /// Removes an immediate child and clears its parent pointer.
+    @discardableResult
+    public func remove(_ child: Node) -> Bool {
+        guard let index = children.firstIndex(where: { $0 === child }) else { return false }
+        children.remove(at: index)
+        child.parent = nil
+        return true
+    }
+
+    // DOM §1.4 uses different character sets for HTML tag and attribute names.
+    package static func htmlElement(named name: String) -> Node? {
+        guard let first = name.utf8.first else { return nil }
+        switch first {
+        case 65...90, 97...122:
+            guard !name.utf8.contains(where: invalidNameByte) else { return nil }
+        case 58, 95, 128...255:
+            guard name.utf8.dropFirst().allSatisfy({ byte in
+                switch byte {
+                case 45, 46, 48...58, 65...90, 95, 97...122, 128...255: true
+                default: false
+                }
+            }) else { return nil }
+        default: return nil
+        }
+        return Node(tag: name.asciiLowercased)
+    }
+
+    private static func invalidNameByte(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 0, 9, 10, 12, 13, 32, 47, 62: true
+        default: false
+        }
+    }
+
+    @discardableResult
+    package func setAttribute(_ name: String, value: String) -> Bool {
+        guard !name.isEmpty, !name.utf8.contains(where: { $0 == 61 || Self.invalidNameByte($0) }) else { return false }
+        attributes[name.asciiLowercased] = value
+        return true
+    }
+
+    @discardableResult
+    package func removeAttribute(_ name: String) -> Bool {
+        attributes.removeValue(forKey: name.asciiLowercased) != nil
     }
 
     /// The concatenated text descendants. Setting it replaces existing children
@@ -115,5 +191,12 @@ public final class Node: DOMEventTarget {
             pending.append(contentsOf: node.children.reversed())
         }
         return result
+    }
+}
+
+private extension String {
+    var asciiLowercased: String {
+        guard utf8.contains(where: { (65...90).contains($0) }) else { return self }
+        return String(decoding: utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
     }
 }

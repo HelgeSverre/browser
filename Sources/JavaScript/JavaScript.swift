@@ -72,6 +72,17 @@ public struct JSExecutionLimits: Sendable, Equatable {
     }
 }
 
+/// A named exception thrown by a host binding and materialized in the calling realm.
+package struct JSHostException: Error {
+    let name: String
+    let message: String
+
+    package init(_ name: String, _ message: String) {
+        self.name = name
+        self.message = message
+    }
+}
+
 public enum JSError: Error, Equatable, CustomStringConvertible, Sendable {
     case syntax(String)
     case reference(String)

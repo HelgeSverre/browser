@@ -911,6 +911,11 @@ final class JSInterpreter {
                 return realm.adopt(try body(arguments))
             } catch let error as JSError { throw error }
             catch let error as JSThrow { throw error }
+            catch let exception as JSHostException {
+                let error = makeError("Error", exception.message)
+                error.defineOwn("name", .hidden(.string(exception.name)))
+                throw JSThrow(value: .object(error))
+            }
             catch { throw JSError.host(String(describing: error)) }
         case .host(let name): return realm.adopt(try callHost(name, arguments: arguments))
         case .builtin(let body, _): return try body(self, this, arguments, nil)

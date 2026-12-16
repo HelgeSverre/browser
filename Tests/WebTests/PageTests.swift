@@ -65,6 +65,97 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func scriptMutatesTheDocumentTreeAndAttributesWithoutExecutingInsertedScripts() async throws {
+        let page = Page(html: """
+            <style>#created.live { height: 27px; background: #00ff00 }</style>
+            <div id=source><span id=moved>old</span></div>
+            <script>
+              let created = document.createElement('SECTION');
+              let text = document.createTextNode('new');
+              created.setAttribute('id', 'created');
+              created.setAttribute('class', 'live');
+              let moved = document.getElementById('moved');
+              let source = document.getElementById('source');
+              let appendResult = created.appendChild(text);
+              created.appendChild(moved);
+              document.body.appendChild(created);
+              let same = document.documentElement.querySelector('#created') === created && appendResult === text &&
+                created.querySelector('#moved') === moved && moved.parentNode === created;
+              created.removeChild(moved);
+              source.appendChild(moved);
+              let transient = document.createElement('i');
+              created.appendChild(transient); transient.remove();
+              created.removeAttribute('class');
+              let attributeRemoved = !created.hasAttribute('class');
+              created.setAttribute('class', 'live');
+              if (same && document.body.parentNode === document.documentElement &&
+                  moved.parentNode === source && transient.parentNode === null &&
+                  created.hasAttribute('class') && attributeRemoved && created.getAttribute('missing') === null &&
+                  created.querySelector('i') === null) document.title = created.textContent;
+              let injected = document.createElement('script');
+              injected.textContent = "document.title = 'unexpected'";
+              document.body.appendChild(injected);
+            </script>
+            """, url: origin)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "new")
+        #expect(page.diagnostics.isEmpty)
+        let created = try #require(page.document.descendants.first { $0["id"] == "created" })
+        let result = page.layout(viewport: CGSize(width: 200, height: 100))
+        #expect(result.frames[ObjectIdentifier(created)]?.height == 27)
+        #expect(result.displayList.commands.contains {
+            if case .fill(_, let color, _) = $0 { return color == Color(0, 1, 0, 1) }
+            return false
+        })
+    }
+
+    @Test func invalidMutationsPreserveTheOriginalTree() async throws {
+        let page = Page(html: """
+            <div id=outer><p id=inner></p></div>
+            <script>
+              let parent = document.getElementById('outer');
+              let child = document.getElementById('inner');
+              let text = document.createTextNode('text');
+              let errors = [];
+              function check(operation) {
+                try { operation(); } catch (error) { errors.push(error.name); }
+              }
+              check(() => document.createElement('#document'));
+              check(() => child.setAttribute('a=b', 'c'));
+              check(() => child.appendChild(parent));
+              check(() => text.appendChild(child));
+              check(() => document.appendChild(text));
+              check(() => child.removeChild(text));
+              check(() => parent.appendChild({}));
+              if (child.parentNode === parent && parent.parentNode === document.body &&
+                  text.parentNode === null && !child.hasAttribute('a=b')) document.title = errors.join(' ');
+            </script>
+            """, url: origin)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "InvalidCharacterError InvalidCharacterError HierarchyRequestError " +
+                "HierarchyRequestError HierarchyRequestError NotFoundError TypeError")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func laterTreeMutationInvalidatesThePageForLayout() async throws {
+        let session = BrowserSession()
+        let page = Page(html: """
+            <style>p { margin: 0 } .later { height: 19px }</style>
+            <script>
+              setTimeout(() => {
+                let node = document.createElement('p');
+                node.setAttribute('class', 'later');
+                node.appendChild(document.createTextNode('later'));
+                document.body.appendChild(node);
+              }, 0);
+            </script>
+            """, url: origin)
+        try await page.prepare(session: session)
+        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
+        let node = try #require(page.document.descendants.first { $0.textContent == "later" })
+        #expect(page.layout(viewport: CGSize(width: 120, height: 80)).frames[ObjectIdentifier(node)]?.height == 19)
+    }
+
     @Test(arguments: [
         "<script type='application/json'>", "<script type='application/ld+json'>", "<script nomodule>",
     ])

@@ -26,6 +26,7 @@ final class ScriptBridge {
     let eventObjects = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .weakMemory)
     private var objects: [ObjectIdentifier: JSObject] = [:]
+    private(set) var nodes: [ObjectIdentifier: Node] = [:]
     let location: DocumentLocation
     var cookies: CookieView?
     var writes: [String] = []
@@ -37,11 +38,14 @@ final class ScriptBridge {
         let host = JSObject()
         document.documentWindow = windowTarget
         objects[ObjectIdentifier(document)] = host
+        nodes[ObjectIdentifier(host)] = document
         objects[ObjectIdentifier(windowTarget)] = window
         context.setGlobal("document", value: .object(host))
         location.install(in: context, document: host, window: window)
         installListeners(on: host, target: document)
         installSelectors(on: host, scope: document)
+        installNodeFactory(on: host)
+        installNodeOperations(on: host, node: document)
         installListeners(on: window, target: windowTarget)
         installTimers()
         defineMethod("queueMicrotask", on: window) { [weak self] arguments in
@@ -65,8 +69,14 @@ final class ScriptBridge {
                 writes.append(value.description)
                 cookies?.set(value.description)
             })
-        if let body = document.descendants.first(where: { $0.tag == "body" }) {
-            host["body"] = wrap(body)
+        host.defineAccessor("documentElement", getter: { [weak self] in
+            self?.wrap(document.children.first { !$0.tag.hasPrefix("#") }) ?? .null
+        })
+        for name in ["head", "body"] {
+            host.defineAccessor(name, getter: { [weak self] in
+                let root = document.children.first { $0.tag == "html" }
+                return self?.wrap(root?.children.first { $0.tag == name }) ?? .null
+            })
         }
         host.defineHostFunction("getElementById") { [weak self] args in
             guard let id = args.first?.description,
@@ -137,6 +147,7 @@ final class ScriptBridge {
         context.invalidate()
         eventObjects.removeAllObjects()
         objects.removeAll()
+        nodes.removeAll()
     }
 
     func wrap(_ target: DOMEventTarget?) -> JSValue {
@@ -146,8 +157,10 @@ final class ScriptBridge {
         guard let node = target as? Node else { return .null }
         let object = JSObject()
         objects[id] = object
+        nodes[ObjectIdentifier(object)] = node
         installListeners(on: object, target: node)
-        installSelectors(on: object, scope: node)
+        if !node.tag.hasPrefix("#") { installSelectors(on: object, scope: node) }
+        installNodeOperations(on: object, node: node)
         object.defineAccessor(
             "textContent", getter: { .string(node.textContent) },
             setter: { [weak self] value in
@@ -157,13 +170,14 @@ final class ScriptBridge {
                 node.textContent = text
                 self?.needsLayout = true
             })
+        guard !node.tag.hasPrefix("#") else { return .object(object) }
         for (key, attribute) in [("id", "id"), ("className", "class")] {
             object.defineAccessor(
                 key, getter: { .string(node[attribute] ?? "") },
                 setter: { [weak self] value in
                     let text = value.description
                     guard node.attributes[attribute] != text else { return }
-                    node.attributes[attribute] = text
+                    node.setAttribute(attribute, value: text)
                     self?.needsLayout = true
                 })
         }
