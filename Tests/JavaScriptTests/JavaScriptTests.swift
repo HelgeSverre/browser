@@ -4,56 +4,12 @@ import Testing
 
 @Suite("JavaScript interpreter")
 struct JavaScriptTests {
-    @Test("arithmetic uses JavaScript precedence and coercion")
-    func arithmetic() throws {
-        let context = JSContext()
-        #expect(try context.evaluate("1 + 2 * 3").description == "7")
-        #expect(try context.evaluate("'answer=' + 42").description == "answer=42")
-        #expect(try context.evaluate("'4' * 2 + true").description == "9")
-        #expect(try context.evaluate("10 % 4").description == "2")
-    }
-
     @Test("variables persist in a context and assignments return their value")
     func persistentGlobalScope() throws {
         let context = JSContext()
         #expect(try context.evaluate("let total = 4").description == "undefined")
         #expect(try context.evaluate("total += 6").description == "10")
         #expect(try context.evaluate("total").description == "10")
-    }
-
-    @Test("objects, arrays, bracket syntax, and nested values")
-    func collections() throws {
-        let context = JSContext()
-        let result = try context.evaluate(
-            "let item = {name: 'Ada', scores: [2, 3]}; item.scores[1] = 5; item.name + ':' + item.scores.length"
-        )
-        #expect(result.description == "Ada:2")
-        #expect(try context.evaluate("item.scores[1]").description == "5")
-    }
-
-    @Test("function declarations capture their lexical scope")
-    func closures() throws {
-        let context = JSContext()
-        let result = try context.evaluate(
-            "let offset = 3; function plusOffset(value) { return value + offset; } plusOffset(7)")
-        #expect(result.description == "10")
-    }
-
-    @Test("function expressions and arguments work")
-    func functionExpressions() throws {
-        let context = JSContext()
-        let result = try context.evaluate("let twice = function(value) { return value * 2; }; twice(9)")
-        #expect(result.description == "18")
-    }
-
-    @Test("if, while, for, break, and continue")
-    func controlFlow() throws {
-        let context = JSContext()
-        let result = try context.evaluate(
-            "let sum = 0; for (let i = 0; i < 10; i = i + 1) { if (i === 7) break; if (i % 2 === 0) continue; sum += i; } sum"
-        )
-        #expect(result.description == "9")
-        #expect(try context.evaluate("let i = 0; while (i < 3) { i += 1; } i").description == "3")
     }
 
     @Test("host functions provide explicit synchronous browser bridges")
@@ -136,60 +92,6 @@ struct JavaScriptTests {
         let deepChain = Array(repeating: "1", count: 256).joined(separator: "+")
         #expect(throws: JSError.self) { try context.evaluate(deepChain) }
         #expect(throws: JSError.self) { try context.evaluate("while (true) { }") }
-    }
-
-    @Test("Unicode escapes decode scalar and UTF-16 escape sequences")
-    func unicodeEscapes() throws {
-        let context = JSContext()
-        #expect(try context.evaluate("'\\u0041\\u{1F600}'").description == "A😀")
-        #expect(try context.evaluate("'\\x41'").description == "A")
-        #expect(try context.evaluate("'\\uD83D\\uDED2'").description == "🛒")
-        #expect(try context.evaluate("`\\uD83D\\uDED2`").description == "🛒")
-    }
-
-    @Test("arrow functions capture lexical bindings and return expressions")
-    func arrowFunctions() throws {
-        let context = JSContext()
-        #expect(
-            try context.evaluate("let offset = 4; let add = value => value + offset; add(3)").description
-                == "7")
-        #expect(try context.evaluate("let sum = (left, right) => left + right; sum(2, 5)").description == "7")
-    }
-
-    @Test("templates, conditional expressions, nullish values, and updates")
-    func modernExpressions() throws {
-        let context = JSContext()
-        #expect(try context.evaluate("let name = 'Helge'; `Hello, ${name}!`").description == "Hello, Helge!")
-        #expect(try context.evaluate("null?.title ?? (false ? 'no' : 'fallback')").description == "fallback")
-        #expect(try context.evaluate("let maybe = null; maybe?.()").description == "undefined")
-        #expect(try context.evaluate("let count = 1; count++; ++count; count").description == "3")
-    }
-
-    @Test("common string and array APIs preserve independent host bindings")
-    func commonCollectionMethods() throws {
-        let context = JSContext()
-        #expect(
-            try context.evaluate("let values = [1, 2]; values.push(3); values.join('-')").description
-                == "1-2-3")
-        #expect(
-            try context.evaluate("let tail = [1, 2, 3]; tail.slice(-2).includes(2)").description == "true"
-        )
-        #expect(
-            try context.evaluate("' A,B,C '.trim().toLowerCase().split(',')[1]").description == "b")
-        #expect(try context.evaluate("'hello'.replace('ell', 'ipp')").description == "hippo")
-        #expect(
-            try context.evaluate("[1, 2, 3].map(value => value * 2).filter(value => value > 2).join(',')")
-                .description == "4,6")
-        #expect(try context.evaluate("[1, 2, 3].some(value => value === 2)").description == "true")
-    }
-
-    @Test("bitwise and shift operators use JavaScript Int32 conversion")
-    func bitwiseOperators() throws {
-        let context = JSContext()
-        #expect(try context.evaluate("5 & 3").description == "1")
-        #expect(try context.evaluate("1 << 4 | 3").description == "19")
-        #expect(try context.evaluate("~0").description == "-1")
-        #expect(try context.evaluate("let value = 8; value &= 3; value").description == "0")
     }
 
     @Test("template interpolation honors configured maximumTokens")
@@ -293,30 +195,6 @@ struct JavaScriptTests {
         }
     }
 
-    @Test("Promise reactions adopt thenables and preserve FIFO order")
-    func promiseReactions() throws {
-        let context = JSContext()
-        _ = try context.evaluate(
-            """
-            var trace = [];
-            new Promise(resolve => resolve({ then(resolve, reject) {
-                resolve({ then(resolve) { resolve('thenable'); } });
-                reject('late');
-            } }))
-                .then(value => { trace.push(value); return value + '!'; })
-                .finally(() => trace.push('finally'))
-                .then(value => trace.push(value));
-            Promise.reject('rejection').catch(value => trace.push(value));
-            """)
-
-        #expect(try context.evaluate("trace.join(',')").description == "")
-        let checkpoint = try context.performMicrotaskCheckpoint()
-        #expect(checkpoint.uncaughtErrors == [])
-        #expect(checkpoint.pendingJobs == 0)
-        let trace = try context.evaluate("trace.join(',')").description
-        #expect(trace == "rejection,thenable,finally,thenable!", "got \(trace)")
-    }
-
     @Test("Promise combinators preserve input order and settle through reactions")
     func promiseCombinators() throws {
         let context = JSContext()
@@ -357,69 +235,6 @@ struct JavaScriptTests {
         #expect(
             trace == "all-empty:0|empty:AggregateError:0|broken:broken|all-reject:blocked|settled:fulfilled:no|race:winner|any:any|all:first,second|errors:left,right|thenable:adopted",
             "got \(trace)")
-    }
-
-    @Test("Promise combinators use their receiver's resolving hooks once")
-    func promiseCombinatorReceiverHooks() throws {
-        let context = JSContext()
-        let result = try context.evaluate(
-            """
-            var trace = [];
-            function Receiver(executor) {
-                executor(
-                    value => trace.push('fulfilled:' + value),
-                    reason => trace.push('rejected:' + reason));
-            }
-            Object.defineProperty(Receiver, 'resolve', {
-                get: function() {
-                    trace.push('get-resolve');
-                    return function(value) { trace.push('resolve:' + value); throw 'resolver'; };
-                }
-            });
-            var iterable = { [Symbol.iterator]() { trace.push('iterate'); return {
-                sent: false,
-                next() { if (this.sent) return { done: true }; this.sent = true; return { value: 1, done: false }; },
-                return() { trace.push('close'); return {}; }
-            }; } };
-            Promise.all.call(Receiver, iterable);
-            try { Promise.all.call({}, []); } catch (error) { trace.push('invalid:' + error.name); }
-            trace.join('|');
-            """)
-
-        #expect(result.description == "get-resolve|iterate|resolve:1|close|rejected:resolver|invalid:TypeError")
-    }
-
-    @Test("race and any preserve native resolving function settlement")
-    func promiseCombinatorAdoption() throws {
-        let context = JSContext()
-        _ = try context.evaluate(
-            """
-            var trace = [];
-            var nested = { then(resolve) { resolve('adopted'); } };
-            var source = { then(resolve, reject) { resolve(nested); reject('late'); } };
-            Promise.race([source]).then(value => trace.push('race:' + value));
-            Promise.any([source, Promise.reject('other')]).then(value => trace.push('any:' + value));
-            """)
-
-        _ = try context.performMicrotaskCheckpoint()
-        #expect(try context.evaluate("trace.join('|')").description == "race:adopted|any:adopted")
-    }
-
-    @Test("AggregateError reads message and options before its iterable")
-    func aggregateErrorEvaluationOrder() throws {
-        let context = JSContext()
-        let result = try context.evaluate(
-            """
-            var order = [];
-            var message = { toString() { order.push('message'); return 'problem'; } };
-            var options = {};
-            Object.defineProperty(options, 'cause', { get: function() { order.push('cause'); return 'root'; } });
-            var errors = { [Symbol.iterator]() { order.push('errors'); return [1][Symbol.iterator](); } };
-            var error = new AggregateError(errors, message, options);
-            order.join('|') + ':' + error.message + ':' + error.cause + ':' + error.errors[0];
-            """)
-
-        #expect(result.description == "message|cause|errors:problem:root:1")
     }
 
     @Test("Promise combinators bound unending synchronous iterators")

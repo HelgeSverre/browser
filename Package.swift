@@ -14,6 +14,10 @@ let package = Package(
         .target(name: "HTML", dependencies: ["DOM"]),
         .target(name: "CSS", dependencies: ["DOM"]),
         .target(name: "JavaScript"),
+        .target(
+            name: "JavaScriptTesting", dependencies: ["JavaScript"],
+            resources: [.copy("harness.js")]
+        ),
         .target(name: "Networking"),
         .target(name: "Graphics"),
         .target(name: "Layout", dependencies: ["CSS", "DOM", "Graphics"]),
@@ -27,7 +31,9 @@ let package = Package(
         .executableTarget(name: "SpecGen"),
         .testTarget(name: "HTMLTests", dependencies: ["HTML", "DOM"]),
         .testTarget(name: "CSSTests", dependencies: ["CSS", "DOM"]),
-        .testTarget(name: "JavaScriptTests", dependencies: ["JavaScript"]),
+        .testTarget(
+            name: "JavaScriptTests", dependencies: ["JavaScript", "JavaScriptTesting"], exclude: ["Runtime"]
+        ),
         .testTarget(name: "NetworkingTests", dependencies: ["Networking"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
