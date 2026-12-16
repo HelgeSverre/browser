@@ -278,6 +278,100 @@ struct ProbeTests {
         expectClose(try pixel(bitmap, in: surface, x: 236, y: 120), palette.raised, "track under the thumb")
     }
 
+    /// How many pixels of a square part of a view differ from a colour by more than a little. The
+    /// part is given from the view's top left corner.
+    private func marks(
+        _ bitmap: NSBitmapImageRep,
+        in view: NSView,
+        x: CGFloat,
+        y: CGFloat,
+        side: CGFloat,
+        on fill: RGBA
+    ) throws -> Int {
+        var count = 0
+        for dx in 0..<Int(side) {
+            for dy in 0..<Int(side) {
+                let found = try pixel(bitmap, in: view, x: x + CGFloat(dx), y: y + CGFloat(dy))
+                if delta(found, fill) > 8 { count += 1 }
+            }
+        }
+        return count
+    }
+
+    @Test(arguments: Scheme.allCases)
+    func menuItemFillsAndMarks(scheme: Scheme) throws {
+        func item(
+            _ title: String,
+            checked: Bool = false,
+            enabled: Bool = true,
+            opens: Bool = false
+        ) -> MenuElement {
+            .item(
+                MenuItem(
+                    id: title,
+                    title: title,
+                    isChecked: checked,
+                    isEnabled: enabled,
+                    submenu: opens ? [.item(MenuItem(id: 0, title: "Inner"))] : nil
+                )
+            )
+        }
+        // Four rows of 28 under an inset of 6: highlighted and checked, plain, disabled and checked,
+        // and one that opens a menu.
+        let menu = MenuView(
+            [
+                item("Pinned", checked: true), item("Open"), item("Muted", checked: true, enabled: false),
+                item("More", opens: true),
+            ],
+            label: "Tab"
+        )
+        menu.highlightedID = "Pinned"
+        let surface = PanelSurface(content: menu)
+        surface.frame = NSRect(x: 10, y: 10, width: 200, height: surface.fittingSize.height)
+        // The same menu with the highlight put on its disabled item.
+        let other = MenuView([item("Open"), item("Muted", enabled: false)], label: "Tab")
+        other.highlightedID = "Muted"
+        let otherSurface = PanelSurface(content: other)
+        otherSurface.frame = NSRect(x: 230, y: 10, width: 200, height: otherSurface.fittingSize.height)
+        let (bitmap, theme) = try render(
+            scheme,
+            size: NSSize(width: 440, height: surface.frame.height + 20),
+            [surface, otherSurface]
+        )
+        let palette = theme.palette
+        func look(_ state: MenuItemState) -> MenuItemAppearance { MenuStyle.resolve(state, theme) }
+
+        // Each row's fill, four points into the row and clear of its check, at mid height.
+        let rows = [6, 34, 62, 90].map { CGFloat($0) }
+        expectClose(
+            try pixel(bitmap, in: surface, x: 10, y: rows[0] + 14),
+            look(MenuItemState(isHighlighted: true, isChecked: true)).fill,
+            "highlighted item"
+        )
+        #expect(look(MenuItemState(isHighlighted: true)).fill == palette.accent)
+        for (index, name) in [(1, "plain"), (2, "disabled"), (3, "submenu")] {
+            expectClose(try pixel(bitmap, in: surface, x: 10, y: rows[index] + 14), palette.raised, name)
+        }
+        // A disabled item shows no highlight even where the highlight is put on it.
+        expectClose(try pixel(bitmap, in: otherSurface, x: 10, y: 34 + 14), palette.raised, "disabled")
+        expectClose(try pixel(bitmap, in: otherSurface, x: 10, y: 6 + 14), palette.raised, "plain")
+
+        // The check is 14 wide after the row's padding of 10, centred in the row. Checked rows have
+        // marks there on their fill and the others have none, highlighted, plain or disabled.
+        let fills = [palette.accent, palette.raised, palette.raised, palette.raised]
+        let checks = try rows.indices.map {
+            try marks(bitmap, in: surface, x: 16, y: rows[$0] + 7, side: 14, on: fills[$0])
+        }
+        #expect(checks[0] > 0 && checks[2] > 0, "\(checks)")
+        #expect(checks[1] == 0 && checks[3] == 0, "\(checks)")
+        // The mark of an item that opens a menu is 12 wide before the padding at the end.
+        let ends = try rows.indices.map {
+            try marks(bitmap, in: surface, x: 200 - 16 - 12, y: rows[$0] + 8, side: 12, on: fills[$0])
+        }
+        #expect(ends[3] > 0, "\(ends)")
+        #expect(ends[0] == 0 && ends[1] == 0 && ends[2] == 0, "\(ends)")
+    }
+
     @Test func aSubtreeCanShowTheOtherScheme() throws {
         // Dark and light halves in one window, as the gallery shows them.
         let halves = Scheme.allCases.map { scheme in

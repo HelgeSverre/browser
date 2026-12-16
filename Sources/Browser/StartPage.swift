@@ -869,7 +869,10 @@ final class FavoriteTile: StartControl {
 
     @objc private func removeFromMenu(_ sender: Any?) { onRemove() }
 
-    override func menu(for event: NSEvent) -> NSMenu? { contextMenu() }
+    /// A right click or a control-click, which the window hands here.
+    override func rightMouseDown(with event: NSEvent) {
+        KitMenu.popUpContextMenu(contextMenu(), named: .favorite, with: event, for: self)
+    }
 
     override func accessibilityLabel() -> String? { title }
     override func accessibilityValue() -> Any? { favorite.url.absoluteString }
@@ -884,11 +887,7 @@ final class FavoriteTile: StartControl {
     }
 
     override func accessibilityPerformShowMenu() -> Bool {
-        // Assistive technology waits for its answer, and a menu holds the caller until it closes.
-        Task { [weak self] in
-            guard let self else { return }
-            contextMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY), in: self)
-        }
+        KitMenu.popUp(contextMenu(), named: .favorite, at: NSPoint(x: 0, y: bounds.maxY), in: self)
         return true
     }
 }
@@ -1060,3 +1059,5 @@ final class StartCustomizeButton: StartControl {
 
     override func accessibilityLabel() -> String? { Self.title }
 }
+
+extension FavoriteTile: ContextMenuHost {}

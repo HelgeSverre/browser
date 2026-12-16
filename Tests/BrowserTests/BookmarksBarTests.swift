@@ -756,7 +756,8 @@ extension ViewportTests {
         let row = try #require(level.list.frame(ofRow: ids["Delta"]))
         #expect(level.bookmark(at: NSPoint(x: row.midX, y: row.midY)) == ids["Delta"])
         #expect(level.bookmark(at: NSPoint(x: row.midX, y: -10)) == nil)
-        #expect(level.list.menu?.delegate === level)
+        // The list reports the click itself; AppKit is given no menu to show.
+        #expect(level.list.menu == nil && level.list.onContextMenu != nil)
         #expect(bookmarks.bar.menuForRow(ids["Delta"])?.items.first?.title == "Open")
     }
 

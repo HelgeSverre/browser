@@ -241,7 +241,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
         tabStrip.onContextMenu = { [weak self] id, event in
             guard let self else { return }
-            NSMenu.popUpContextMenu(tabMenu(for: id), with: event, for: tabStrip)
+            KitMenu.popUpContextMenu(tabMenu(for: id), named: .tab, with: event, for: tabStrip)
         }
         configureTabGroups()
         configureTabReordering()

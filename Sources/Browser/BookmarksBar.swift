@@ -673,7 +673,7 @@ final class BookmarkFolderMenu {
 
     /// One open list. It answers the right click on its rows.
     @MainActor
-    final class Level: NSObject, NSMenuDelegate {
+    final class Level {
         /// The folder listed; nil for the bar's overflow.
         let folder: BookmarkID?
         let list: ListPanel
@@ -684,27 +684,16 @@ final class BookmarkFolderMenu {
             self.folder = folder
             self.list = list
             panel = PopoverPanel(content: list, mode: .passive)
-            super.init()
-            let menu = NSMenu()
-            menu.delegate = self
-            list.menu = menu
+            list.onContextMenu = { [weak self] id, event in
+                guard let self, let id = id?.base as? BookmarkID, let menu = menuForRow(id) else { return }
+                KitMenu.popUpContextMenu(menu, named: .bookmark, with: event, for: self.list)
+            }
         }
 
         /// The bookmark of the row under a point in the list's coordinates.
         func bookmark(at point: NSPoint) -> BookmarkID? {
             list.rows.lazy.compactMap { $0.id.base as? BookmarkID }.first {
                 self.list.frame(ofRow: $0)?.contains(point) == true
-            }
-        }
-
-        func menuNeedsUpdate(_ menu: NSMenu) {
-            menu.removeAllItems()
-            guard let window = list.window else { return }
-            let point = list.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            guard let id = bookmark(at: point), let source = menuForRow(id) else { return }
-            for item in source.items {
-                source.removeItem(item)
-                menu.addItem(item)
             }
         }
     }

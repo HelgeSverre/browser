@@ -8,7 +8,8 @@ extension NSView {
     /// is an inner view, such as `TextField`, passes it on to that view. Parts built from data carry
     /// their own: `ListRow.identifier` and `TreeNode.identifier`. Parts built from a fixed set take the
     /// owner's identifier with a suffix: a segment is `<owner>.<index>`, a swatch `<owner>.<hue>`, and
-    /// a dropdown's list and options are `<owner>.list` and `<owner>.option.<index>`.
+    /// a dropdown's list and options are `<owner>.list` and `<owner>.option.<index>`. A `PopupMenu`
+    /// names its panel, its list `<name>.list`, and the menu opened from an item `<item>.menu`.
     public var automationIdentifier: String? {
         get {
             let identifier = accessibilityIdentifier()

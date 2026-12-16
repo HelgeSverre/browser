@@ -48,7 +48,7 @@ extension BrowserWindow {
         tabStrip.onGroupMenu = { [weak self] id, event in
             guard let self else { return }
             if let event {
-                NSMenu.popUpContextMenu(groupMenu(for: id), with: event, for: tabStrip)
+                KitMenu.popUpContextMenu(groupMenu(for: id), named: .tabGroup, with: event, for: tabStrip)
             } else {
                 // Assistive technology waits for its answer, and a menu holds the caller until
                 // it closes, so the menu opens after the request has returned.
@@ -62,7 +62,12 @@ extension BrowserWindow {
             return
         }
         let rect = tabStrip.convert(anchor.rect, from: anchor.view)
-        groupMenu(for: id).popUp(positioning: nil, at: NSPoint(x: rect.minX, y: rect.maxY), in: tabStrip)
+        KitMenu.popUp(
+            groupMenu(for: id),
+            named: .tabGroup,
+            at: NSPoint(x: rect.minX, y: rect.maxY),
+            in: tabStrip
+        )
     }
 
     // MARK: - Changes

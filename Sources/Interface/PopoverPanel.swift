@@ -54,6 +54,11 @@ public final class PopoverPanel: NSObject {
     /// visible area.
     nonisolated public static let screenMargin = Space.x8
 
+    /// Whether a press on the anchor closes the panel like a press anywhere else. By default it is
+    /// left to the anchor's owner, which closes or toggles the panel; a panel opened at a point of a
+    /// larger view, as a context menu is, sets this.
+    public var closesOnAnchorPress = false
+
     public private(set) var isShown = false
     /// The edge the panel opened on, after any flip.
     public private(set) var edge = PopoverEdge.below
@@ -65,6 +70,8 @@ public final class PopoverPanel: NSObject {
     private var themeObservation: ThemeObservation?
     private var clickMonitor: Any?
     private var closingEventNumber: Int?
+    /// The panels that are open, to find those opened from a panel that closes.
+    private static let open = NSHashTable<PopoverPanel>.weakObjects()
 
     public init(content: NSView, mode: Mode, kind: PanelSurface.Kind = .menu) {
         self.mode = mode
@@ -136,6 +143,7 @@ public final class PopoverPanel: NSObject {
         closingEventNumber = nil
         self.parent = parent
         self.anchor = anchor
+        Self.open.add(self)
         observe(parent: parent, anchor: anchor)
         if mode == .interactive { savedResponder = Self.restorableResponder(of: parent) }
         parent.addChildWindow(panel, ordered: .above)
@@ -181,6 +189,9 @@ public final class PopoverPanel: NSObject {
         clickMonitor = nil
         themeObservation?.cancel()
         themeObservation = nil
+        // A panel opened from this one, such as a menu of one of its rows, closes with it.
+        Self.open.remove(self)
+        for other in Self.open.allObjects where other.parent === panel { other.dismiss() }
         let parent = parent
         // When another window took key status, it keeps it.
         let wasKey = panel.isKeyWindow
@@ -262,25 +273,27 @@ public final class PopoverPanel: NSObject {
         clickMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] event in
-            self?.pointerWentDown(event)
+            self?.pointerWentDown(in: event.window, at: event.locationInWindow)
             return event
         }
     }
 
     @objc private func close(_ notification: Notification) { dismiss() }
 
-    private func pointerWentDown(_ event: NSEvent) {
+    /// What a press of a pointer button does to the panel, wherever in the application it is: in
+    /// `pressed` at `location` in that window's coordinates. The panel's monitor calls it.
+    func pointerWentDown(in pressed: NSWindow?, at location: NSPoint) {
         guard isShown else { return }
         // A press in a panel opened from this one, such as a submenu, belongs to this panel.
-        var window = event.window
+        var window = pressed
         while let current = window, current !== panel { window = current.parent }
         if window === panel {
-            if event.window === panel, !surface.frame.contains(event.locationInWindow) { dismiss() }
+            if pressed === panel, !surface.frame.contains(location) { dismiss() }
             return
         }
         // A press on the anchor is left to its owner, which closes or toggles the panel.
-        if let anchor, event.window === anchor.window,
-            anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
+        if !closesOnAnchorPress, let anchor, pressed === anchor.window,
+            anchor.bounds.contains(anchor.convert(location, from: nil))
         {
             return
         }

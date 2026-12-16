@@ -394,6 +394,27 @@ extension ViewportTests {
         #expect(action.name == "Remove from Favorites")
         #expect(action.handler?() == true)
         #expect(browser.profile.favorites.value.pinned.isEmpty)
+
+        // The tile's menu opens as a kit menu, and its item takes the tile off.
+        browser.profile.favorites.update { $0.pinned = [Favorite(title: "Notes", url: other)] }
+        defer { KitMenu.dismiss() }
+        #expect(remaining.tiles.first?.accessibilityPerformShowMenu() == true)
+        let shown = try #require(KitMenu.shown)
+        #expect(shown.label == "Favorite" && shown.isShown)
+        let list = try #require(children(of: shown.levels[0].panel.surface).first)
+        let items = children(of: list)
+        #expect(
+            items.map { seen($0) } == [
+                Seen(
+                    identifier: "favorite-menu.remove-from-favorites",
+                    role: .menuItem,
+                    label: "Remove from Favorites"
+                )
+            ]
+        )
+        press(try #require(items.first))
+        #expect(KitMenu.shown == nil)
+        #expect(browser.profile.favorites.value.pinned.isEmpty)
     }
 
     @Test func groupChipsFollowTheStripAndAChipSelectsIntoItsGroup() throws {

@@ -78,10 +78,6 @@ final class ToolbarView: NSView {
 
     private func showMenu() {
         guard let controller = window?.windowController as? BrowserWindow else { return }
-        MenuCommands.actionsMenu(in: controller).popUp(
-            positioning: nil,
-            at: NSPoint(x: 0, y: -Space.x4),
-            in: more
-        )
+        KitMenu.toggle(MenuCommands.actionsMenu(in: controller), named: .window, under: more)
     }
 }
