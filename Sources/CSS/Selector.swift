@@ -21,33 +21,31 @@ public struct ElementSelector: Sendable {
     /// This is deliberately independent of matching, because callers can keep
     /// a valid selector whose current document has no matching elements.
     public static func serialized(_ source: String) -> String? {
-        let input = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
-        guard !input.isEmpty, input.last != "," else { return nil }
-        var selectors: [String] = []
-        for component in splitTopLevel(input, separator: ",") {
-            var parser = SelectorParser(input: Array(component), depth: 0, allowsHas: true, serialized: "")
-            guard !parser.parse(relative: false).isEmpty, let text = parser.serialized else { return nil }
-            selectors.append(text)
-        }
-        return selectors.joined(separator: ", ")
+        serializedList(source, parents: nil)
     }
 
     /// Validates and serializes a selector list in a nested style rule.
     /// Selectors without an explicit nesting selector gain an implicit parent
     /// descendant, represented as `&` in the resulting CSSOM text.
     package static func serializedNested(_ source: String) -> String? {
-        let input = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
-        guard !input.isEmpty, input.last != "," else { return nil }
+        serializedList(source, parents: [Selector("*")])
+    }
 
-        let parent = Selector("*")
+    private static func serializedList(_ source: String, parents: [Selector]?) -> String? {
+        let input = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
+        guard
+            !input.isEmpty,
+            input.last != ",",
+            !Selector.hasEmptyTopLevelComponent(in: input)
+        else { return nil }
         var selectors: [String] = []
         for component in splitTopLevel(input, separator: ",") {
-            let normalized = Selector.normalizedNestedSource(component)
+            let normalized = parents == nil ? component : Selector.normalizedNestedSource(component)
             var parser = SelectorParser(
                 input: Array(normalized),
                 depth: 0,
                 allowsHas: true,
-                parents: [parent],
+                parents: parents,
                 serialized: ""
             )
             guard !parser.parse(relative: false).isEmpty, let text = parser.serialized else { return nil }
@@ -167,6 +165,11 @@ private func positiveRemainder(_ value: Int64, _ modulus: Int64) -> Int64 {
     return remainder >= 0 ? remainder : remainder + modulus
 }
 
+private func addingSpecificity(_ lhs: Int, _ rhs: Int) -> Int {
+    let (value, overflow) = lhs.addingReportingOverflow(rhs)
+    return overflow ? Int.max : value
+}
+
 private struct MatchContext {
     let scope: Node?
     var remaining = 8_192
@@ -217,7 +220,11 @@ struct Selector: Sendable {
     static func nestedList(_ source: String, parents: [Selector]) -> [Selector] {
         guard !parents.isEmpty, parents.allSatisfy(\.isValid) else { return [] }
         let trimmed = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
-        guard !trimmed.isEmpty, trimmed.last != "," else { return [] }
+        guard
+            !trimmed.isEmpty,
+            trimmed.last != ",",
+            !hasEmptyTopLevelComponent(in: trimmed)
+        else { return [] }
         let selectors = splitTopLevel(trimmed, separator: ",").map {
             Selector(
                 normalizedNestedSource($0),
@@ -231,7 +238,48 @@ struct Selector: Sendable {
 
     static func normalizedNestedSource(_ source: String) -> String {
         let trimmed = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
+        if let first = trimmed.first, ">+~".contains(first) { return "& \(trimmed)" }
         return containsNestingSelector(in: trimmed) ? trimmed : "& \(trimmed)"
+    }
+
+    static func hasEmptyTopLevelComponent(in source: String) -> Bool {
+        var quote: Character?
+        var blockDepth = 0
+        var escaped = false
+        var hasComponent = false
+        for character in source {
+            if escaped {
+                escaped = false
+                hasComponent = true
+                continue
+            }
+            if character == "\\" {
+                escaped = true
+                hasComponent = true
+                continue
+            }
+            if quote != nil {
+                if character == quote { quote = nil }
+                hasComponent = true
+                continue
+            }
+            if character == "\"" || character == "'" {
+                quote = character
+                hasComponent = true
+            } else if character == "(" || character == "[" {
+                blockDepth += 1
+                hasComponent = true
+            } else if character == ")" || character == "]" {
+                if blockDepth > 0 { blockDepth -= 1 }
+                hasComponent = true
+            } else if character == ",", blockDepth == 0 {
+                if !hasComponent { return true }
+                hasComponent = false
+            } else if !isCSSSelectorWhitespace(character) {
+                hasComponent = true
+            }
+        }
+        return !hasComponent
     }
 
     private static func containsNestingSelector(in source: String) -> Bool {
@@ -282,7 +330,7 @@ struct Selector: Sendable {
         pseudoElement = parser.pseudoElement
         userActions = parser.userActions
         indexKey = parts.last?.key ?? "*"
-        specificity = parts.reduce(0) { $0 + $1.specificity }
+        specificity = parts.reduce(0) { addingSpecificity($0, $1.specificity) }
     }
 
     func matches(_ node: Node, scope: Node? = nil) -> Bool {
@@ -527,7 +575,6 @@ private struct SelectorParser {
             guard parts.count < 64 else { return [] }
             let start = index
             var verbatim = start
-            var hasNestingSelector = false
             if !parts.isEmpty { serialized?.append(relation == " " ? " " : " \(relation) ") }
             var part = Compound(relation: relation)
             if !parseTypeSelector(into: &part) {
@@ -550,10 +597,12 @@ private struct SelectorParser {
                     part.conditions.append(attribute)
                     part.specificity += 100
                 case "&":
-                    guard let parents, !parents.isEmpty, !hasNestingSelector else { return [] }
+                    guard let parents, !parents.isEmpty else { return [] }
                     part.conditions.append(.alternatives(parents, negated: false))
-                    part.specificity += parents.map(\.specificity).max() ?? 0
-                    hasNestingSelector = true
+                    part.specificity = addingSpecificity(
+                        part.specificity,
+                        parents.map(\.specificity).max() ?? 0
+                    )
                 case ":":
                     let colon = index - 1
                     let pseudoElement = take(":")
