@@ -993,22 +993,36 @@ public final class Page {
             record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure, syntax: diagnostic)
         } catch JSError.syntax {
             record(.scriptSyntaxFailure)
-        } catch JSError.budgetExceeded {
-            record(.scriptResourceLimit)
         } catch {
             recordRuntimeFailure(error)
         }
     }
 
     private func recordRuntimeFailure(_ error: Error) {
+        if case JSError.budgetExceeded = error {
+            record(.scriptResourceLimit, details: scripts?.context.takeExceptionDetails())
+            return
+        }
         record(.scriptRuntimeFailure)
-        let failure = PageDiagnostic.RuntimeFailure(error)
-        console.record(failure, details: scripts?.context.takeExceptionDetails())
+        let failure: PageDiagnostic.RuntimeFailure
+        if let rejection = error as? PageConsole.Rejection {
+            failure = rejection.failure
+            console.record(rejection)
+        } else {
+            failure = PageDiagnostic.RuntimeFailure(error)
+            console.record(failure, details: scripts?.context.takeExceptionDetails())
+        }
         if !runtimeFailures.contains(failure) { runtimeFailures.append(failure) }
     }
 
-    private func record(_ diagnostic: PageDiagnostic, syntax: JSSyntaxDiagnostic? = nil) {
-        if diagnostic != .scriptRuntimeFailure { console.record(diagnostic, syntax: syntax) }
+    private func record(
+        _ diagnostic: PageDiagnostic,
+        syntax: JSSyntaxDiagnostic? = nil,
+        details: JSExceptionDetails? = nil
+    ) {
+        if diagnostic != .scriptRuntimeFailure {
+            console.record(diagnostic, syntax: syntax, details: details)
+        }
         // Retain the first occurrence of each category, in encounter order.
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }

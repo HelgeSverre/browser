@@ -62,6 +62,18 @@ extension JSContext {
 }
 
 extension JSValue {
+    /// A trusted class without coercion, reflection or prototype lookup.
+    package var redactedError: JSError {
+        guard case .object(let object) = self else { return .host("") }
+        switch object.nativeError {
+        case .syntax: return .syntax("")
+        case .reference: return .reference("")
+        case .type: return .type("")
+        case .range: return .range("")
+        case .eval, .uri, .aggregate, nil: return .host("")
+        }
+    }
+
     package enum Inspection {
         case undefined, null
         case boolean(Bool)

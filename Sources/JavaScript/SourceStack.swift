@@ -103,6 +103,12 @@ extension JSContext {
 
     package var sourceFrames: [JSSourceFrame] { interpreter.sourceStack?.frames ?? [] }
 
+    /// When a throw becomes a rejection, its original frames have already
+    /// unwound. Explicit rejection instead reports the active call site.
+    package var rejectionFrames: [JSSourceFrame] {
+        interpreter.sourceStack?.unwinding ?? sourceFrames
+    }
+
     package func takeExceptionDetails() -> JSExceptionDetails? {
         defer { interpreter.sourceStack?.lastException = nil }
         return interpreter.sourceStack?.lastException
