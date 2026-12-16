@@ -15,37 +15,36 @@ struct Resources: Sendable {
 
     /// Resolve and group aliases before charging the per-document request budget.
     mutating func fetch(_ references: Set<String>) async throws -> [String: Response] {
+        try Task.checkCancellation()
         var pending: [URL: [String]] = [:]
+        var urls: [URL] = []
         for reference in references.sorted() {
             guard let target = URL(string: reference, relativeTo: base)?.absoluteURL else { continue }
-            if pending.count < remainingRequests || pending[target] != nil {
-                pending[target, default: []].append(reference)
+            if pending[target] == nil {
+                guard urls.count < remainingRequests else { continue }
+                urls.append(target)
             }
+            pending[target, default: []].append(reference)
         }
 
-        let urls = pending.keys.sorted { $0.absoluteString < $1.absoluteString }
         remainingRequests -= urls.count
         var result: [String: Response] = [:]
-        var next = urls.makeIterator()
+        let maximumConcurrentRequests = 6
         try await withThrowingTaskGroup(of: (URL, Response?).self) { group in
-            for _ in 0..<min(6, urls.count) {
-                if let url = next.next() {
+            var next = urls.makeIterator()
+            var available = maximumConcurrentRequests
+            while true {
+                while available > 0, let url = next.next() {
                     group.addTask { [self] in (url, try? await load(url)) }
+                    available -= 1
                 }
-            }
-            while let (url, response) = try await group.next() {
+                guard let (url, response) = try await group.next() else { break }
                 try Task.checkCancellation()
-                if let response {
-                    remainingBytes -= response.data.count
-                    guard remainingBytes >= 0 else {
-                        group.cancelAll()
-                        throw URLError(.dataLengthExceedsMaximum)
-                    }
-                    for reference in pending[url] ?? [] { result[reference] = response }
-                }
-                if let nextURL = next.next() {
-                    group.addTask { [self] in (nextURL, try? await load(nextURL)) }
-                }
+                available += 1
+                guard let response else { continue }
+                remainingBytes -= response.data.count
+                guard remainingBytes >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
+                for reference in pending[url] ?? [] { result[reference] = response }
             }
         }
         try Task.checkCancellation()
