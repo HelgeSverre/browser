@@ -54,6 +54,11 @@ public final class PopoverPanel: NSObject {
     /// visible area.
     nonisolated public static let screenMargin = Space.x8
 
+    /// Whether a press on the anchor closes the panel like a press anywhere else. By default it is
+    /// left to the anchor's owner, which closes or toggles the panel; a panel opened at a point of a
+    /// larger view, as a context menu is, sets this.
+    public var closesOnAnchorPress = false
+
     public private(set) var isShown = false
     /// The edge the panel opened on, after any flip.
     public private(set) var edge = PopoverEdge.below
@@ -279,7 +284,7 @@ public final class PopoverPanel: NSObject {
             return
         }
         // A press on the anchor is left to its owner, which closes or toggles the panel.
-        if let anchor, event.window === anchor.window,
+        if !closesOnAnchorPress, let anchor, event.window === anchor.window,
             anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
         {
             return
