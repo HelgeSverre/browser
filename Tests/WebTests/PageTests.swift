@@ -877,6 +877,92 @@ import Web
         #expect(invalid.diagnostics == [.resourceLoadFailure])
     }
 
+    @Test func consoleWorksBeforeSubscriptionAndAcrossCallbacks() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>start</title>
+                <script>
+                  console.info('ready', 2);
+                  setTimeout(() => { console.warn('later'); document.title += '!'; }, 0);
+                  missingCall();
+                </script>
+                <script>console.log('continued'); document.title += 'ed';</script>
+                <script>let malformed = ;</script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "started")
+        let console = page.console
+        var first = console.updates().makeAsyncIterator()
+        var second = console.updates().makeAsyncIterator()
+        #expect(await first.next() != nil)
+        let startup = console.snapshot
+        #expect(startup.map(\.text) == ["ready 2", "ReferenceError", "continued", "Script syntax failure"])
+        #expect(startup.map(\.origin) == [.console, .exception, .console, .diagnostic])
+        #expect(startup.map(\.level) == [.info, .error, .log, .error])
+        console.clear()
+        #expect(console.snapshot.isEmpty)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "started!")
+        #expect(await first.next() != nil)
+        let later = try #require(console.snapshot.first)
+        #expect(later.level == .warn && later.text == "later")
+        let last = try #require(startup.last)
+        #expect(later.id > last.id)
+        try await page.prepare(session: session)
+        #expect(page.console !== console)
+        #expect(console.snapshot.isEmpty)
+        #expect(await first.next() == nil)
+        // A late reader receives one buffered signal, even after multiple changes.
+        #expect(await second.next() != nil)
+        #expect(await second.next() == nil)
+    }
+
+    @Test func consoleDoesNotInspectObjectsOrMixDocuments() async throws {
+        let page = Page(
+            html: """
+                <title>safe</title><script>
+                  function trap() { document.title = 'read'; throw 1; }
+                  console.info('old');
+                  console.clear();
+                  console.log();
+                  console.assert(true, 'ignored');
+                  console.assert(false, 'failed', 5);
+                  console.debug({ get name() { trap(); }, toString: trap }, new Proxy({}, { get: trap }));
+                  console.error(null, undefined, true);
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        #expect(page.title == "safe")
+        #expect(page.diagnostics.isEmpty)
+        let entries = page.console.snapshot
+        #expect(entries.map(\.level) == [.error, .debug, .error])
+        #expect(
+            entries.map(\.text) == ["Assertion failed: failed 5", "[Object] [Object]", "null undefined true"]
+        )
+
+        let another = Page(
+            html: """
+                <script>
+                  for (let i = 0; i < 256; i++) console.log(i);
+                  console.log('a'.repeat(2047) + '🌿', 'tail');
+                </script>
+                """,
+            url: origin
+        )
+        try await another.prepare(session: session)
+        let recent = another.console.snapshot
+        #expect(recent.count == 256)
+        #expect(recent.first?.text == "1")
+        #expect(recent.last?.text == String(repeating: "a", count: 2047))
+        #expect(page.console.snapshot == entries)
+    }
+
     @Test func diagnosticsUseRedactedCategoriesAndAllowLaterScripts() async throws {
         let page = Page(
             html: """
