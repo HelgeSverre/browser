@@ -184,7 +184,42 @@ struct WorkerLoadingTests {
         #expect(requests.filter { $0.url?.path == "/dir/missing.js" }.count == 1)
     }
 
-    @Test(arguments: ["pending.js", "wait.js", "wait-module.js", "wait-dynamic.js"])
+    @Test func workerFetchUsesItsResponseURLAndPolicy() async throws {
+        let page = try await load(
+            """
+            document.cookie = 'key=blue; Path=/';
+            const worker = new Worker('fetch.js', {type:'module', credentials:'omit'});
+            worker.onmessage = e => document.title = e.data;
+            worker.onerror = () => document.title = 'failed';
+            """,
+            policy: ["connect-src 'none'"]
+        )
+        try await drain(
+            page,
+            until: "https://scripts.example.test|/api/main.js|true|undefined|undefined|7|TypeError|4"
+        )
+        let requests = WorkerTransport.requests.withLock { $0 }
+        #expect(!requests.contains { $0.url?.host == "other.example.test" })
+        let data = try #require(requests.first { $0.url?.path == "/api/data" })
+        #expect(data.value(forHTTPHeaderField: "Cookie") == "key=blue")
+        #expect(data.value(forHTTPHeaderField: "Referer") == "https://scripts.example.test/api/main.js")
+        let bytes = try #require(requests.first { $0.url?.path == "/api/bytes" })
+        #expect(bytes.value(forHTTPHeaderField: "Cookie") == nil)
+        #expect(bytes.value(forHTTPHeaderField: "Referer") == nil)
+    }
+
+    @Test func workerTimersCheckpointMicrotasksAndRespectCancellation() async throws {
+        let page = try await load(
+            """
+            const worker = new Worker('timers.js');
+            worker.onmessage = e => document.title = e.data;
+            worker.onerror = () => document.title = 'failed';
+            """
+        )
+        try await drain(page, until: "first/job/tick/tick")
+    }
+
+    @Test(arguments: ["pending.js", "wait.js", "wait-module.js", "wait-dynamic.js", "wait-fetch.js"])
     func ownerShutdownCancelsNetworkRequests(_ entry: String) async throws {
         let page = try await load(
             """
@@ -199,7 +234,7 @@ struct WorkerLoadingTests {
         {
             try await Task.sleep(for: .milliseconds(1))
         }
-        if entry == "wait-dynamic.js" {
+        if entry == "wait-dynamic.js" || entry == "wait-fetch.js" {
             while page.title != "responsive", ContinuousClock.now < deadline {
                 if try await page.runDueTask(session: session) == nil {
                     try await Task.sleep(for: .milliseconds(1))
@@ -238,6 +273,41 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         var headers = ["Content-Type": "text/javascript"]
         var body = ""
         switch url.path {
+        case "/dir/fetch.js":
+            status = 302
+            headers["Location"] = "/api/main.js"
+        case "/api/main.js":
+            headers["Content-Security-Policy"] = "connect-src 'self'"
+            body = """
+                Promise.all([
+                  fetch('data').then(r => r instanceof Response && r.ok ? r.json() : null),
+                  fetch('https://other.example.test/blocked').catch(e => e.name),
+                  fetch('./bytes', {credentials:'omit', referrerPolicy:'no-referrer'}).then(r => r.arrayBuffer())
+                ]).then(values => postMessage([
+                  origin, self.location.pathname, location instanceof WorkerLocation,
+                  typeof document, typeof window, values[0].number, values[1], values[2].byteLength
+                ].join('|')));
+                """
+        case "/api/data": body = #"{"number":7}"#
+        case "/api/bytes": body = "text"
+        case "/dir/timers.js":
+            body = """
+                const log = [];
+                clearInterval(setTimeout(() => log.push('cancelled'), 0));
+                setTimeout(function(word) {
+                  if (this === self) log.push(word);
+                  queueMicrotask(() => log.push('job'));
+                }, 0, 'first');
+                const id = setInterval(() => {
+                  log.push('tick');
+                  if (log.length >= 4) {
+                    clearTimeout(id);
+                    setTimeout(() => postMessage(log.join('/')), 5);
+                  }
+                }, 1);
+                """
+        case "/dir/wait-fetch.js":
+            body = "fetch('pending.js'); onmessage = () => setTimeout(() => postMessage('responsive'), 0)"
         case "/dir/dynamic.js":
             body = "import './redirect-importer.js'"
         case "/dir/redirect-importer.js":
