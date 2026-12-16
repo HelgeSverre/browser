@@ -21,8 +21,11 @@ struct TextSource {
     let separator: Separator
     let selectable: Bool
     let isVisible: Bool
-    let cursor: String
-    let pointerEvents: String
+    // A hover change can re-cascade the box without reshaping this run.
+    // Text laid out in its own box must not retain itself through its sources.
+    weak var styleSource: Box?
+    var cursor: String { styleSource?["cursor"] ?? "" }
+    var pointerEvents: String { styleSource?["pointer-events"] ?? "" }
 }
 
 final class RenderedText {

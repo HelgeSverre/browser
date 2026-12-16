@@ -560,8 +560,7 @@ private struct InlineLineAccumulator {
                             separator: separator,
                             selectable: visible && !generated && box.usedUserSelect != .none,
                             isVisible: visible,
-                            cursor: box["cursor"],
-                            pointerEvents: box["pointer-events"]
+                            styleSource: box
                         )
                     )
                     if visible && !generated { separator = .none }

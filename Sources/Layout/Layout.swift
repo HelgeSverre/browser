@@ -648,11 +648,12 @@ final class Engine {
             box.cascadedStyle[$0] != updated[$0]
         }
         guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
-
-        for property in changed {
-            box.style[property] = updated[property]
-            if updated[property] == nil { box.style.removeValue(forKey: property) }
+        // Inline groups and text visibility are recorded in the line commands.
+        if box.isInlineContainer || box.node.tag == "#text" {
+            if changed.contains(where: { ["opacity", "filter", "visibility"].contains($0) }) { return false }
         }
+
+        for property in changed { box.style[property] = updated[property] }
         box.cascadedStyle = updated
         box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
 
