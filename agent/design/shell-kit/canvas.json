@@ -233,6 +233,66 @@
       "x": 1440,
       "y": 2560,
       "page": "devtools"
+    },
+    "Network.dc.html": {
+      "h": 860,
+      "title": "Network \u00b7 request list \u00b7 dark",
+      "w": 1280,
+      "x": 0,
+      "y": 3980,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "NetworkLight.dc.html": {
+      "h": 860,
+      "title": "Network \u00b7 request list \u00b7 light",
+      "w": 1280,
+      "x": 1360,
+      "y": 3980,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "NetworkEmpty.dc.html": {
+      "h": 860,
+      "title": "Network \u00b7 nothing recorded",
+      "w": 1280,
+      "x": 2720,
+      "y": 3980,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "NetworkHeaders.dc.html": {
+      "h": 860,
+      "title": "Request selected \u00b7 headers",
+      "w": 1280,
+      "x": 0,
+      "y": 4960,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "NetworkResponse.dc.html": {
+      "h": 860,
+      "title": "Request selected \u00b7 response \u00b7 light",
+      "w": 1280,
+      "x": 1360,
+      "y": 4960,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
+    },
+    "NetworkTiming.dc.html": {
+      "h": 860,
+      "title": "Request selected \u00b7 timing",
+      "w": 1280,
+      "x": 2720,
+      "y": 4960,
+      "page": "devtools",
+      "expand": "fill",
+      "radius": 10
     }
   },
   "createdOnFiles": {
@@ -251,7 +311,8 @@
     "t-start",
     "t-console",
     "t-console-states",
-    "t-console-kit"
+    "t-console-kit",
+    "t-network"
   ],
   "notes": {
     "t-kit": {
@@ -320,6 +381,15 @@
       "x": 0,
       "y": 2260,
       "page": "devtools"
+    },
+    "t-network": {
+      "kind": "title1",
+      "maxW": 4000,
+      "text": "Network: request list and request details",
+      "w": 240,
+      "x": 0,
+      "y": 3680,
+      "page": "devtools"
     }
   },
   "order": [
@@ -349,7 +419,13 @@
     "ConsoleEmpty.dc.html",
     "ConsoleElements.dc.html",
     "DevtoolsKit.dc.html",
-    "DevtoolsKitLight.dc.html"
+    "DevtoolsKitLight.dc.html",
+    "Network.dc.html",
+    "NetworkLight.dc.html",
+    "NetworkEmpty.dc.html",
+    "NetworkHeaders.dc.html",
+    "NetworkResponse.dc.html",
+    "NetworkTiming.dc.html"
   ],
   "pages": [
     {

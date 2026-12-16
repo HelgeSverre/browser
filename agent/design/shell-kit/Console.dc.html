@@ -147,11 +147,118 @@ input::placeholder{color:inherit;opacity:1}
 </div>
 </sc-if>
 
+<sc-if value="{{isNetwork}}" hint-placeholder-val="{{false}}">
+<div style="flex: none; min-height: 34px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 8px; box-sizing: border-box; border-bottom: 1px solid {{c.rule}}">
+<label style="flex: 1 1 160px; min-width: 120px; height: 24px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-radius: 6px; background: {{t.field}}; box-shadow: inset 0 0 0 1px {{t.border}}; color: {{t.text3}}">
+<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"></path></svg>
+<input aria-label="Filter requests" placeholder="Filter by address" style="all: unset; flex: 1; min-width: 0; font-size: 12px">
+</label>
+<div role="group" aria-label="Kinds" style="display: flex; gap: 2px">
+<sc-for list="{{kinds}}" as="k" hint-placeholder-count="7">
+<button style="all: unset; box-sizing: border-box; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; cursor: pointer; background: {{k.bg}}; color: {{k.fg}}; box-shadow: {{k.ring}}">{{k.label}}</button>
+</sc-for>
+</div>
+<label style="display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 6px; font-size: 12px; color: {{t.text2}}; cursor: pointer"><span aria-hidden="true" style="width: 14px; height: 14px; box-sizing: border-box; border-radius: 4px; display: grid; place-items: center; background: {{t.accent}}; color: {{c.panel}}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"></path></svg></span>Keep on navigation</label>
+<label style="display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 6px; font-size: 12px; color: {{t.text2}}; cursor: pointer"><span aria-hidden="true" style="width: 14px; height: 14px; box-sizing: border-box; border-radius: 4px; box-shadow: inset 0 0 0 1px {{t.text3}}"></span>Skip the cache</label>
+</div>
+
+<sc-if value="{{netEmpty}}" hint-placeholder-val="{{false}}">
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px; box-sizing: border-box; text-align: center">
+<span style="font-size: 13px; font-weight: 600">No requests recorded</span>
+<span style="max-width: 340px; font-size: 12.5px; line-height: 1.4; color: {{t.text2}}">Requests are recorded while this panel is open. Reload the page to see everything it loads.</span>
+<button style="all: unset; box-sizing: border-box; margin-top: 8px; height: 28px; padding: 0 12px; border-radius: 7px; font-size: 12.5px; cursor: pointer; box-shadow: inset 0 0 0 1px {{t.border}}; background: {{t.surface}}">Reload page</button>
+</div>
+</sc-if>
+
+<sc-if value="{{netFilled}}" hint-placeholder-val="{{true}}">
+<div style="flex: 1; min-height: 0; display: flex">
+<div role="table" aria-label="Requests" style="flex: {{listFlex}}; min-width: 0; display: flex; flex-direction: column; font-size: 12px; line-height: 16px">
+<div role="row" style="flex: none; display: grid; grid-template-columns: {{cols}}; gap: 0 12px; padding: 4px 12px; color: {{t.text3}}; font-size: 11px; font-weight: 600; border-bottom: 1px solid {{c.rule}}">
+<sc-for list="{{heads}}" as="h" hint-placeholder-count="7">
+<span role="columnheader" style="text-align: {{h.align}}">{{h.label}}</span>
+</sc-for>
+</div>
+<div style="flex: 1; min-height: 0; overflow: hidden">
+<sc-for list="{{requests}}" as="q" hint-placeholder-count="12">
+<div role="row" style="display: grid; grid-template-columns: {{cols}}; gap: 0 12px; align-items: center; padding: 3px 12px; background: {{q.bg}}; color: {{q.fg}}; border-bottom: 1px solid {{c.rule}}">
+<span role="cell" style="min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis"><span>{{q.name}}</span><span style="color: {{t.text3}}">{{q.host}}</span></span>
+<sc-if value="{{wide}}" hint-placeholder-val="{{true}}">
+<span role="cell" style="font-family: 'SF Mono', ui-monospace, Menlo, monospace; font-size: 11.5px; color: {{q.statusFg}}">{{q.status}}</span>
+<span role="cell" style="color: {{t.text2}}">{{q.kind}}</span>
+<span role="cell" style="min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: {{t.text2}}">{{q.initiator}}</span>
+<span role="cell" style="text-align: right; font-variant-numeric: tabular-nums; color: {{t.text2}}">{{q.size}}</span>
+<span role="cell" style="text-align: right; font-variant-numeric: tabular-nums; color: {{t.text2}}">{{q.time}}</span>
+<span role="cell" aria-hidden="true" style="position: relative; height: 10px">
+<span style="position: absolute; top: 2px; height: 6px; border-radius: 2px; left: {{q.waitLeft}}; width: {{q.waitWidth}}; background: {{q.waitBg}}"></span>
+<span style="position: absolute; top: 2px; height: 6px; border-radius: 2px; left: {{q.loadLeft}}; width: {{q.loadWidth}}; background: {{q.loadBg}}"></span>
+</span>
+</sc-if>
+</div>
+</sc-for>
+</div>
+<div style="flex: none; display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 5px 12px; border-top: 1px solid {{t.border}}; font-size: 11.5px; color: {{t.text2}}">
+<span>12 requests</span><span>164 kB transferred</span><span>Loaded in 842 ms</span><span style="color: {{c.err}}">1 failed</span><span style="color: {{c.warn}}">1 blocked</span>
+</div>
+</div>
+
+<sc-if value="{{hasDetail}}" hint-placeholder-val="{{false}}">
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; border-left: 1px solid {{t.border}}">
+<div style="flex: none; height: 32px; display: flex; align-items: center; gap: 2px; padding: 0 6px; border-bottom: 1px solid {{c.rule}}">
+<button aria-label="Close details" style="all: unset; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; cursor: pointer; color: {{t.text2}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+<sc-for list="{{detailTabs}}" as="d" hint-placeholder-count="3">
+<button style="all: unset; box-sizing: border-box; height: 24px; padding: 0 10px; border-radius: 6px; font-size: 12px; cursor: pointer; background: {{d.bg}}; color: {{d.fg}}; box-shadow: {{d.ring}}">{{d.label}}</button>
+</sc-for>
+</div>
+
+<sc-if value="{{showHeaders}}" hint-placeholder-val="{{true}}">
+<div style="flex: 1; min-height: 0; overflow: hidden; padding: 10px 14px; display: flex; flex-direction: column; gap: 14px; font-size: 12px; line-height: 18px">
+<sc-for list="{{headerGroups}}" as="g" hint-placeholder-count="3">
+<div style="display: flex; flex-direction: column; gap: 2px">
+<div style="font-size: 11px; font-weight: 600; color: {{t.text3}}; padding-bottom: 2px">{{g.title}}</div>
+<sc-for list="{{g.items}}" as="it" hint-placeholder-count="4">
+<div style="display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 0 12px"><span style="color: {{t.text2}}">{{it.k}}</span><span style="font-family: 'SF Mono', ui-monospace, Menlo, monospace; font-size: 11.5px; overflow-wrap: anywhere; color: {{it.fg}}">{{it.v}}</span></div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+</sc-if>
+
+<sc-if value="{{showResponse}}" hint-placeholder-val="{{false}}">
+<div style="flex: none; display: flex; align-items: center; gap: 12px; padding: 6px 14px; font-size: 11.5px; color: {{t.text2}}; border-bottom: 1px solid {{c.rule}}">
+<span>application/json</span><span>58 bytes</span><span style="flex: 1"></span>
+<span style="display: flex; gap: 2px"><span style="padding: 2px 8px; border-radius: 5px; background: {{t.surface}}; box-shadow: inset 0 0 0 1px {{t.border}}; color: {{t.text}}">Formatted</span><span style="padding: 2px 8px">Raw</span></span>
+</div>
+<div style="flex: 1; min-height: 0; overflow: hidden; padding: 8px 0; font-family: 'SF Mono', ui-monospace, Menlo, monospace; font-size: 12px; line-height: 18px">
+<sc-for list="{{body}}" as="ln" hint-placeholder-count="4">
+<div style="display: flex; gap: 12px; padding: 0 14px"><span aria-hidden="true" style="flex: none; width: 16px; text-align: right; color: {{t.text3}}">{{ln.n}}</span><span><sc-for list="{{ln.parts}}" as="p" hint-placeholder-count="2"><span style="white-space: pre; color: {{p.c}}">{{p.s}}</span></sc-for></span></div>
+</sc-for>
+</div>
+</sc-if>
+
+<sc-if value="{{showTiming}}" hint-placeholder-val="{{false}}">
+<div style="flex: 1; min-height: 0; overflow: hidden; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 18px">
+<div style="display: flex; justify-content: space-between; color: {{t.text2}}; padding-bottom: 4px"><span>Started 412 ms after the page began loading</span><span style="font-variant-numeric: tabular-nums; color: {{t.text}}">31 ms in all</span></div>
+<sc-for list="{{phases}}" as="ph" hint-placeholder-count="6">
+<div style="display: grid; grid-template-columns: 132px minmax(0, 1fr) 56px; gap: 0 12px; align-items: center">
+<span style="color: {{ph.fg}}">{{ph.label}}</span>
+<span aria-hidden="true" style="position: relative; height: 10px; border-radius: 3px; background: {{c.rule}}"><span style="position: absolute; top: 0; bottom: 0; border-radius: 3px; left: {{ph.left}}; width: {{ph.width}}; background: {{ph.bg}}"></span></span>
+<span style="text-align: right; font-variant-numeric: tabular-nums; color: {{ph.fg}}">{{ph.time}}</span>
+</div>
+</sc-for>
+<div style="padding-top: 8px; color: {{t.text2}}; line-height: 1.45">The connection was reused, so no lookup, connect or secure handshake was needed. In the list, the lighter part of a bar is the wait for the first byte and the solid part is the download.</div>
+</div>
+</sc-if>
+</div>
+</sc-if>
+</div>
+</sc-if>
+</sc-if>
+
 </section>
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"dock":{"editor":"enum","options":["bottom","side"],"default":"bottom"},"view":{"editor":"enum","options":["all","errors","empty","elements"],"default":"all"},"$preview":{"width":1280,"height":860}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"dock":{"editor":"enum","options":["bottom","side"],"default":"bottom"},"view":{"editor":"enum","options":["all","errors","empty","elements","network","network-headers","network-response","network-timing","network-empty"],"default":"all"},"$preview":{"width":1280,"height":860}}'>
 class Component extends DCLogic {
   renderVals() {
     const light = this.props.theme === 'light';
@@ -206,7 +313,8 @@ class Component extends DCLogic {
         ],
       }),
     ];
-    const rows = view === 'empty' || view === 'elements' ? [] : view === 'errors' ? all.filter((r) => r.level === 'error') : all;
+    const isNetwork = view.startsWith('network');
+    const rows = view === 'empty' || view === 'elements' || isNetwork ? [] : view === 'errors' ? all.filter((r) => r.level === 'error') : all;
     const activeLevel = view === 'errors' ? 'Errors' : 'All';
     const counts = view === 'empty' ? { All: '', Errors: '', Warnings: '', Logs: '' } : { All: '9', Errors: '2', Warnings: '2', Logs: '1' };
     const levels = ['All', 'Errors', 'Warnings', 'Logs'].map((label) => {
@@ -218,14 +326,60 @@ class Component extends DCLogic {
         countFg: label === 'Errors' ? c.err : label === 'Warnings' ? c.warn : t.text3,
       };
     });
-    const activeTool = view === 'elements' ? 'Elements' : 'Console';
-    const tools = [['Console', true], ['Elements', view === 'elements'], ['Network', false], ['Sources', false]].map(([label, built]) => {
+    const activeTool = isNetwork ? 'Network' : view === 'elements' ? 'Elements' : 'Console';
+    const tools = [['Console', true], ['Network', true], ['Elements', view === 'elements']].map(([label, built]) => {
       const on = label === activeTool;
       return {
         label, bg: on ? t.surface : 'transparent', fg: on ? t.text : t.text2,
         ring: on ? 'inset 0 0 0 1px ' + t.border : 'none', opacity: built ? '1' : '0.45',
       };
     });
+    const detail = view === 'network-headers' ? 'Headers' : view === 'network-response' ? 'Response' : view === 'network-timing' ? 'Timing' : '';
+    const pill = (label, on) => ({ label, bg: on ? t.surface : 'transparent', fg: on ? t.text : t.text2, ring: on ? 'inset 0 0 0 1px ' + t.border : 'none' });
+    const span = 900;
+    const pct = (ms) => (ms / span * 100).toFixed(2) + '%';
+    const request = (name, host, status, kind, initiator, size, start, wait, load, flag) => ({
+      name, host, status, kind, initiator, size,
+      time: flag === 'blocked' ? '' : (wait + load) + ' ms',
+      selected: !!detail && name === 'prices?currency=EUR',
+      fg: flag === 'failed' ? c.err : flag === 'blocked' ? c.warn : t.text,
+      statusFg: flag === 'failed' ? c.err : flag === 'blocked' ? c.warn : t.text2,
+      waitLeft: pct(start), waitWidth: pct(wait), loadLeft: pct(start + wait), loadWidth: pct(Math.max(load, 4)),
+      waitBg: flag === 'blocked' ? 'transparent' : (flag === 'failed' ? c.err : t.accent) + '66',
+      loadBg: flag === 'blocked' ? c.warn : flag === 'failed' ? c.err : t.accent,
+    });
+    const requests = [
+      request('cart', '', '200', 'Document', 'Address field', '4.1 kB', 0, 82, 14),
+      request('cart.css', '', '200', 'Style sheet', 'cart:8', '6.8 kB', 104, 30, 11),
+      request('cart.js', '', '200', 'Script', 'cart:31', '12.4 kB', 106, 44, 14),
+      request('text.woff2', ' · fonts.example.net', '200', 'Font', 'cart.css:4', '48.2 kB', 150, 60, 62),
+      request('notebook.avif', ' · images.example.net', '200', 'Image', 'cart:18', '61.0 kB', 180, 90, 140),
+      request('pencils.avif', ' · images.example.net', '200', 'Image', 'cart:24', '28.7 kB', 182, 96, 88),
+      request('icons.svg', '', '200', 'Image', 'cart.css:61', '1.2 kB', 190, 18, 4),
+      request('cart', ' · api', '200', 'Fetch', 'cart.js:12', '0.9 kB', 330, 58, 6),
+      request('prices?currency=EUR', ' · api', '404', 'Fetch', 'cart.js:31', '58 B', 412, 29, 2, 'failed'),
+      request('collect', ' · stats.example.net', 'Blocked', 'Fetch', 'cart.js:90', '', 430, 0, 6, 'blocked'),
+      request('favicon.ico', '', '200', 'Image', 'Browser', '0.6 kB', 520, 20, 4),
+      request('recommendations', ' · api', '200', 'Fetch', 'cart.js:104', '2.3 kB', 700, 120, 22),
+    ].map((q) => Object.assign(q, { bg: q.selected ? c.sel : 'transparent' }));
+    const heads = (detail ? ['Name'] : ['Name', 'Status', 'Kind', 'Started by', 'Size', 'Time', 'Timeline']).map((label) => ({ label, align: label === 'Size' || label === 'Time' ? 'right' : 'left' }));
+    const headerGroups = [
+      { title: 'Request', items: [['Address', 'https://example.org/api/prices?currency=EUR'], ['Method', 'GET'], ['Status', '404 Not Found', c.err], ['Server address', '203.0.113.10:443'], ['Started by', 'cart.js:31']] },
+      { title: 'Response headers', items: [['content-type', 'application/json'], ['content-length', '58'], ['cache-control', 'no-store'], ['date', 'Wed, 16 Dec 2026 20:41:07 GMT']] },
+      { title: 'Request headers', items: [['accept', '*/*'], ['accept-language', 'en'], ['referer', 'https://example.org/cart']] },
+    ].map((g) => ({ title: g.title, items: g.items.map(([k, v, fg]) => ({ k, v, fg: fg ?? t.text })) }));
+    const body = [
+      [p('{', t.text3)],
+      [p('  "error"', c.kw), p(': ', t.text3), p('"not_found"', c.str), p(',', t.text3)],
+      [p('  "message"', c.kw), p(': ', t.text3), p('"No price list for EUR"', c.str)],
+      [p('}', t.text3)],
+    ].map((parts, i) => ({ n: String(i + 1), parts }));
+    const phase = (label, start, ms, skipped) => ({
+      label, time: skipped ? 'reused' : ms + ' ms', fg: skipped ? t.text3 : t.text,
+      left: (start / 31 * 100).toFixed(1) + '%', width: skipped ? '0%' : Math.max(ms / 31 * 100, 2).toFixed(1) + '%',
+      bg: label === 'Download' ? t.accent : label === 'Waiting for the server' ? t.accent + '66' : t.text3,
+    });
+    const phases = [phase('Queued', 0, 1), phase('Name lookup', 1, 0, true), phase('Connect', 1, 0, true), phase('Secure handshake', 1, 0, true), phase('Request sent', 1, 1), phase('Waiting for the server', 2, 27), phase('Download', 29, 2)];
     const tag = (pad, name, attrs, tail, selected) => ({
       pad, bg: selected ? c.sel : 'transparent',
       parts: [p('<', t.text3), p(name, c.kw)].concat(attrs.flatMap(([k, v]) => [p(' ' + k, c.num), p('="', t.text3), p(v, c.str), p('"', t.text3)]), [p('>', t.text3), p(tail ?? '', t.text)]),
@@ -246,10 +400,17 @@ class Component extends DCLogic {
     ];
     return {
       t, c, rows, levels, tools, dom, rules,
-      empty: view === 'empty', hasCounts: view !== 'empty',
-      isConsole: view !== 'elements', isElements: view === 'elements',
+      empty: view === 'empty', hasCounts: view !== 'empty' && view !== 'network-empty',
+      isConsole: view !== 'elements' && !isNetwork, isElements: view === 'elements',
+      isNetwork, netEmpty: view === 'network-empty', netFilled: isNetwork && view !== 'network-empty',
+      requests, heads, headerGroups, body, phases,
+      kinds: ['All', 'Document', 'Style', 'Script', 'Image', 'Font', 'Fetch'].map((label) => pill(label, label === 'All')),
+      detailTabs: ['Headers', 'Response', 'Timing'].map((label) => pill(label, label === detail)),
+      hasDetail: !!detail, wide: !detail, listFlex: detail ? '0 0 280px' : '1',
+      showHeaders: detail === 'Headers', showResponse: detail === 'Response', showTiming: detail === 'Timing',
+      cols: detail ? 'minmax(0, 1fr)' : 'minmax(0, 2.2fr) 56px 76px minmax(0, 1fr) 60px 56px minmax(0, 2.2fr)',
       dir: side ? 'row' : 'column',
-      panelW: side ? '480px' : 'auto', panelH: side ? 'auto' : '400px',
+      panelW: side ? '480px' : 'auto', panelH: side ? 'auto' : isNetwork ? '480px' : '400px',
       edgeTop: side ? 'none' : '1px solid ' + t.border, edgeSide: side ? '1px solid ' + t.border : 'none',
       dockIcon: side ? 'M4 5h16v14H4zM4 14h16' : 'M4 5h16v14H4zM14 5v14',
     };
