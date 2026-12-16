@@ -1258,6 +1258,18 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                   }, 0);
                 </script>
                 """
+            case "/console":
+                """
+                <title>Console</title>
+                <script>
+                  console.log("ready");
+                  setTimeout(() => { console.warn("slow"); }, 0);
+                  setTimeout(() => { throw new TypeError("broken"); }, 0);
+                  const basket = { count: 2, get total() { document.title = "read"; return 5; } };
+                </script>
+                """
+            case "/console-next":
+                "<title>Next</title><script>console.info('next');</script>"
             default:
                 "<title>\(cookie)</title>"
             }

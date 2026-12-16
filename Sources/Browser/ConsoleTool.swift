@@ -41,7 +41,10 @@ final class ConsoleToolView: NSView {
     static let emptyMessage =
         "Output from the page, uncaught errors and engine diagnostics show up here."
     static let emptyPromptHint = " Type an expression below to run it in the page."
-    static let noConsoleMessage = "This page has no console."
+    static let noConsoleTitle = "No console on this page"
+    static let noConsoleMessage =
+        "The start page and settings run no scripts. Open a web page to see its console."
+    static let noConsolePrompt = "Open a web page to run JavaScript"
     static let noMatchTitle = "No messages match the filter"
     static let cannotEvaluate = "Running JavaScript here is not available yet"
 
@@ -125,7 +128,7 @@ final class ConsoleToolView: NSView {
         let expanded = model.canExpand ? model.expanded : nil
         log.entries = shownRows.map { Self.entry(for: $0, expanded: expanded) }
         if model.feed == nil {
-            (log.emptyTitle, log.emptyMessage) = (Self.emptyTitle, Self.noConsoleMessage)
+            (log.emptyTitle, log.emptyMessage) = (Self.noConsoleTitle, Self.noConsoleMessage)
         } else if hasRows {
             (log.emptyTitle, log.emptyMessage) = (Self.noMatchTitle, "")
         } else {
@@ -133,7 +136,7 @@ final class ConsoleToolView: NSView {
             log.emptyMessage = Self.emptyMessage + (model.canEvaluate ? Self.emptyPromptHint : "")
         }
         prompt.disabledReason =
-            model.feed == nil ? Self.noConsoleMessage : model.canEvaluate ? nil : Self.cannotEvaluate
+            model.feed == nil ? Self.noConsolePrompt : model.canEvaluate ? nil : Self.cannotEvaluate
         needsLayout = true
     }
 

@@ -78,6 +78,15 @@ final class BrowserTab: Hashable {
     var console: ConsoleFeed? {
         didSet { host?.tab(self, changed: .console) }
     }
+    /// The engine's console that `console` reads. A navigation that leaves it in place stayed in
+    /// the same document, and the feed stays with it.
+    private var documentConsole: PageConsole?
+
+    private func showConsole(of console: PageConsole?) {
+        guard console !== documentConsole else { return }
+        documentConsole = console
+        self.console = console.map { ConsoleFeed($0, viewport: viewport) }
+    }
 
     init(id: TabID = TabID(), session: BrowserSession, profile: UserProfile, downloads: DownloadList) {
         self.downloads = downloads
@@ -141,6 +150,8 @@ final class BrowserTab: Hashable {
         if load == .loading { load = .idle }
         observeAudio(nil)
         viewport.stop()
+        documentConsole = nil
+        console = nil
     }
 
     private func observeAudio(_ updates: AudioUpdates?) {
@@ -267,6 +278,7 @@ final class BrowserTab: Hashable {
         observeAudio(nil)
         viewport.stop()
         icon = nil
+        documentConsole = nil
         console = nil
         self.page = page
         history.commit(page.url, replacing: entry)
@@ -331,8 +343,7 @@ final class BrowserTab: Hashable {
                 history.commit(page.url, replacing: entry)
                 icon = page.icon.map { NSImage(cgImage: $0, size: .zero) }
                 observeAudio(page.audio)
-                // ADAPTER POINT (#346): a fresh document has a console of its own, which is read here.
-                console = nil
+                showConsole(of: page.console)
                 if self.page != nil {
                     let shouldFocusPage = addressInteraction == startingAddressInteraction
                     self.page = nil
