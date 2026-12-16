@@ -186,7 +186,6 @@ extension Node {
         }
     }
 
-    package var isElement: Bool { !tag.hasPrefix("#") }
     package var elementChildren: [Node] { children.filter(\.isElement) }
     package var firstElementChild: Node? { children.first(where: \.isElement) }
     package var lastElementChild: Node? { children.last(where: \.isElement) }
