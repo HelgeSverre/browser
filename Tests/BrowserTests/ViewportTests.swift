@@ -215,7 +215,7 @@ struct ViewportTests {
         #expect(viewport.focusedTargetID == nil)
     }
 
-    private func makeBrowser() -> Browser {
+    func makeBrowser() -> Browser {
         _ = NSApplication.shared
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [TabPages.self]
@@ -257,7 +257,7 @@ struct ViewportTests {
         }
         #expect(!reason.isEmpty)
         #expect(tab.title == reason)
-        #expect(tab.window?.title == reason)
+        #expect(tab.viewport.window?.title == reason)
         #expect(tab.current?.path == "/start")
         #expect(tab.addressText == "https://example.test/start")
     }
@@ -266,8 +266,7 @@ struct ViewportTests {
         let browser = makeBrowser()
         let tab = browser.openTab()
         defer { tab.close() }
-        tab.focus()
-        let editor = try #require(tab.window?.firstResponder as? NSTextView)
+        let editor = try #require(tab.viewport.window?.firstResponder as? NSTextView)
         editor.insertText("typed", replacementRange: editor.selectedRange())
         #expect(tab.addressText == "typed")
         tab.addressText = "replaced"
@@ -335,7 +334,7 @@ struct ViewportTests {
         }
     }
 
-    private func mouse(
+    func mouse(
         _ type: NSEvent.EventType,
         in viewport: Viewport,
         at rect: CGRect,
@@ -358,7 +357,7 @@ struct ViewportTests {
         )
     }
 
-    private func click(
+    func click(
         _ viewport: Viewport,
         at down: CGRect,
         releasingAt up: CGRect? = nil,
@@ -396,7 +395,7 @@ struct ViewportTests {
         await viewport.pageTasks?.value
         await viewport.drawing?.value
         #expect(viewport.frameData?.links.first?.rect.width == 110)
-        let window = try #require(tab.window)
+        let window = try #require(tab.viewport.window)
         window.delegate?.windowDidResignKey?(
             Notification(name: NSWindow.didResignKeyNotification, object: window)
         )
@@ -414,7 +413,7 @@ struct ViewportTests {
         await tab.loading?.value
         let viewport = tab.viewport
         await viewport.drawing?.value
-        let window = try #require(tab.window)
+        let window = try #require(tab.viewport.window)
         let initial = try #require(viewport.frameData)
         let middle = try #require(initial.programmaticFocusTargets.first { $0.tabIndex == -1 })
         #expect(viewport.focusedTargetID == middle.id)
@@ -494,7 +493,7 @@ struct ViewportTests {
         await settle()
         #expect(tab.title == "leave")
         #expect(viewport.frameData?.links.last?.rect.minY == 20)
-        tab.focus()
+        (tab.host as? BrowserWindow)?.openLocation(nil)
         await settle()
         #expect(tab.title == "blur")
         #expect(viewport.focusedTargetID == nil)
@@ -511,7 +510,7 @@ struct ViewportTests {
         let viewport = tab.viewport
         await viewport.drawing?.value
         if !pendingTimer { await viewport.pageTasks?.value }
-        let window = try #require(tab.window)
+        let window = try #require(tab.viewport.window)
         let first = try #require(viewport.frameData?.links.first)
         let link = try #require(viewport.frameData?.links.last)
         try click(viewport, at: first.rect, releasingAt: link.rect)
@@ -572,13 +571,13 @@ struct ViewportTests {
         first.go()
         await first.loading?.value
         await first.viewport.drawing?.value
-        let window = try #require(first.window)
+        let window = try #require(first.host as? BrowserWindow)
         let link = try #require(first.viewport.frameData?.links.first)
         try click(first.viewport, at: link.rect, modifiers: .command)
         await first.viewport.pageTasks?.value
         let second = try #require(browser.tabs.first { $0 !== first })
-        let group = try #require(window.tabGroup)
-        #expect(group.selectedWindow === window)
+        #expect(window.strip.tabs.map(\.id) == [first.id, second.id])
+        #expect(window.strip.selected == first.id)
         second.addressText = "editing while loading"
         await second.loading?.value
         #expect(second.addressText == "editing while loading")
@@ -589,14 +588,15 @@ struct ViewportTests {
         first.addressText = "unfinished address"
         let item = NSMenuItem()
         item.tag = 9
-        first.selectTab(item)
-        #expect(group.selectedWindow === second.window)
+        window.selectTab(item)
+        #expect(window.strip.selected == second.id)
+        #expect(window.window?.title == "session=shared")
         second.previous()
         await second.loading?.value
         #expect(second.current?.path == "/next")
         item.tag = 1
-        second.selectTab(item)
-        #expect(group.selectedWindow === window)
+        window.selectTab(item)
+        #expect(window.strip.selected == first.id)
         #expect(first.current?.path == "/start")
         #expect(first.addressText == "unfinished address")
         #expect(first.viewport.frameData?.request.scroll == 125)
@@ -609,6 +609,7 @@ struct ViewportTests {
         #expect(browser.tabs == [first])
         #expect(second.viewport.frameData == nil)
         #expect(first.title == "First")
+        #expect(window.window?.title == "First")
     }
 
     @Test func sameDocumentFragmentPreservesLoadedPageUntilReload() async throws {
@@ -737,11 +738,11 @@ struct ViewportTests {
 }
 
 /// The focus ring is drawn only in the key window, and a test process never owns one.
-private final class KeyWindow: NSWindow {
+final class KeyWindow: NSWindow {
     override var isKeyWindow: Bool { true }
 }
 
-private final class TabPages: URLProtocol, @unchecked Sendable {
+final class TabPages: URLProtocol, @unchecked Sendable {
     private static let held = Mutex<(@Sendable () -> Void)?>(nil)
     static var readPending: Bool { held.withLock { $0 != nil } }
     static func finishRead() {
