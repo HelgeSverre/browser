@@ -68,6 +68,40 @@ import Web
         #expect(page.title == "ok")
     }
 
+    @Test func classListMutationsValidateBeforeChangingOrderedTokens() async throws {
+        let page = Page(
+            html: #"""
+                <style>.wide { width: 42px }</style><div class="a b a"></div>
+                <script>
+                  const box = document.querySelector('div'), list = box.classList;
+                  const results = [list.length, String(list)];
+                  for (const invalid of ['', 'x\r\ny']) {
+                    try { list.remove('a', invalid); } catch (e) { results.push(e.name); }
+                  }
+                  results.push(list.value);
+                  list.add('b', 'c', 'd');
+                  results.push(list.replace('a', 'c'), list.value);
+                  list.remove('b', 'c');
+                  results.push(list.toggle('d', false), list.toggle('wide', undefined), list.toggle('wide', true));
+                  results.push(box.className);
+                  list.value = 'wide\u00a0box wide wide';
+                  results.push(list.length, list.contains('wide\u00a0box'));
+                  document.title = results.join('|');
+                </script>
+                """#,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "2|a b a|SyntaxError|InvalidCharacterError|a b a|true|c b d|false|true|true|wide|2|true"
+        )
+        let box = try #require(page.document.descendants.first { $0.tag == "div" })
+        let result = page.layout(viewport: CGSize(width: 100, height: 100))
+        #expect(result.frames[ObjectIdentifier(box)]?.width == 42)
+    }
+
     @Test func parentAppendAndLiveCollectionViewsFollowDocumentMutations() async throws {
         let page = Page(
             html: """
