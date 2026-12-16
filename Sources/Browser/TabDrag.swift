@@ -41,7 +41,9 @@ enum TabDrop {
     /// Between two tabs of one group there is one slot, in that group. Anywhere else there are up
     /// to three: at the end of the group before, outside every group, and at the start of the
     /// group after. A collapsed group takes no tab. A tab that is alone in its group keeps the
-    /// group wherever it lands outside another, so a short drag does not dissolve it.
+    /// group wherever it lands outside another, so a short drag does not dissolve it. A pinned tab
+    /// has one slot at each place in the pinned run and none elsewhere; any other tab has none in
+    /// the pinned run.
     ///
     /// - Parameter arranged: The layout of a strip. Every slot's frame is read from the layout of
     ///   the strip after that slot's move, so a slot is exactly what a drop there shows.
@@ -54,13 +56,14 @@ enum TabDrop {
         let others = strip.tabs.filter { $0.id != id }
         let own = dragged.group.flatMap { group in others.contains { $0.group == group } ? nil : group }
         func takesTabs(_ group: GroupID?) -> GroupID? {
-            guard let group, strip.groups.first(where: { $0.id == group })?.isCollapsed == false else {
-                return nil
-            }
+            guard !dragged.isPinned, let group,
+                strip.groups.first(where: { $0.id == group })?.isCollapsed == false
+            else { return nil }
             return group
         }
+        let pinned = others.prefix { $0.isPinned }.count
         var moves: [Move] = []
-        for index in 0...others.count {
+        for index in dragged.isPinned ? 0...pinned : pinned...others.count {
             let before = index > 0 ? others[index - 1].group : nil
             let after = index < others.count ? others[index].group : nil
             if let before, before == after {
@@ -79,7 +82,7 @@ enum TabDrop {
     }
 
     /// The slots for a whole group, in strip order: before each tab outside the group that does not
-    /// follow a tab of its own group, and at the end.
+    /// follow a tab of its own group, and at the end, but never in the pinned run.
     static func slots(
         forGroup id: GroupID,
         in strip: TabStrip,
@@ -88,7 +91,7 @@ enum TabDrop {
         guard strip.groups.contains(where: { $0.id == id }) else { return [] }
         let others = strip.tabs.filter { $0.group != id }
         var moves: [Move] = []
-        for index in 0...others.count {
+        for index in others.prefix(while: \.isPinned).count...others.count {
             let before = index > 0 ? others[index - 1].group : nil
             let after = index < others.count ? others[index].group : nil
             if let before, before == after { continue }
@@ -137,10 +140,11 @@ extension BrowserWindow {
     func canMoveTab(_ id: TabID, by offset: Int) -> Bool {
         guard let index = strip.tabs.firstIndex(where: { $0.id == id }) else { return false }
         return strip.tabs.indices.contains(index + offset)
+            && strip.tabs[index + offset].isPinned == strip.tabs[index].isPinned
     }
 
     /// Steps a tab past its neighbour, into that neighbour's group if it has one. Returns whether
-    /// there was a neighbour to step past.
+    /// there was a neighbour to step past on the tab's side of the end of the pinned run.
     @discardableResult
     func moveTab(_ id: TabID, by offset: Int) -> Bool {
         guard canMoveTab(id, by: offset), let index = strip.tabs.firstIndex(where: { $0.id == id }) else {

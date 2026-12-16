@@ -170,7 +170,7 @@ final class TabStripView: NSView {
         var ids: [TabID] = []
         for run in runs {
             switch run {
-            case .loose(let members): ids += members
+            case .pinned(let members), .loose(let members): ids += members
             case .group(let group, let members):
                 groups.append((group, members))
                 ids += members
@@ -191,8 +191,11 @@ final class TabStripView: NSView {
                 item.onClose = { [weak self] in self?.onClose(id) }
                 // The tab speaks for its tile and title; they are not elements of their own.
                 item.setAccessibilityChildren([])
-                item.moreActions = moreActions(for: id, closes: item.isPinned)
             }
+            // A pinned tab shows no title, but assistive technology still hears it, and that the
+            // tab is pinned.
+            item.setAccessibilityHelp(strip.isPinned(id) ? "Pinned" : nil)
+            item.moreActions = moreActions(for: id, closes: item.isPinned)
             item.title = title
             item.leading = .letter(title, Self.hue(for: title))
             item.isLoading = content[id]?.isLoading ?? false
@@ -248,8 +251,9 @@ final class TabStripView: NSView {
     }
 
     /// What a tab offers assistive technology beside its press and the item's own Close: a step
-    /// either way, so reordering needs no pointer, then the commands of the tab's menu. An item
-    /// that shows only its mark offers no Close of its own, so the strip adds it.
+    /// either way, so reordering needs no pointer, then the commands of the tab's menu, named for
+    /// whether the tab is pinned. An item that shows only its mark, as a pinned one does, offers no
+    /// Close of its own, so the strip adds it.
     private func moreActions(for id: TabID, closes: Bool) -> [NSAccessibilityCustomAction] {
         var actions: [NSAccessibilityCustomAction] = []
         if closes {
@@ -266,8 +270,9 @@ final class TabStripView: NSView {
             )
         }
         for command in TabCommand.allCases {
+            let name = command.actionName(pinned: strip.isPinned(id))
             actions.append(
-                NSAccessibilityCustomAction(name: command.actionName) { [weak self] in
+                NSAccessibilityCustomAction(name: name) { [weak self] in
                     self?.onTabCommand(id, command) ?? false
                 }
             )
@@ -281,7 +286,7 @@ final class TabStripView: NSView {
         var elements: [Any] = []
         for run in runs {
             switch run {
-            case .loose(let members): elements += members.compactMap { items[$0] }
+            case .pinned(let members), .loose(let members): elements += members.compactMap { items[$0] }
             case .group(let group, _): if let element = groupElements[group.id] { elements.append(element) }
             }
         }

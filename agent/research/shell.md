@@ -188,12 +188,13 @@ public struct TabGroup: Identifiable, Codable, Sendable, Equatable {
 public struct TabEntry: Identifiable, Codable, Sendable, Equatable {
     public let id: TabID
     public internal(set) var group: GroupID?
+    public internal(set) var isPinned: Bool           // encoded only when true; missing reads as false
 }
 public struct TabStrip: Codable, Sendable, Equatable {
     public private(set) var tabs: [TabEntry]          // strip order
     public private(set) var groups: [TabGroup]        // order follows first member
     public private(set) var selected: TabID?
-    public enum Run: Equatable { case loose([TabID]), group(TabGroup, [TabID]) }
+    public enum Run: Equatable { case pinned([TabID]), loose([TabID]), group(TabGroup, [TabID]) }
     public var runs: [Run] { get }                    // what the strip draws
     public init(from decoder: Decoder) throws         // decodes, then repairs (below)
 
@@ -209,12 +210,16 @@ public struct TabStrip: Codable, Sendable, Equatable {
     public mutating func update(_ id: GroupID, name: String?, color: GroupColor?)
     public mutating func setCollapsed(_ id: GroupID, _ value: Bool) -> Bool   // false = refused
     public mutating func remove(_ id: TabID) -> TabEntry?       // for a move to another window
+    public func isPinned(_ id: TabID) -> Bool
+    public mutating func pin(_ id: TabID)                       // leaves its group; ends the pinned run
+    public mutating func unpin(_ id: TabID)                     // first tab after the pinned run, loose
 }
 public struct SavedTab: Codable, Sendable, Equatable { public var id: TabID; public var url: URL?; public var title: String }
 public struct WindowSnapshot: Codable, Sendable, Equatable { public var strip: TabStrip; public var pages: [SavedTab]; public var frame: [Double]? }
 ```
 
 Invariants, tested after every mutation:
+- Pinned tabs come first, as one run, and are never in a group (#302).
 - Group members are contiguous; an empty group is removed.
 - `selected` is nil only when `tabs` is empty.
 - Closing the selected tab selects the right neighbour, else the left.
@@ -224,7 +229,7 @@ Decoding:
 - The synthesized `init(from:)` would bypass `private(set)` and accept a non-contiguous group, an unknown group id or a dangling `selected`. `TabStrip` therefore decodes a private raw form and repairs it.
 - Repair rules: drop group ids with no `TabGroup`, split non-contiguous members into the first run, drop empty groups, reselect the first tab when `selected` is missing.
 - `pages` is an array, not `[TabID: SavedPage]`. Swift encodes a dictionary with non-string keys as an unkeyed alternating array in hash order, which is not diff-stable.
-- Tab pinning is not modelled (see Review notes).
+- Pinning (#302): only `pin` and `unpin` cross the end of the pinned run. Every other insertion or move is clamped to the tab's own side: a new tab, or a tab opened from a pinned one, goes after the run; a pinned tab moves within the run and joins no group; a group anchored in the run lands right after it; `group` skips pinned tabs. The decoder unpins a pinned tab that follows an unpinned one and takes a pinned tab out of its group.
 
 **Profile:**
 
@@ -689,7 +694,7 @@ Item 19 (a board title mismatch) is a kit-file fix, not a code decision.
 | D18 | The owner items in section 10 (3, 8, 9, 10, 11) | As listed there |
 | D19 | Dev and installed profile separation | Debug builds use `<bundle id>-dev`; `--profile` overrides. Alternative: `just dev` passes `--profile=agent/output/profile`, which changes the justfile |
 | D20 | Title-bar fallback if M6 finds no working option | Owner chooses between the strip below a standard title bar and pausing M7; no default |
-| D21 | Tab pinning | Deferred. The kit's tab sheet draws a pinned state (icon only, 34 wide), but pinning is not in the request |
+| D21 | Tab pinning | Built in #302 after all: a pinned run at the start of the strip, drawn as marks 34 wide. Close Tab, Command-W and a middle click still close a pinned tab; Close Other Tabs keeps pinned tabs; a tab moved to another window or duplicated arrives unpinned |
 
 ## Review notes
 

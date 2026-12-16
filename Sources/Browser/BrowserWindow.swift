@@ -472,7 +472,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         add("New Tab", #selector(newTab(_:)))
         guard id.flatMap({ tabs[$0] }) != nil else { return menu }
         menu.addItem(.separator())
-        for command in [TabCommand.reload, .duplicate] { add(command.title, command.action) }
+        for command in [TabCommand.reload, .duplicate, .pin] {
+            add(title(of: command, on: id), command.action)
+        }
         if let id { addGroupItems(to: menu, for: id) }
         add("Move Tab to New Window", #selector(moveTabFromMenu(_:)))
         menu.addItem(.separator())

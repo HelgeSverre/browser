@@ -230,7 +230,7 @@ extension ViewportTests {
 
     // MARK: - What a window keeps
 
-    @Test func tabsGroupsSelectionTitlesAndInternalPagesComeBackAsTheyWere() async throws {
+    @Test func tabsPinsGroupsSelectionTitlesAndInternalPagesComeBackAsTheyWere() async throws {
         let directory = profileDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         var strip = TabStrip()
@@ -251,13 +251,15 @@ extension ViewportTests {
             let waiting = try #require(window.groupTabs([later.id], name: "Later", color: .purple))
             #expect(window.toggleGroup(waiting))
             #expect(window.strip.groups.map(\.id) == [reading, waiting])
+            #expect(window.run(.pin, on: start))
+            #expect(window.strip.runs.first == .pinned([start.id]))
             strip = window.strip
             titles = orderedTabs(of: window).map(\.title)
             live = tree(below: window.tabStrip)
             quit(first)
         }
         await released(directory)
-        #expect(titles.prefix(3) == ["First", "Settings", "New Tab"])
+        #expect(titles.prefix(3) == ["New Tab", "First", "Settings"])
         #expect(strip.groups.map(\.isCollapsed) == [false, true])
         RequestLog.clear()
 
@@ -270,12 +272,14 @@ extension ViewportTests {
         #expect(window.strip.groups.map(\.name) == ["Reading", "Later"])
         #expect(window.strip.groups.map(\.color) == [.green, .purple])
         #expect(window.strip.groups.map(\.isCollapsed) == [false, true])
-        #expect(window.strip.selected == tabs[2].id)
+        #expect(window.strip.selected == tabs[0].id)
+        #expect(window.strip.runs.first == .pinned([tabs[0].id]))
+        #expect(window.tabStrip.frame(of: tabs[0].id)?.width == 34)
         #expect(tabs.map(\.title) == titles)
-        #expect(tabs.map(\.page) == [nil, .settings(.tabs), .start, nil])
+        #expect(tabs.map(\.page) == [.start, nil, .settings(.tabs), nil])
         #expect(
             tabs.map(\.current?.absoluteString) == [
-                "https://example.test/start", "about:settings/tabs", "about:start",
+                "about:start", "https://example.test/start", "about:settings/tabs",
                 "https://example.test/later",
             ]
         )
@@ -288,10 +292,10 @@ extension ViewportTests {
         #expect(restored == live)
         #expect(
             restored == [
+                "tab-1 AXRadioButton \"New Tab\"",
                 "tab-group-1 AXGroup \"Reading\"",
-                "  tab-1 AXRadioButton \"First\"",
-                "  tab-2 AXRadioButton \"Settings\"",
-                "tab-3 AXRadioButton \"New Tab\"",
+                "  tab-2 AXRadioButton \"First\"",
+                "  tab-3 AXRadioButton \"Settings\"",
                 "tab-group-2 AXGroup \"Later\"",
                 "new-tab AXButton \"New Tab\"",
                 "tab-search AXButton \"Search Tabs\"",

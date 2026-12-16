@@ -181,7 +181,7 @@ struct TabStripLayoutTests {
         #expect(group.isUnderlined && !closed.isUnderlined)
     }
 
-    @Test func chipsKeepTheirWidthWhileTheTabsOfEveryRunShrinkAlike() throws {
+    @Test func chipsAndPinnedTabsKeepTheirWidthWhileTheTabsOfEveryRunShrinkAlike() throws {
         let (strip, open, folded) = grouped()
         // 500 wide leaves 428 for the row. Gaps of 8, 4, 2 and 8 and chips of 50 and 60 take 132,
         // so three tabs share 296: 98 each, rounded down.
@@ -197,6 +197,35 @@ struct TabStripLayoutTests {
         #expect(layout.groups.map { $0.chip?.width } == [50, 60])
         #expect(try #require(layout.groups.last?.chip).maxX == 426)
         #expect(layout.newTab.minX == 434)
+
+        // Two pinned tabs lead the row as marks, 2 apart and a run gap before the loose tab. 520
+        // wide leaves 448; the marks and those gaps add 78 to the 132, so the tabs share 238: 79.
+        var pinning = strip
+        for id in ids[4...5] {
+            pinning.insert(id, after: nil, select: false, placement: .endOfStrip)
+            pinning.pin(id)
+        }
+        func pinned(width: CGFloat, compact: Bool = false) -> TabStripLayout {
+            TabStripLayout.frames(
+                width: width,
+                height: 38,
+                runs: pinning.runs,
+                selected: pinning.selected,
+                compact: compact,
+                chipWidths: [open: 50, folded: 60]
+            )
+        }
+        let roomy = pinned(width: 520)
+        #expect(roomy.order == [ids[4], ids[5]] + ids.prefix(3))
+        #expect(roomy.tabs[ids[4]] == CGRect(x: 0, y: 5, width: 34, height: 28))
+        #expect(roomy.tabs[ids[5]] == CGRect(x: 36, y: 5, width: 34, height: 28))
+        #expect(roomy.tabWidth == 79)
+        #expect(roomy.tabs[ids[0]] == CGRect(x: 78, y: 5, width: 79, height: 28))
+        // When the other tabs drop to their marks, a selected pinned tab does not widen.
+        pinning.select(ids[5])
+        let compact = pinned(width: 400, compact: true)
+        #expect(compact.isCompact)
+        #expect(compact.order.compactMap { compact.tabs[$0]?.width } == [34, 34, 34, 34, 34])
     }
 
     @Test func withoutLabelsAnOpenGroupIsOnlyUnderlinedAndACollapsedOneKeepsItsChip() throws {
