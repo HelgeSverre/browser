@@ -356,6 +356,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     @discardableResult
     func detach(_ tab: BrowserTab) -> BrowserTab {
         guard tabs[tab.id] === tab else { return tab }
+        developer.network.detach(tab)
         if shown === tab {
             conceal(tab)
             shown = nil
