@@ -59,7 +59,7 @@ extension ScriptBridge {
     private func selector(from arguments: [JSValue]) throws -> ElementSelector {
         guard let source = arguments.first?.description else { throw JSError.type("Missing selector") }
         guard let selector = ElementSelector(validating: source) else {
-            throw JSError.syntax("invalid selector")
+            throw DOMException.error("SyntaxError", "Invalid selector")
         }
         return selector
     }

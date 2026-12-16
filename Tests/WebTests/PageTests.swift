@@ -11,6 +11,30 @@ import Web
 @Suite struct PageTests {
     let origin = URL(string: "https://example.org/start")!
 
+    @Test func domExceptionsExposeTheirWebIDLIdentity() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const probe = document.createElement('i');
+                  let selector, hierarchy;
+                  try { document.querySelector('#12'); } catch (error) {
+                    selector = [error instanceof DOMException, error.name, error.code].join('|');
+                  }
+                  try { probe.appendChild(probe); } catch (error) {
+                    hierarchy = [error instanceof DOMException, error.name, error.code].join('|');
+                  }
+                  const constructed = new DOMException('missing', 'NotFoundError');
+                  document.title = [selector, hierarchy,
+                    constructed.name, constructed.code, constructed.constructor === DOMException].join('/');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "true|SyntaxError|12/true|HierarchyRequestError|3/NotFoundError/8/true")
+    }
+
     @Test func windowNamesAndElementCollectionsTrackTheDocument() async throws {
         let page = Page(
             html: """

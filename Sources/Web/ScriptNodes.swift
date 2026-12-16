@@ -7,7 +7,7 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             guard let value = arguments.first else { throw JSError.type("Missing element name") }
             guard let node = Node.htmlElement(named: value.description) else {
-                throw JSHostException("InvalidCharacterError", "Invalid element name")
+                throw DOMException.error("InvalidCharacterError", "Invalid element name")
             }
             return try wrapNewNode(node)
         }
@@ -34,7 +34,7 @@ extension ScriptBridge {
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
             guard node.appendChild(child) else {
-                throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
+                throw DOMException.error("HierarchyRequestError", "Cannot insert this node here")
             }
             needsLayout = true
             return wrap(child)
@@ -48,11 +48,11 @@ extension ScriptBridge {
                 return try makeTextNode(self.context.string(value))
             }
             guard children.allSatisfy(node.canAppendChild) else {
-                throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
+                throw DOMException.error("HierarchyRequestError", "Cannot insert this node here")
             }
             for child in children {
                 guard node.appendChild(child) else {
-                    throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
+                    throw DOMException.error("HierarchyRequestError", "Cannot insert this node here")
                 }
             }
             if !children.isEmpty { needsLayout = true }
@@ -61,7 +61,7 @@ extension ScriptBridge {
         object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
-            guard node.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
+            guard node.remove(child) else { throw DOMException.error("NotFoundError", "Node is not a child") }
             needsLayout = true
             return wrap(child)
         }
@@ -91,7 +91,7 @@ extension ScriptBridge {
             let value = arguments[1].description
             guard node[name] != value else { return .undefined }
             guard node.setAttribute(name, value: value) else {
-                throw JSHostException("InvalidCharacterError", "Invalid attribute name")
+                throw DOMException.error("InvalidCharacterError", "Invalid attribute name")
             }
             needsLayout = true
             return .undefined
