@@ -1,10 +1,27 @@
 import AppKit
 import Interface
+import Profile
 
 /// Makes the view a tab shows for an internal page. Each page's own view replaces its placeholder
 /// here, in one line.
 @MainActor
 enum InternalPageView {
+    /// - Parameters:
+    ///   - settings: The profile's settings, which the settings page shows and changes.
+    ///   - show: Shows another internal page in the same tab, as a settings section does.
+    static func make(
+        _ page: InternalPage,
+        settings: Store<Settings>,
+        show: @escaping @MainActor (InternalPage) -> Void
+    ) -> NSView {
+        switch page {
+        case .start: PlaceholderPage(title: page.title, identifier: "start-page")
+        case .settings(let section): SettingsPage(section: section, settings: settings, show: show)
+        }
+    }
+
+    /// Placeholders only, for a window that does not pass the profile's settings yet. It goes once
+    /// `BrowserWindow.showContent(of:)` calls `make(_:settings:show:)`.
     static func make(_ page: InternalPage) -> NSView {
         switch page {
         case .start: PlaceholderPage(title: page.title, identifier: "start-page")
