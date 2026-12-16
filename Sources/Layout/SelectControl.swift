@@ -8,7 +8,7 @@ import Graphics
 final class SelectControl {
     let label: String
     let widestLabel: Double
-    private let drawsIndicator: Bool
+    private let indicatorWidth: CGFloat
     private var indicator: CGImage?
 
     init(_ box: Box, engine: Engine) {
@@ -29,37 +29,41 @@ final class SelectControl {
         }
         self.label = selected ?? ""
         widestLabel = widest
-        drawsIndicator = box["appearance"] != "none" && box["-webkit-appearance"] != "none"
+        let native = box["appearance"] != "none" && box["-webkit-appearance"] != "none"
             && box.node["multiple"] == nil && (Int(box.node["size"] ?? "") ?? 1) <= 1
+        indicatorWidth = native ? (engine.scrollbarStyle == .classic ? 16 : 12) : 0
     }
 
     /// Native menu decoration consumes extra space inside the author padding.
     func addInsets(to padding: inout Edges) {
-        guard drawsIndicator else { return }
+        guard indicatorWidth > 0 else { return }
         padding.left += 4
-        padding.right += 12
+        padding.right += indicatorWidth
         padding.top += 1
         padding.bottom += 1
     }
 
     func indicatorCommand(in bounds: CGRect, color: Color, scale: Double) -> DrawCommand? {
-        guard drawsIndicator, bounds.width >= 12, bounds.height >= 6 else { return nil }
-        let width = Int(ceil(min(scale, 4))) * 8
+        guard indicatorWidth > 0, bounds.width >= indicatorWidth, bounds.height >= 6 else { return nil }
+        // Leave one point on either side of the chevron for the stroke.
+        let width = Int(ceil(min(scale, 4))) * 10
         if indicator?.width != width {
             guard let context = CGContext(
                 data: nil, width: width, height: width, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
             else { return nil }
-            context.scaleBy(x: CGFloat(width) / 8, y: CGFloat(width) / 8)
+            context.scaleBy(x: CGFloat(width) / 10, y: CGFloat(width) / 10)
             context.setStrokeColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: CGFloat(color.w))
             context.setLineWidth(2)
-            context.move(to: CGPoint(x: 0.5, y: 5.5))
-            context.addLine(to: CGPoint(x: 4, y: 2))
-            context.addLine(to: CGPoint(x: 7.5, y: 5.5))
+            context.move(to: CGPoint(x: 1, y: 7))
+            context.addLine(to: CGPoint(x: 5, y: 3))
+            context.addLine(to: CGPoint(x: 9, y: 7))
             context.strokePath()
             indicator = context.makeImage()
         }
-        let rect = CGRect(x: bounds.maxX - 10, y: bounds.midY - 4, width: 8, height: 8)
+        let centerX = bounds.maxX - indicatorWidth / 2
+        let centerY = floor(bounds.midY * scale) / scale
+        let rect = CGRect(x: centerX - 5, y: centerY - 5, width: 10, height: 10)
         return indicator.map { .image($0, rect.snapped(to: scale)) }
     }
 }

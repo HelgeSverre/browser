@@ -200,6 +200,24 @@ struct InlineTests {
         #expect(lines("pretty") == [["aaaaa", "bbbbb"], ["cc", "dddddd"], ["eeeeee", "fff"]])
     }
 
+    @Test func scrollbarPreferenceResizesOnlyNativeSelects() throws {
+        let document = HTMLParser.parse("<select></select><select style='appearance:none'></select>")
+        let viewport = CGSize(width: 200, height: 80)
+        let layout = LayoutEngine(document, css: "", viewport: viewport, images: [:], fonts: [:])
+        let controls = document.descendants.filter { $0.tag == "select" }
+        func widths() -> [CGFloat] {
+            let frames = layout.paint(scroll: 0).frames
+            return controls.compactMap { frames[ObjectIdentifier($0)]?.width }
+        }
+        let overlay = widths()
+        layout.resize(to: viewport, scrollbarStyle: .classic)
+        let classic = widths()
+        #expect(overlay == [18, 2])
+        #expect(classic == [22, 2])
+        layout.resize(to: viewport, scrollbarStyle: .overlay)
+        #expect(widths() == overlay)
+    }
+
     private typealias Run = (text: String, font: CTFont, origin: CGPoint)
 
     private func render(

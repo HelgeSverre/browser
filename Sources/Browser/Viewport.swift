@@ -8,8 +8,9 @@ import Web
 struct FrameRequest: Sendable, Equatable {
     let size: CGSize
     let scale: Double
-    let scroll: Double
+    var scroll: Double
     var revision: UInt64 = 0
+    var scrollbarStyle: ScrollbarStyle = .overlay
 }
 
 struct Frame: Sendable {
@@ -92,9 +93,9 @@ actor Content {
         try Task.checkCancellation()
         guard let page else { return nil }
         if let layout {
-            layout.resize(to: request.size, scale: request.scale)
+            layout.resize(to: request.size, scale: request.scale, scrollbarStyle: request.scrollbarStyle)
         } else {
-            layout = page.makeLayout(viewport: request.size, scale: request.scale)
+            layout = page.makeLayout(viewport: request.size, scale: request.scale, scrollbarStyle: request.scrollbarStyle)
         }
         guard let layout else { return nil }
         try Task.checkCancellation()
@@ -112,11 +113,13 @@ actor Content {
         } else {
             image = try SoftwareRenderer.render(result.displayList, scale: request.scale)
         }
+        var completed = request
+        completed.scroll = offset
         return Frame(
             image: image, links: result.links, focusTargets: result.focusTargets,
             activationDocumentID: page.activationDocumentID,
             height: result.contentHeight,
-            request: FrameRequest(size: request.size, scale: request.scale, scroll: offset, revision: request.revision))
+            request: completed)
     }
 }
 
@@ -181,6 +184,13 @@ final class Viewport: NSView {
         focusOverlay.lineJoin = .round
         focusOverlay.isHidden = true
         layer?.addSublayer(focusOverlay)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrollerStyleChanged(_:)),
+            name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+    }
+
+    @objc private func scrollerStyleChanged(_ notification: Notification) {
+        requestFrame()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -400,7 +410,8 @@ final class Viewport: NSView {
         let size = bounds.size
         guard hasPage, size.width > 0, size.height > 0 else { return }
         let request = FrameRequest(
-            size: size, scale: Double(window?.backingScaleFactor ?? 1), scroll: scroll, revision: revision)
+            size: size, scale: Double(window?.backingScaleFactor ?? 1), scroll: scroll, revision: revision,
+            scrollbarStyle: NSScroller.preferredScrollerStyle == .overlay ? .overlay : .classic)
         if let active {
             pending = active == request ? nil : request
             return

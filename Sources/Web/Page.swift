@@ -47,18 +47,22 @@ public final class Page {
         scripts = nil
     }
 
-    public func makeLayout(viewport: CGSize, scale: Double = 1) -> LayoutEngine {
+    public func makeLayout(
+        viewport: CGSize, scale: Double = 1, scrollbarStyle: ScrollbarStyle = .overlay
+    ) -> LayoutEngine {
         LayoutEngine(
             document, css: styles, viewport: viewport, images: images, fonts: fonts,
-            scriptingEnabled: scriptingEnabled, scale: scale)
+            scriptingEnabled: scriptingEnabled, scale: scale, scrollbarStyle: scrollbarStyle)
     }
 
     public func scrollOffset(forFragment fragment: String, viewport: CGSize) -> Double {
         makeLayout(viewport: viewport).scrollOffset(forFragment: fragment)
     }
 
-    public func layout(viewport: CGSize, scroll: Double? = nil, scale: Double = 1) -> LayoutResult {
-        let layout = makeLayout(viewport: viewport, scale: scale)
+    public func layout(
+        viewport: CGSize, scroll: Double? = nil, scale: Double = 1, scrollbarStyle: ScrollbarStyle = .overlay
+    ) -> LayoutResult {
+        let layout = makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         let offset = scroll ?? url.fragment.map { layout.scrollOffset(forFragment: $0) } ?? 0
         return layout.paint(scroll: offset)
     }

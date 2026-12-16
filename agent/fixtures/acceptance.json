@@ -3,6 +3,7 @@
         "directory": "homepage",
         "manifestSHA256": "6ee6a950013fbacbf42ab4ff9e3d52458c61da8e4e08ef602130415846db19ca",
         "exact": ["desktop"],
+        "classicScrollbars": true,
         "smoke": {"mobile": [390, 844], "tablet": [1024, 768]}
     },
     {

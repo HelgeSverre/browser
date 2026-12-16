@@ -13,7 +13,9 @@ struct ChromeCDPCapture {
     }
 
     private static func run() async throws {
-        let arguments = Array(CommandLine.arguments.dropFirst())
+        var arguments = Array(CommandLine.arguments.dropFirst())
+        let classic = arguments.last == "--classic-scrollbars"
+        if classic { arguments.removeLast() }
         guard arguments.count == 3 || arguments.count == 5,
             let width = Int(arguments.count == 5 ? arguments[3] : "1280"),
             let height = Int(arguments.count == 5 ? arguments[4] : "900"),
@@ -38,7 +40,7 @@ struct ChromeCDPCapture {
             .appendingPathComponent("browser-cdp-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: profileURL, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: profileURL) }
-        let chrome = try launchChrome(at: chromeURL, profileURL: profileURL)
+        let chrome = try launchChrome(at: chromeURL, profileURL: profileURL, classicScrollbars: classic)
 
         defer {
             chrome.terminate()
@@ -124,7 +126,7 @@ struct ChromeCDPCapture {
             "browserVersion": browserVersion,
             "viewport": [
                 "width": width, "height": height, "deviceScaleFactor": 1,
-                "colorScheme": "light", "reducedMotion": "reduce", "colorProfile": "sRGB",
+                "classicScrollbars": classic, "colorScheme": "light", "reducedMotion": "reduce", "colorProfile": "sRGB",
             ],
             "metrics": metrics,
             "snapshot": snapshot,
@@ -134,12 +136,13 @@ struct ChromeCDPCapture {
         try dumpData.write(to: frameDumpURL, options: .atomic)
     }
 
-    private static func launchChrome(at chromeURL: URL, profileURL: URL) throws -> Process {
+    private static func launchChrome(at chromeURL: URL, profileURL: URL, classicScrollbars: Bool) throws -> Process {
         let process = Process()
         process.executableURL = chromeURL
         process.arguments = [
             "--headless=new", "--remote-debugging-port=0", "--disable-background-networking",
             "--user-data-dir=\(profileURL.path)", "--disable-gpu", "--hide-scrollbars",
+            classicScrollbars ? "--disable-features=OverlayScrollbar" : "--enable-features=OverlayScrollbar",
             "--num-raster-threads=1", "--run-all-compositor-stages-before-draw",
             "--force-color-profile=srgb", "--force-device-scale-factor=1",
             "--force-prefers-reduced-motion", "--window-size=1280,900", "about:blank",
@@ -272,7 +275,7 @@ private enum CaptureError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .usage:
-            "usage: chrome-cdp fixture.html screenshot.png frame.json [width height]"
+            "usage: chrome-cdp fixture.html screenshot.png frame.json [width height] [--classic-scrollbars]"
         case .chromeNotFound(let path): "Google Chrome was not found at \(path)"
         case .devToolsDidNotStart: "Chrome DevTools did not start"
         case .invalidScreenshot: "Chrome returned an invalid PNG payload"

@@ -35,14 +35,16 @@ enum Snapshot {
               Double(max(width, height)) * scale <= RenderLimits.maximumDimension,
               ceil(Double(width) * scale) * ceil(Double(height) * scale) <= Double(RenderLimits.maximumPixels)
         else {
-            print("Snapshot <file-or-url> <output.png> <width> <height> [--scale factor] [--metal] [--scripts] [--diagnostics] [--trace] [--compare reference.png diff.png]")
+            print("Snapshot <file-or-url> <output.png> <width> <height> [--scale factor] [--classic-scrollbars] [--metal] [--scripts] [--diagnostics] [--trace] [--compare reference.png diff.png]")
             exit(2)
         }
         let url = URL(string:arguments[1]).flatMap { $0.scheme == nil ? nil : $0 } ?? URL(fileURLWithPath:arguments[1])
         let page = try await Page.load(url,scripting:options.contains("--scripts"))
         let diagnostics = options.contains("--diagnostics")
         if diagnostics, let summary = page.diagnosticSummary { print(summary) }
-        let result = page.layout(viewport: CGSize(width: width, height: height), scale: scale)
+        let result = page.layout(
+            viewport: CGSize(width: width, height: height), scale: scale,
+            scrollbarStyle: options.contains("--classic-scrollbars") ? .classic : .overlay)
         if !diagnostics {
             print("\(page.title) · \(result.frames.count) boxes · \(result.displayList.commands.count) commands · \(page.images.count) images · \(page.fonts.keys.sorted()) · height \(result.contentHeight)")
         }

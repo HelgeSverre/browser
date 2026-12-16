@@ -20,6 +20,11 @@ public struct LayoutResult {
     public internal(set) var focusTargets: [FocusTarget] = []
 }
 
+/// Native popup controls reserve different space for overlay and classic scrollbars.
+public enum ScrollbarStyle: Sendable, Equatable {
+    case overlay, classic
+}
+
 public final class LayoutEngine {
     private var engine: Engine
     private var root: Box
@@ -27,19 +32,25 @@ public final class LayoutEngine {
     public var contentHeight: Double { root.frame.height }
     public init(
         _ document: Node, css: String, viewport: CGSize, images: [String: CGImage], fonts: [String: [Data]],
-        scriptingEnabled: Bool = true, scale: Double = 1
+        scriptingEnabled: Bool = true, scale: Double = 1, scrollbarStyle: ScrollbarStyle = .overlay
     ) {
         let defaults = scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
-        engine = Engine(viewport: viewport, sheet: StyleSheet(author: css, userAgent: defaults, viewportWidth: viewport.width), images: images, fonts: FontBook(fonts: fonts), scale: scale)
+        engine = Engine(
+            viewport: viewport, sheet: StyleSheet(author: css, userAgent: defaults, viewportWidth: viewport.width),
+            images: images, fonts: FontBook(fonts: fonts), scale: scale)
+        engine.scrollbarStyle = scrollbarStyle
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
         root = engine.build(document)
         engine.layout(root, width: viewport.width, height: viewport.height)
     }
-    public func resize(to size: CGSize, scale: Double? = nil) {
+    public func resize(to size: CGSize, scale: Double? = nil, scrollbarStyle: ScrollbarStyle? = nil) {
         let newScale = scale.map(Engine.validScale) ?? engine.scale
-        guard size != engine.viewport || newScale != engine.scale else { return }
-        let recascade = newScale != engine.scale || engine.sheet.mediaChanges(at: size.width)
+        let newStyle = scrollbarStyle ?? engine.scrollbarStyle
+        let controlsChanged = newStyle != engine.scrollbarStyle
+        guard size != engine.viewport || newScale != engine.scale || controlsChanged else { return }
+        let recascade = controlsChanged || newScale != engine.scale || engine.sheet.mediaChanges(at: size.width)
+        engine.scrollbarStyle = newStyle
         engine.scale = newScale
         engine.viewport = size
         engine.sheet = engine.sheet.resized(to: size.width)
@@ -205,6 +216,7 @@ extension Array where Element == DrawCommand {
 final class Engine {
     var viewport: CGSize
     var scale: Double
+    var scrollbarStyle: ScrollbarStyle = .overlay
     var sheet: StyleSheet
     let images: [String: CGImage]
     let fonts: FontBook

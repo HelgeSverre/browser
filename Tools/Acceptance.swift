@@ -7,6 +7,7 @@ private struct FixturePlan: Decodable {
     let directory: String
     let manifestSHA256: String
     let exact: Set<String>
+    let classicScrollbars: Bool?
     let smoke: [String: [Int]]
 }
 
@@ -217,11 +218,12 @@ private func run() throws {
         let manifest = try JSONDecoder().decode(Manifest.self, from: data)
         for asset in manifest.assets + [manifest.sourceDocument] { validateAsset(asset, in: fixture) }
         let input = validateAsset(manifest.fixtureDocument, in: fixture)
+        let flags = plan.classicScrollbars == true ? ["--classic-scrollbars"] : []
         for viewport in viewports(for: plan, manifest: manifest, fixture: fixture) {
             let name = "\(plan.directory)-\(viewport.name)"
-            let cpu = render(viewport, input: input, name: "\(name)-cpu")
+            let cpu = render(viewport, input: input, name: "\(name)-cpu", flags: flags)
             if cpu.differs && plan.exact.contains(viewport.name) { failures.append(name) }
-            if metal { _ = render(viewport, input: input, name: "\(name)-metal", flags: ["--metal"]) }
+            if metal { _ = render(viewport, input: input, name: "\(name)-metal", flags: flags + ["--metal"]) }
         }
     }
     if !failures.isEmpty {
