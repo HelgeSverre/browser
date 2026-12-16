@@ -570,6 +570,29 @@ final class Engine {
         )
     }
 
+    /// CSS 2.1 §10.3.7 uses the min- and max-content contributions when an
+    /// absolutely positioned non-replaced box has an automatic width.
+    func shrinkToFit(_ box: Box, available: Double) -> Double {
+        let maximum = intrinsic(box, width: 1_000_000)
+        let minimum = minimumIntrinsicWidth(of: box, width: 1_000_000)
+        return min(max(minimum, max(0, available)), maximum)
+    }
+
+    private func minimumIntrinsicWidth(of box: Box, width: Double) -> Double {
+        prepare(box, width: width)
+        if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
+        if box.node.tag == "#text" { return minimumTextWidth(box) }
+        if box.isReplaced || box.isTable || box.display.contains("flex") {
+            return intrinsic(box, width: width, percentagesAreAuto: true)
+        }
+        let content =
+            box["text-wrap-mode"] != "nowrap"
+            ? box.flow.map { minimumIntrinsicWidth(of: $0, width: width) }.max() ?? 0
+            : preferredInlineWidth(of: box, width: width, percentagesAreAuto: true)
+        let maximum = box.dimension("max-width", width) ?? .infinity
+        return max(box.dimension("min-width", width) ?? 0, min(content + box.extras.width, maximum))
+    }
+
     func layout(
         _ box: Box,
         width: Double,
@@ -665,7 +688,8 @@ final class Engine {
         let width =
             child.dimension("width", w)
             ?? (left != nil && right != nil
-                ? w - (left ?? 0) - (right ?? 0) - margin.horizontal : intrinsic(child, width: w))
+                ? w - (left ?? 0) - (right ?? 0) - margin.horizontal
+                : shrinkToFit(child, available: w - (left ?? 0) - (right ?? 0) - margin.horizontal))
         let autoHeight = child["height"].isEmpty || child["height"] == "auto"
         let height =
             top != nil && bottom != nil && autoHeight ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
