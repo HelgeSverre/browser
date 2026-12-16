@@ -106,7 +106,11 @@ struct Resources: Sendable {
     }
 
     private func request(_ url: URL, policy: ResourceRequestPolicy?) async throws -> Response {
-        if url.scheme?.lowercased() == "data" { return try dataResponse(url) }
+        if url.scheme?.lowercased() == "data" {
+            let response = try dataResponse(url)
+            guard policy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
+            return response
+        }
         if base.isFileURL {
             let root = base.deletingLastPathComponent().resolvingSymlinksInPath()
             let file = url.standardizedFileURL.resolvingSymlinksInPath()
@@ -121,19 +125,23 @@ struct Resources: Sendable {
     private func dataResponse(_ url: URL) throws -> Response {
         let input = url.absoluteString.dropFirst(5).prefix { $0 != "#" }
         guard let comma = input.firstIndex(of: ",") else { throw URLError(.badURL) }
-        let metadata = input[..<comma].lowercased().split(separator: ";")
-        guard let type = metadata.first,
+        var mimeType = String(input[..<comma]).trimmingCharacters(in: asciiSpaces)
+        let base64 = removeBase64Flag(from: &mimeType)
+        if mimeType.hasPrefix(";") { mimeType = "text/plain" + mimeType }
+        let type =
+            mimeType
+            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
+            .trimmingCharacters(in: asciiSpaces).lowercased() ?? "text/plain"
+        guard
             type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
-        else {
-            throw URLError(.unsupportedURL)
-        }
+                || ScriptPolicy.javaScriptTypes.contains(type)
+        else { throw URLError(.unsupportedURL) }
         let encoded = input[input.index(after: comma)...]
         guard encoded.utf8.count <= 12_582_912 else { throw URLError(.dataLengthExceedsMaximum) }
         guard let decoded = percentDecodedData(encoded) else { throw URLError(.cannotDecodeContentData) }
         let data: Data
-        if metadata.last == "base64" {
-            let compact = Data(decoded.filter { !isASCIIWhitespace($0) })
-            guard let binary = Data(base64Encoded: compact) else {
+        if base64 {
+            guard let binary = forgivingBase64(decoded) else {
                 throw URLError(.cannotDecodeContentData)
             }
             data = binary
@@ -142,6 +150,16 @@ struct Resources: Sendable {
         }
         return Response(data: data, url: url, status: 200, mimeType: String(type))
     }
+}
+
+private func removeBase64Flag(from mimeType: inout String) -> Bool {
+    guard let separator = mimeType.lastIndex(of: ";"),
+        mimeType[mimeType.index(after: separator)...]
+            .trimmingCharacters(in: asciiSpaces)
+            .caseInsensitiveCompare("base64") == .orderedSame
+    else { return false }
+    mimeType = String(mimeType[..<separator]).trimmingCharacters(in: asciiSpaces)
+    return true
 }
 
 private func percentDecodedData(_ text: Substring) -> Data? {
@@ -178,3 +196,24 @@ private func hexadecimal(_ byte: UInt8) -> UInt8? {
 private func isASCIIWhitespace(_ byte: UInt8) -> Bool {
     [9, 10, 12, 13, 32].contains(byte)
 }
+
+private func forgivingBase64(_ encoded: Data) -> Data? {
+    var text = encoded.filter { !isASCIIWhitespace($0) }
+    if text.count.isMultiple(of: 4) {
+        var removed = 0
+        while removed < 2, text.last == 61 {
+            text.removeLast()
+            removed += 1
+        }
+    }
+    guard text.count % 4 != 1,
+        text.allSatisfy({
+            (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 43
+                || $0 == 47
+        })
+    else { return nil }
+    while !text.count.isMultiple(of: 4) { text.append(61) }
+    return Data(base64Encoded: text)
+}
+
+private let asciiSpaces = CharacterSet(charactersIn: " ")

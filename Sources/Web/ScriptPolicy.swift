@@ -48,6 +48,9 @@ struct ScriptPolicy: Sendable {
     func externalScriptRequestPolicy(for kind: ScriptKind) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
+                if case .classic = kind, url.scheme?.caseInsensitiveCompare("data") == .orderedSame {
+                    return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+                }
                 let permitsRemote: Bool =
                     switch kind {
                     case .classic(let sameOriginOnly): !sameOriginOnly && embedderPolicy != "credentialless"
@@ -88,7 +91,7 @@ struct ScriptPolicy: Sendable {
     }
 
     private static func mimeType(of response: Response) -> String {
-        response.headerValues(for: "Content-Type").last?
+        response.mimeType ?? response.headerValues(for: "Content-Type").last?
             .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
             .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
     }
@@ -145,7 +148,8 @@ func cspSourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
     case "'self'":
         return matchesCSPOrigin(url, documentURL)
     case "*":
-        return true
+        return url.isWebAddress
+            || url.scheme?.caseInsensitiveCompare(documentURL.scheme ?? "") == .orderedSame
     case "'none'", "'unsafe-inline'", "'strict-dynamic'":
         return false
     default:
