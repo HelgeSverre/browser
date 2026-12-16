@@ -172,6 +172,7 @@ private struct Compound: Sendable {
     }
 
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
+        guard !node.tag.hasPrefix("#") else { return false }
         if let type, type != node.tag { return false }
         if let id, id != node["id"] { return false }
         if !classes.isEmpty {

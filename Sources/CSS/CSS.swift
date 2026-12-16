@@ -614,6 +614,11 @@ private struct CSSParser {
                         let name = part.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !name.isEmpty { _ = layers.resolve(name, in: layer) }
                     }
+                } else if !prelude.hasPrefix("@") {
+                    guard let open = nextBlockBoundary(in: source, from: index),
+                        let close = matchingBrace(in: source, from: open)
+                    else { break }
+                    index = source.index(after: close)
                 }
                 continue
             }
@@ -1254,6 +1259,15 @@ private func ruleBoundary(in source: String, from start: String.Index) -> String
             }
         }
         index = source.index(after: index)
+    }
+    return nil
+}
+
+private func nextBlockBoundary(in source: String, from start: String.Index) -> String.Index? {
+    var index = start
+    while let boundary = ruleBoundary(in: source, from: index) {
+        if source[boundary] == "{" { return boundary }
+        index = source.index(after: boundary)
     }
     return nil
 }
