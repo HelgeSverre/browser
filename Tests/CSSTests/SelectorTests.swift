@@ -183,7 +183,10 @@ import Testing
         root.append(second)
         root.append(third)
 
-        #expect(ElementSelector.serialized(":nth-child(odd)") == ":nth-child(2n+1)")
+        #expect(
+            ElementSelector.serialized(#"p:nth-child(odd)+[title=":nth-child(odd)"],a>b"#)
+                == #"p:nth-child(2n+1) + [title=":nth-child(odd)"], a > b"#
+        )
         #expect(ElementSelector.serialized(":nth-child(+n - 1)") == ":nth-child(n-1)")
         #expect(ElementSelector.serialized(":nth-child(-1n + 0)") == ":nth-child(-n)")
         #expect(ElementSelector.serialized(":nth-child(0n + 2)") == ":nth-child(2)")

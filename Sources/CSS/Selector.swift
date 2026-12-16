@@ -21,40 +21,19 @@ public struct ElementSelector: Sendable {
     /// This is deliberately independent of matching, because callers can keep
     /// a valid selector whose current document has no matching elements.
     public static func serialized(_ source: String) -> String? {
-        let source = CSSSelectorInput.preprocess(source)
-        guard !Selector.list(source).isEmpty else { return nil }
-        return SelectorSerializer.serialize(source)
+        let input = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
+        guard !input.isEmpty, input.last != "," else { return nil }
+        var selectors: [String] = []
+        for component in splitTopLevel(input, separator: ",") {
+            var parser = SelectorParser(input: Array(component), depth: 0, allowsHas: true, serialized: "")
+            guard !parser.parse(relative: false).isEmpty, let text = parser.serialized else { return nil }
+            selectors.append(text)
+        }
+        return selectors.joined(separator: ", ")
     }
 
     public func matches(_ node: Node, scope: Node? = nil) -> Bool {
         !node.tag.hasPrefix("#") && selectors.contains { $0.matches(node, scope: scope) }
-    }
-}
-
-/// CSS Syntax preprocessing occurs before selector tokenization. Swift strings
-/// already repair malformed UTF-16, leaving the null and newline conversions
-/// that can affect selector parsing.
-private enum CSSSelectorInput {
-    static func preprocess(_ source: String) -> String {
-        var result = String.UnicodeScalarView()
-        let scalars = Array(source.unicodeScalars)
-        var index = 0
-        while index < scalars.count {
-            let scalar = scalars[index]
-            switch scalar.value {
-            case 0:
-                result.append("\u{FFFD}")
-            case 0x0D:
-                result.append("\n")
-                if index + 1 < scalars.count, scalars[index + 1].value == 0x0A { index += 1 }
-            case 0x0C:
-                result.append("\n")
-            default:
-                result.append(scalar)
-            }
-            index += 1
-        }
-        return String(result)
     }
 }
 
@@ -69,16 +48,11 @@ private struct AnB: Sendable {
     let b: Int64
 
     init?(_ source: String) {
-        let characters = Array(CSSSelectorInput.preprocess(source).trimmingCharacters(in: .cssWhitespace))
+        let characters = Array(CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace))
         var cursor = 0
 
         func skipWhitespace() {
             while cursor < characters.count, isCSSSelectorWhitespace(characters[cursor]) { cursor += 1 }
-        }
-        func take(_ character: Character) -> Bool {
-            guard cursor < characters.count, characters[cursor] == character else { return false }
-            cursor += 1
-            return true
         }
         func digits() -> String {
             let start = cursor
@@ -164,57 +138,6 @@ private struct AnB: Sendable {
     }
 }
 
-private enum SelectorSerializer {
-    private static let nthNames: Set<String> = [
-        "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type",
-    ]
-
-    static func serialize(_ source: String) -> String? {
-        let characters = Array(source.trimmingCharacters(in: .cssWhitespace))
-        var result = ""
-        var index = 0
-        while index < characters.count {
-            guard characters[index] == ":" else {
-                result.append(characters[index])
-                index += 1
-                continue
-            }
-            let start = index
-            index += 1
-            if index < characters.count, characters[index] == ":" {
-                result += "::"
-                index += 1
-                continue
-            }
-            let nameStart = index
-            while index < characters.count, characters[index].isLetter || characters[index] == "-" {
-                index += 1
-            }
-            let name = String(characters[nameStart..<index]).lowercased()
-            guard nthNames.contains(name), index < characters.count, characters[index] == "(" else {
-                result += String(characters[start..<index])
-                continue
-            }
-            let argumentStart = index + 1
-            index += 1
-            var depth = 1
-            while index < characters.count, depth > 0 {
-                switch characters[index] {
-                case "(": depth += 1
-                case ")": depth -= 1
-                default: break
-                }
-                index += 1
-            }
-            guard depth == 0, let value = AnB(String(characters[argumentStart..<(index - 1)])) else {
-                return nil
-            }
-            result += ":\(name)(\(value.serialized))"
-        }
-        return result
-    }
-}
-
 private func positiveRemainder(_ value: Int64, _ modulus: Int64) -> Int64 {
     let remainder = value % modulus
     return remainder >= 0 ? remainder : remainder + modulus
@@ -237,6 +160,11 @@ struct Selector: Sendable {
 
     init(_ source: String) { self.init(source, depth: 0) }
 
+    static func startsWithCustomProperty(_ prelude: String) -> Bool {
+        guard prelude.hasPrefix("--") || prelude.first == "\\" else { return false }
+        return SelectorParser.beginsCustomDeclaration(prelude)
+    }
+
     static func list(
         _ source: String,
         forgiving: Bool = false,
@@ -244,7 +172,7 @@ struct Selector: Sendable {
         relative: Bool = false,
         allowsHas: Bool = true
     ) -> [Selector] {
-        let trimmed = CSSSelectorInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
+        let trimmed = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
         var selectors = splitTopLevel(trimmed, separator: ",").map {
             Selector($0, depth: depth, relative: relative, allowsHas: allowsHas)
         }
@@ -471,6 +399,14 @@ private struct SelectorParser {
     var pseudoElement: String?
     var userActions: UserActionState = []
     var next: Character? { index < input.count ? input[index] : nil }
+    var serialized: String?
+
+    static func beginsCustomDeclaration(_ prelude: String) -> Bool {
+        var parser = SelectorParser(input: Array(prelude), depth: 0, allowsHas: true)
+        guard let name = parser.identifier(), name.hasPrefix("--") else { return false }
+        parser.skipWhitespace()
+        return parser.next == ":"
+    }
 
     mutating func parse(relative: Bool) -> [Compound] {
         guard depth < 12, input.count < 32_768 else { return [] }
@@ -485,6 +421,8 @@ private struct SelectorParser {
         while next != nil {
             guard parts.count < 64 else { return [] }
             let start = index
+            var verbatim = start
+            if !parts.isEmpty { serialized?.append(relation == " " ? " " : " \(relation) ") }
             var part = Compound(relation: relation)
             if !parseTypeSelector(into: &part) {
                 return []
@@ -506,6 +444,7 @@ private struct SelectorParser {
                     part.conditions.append(attribute)
                     part.specificity += 100
                 case ":":
+                    let colon = index - 1
                     let pseudoElement = take(":")
                     guard let name = identifier()?.lowercased() else { return [] }
                     if pseudoElement || ["before", "after", "first-line", "first-letter"].contains(name) {
@@ -556,8 +495,21 @@ private struct SelectorParser {
                             part.conditions.append(.never)
                             part.specificity += 100
                         } else {
-                            guard let condition = nth(name, expression: argument) else { return [] }
-                            part.conditions.append(condition)
+                            guard
+                                ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"]
+                                    .contains(name), let value = AnB(argument)
+                            else { return [] }
+                            part.conditions.append(
+                                .nth(
+                                    value.a,
+                                    value.b,
+                                    reversed: name.contains("last"),
+                                    sameType: name.hasSuffix("type")
+                                )
+                            )
+                            serialized?.append(contentsOf: input[verbatim..<colon])
+                            serialized?.append(":\(name)(\(value.serialized))")
+                            verbatim = index
                             part.specificity += 100
                         }
                     } else {
@@ -583,6 +535,7 @@ private struct SelectorParser {
                 }
             }
             guard index > start else { return [] }
+            serialized?.append(contentsOf: input[verbatim..<index])
             parts.append(part)
             let end = index
             skipWhitespace()
@@ -757,16 +710,6 @@ private struct SelectorParser {
         return quote == nil ? String(input[start..<index]) : nil
     }
 
-    private func nth(_ name: String, expression: String) -> Condition? {
-        guard ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"].contains(name) else {
-            return nil
-        }
-        guard let value = AnB(expression) else { return nil }
-        func term(_ a: Int64, _ b: Int64) -> Condition {
-            .nth(a, b, reversed: name.contains("last"), sameType: name.hasSuffix("type"))
-        }
-        return term(value.a, value.b)
-    }
 }
 
 private let userActionClasses: [String: UserActionState] = [

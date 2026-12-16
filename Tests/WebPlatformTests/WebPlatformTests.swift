@@ -14,8 +14,10 @@ struct WebPlatformTests {
     func run(_ test: Manifest.Test) async throws {
         let session = OfflineTransport.session()
         let page = try await load(test.path, session: session)
+        defer { finish(page) }
         if let reference = test.reference {
             let expected = try await load(reference, session: session)
+            defer { finish(expected) }
             let actual = try render(page)
             let target = try render(expected)
             let difference = try PixelDifference(actual, target)
@@ -49,8 +51,8 @@ struct WebPlatformTests {
                 """,
             url: OfflineTransport.origin
         )
+        defer { finish(page) }
         try await page.prepare(session: session)
-        try #require(page.diagnostics.isEmpty)
         let report = try await completion(of: page, session: session)
         #expect(report.status == 0)
         #expect(report.tests.map(\.status) == [1, 0])
@@ -60,8 +62,14 @@ struct WebPlatformTests {
         let url = OfflineTransport.origin.appending(path: path)
         let page = try await Page.load(url, session: session, viewportWidth: viewport.width)
         try #require(page.url == url)
-        try #require(page.diagnostics.isEmpty, "\(path) \(page.diagnostics)")
         return page
+    }
+
+    /// Check diagnostics even when an assertion report could not be decoded.
+    /// A missing asset fails the page without hiding its individual results.
+    private func finish(_ page: Page) {
+        #expect(page.diagnostics.isEmpty, "\(page.url) \(page.diagnostics)")
+        page.close()
     }
 
     private func render(_ page: Page) throws -> CGImage {
@@ -82,7 +90,6 @@ struct WebPlatformTests {
             guard let next = page.nextTaskDeadline, next <= deadline else { break }
             try await Task.sleep(until: next, clock: .continuous)
             _ = try await page.runDueTask(session: session)
-            try #require(page.diagnostics.isEmpty, "\(page.url) \(page.diagnostics)")
         } while ContinuousClock.now < deadline
         throw NoCompletion(url: page.url)
     }

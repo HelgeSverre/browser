@@ -1,7 +1,54 @@
 import Foundation
 
+/// CSS Syntax preprocessing occurs before tokenization. Swift strings
+/// already repair malformed UTF-16, leaving the null and newline conversions
+/// that can affect selector parsing.
+enum CSSInput {
+    static func preprocess(_ source: String) -> String {
+        guard source.utf8.contains(where: { $0 == 0 || $0 == 13 || $0 == 12 }) else { return source }
+        var result = String.UnicodeScalarView()
+        let scalars = Array(source.unicodeScalars)
+        var index = 0
+        while index < scalars.count {
+            let scalar = scalars[index]
+            switch scalar.value {
+            case 0:
+                result.append("\u{FFFD}")
+            case 0x0D:
+                result.append("\n")
+                if index + 1 < scalars.count, scalars[index + 1].value == 0x0A { index += 1 }
+            case 0x0C:
+                result.append("\n")
+            default:
+                result.append(scalar)
+            }
+            index += 1
+        }
+        return String(result)
+    }
+}
+
 extension CharacterSet {
     static let cssWhitespace = CharacterSet(charactersIn: " \t\n\r\u{c}")
+}
+
+extension String {
+    /// Returns the closing slash, or endIndex for an unterminated comment.
+    func cssCommentEnd(startingAt start: Index) -> Index? {
+        let slash = index(after: start)
+        guard slash < endIndex, self[slash] == "*" else { return nil }
+        var cursor = index(after: slash)
+        while cursor < endIndex {
+            guard self[cursor] == "*" else {
+                cursor = index(after: cursor)
+                continue
+            }
+            let next = index(after: cursor)
+            if next < endIndex, self[next] == "/" { return next }
+            cursor = next
+        }
+        return endIndex
+    }
 }
 
 /// Scans CSS component values while preserving nested blocks, strings, and
@@ -16,7 +63,7 @@ enum CSSComponentScanner {
 
         while index < text.endIndex {
             let character = text[index]
-            let atTopLevel = state.consume(character)
+            let atTopLevel = state.consume(text, at: index)
             if atTopLevel, character == separator {
                 values.append(String(text[start..<index]).trimmingCharacters(in: .cssWhitespace))
                 start = text.index(after: index)
@@ -29,11 +76,69 @@ enum CSSComponentScanner {
         return values
     }
 
+    static func ruleBoundary(in text: String, from start: String.Index) -> String.Index? {
+        var state = State()
+        for index in text[start...].indices {
+            if state.consume(text, at: index), text[index] == "{" || text[index] == ";" {
+                return index
+            }
+        }
+        return nil
+    }
+
+    static func strippingComments(_ text: String, separator: String = " ") -> String {
+        guard text.utf8.contains(0x2F), text.contains("/*") else { return text }
+        var result = ""
+        var state = State()
+        var start = text.startIndex
+        var index = start
+        while index < text.endIndex {
+            _ = state.consume(text, at: index)
+            if let close = state.commentEnd {
+                result += text[start..<index]
+                if close == text.endIndex { return result }
+                result += separator
+                index = text.index(after: close)
+                start = index
+            } else {
+                index = text.index(after: index)
+            }
+        }
+        result += text[start...]
+        return result
+    }
+
+    /// An at-rule ending in a block consumes no trailing semicolon. Continue
+    /// scanning the same declaration-list item after its matching brace.
+    static func declarationItems(in text: String) -> [String] {
+        let items = splitTopLevel(text, separator: ";")
+        guard text.utf8.contains(0x40) else { return items }
+        return items.compactMap { item in
+            var index = item.startIndex
+            while index < item.endIndex {
+                if isCSSWhitespace(item[index]) {
+                    index = item.index(after: index)
+                } else if item[index] == "/", let end = item.cssCommentEnd(startingAt: index) {
+                    guard end < item.endIndex else { return nil }
+                    index = item.index(after: end)
+                } else if item[index] == "@" {
+                    guard let open = ruleBoundary(in: item, from: index), item[open] == "{",
+                        let end = matching(in: item, from: open, open: "{", close: "}")
+                    else { return nil }
+                    index = item.index(after: end)
+                } else {
+                    return String(item[index...])
+                }
+            }
+            return nil
+        }
+    }
+
     static func firstTopLevelColon(in text: String) -> String.Index? {
         var state = State()
         for index in text.indices {
             let character = text[index]
-            if state.consume(character), character == ":" { return index }
+            if state.consume(text, at: index), character == ":" { return index }
         }
         return nil
     }
@@ -51,7 +156,7 @@ enum CSSComponentScanner {
         for index in text[open...].indices {
             let character = text[index]
             let stackWasEmpty = state.blocks.isEmpty
-            _ = state.consume(character)
+            _ = state.consume(text, at: index)
             if index == open {
                 guard character == opening else { return nil }
                 sawOpening = true
@@ -71,7 +176,9 @@ enum CSSComponentScanner {
         let startsWithBlock = !custom && text.first == "{"
         for index in text.indices {
             let character = text[index]
-            guard state.consume(character) else { continue }
+            let top = state.consume(text, at: index)
+            guard !state.unmatchedClosing else { return nil }
+            guard top else { continue }
             if character == "!" {
                 let suffix = text[text.index(after: index)...].trimmingCharacters(in: .cssWhitespace)
                 guard cssUnescapeIdentifier(suffix)?.lowercased() == "important" else { return nil }
@@ -85,17 +192,38 @@ enum CSSComponentScanner {
             }
             if character == ";" || character == ")" || character == "]" || character == "}" { return nil }
         }
-        return custom || !text.isEmpty ? (text, false) : nil
+        guard custom || !text.isEmpty else { return nil }
+        // At EOF, strings and simple blocks are closed implicitly. A final
+        // escape consumes U+FFFD, except inside a string where it is ignored.
+        var completed = text
+        if state.escaped {
+            completed.removeLast()
+            if state.quote == nil { completed.append("\u{FFFD}") }
+        }
+        if let quote = state.quote { completed.append(quote) }
+        completed.append(contentsOf: state.blocks.reversed())
+        return (completed, false)
     }
 
     private struct State {
         var blocks: [Character] = []
         var quote: Character?
         var escaped = false
+        var unmatchedClosing = false
+        var commentEnd: String.Index?
 
         /// Reports whether the character was structurally at the top level
         /// before this character was consumed.
-        mutating func consume(_ character: Character) -> Bool {
+        mutating func consume(_ text: String, at index: String.Index) -> Bool {
+            if let close = commentEnd {
+                if index <= close { return false }
+                commentEnd = nil
+            }
+            let character = text[index]
+            if character == "/", !escaped, quote == nil, let end = text.cssCommentEnd(startingAt: index) {
+                commentEnd = end
+                return false
+            }
             let wasTopLevel = quote == nil && !escaped && blocks.isEmpty
             if escaped {
                 escaped = false
@@ -117,8 +245,9 @@ enum CSSComponentScanner {
             case "(": blocks.append(")")
             case "[": blocks.append("]")
             case "{": blocks.append("}")
-            default:
-                if character == blocks.last { _ = blocks.popLast() }
+            case ")", "]", "}":
+                if character == blocks.last { blocks.removeLast() } else { unmatchedClosing = true }
+            default: break
             }
             return wasTopLevel
         }

@@ -52,6 +52,18 @@ package struct FontFaceRule: Sendable {
         self.media = media
     }
 
+    static func descriptor(_ value: String, named name: String) -> String? {
+        if name == "unicode-range" { return serializedUnicodeRange(value) }
+        switch name {
+        case "font-family", "src", "font-style", "font-weight", "font-stretch", "font-width", "font-display",
+            "font-feature-settings", "font-variation-settings", "font-named-instance", "size-adjust",
+            "ascent-override", "descent-override", "line-gap-override":
+            return value.isEmpty ? nil : value
+        default:
+            return nil
+        }
+    }
+
     /// CSS Fonts range syntax has its own token grammar. Comments can appear
     /// between its component tokens, while ordinary ASCII CSS whitespace cannot.
     /// Keep parsing and serialization together so descriptors and CSSOM expose
@@ -81,7 +93,7 @@ package struct FontFaceRule: Sendable {
     }
 
     private static func parseUnicodeRanges(_ source: String) -> UnicodeRanges? {
-        guard let uncommented = removingComments(from: source) else { return nil }
+        let uncommented = CSSComponentScanner.strippingComments(source, separator: "")
         var values: [ClosedRange<UInt32>] = []
         for rawComponent in uncommented.split(separator: ",", omittingEmptySubsequences: false) {
             let component = rawComponent.trimmingCharacters(in: .cssWhitespace)
@@ -128,23 +140,6 @@ package struct FontFaceRule: Sendable {
         return scalar
     }
 
-    /// CSS comments behave as whitespace tokens. In this micro-syntax their
-    /// positions are already token boundaries, so remove them without adding a
-    /// literal whitespace character that would make a valid range invalid.
-    private static func removingComments(from source: String) -> String? {
-        var output = ""
-        var index = source.startIndex
-        while index < source.endIndex {
-            guard source[index...].hasPrefix("/*") else {
-                output.append(source[index])
-                index = source.index(after: index)
-                continue
-            }
-            guard let end = source[index...].range(of: "*/")?.upperBound else { return nil }
-            index = end
-        }
-        return output
-    }
 }
 
 /// Splits a CSS family list while preserving commas inside quoted names.

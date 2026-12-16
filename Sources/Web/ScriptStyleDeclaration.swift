@@ -3,11 +3,12 @@ import DOM
 import JavaScript
 
 struct StyleDeclarationBinding {
+    var kind: CSSRule.Kind = .style
     let read: () -> CSSStyleDeclaration
     let write: (CSSStyleDeclaration) -> Void
 
     func replace(with source: String) {
-        write(StyleSheet.inlineStyle(source))
+        write(StyleSheet.inlineStyle(source, in: kind))
     }
 
     func set(property: String, value: String, priority: String) {
@@ -16,7 +17,8 @@ struct StyleDeclarationBinding {
             return
         }
         let important = priority.lowercased() == "important"
-        guard priority.isEmpty || important, let value = StyleSheet.propertyValue(value, for: property)
+        guard priority.isEmpty || (kind != .fontFace && important),
+            let value = StyleSheet.propertyValue(value, for: property, in: kind)
         else { return }
         write(read().setting(property: property, value: value, important: important))
     }

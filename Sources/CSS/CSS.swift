@@ -65,8 +65,10 @@ public struct StyleSheet: Sendable {
 
     /// Unlike parsing a sheet, insertRule requires exactly one complete rule.
     package static func cssRule(_ text: String, viewportWidth: Double) -> CSSRule? {
-        let source = CSSParser.stripComments(text).trimmingCharacters(in: .cssWhitespace)
-        guard let open = ruleBoundary(in: source, from: source.startIndex) else { return nil }
+        let source = CSSComponentScanner.strippingComments(text).trimmingCharacters(in: .cssWhitespace)
+        guard let open = CSSComponentScanner.ruleBoundary(in: source, from: source.startIndex) else {
+            return nil
+        }
         let end = source[open] == "{" ? matchingBrace(in: source, from: open) : open
         if let end, source.index(after: end) != source.endIndex { return nil }
         let rules = cssRules(in: text, viewportWidth: viewportWidth)
@@ -74,14 +76,21 @@ public struct StyleSheet: Sendable {
     }
 
     /// CSSOM property setters consume a single value with priority supplied separately.
-    package static func propertyValue(_ text: String, for property: String) -> String? {
+    package static func propertyValue(
+        _ text: String,
+        for property: String,
+        in kind: CSSRule.Kind = .style
+    ) -> String? {
         let custom = property.hasPrefix("--")
         let name = custom ? property : property.lowercased()
-        guard isSupportedProperty(name) else { return nil }
-        let text = (custom ? text : CSSParser.stripComments(text)).trimmingCharacters(in: .cssWhitespace)
+        let descriptor = kind == .fontFace
+        guard descriptor || isSupportedProperty(name) else { return nil }
+        let text = (custom || descriptor ? text : CSSComponentScanner.strippingComments(text))
+            .trimmingCharacters(in: .cssWhitespace)
         guard let value = CSSComponentScanner.declarationValue(text, custom: custom), !value.important,
             !rejectsNonzeroUnitlessLength(property: name, value: value.text)
         else { return nil }
+        if descriptor { return FontFaceRule.descriptor(value.text, named: name) }
         return custom ? value.text : CSSPropertyValue.normalized(value.text, for: name)
     }
 
@@ -103,8 +112,16 @@ public struct StyleSheet: Sendable {
     /// Parses the declarations represented by an element's `style` attribute.
     /// It retains specified values for script access while the cascade separately
     /// expands properties suitable for layout.
-    package static func inlineStyle(_ source: String) -> CSSStyleDeclaration {
-        CSSStyleDeclaration(CSSParser.specifiedDeclarations(CSSParser.stripComments(source)))
+    package static func inlineStyle(_ source: String, in kind: CSSRule.Kind = .style) -> CSSStyleDeclaration {
+        if kind == .fontFace {
+            return CSSStyleDeclaration(
+                cssDescriptors(in: source).compactMap { name, text in
+                    guard let value = propertyValue(text, for: name, in: kind) else { return nil }
+                    return CSSSpecifiedDeclaration(name: name, value: value, important: false)
+                }
+            )
+        }
+        return CSSStyleDeclaration(CSSParser.specifiedDeclarations(source))
     }
 
     /// Returns computed textual values. Custom properties are included so a caller can inherit them.
@@ -459,7 +476,7 @@ private struct CSSParser {
 
     init(_ input: String, viewportWidth: Double, purpose: Purpose = .cascade) {
         self.purpose = purpose
-        self.input = CSSParser.stripComments(input)
+        self.input = CSSInput.preprocess(input)
         self.viewportWidth = viewportWidth
     }
 
@@ -479,8 +496,15 @@ private struct CSSParser {
         guard depth < Self.maximumRuleNesting else { return ParsedStyleSheet() }
         var parsed = ParsedStyleSheet()
         var index = source.startIndex
-        while let boundary = ruleBoundary(in: source, from: index) {
-            let prelude = source[index..<boundary].trimmingCharacters(in: .whitespacesAndNewlines)
+        while let boundary = CSSComponentScanner.ruleBoundary(in: source, from: index) {
+            var prelude = CSSComponentScanner.strippingComments(String(source[index..<boundary]))
+                .trimmingCharacters(in: .cssWhitespace)
+            if depth == 0 {
+                while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
+                    prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3)
+                        .trimmingCharacters(in: .cssWhitespace)
+                }
+            }
             index = source.index(after: boundary)
             let keyword = prelude.prefix(6).lowercased()
             let suffix = prelude.dropFirst(6)
@@ -500,9 +524,12 @@ private struct CSSParser {
                 }
                 continue
             }
-            guard let close = matchingBrace(in: source, from: boundary) else { break }
+            let close = matchingBrace(in: source, from: boundary) ?? source.endIndex
             let body = String(source[index..<close])
-            index = source.index(after: close)
+            index = close == source.endIndex ? close : source.index(after: close)
+            // The qualified-rule algorithm discards a dashed identifier
+            // followed by a colon to avoid interpreting a custom property as a rule.
+            if Selector.startsWithCustomProperty(prelude) { continue }
             if purpose == .cssOM {
                 if let rule = Self.declarationRule(prelude: prelude, body: body) {
                     parsed.styleRules.append(rule)
@@ -638,7 +665,7 @@ private struct CSSParser {
         return CSSRule(
             kind: kind,
             selectorText: selector,
-            style: CSSStyleDeclaration(specifiedDeclarations(body))
+            style: StyleSheet.inlineStyle(body, in: kind)
         )
     }
 
@@ -655,14 +682,17 @@ private struct CSSParser {
         serialize: Bool = false,
         _ visit: (CSSSpecifiedDeclaration) -> Void
     ) {
-        for item in splitTopLevel(text, separator: ";") {
+        for item in CSSComponentScanner.declarationItems(in: text) {
             guard let colon = firstTopLevelColon(item) else { continue }
-            let rawName = item[..<colon].trimmingCharacters(in: .cssWhitespace)
+            let rawName = CSSComponentScanner.strippingComments(String(item[..<colon]))
+                .trimmingCharacters(in: .cssWhitespace)
             guard let unescaped = cssUnescapeIdentifier(rawName) else { continue }
             let custom = unescaped.hasPrefix("--")
             let name = custom ? unescaped : unescaped.lowercased()
             guard isSupportedProperty(name) else { continue }
-            let rawValue = item[item.index(after: colon)...].trimmingCharacters(in: .cssWhitespace)
+            let raw = String(item[item.index(after: colon)...])
+            let rawValue = (custom ? raw : CSSComponentScanner.strippingComments(raw))
+                .trimmingCharacters(in: .cssWhitespace)
             guard let value = CSSComponentScanner.declarationValue(rawValue, custom: custom),
                 !rejectsNonzeroUnitlessLength(property: name, value: value.text)
             else { continue }
@@ -1137,10 +1167,13 @@ package func splitWhitespace(_ value: String) -> [String] {
 }
 
 func cssDescriptors(in body: String) -> [(name: String, value: String)] {
-    splitTopLevel(body, separator: ";").compactMap { item in
+    CSSComponentScanner.declarationItems(in: body).compactMap { item in
         guard let colon = firstTopLevelColon(item) else { return nil }
-        let name = item[..<colon].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let value = item[item.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = CSSComponentScanner.strippingComments(String(item[..<colon]))
+            .trimmingCharacters(in: .cssWhitespace).lowercased()
+        let raw = String(item[item.index(after: colon)...])
+        let value = (name == "unicode-range" ? raw : CSSComponentScanner.strippingComments(raw))
+            .trimmingCharacters(in: .cssWhitespace)
         return (name, value)
     }
 }
@@ -1163,93 +1196,11 @@ private func matching(
     CSSComponentScanner.matching(in: source, from: open, open: openCharacter, close: closeCharacter)
 }
 
-private func ruleBoundary(in source: String, from start: String.Index) -> String.Index? {
-    var quote: Character?
-    var escaped = false
-    var parentheses = 0
-    var brackets = 0
-    var index = start
-    while index < source.endIndex {
-        let character = source[index]
-        if escaped {
-            escaped = false
-        } else if character == "\\" {
-            escaped = true
-        } else if character == "\"" || character == "'" {
-            quote = quote == character ? nil : (quote ?? character)
-        } else if quote == nil {
-            switch character {
-            case "(": parentheses += 1
-            case ")": parentheses = max(0, parentheses - 1)
-            case "[": brackets += 1
-            case "]": brackets = max(0, brackets - 1)
-            default:
-                if character == "{" || character == ";", parentheses == 0, brackets == 0 { return index }
-            }
-        }
-        index = source.index(after: index)
-    }
-    return nil
-}
-
 private func nextBlockBoundary(in source: String, from start: String.Index) -> String.Index? {
     var index = start
-    while let boundary = ruleBoundary(in: source, from: index) {
+    while let boundary = CSSComponentScanner.ruleBoundary(in: source, from: index) {
         if source[boundary] == "{" { return boundary }
         index = source.index(after: boundary)
     }
     return nil
-}
-
-extension CSSParser {
-    fileprivate static func stripComments(_ source: String) -> String {
-        var output = ""
-        var index = source.startIndex
-        var quote: Character?
-        var escaped = false
-        while index < source.endIndex {
-            let character = source[index]
-            if escaped {
-                output.append(character)
-                escaped = false
-                index = source.index(after: index)
-                continue
-            }
-            if character == "\\" {
-                output.append(character)
-                escaped = true
-                index = source.index(after: index)
-                continue
-            }
-            if character == "\"" || character == "'" {
-                quote = quote == character ? nil : (quote ?? character)
-                output.append(character)
-                index = source.index(after: index)
-                continue
-            }
-            if quote == nil, character == "/",
-                let next = source.index(index, offsetBy: 1, limitedBy: source.endIndex),
-                next < source.endIndex, source[next] == "*"
-            {
-                var cursor = source.index(after: next)
-                while cursor < source.endIndex {
-                    guard source[cursor] == "*",
-                        source.index(after: cursor) < source.endIndex,
-                        source[source.index(after: cursor)] == "/"
-                    else {
-                        cursor = source.index(after: cursor)
-                        continue
-                    }
-                    index = source.index(after: source.index(after: cursor))
-                    break
-                }
-                if cursor == source.endIndex { break }
-                output.append(" ")
-                continue
-            }
-            output.append(character)
-            index = source.index(after: index)
-        }
-        return output
-    }
 }

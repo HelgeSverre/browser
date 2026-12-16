@@ -143,6 +143,7 @@ extension ScriptBridge {
             installStyle(
                 on: object,
                 binding: StyleDeclarationBinding(
+                    kind: rule.kind,
                     read: { binding.rule.style ?? style },
                     write: { binding.rule.style = $0 }
                 )

@@ -182,7 +182,7 @@ extension String {
 
     fileprivate func droppingLeadingComments() -> String {
         var index = startIndex
-        while index < endIndex, self[index] == "/", let close = commentEnd(startingAt: index) {
+        while index < endIndex, self[index] == "/", let close = cssCommentEnd(startingAt: index) {
             index = close == endIndex ? endIndex : self.index(after: close)
         }
         return String(self[index...])
@@ -221,7 +221,7 @@ extension String {
                 endsWithWhitespace = false
                 trailingComment = nil
                 index = self.index(after: index)
-            } else if character == "/", let close = commentEnd(startingAt: index) {
+            } else if character == "/", let close = cssCommentEnd(startingAt: index) {
                 trailingComment = SerializedFragmentInformation.TrailingComment(
                     prefix: String(self[..<index]),
                     precedingToken: lastToken,
@@ -246,21 +246,6 @@ extension String {
         )
     }
 
-    fileprivate func commentEnd(startingAt start: Index) -> Index? {
-        let slash = index(after: start)
-        guard slash < endIndex, self[slash] == "*" else { return nil }
-        var cursor = index(after: slash)
-        while cursor < endIndex {
-            guard self[cursor] == "*" else {
-                cursor = index(after: cursor)
-                continue
-            }
-            let next = index(after: cursor)
-            if next < endIndex, self[next] == "/" { return next }
-            cursor = next
-        }
-        return endIndex
-    }
 }
 
 private func needsSerializedSeparator(after previous: Character, before right: String) -> Bool {
@@ -322,7 +307,7 @@ extension String {
                 escaped = true
             } else if character == "\"" || character == "'" {
                 quote = quote == character ? nil : (quote ?? character)
-            } else if quote == nil, character == "/", let close = commentEnd(startingAt: index) {
+            } else if quote == nil, character == "/", let close = cssCommentEnd(startingAt: index) {
                 index = close == endIndex ? endIndex : self.index(after: close)
                 continue
             } else if quote == nil, character == "v" || character == "V",

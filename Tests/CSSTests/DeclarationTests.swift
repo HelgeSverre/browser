@@ -130,10 +130,22 @@ struct DeclarationTests {
         let nestedClose = String(repeating: "}", count: 80)
         let node = Node(tag: "div", attributes: ["class": "safe"])
         let sheet = StyleSheet(
-            "/* } .safe { color: broken } */ .safe { color: green; content: \"/* literal */\"; } \(nestedOpen) .safe { color: red; } \(nestedClose)",
+            """
+            /* } .safe { color: broken } */
+            .safe {
+                @unknown { color: red }
+                color: green;
+                --words: left/* { ; } */right;
+                content: "/* literal */";
+            }
+            \(nestedOpen) .safe { color: red; } \(nestedClose)
+            """,
             viewportWidth: 800
         )
 
-        #expect(sheet.style(for: node)["color"] == "green")
+        let style = sheet.style(for: node)
+        #expect(style["color"] == "green")
+        #expect(style["--words"] == "left/* { ; } */right")
+        #expect(style["content"] == #""/* literal */""#)
     }
 }
