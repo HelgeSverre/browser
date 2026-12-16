@@ -16,7 +16,6 @@ public final class Page {
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
     private var scripts: ScriptBridge?
-    private var scriptResources: Resources?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
     let authorSheets: DocumentStyleSheets
@@ -116,7 +115,6 @@ public final class Page {
     public func close() {
         scripts?.close()
         scripts = nil
-        scriptResources = nil
         closeInlineFrames()
     }
 
@@ -344,7 +342,8 @@ public final class Page {
         }
         navigation = bridge?.location.takeRequest()
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
-        scriptResources = resources
+        bridge?.modules.resources = resources
+        if let bridge { bridge.modules.startPending(policy: bridge.policy, now: bridge.timers.now) }
     }
 
     package struct TaskUpdate: Sendable {
@@ -381,7 +380,10 @@ public final class Page {
     {
         guard let scripts else { return (nil, false) }
         scripts.fetches.observe(wake)
-        return (scripts.nextTaskDeadline, scripts.fetches.hasPending)
+        scripts.modules.observe(wake)
+        return (
+            scripts.nextTaskDeadline, scripts.fetches.hasPending || scripts.modules.hasPendingDynamicImport
+        )
     }
 
     /// User input and timers share the cookie view and microtask checkpoint.
@@ -400,14 +402,6 @@ public final class Page {
         var outcome = DocumentInteraction.Result()
         var focus: FocusChange?
         if let bridge = scripts {
-            if bridge.modules.hasPendingDynamicImport, var resources = scriptResources {
-                try await bridge.modules.loadNextDynamicImport(
-                    credentials: .sameOrigin,
-                    policy: bridge.policy,
-                    resources: &resources
-                )
-                scriptResources = resources
-            }
             let cookies = await session.cookieView(for: url)
             try Task.checkCancellation()
             guard scripts === bridge else { return nil }
@@ -543,7 +537,12 @@ public final class Page {
                     resources: &resources
                 )
             case .inline(let source):
-                entry = try moduleLoader.prepareInline(source, at: url, policy: policy)
+                entry = try moduleLoader.prepareInline(
+                    source,
+                    at: url,
+                    credentials: credentials,
+                    policy: policy
+                )
                 try await moduleLoader.prepareDependencies(
                     of: entry,
                     credentials: credentials,
@@ -593,6 +592,7 @@ public final class Page {
         try Task.checkCancellation()
         guard scripts === bridge else { return }
         bridge.fetches.startPending(session: session, now: bridge.timers.now)
+        bridge.modules.startPending(policy: bridge.policy, now: bridge.timers.now)
     }
 
     private func performTask(

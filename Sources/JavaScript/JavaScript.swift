@@ -208,13 +208,25 @@ public final class JSContext {
         return JSModuleGraph(context: self, records: records, resolve: resolve)
     }
 
-    func performModuleGraph(_ graph: JSModuleGraph, entry: String) throws -> JSValue {
+    func performModuleGraph(
+        _ graph: JSModuleGraph,
+        entry: String,
+        resolving promise: JSHostPromise? = nil
+    ) throws -> JSValue {
         try perform {
             try interpreter.withActivation {
                 let savedStrict = interpreter.strict
                 interpreter.strict = true
                 defer { interpreter.strict = savedStrict }
-                return try graph.run(entry, depth: 0)
+                guard let promise else { return try graph.run(entry, depth: 0) }
+                // A module's thrown value must reach import() before the host error conversion.
+                do {
+                    _ = try graph.run(entry, depth: 0)
+                    try resolve(promise, with: graph.namespace(entry))
+                } catch {
+                    try reject(promise, because: error)
+                }
+                return .undefined
             }
         }
     }

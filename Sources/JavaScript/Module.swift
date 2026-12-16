@@ -84,7 +84,11 @@ package final class JSModuleGraph {
         try context.performModuleGraph(self, entry: entry)
     }
 
-    package func namespace(_ entry: String) throws -> JSValue {
+    package func evaluate(_ entry: String, resolving promise: JSHostPromise) throws {
+        _ = try context.performModuleGraph(self, entry: entry, resolving: promise)
+    }
+
+    func namespace(_ entry: String) throws -> JSValue {
         let record = try link(entry, depth: 0)
         return .object(try namespace(for: record, depth: 0))
     }

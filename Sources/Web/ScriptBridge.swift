@@ -165,7 +165,7 @@ final class ScriptBridge {
     var nextTaskDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
-        if modules.hasPendingDynamicImport { deadline = min(deadline ?? timers.now(), timers.now()) }
+        if let reply = modules.nextDeadline(now: timers.now()) { deadline = min(deadline ?? reply, reply) }
         switch continuation {
         case .none: return deadline
         case .ready: return timers.now()
@@ -181,6 +181,7 @@ final class ScriptBridge {
         // The host performs a checkpoint after each task. An immediate continuation
         // takes that turn before a timer, while a sustained chain lets timers run.
         if case .ready = continuation { return }
+        if try modules.deliver(before: timers.nextDeadline, now: timers.now()) { return }
         if try !fetches.deliver(before: timers.nextDeadline, in: context) {
             try timers.runNext(in: context, window: window)
         }
