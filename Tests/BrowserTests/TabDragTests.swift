@@ -260,3 +260,175 @@ struct TabDropTests {
         #expect(TabDrop.slot(at: 0, among: []) == nil)
     }
 }
+
+/// What takes a tab dragged out of its strip. Two windows of 800 by 600 stand side by side, each
+/// with its strip across the top, 38 high and 80 in from the window's leading edge. Tabs are 184
+/// wide with 2 between neighbours, and the dragged tab is held by its middle.
+@Suite("Tab drop destinations")
+struct TabDestinationTests {
+    private static let home = CGRect(x: 0, y: 0, width: 800, height: 600)
+    private static let other = CGRect(x: 900, y: 100, width: 1500, height: 600)
+    private let ids = (0..<8).map { _ in TabID() }
+
+    private static func strip(of window: CGRect) -> CGRect {
+        CGRect(x: window.minX + 80, y: window.maxY - 38, width: window.width - 100, height: 38)
+    }
+
+    private func tabs(_ ids: ArraySlice<TabID>) -> TabStrip {
+        var strip = TabStrip()
+        for id in ids { strip.insert(id, after: nil, select: false, placement: .endOfStrip) }
+        return strip
+    }
+
+    private func place(_ window: CGRect, _ tabs: TabStrip) -> TabDrop.Place {
+        let strip = Self.strip(of: window)
+        return TabDrop.Place(window: window, strip: strip, tabs: tabs) { tabs in
+            TabStripLayout.frames(
+                width: strip.width,
+                height: strip.height,
+                runs: tabs.runs,
+                selected: tabs.selected,
+                chipWidths: Dictionary(uniqueKeysWithValues: tabs.groups.map { ($0.id, 50) })
+            )
+        }
+    }
+
+    /// A destination without the ids a case cannot name ahead of the run.
+    enum Landing: Equatable, Sendable {
+        case strip
+        case outside
+        /// Which place, the index there, whether the tab joins a group, and where it is drawn.
+        case window(Int, index: Int, grouped: Bool, minX: CGFloat)
+        case newWindow(CGRect)
+    }
+
+    private func landing(_ destination: TabDrop.Destination) -> Landing {
+        switch destination {
+        case .strip: return .strip
+        case .outside: return .outside
+        case .newWindow(let frame): return .newWindow(frame)
+        case .window(let place, let slot):
+            guard case .tab(_, let index, let group) = slot.move else { return .strip }
+            return .window(place, index: index, grouped: group != nil, minX: slot.frame.minX)
+        }
+    }
+
+    /// The second of three tabs is held at a point of the screen. The other window has two pinned
+    /// tabs, a loose tab and a group of two.
+    private func destination(
+        at pointer: CGPoint,
+        isTakenOutside: Bool = false,
+        dragging piece: TabDrop.Piece? = nil,
+        homeTabs: Int = 3,
+        covered: CGRect? = nil
+    ) -> Landing {
+        var away = tabs(ids[3...])
+        for id in ids[3...4] { away.pin(id) }
+        _ = away.group([ids[6], ids[7]], name: "Group", color: .blue)
+        var places = [place(Self.home, tabs(ids[..<homeTabs])), place(Self.other, away)]
+        if let covered { places.insert(place(covered, TabStrip()), at: 0) }
+        return landing(
+            TabDrop.destination(
+                of: piece ?? .tab(ids[min(1, homeTabs - 1)]),
+                at: pointer,
+                grab: 92,
+                width: 184,
+                from: covered == nil ? 0 : 1,
+                among: places,
+                isTakenOutside: isTakenOutside
+            )
+        )
+    }
+
+    @Test(arguments: [
+        // In its own strip, and level with it far past the window's edge.
+        (CGPoint(x: 400, y: 581), Landing.strip),
+        (CGPoint(x: 5000, y: 581), .strip),
+        // Strayed above or below the strip by less than the strip is high.
+        (CGPoint(x: 400, y: 525), .strip),
+        (CGPoint(x: 400, y: 637), .strip),
+        // Further off, over the page, the desktop or another window's page: a window whose strip
+        // starts under the tab, as large as the one it leaves.
+        (CGPoint(x: 400, y: 523), .newWindow(CGRect(x: 228, y: -58, width: 800, height: 600))),
+        (CGPoint(x: 400, y: 639), .newWindow(CGRect(x: 228, y: 58, width: 800, height: 600))),
+        (CGPoint(x: -300, y: 90), .newWindow(CGRect(x: -472, y: -491, width: 800, height: 600))),
+        (CGPoint(x: 1200, y: 300), .newWindow(CGRect(x: 1028, y: -281, width: 800, height: 600))),
+    ])
+    func aTabStaysInItsStripUntilItIsAStripsHeightAwayAndThenTearsOff(pointer: CGPoint, expected: Landing) {
+        #expect(destination(at: pointer) == expected)
+    }
+
+    /// The other strip starts at 980. With the tab taken in, its places are: loose after the pinned
+    /// tabs at 78, loose before the group at 264, first, second and last of the group at 324, 510
+    /// and 696, and loose after it at 702. Centres 170, 356, 416, 602, 788 and 794 meet at 263,
+    /// 386, 509, 695 and 791.
+    @Test(arguments: [
+        // Held over the pinned tabs, it lands right after them and never among them.
+        (CGFloat(10), Landing.window(1, index: 2, grouped: false, minX: 78)),
+        (262, .window(1, index: 2, grouped: false, minX: 78)),
+        (264, .window(1, index: 3, grouped: false, minX: 264)),
+        // A group takes it by the rule of a drag within a strip.
+        (387, .window(1, index: 3, grouped: true, minX: 324)),
+        (600, .window(1, index: 4, grouped: true, minX: 510)),
+        (790, .window(1, index: 5, grouped: true, minX: 696)),
+        (1390, .window(1, index: 5, grouped: false, minX: 702)),
+    ])
+    func overAnotherWindowsStripATabLandsInTheNearestSlotPastThatWindowsPinnedTabs(
+        held: CGFloat,
+        expected: Landing
+    ) {
+        let strip = Self.strip(of: Self.other)
+        #expect(destination(at: CGPoint(x: strip.minX + held, y: strip.midY)) == expected)
+        // The only tab of a window goes there just the same.
+        #expect(destination(at: CGPoint(x: strip.minX + held, y: strip.midY), homeTabs: 1) == expected)
+    }
+
+    @Test func theOnlyTabOfAWindowIsNotTornOff() {
+        for pointer in [CGPoint(x: 400, y: 300), CGPoint(x: 1200, y: 300), CGPoint(x: -300, y: 900)] {
+            #expect(destination(at: pointer, homeTabs: 1) == .strip)
+            #expect(destination(at: pointer, homeTabs: 2) != .strip)
+        }
+    }
+
+    @Test func aPlaceOutsideTheStripsKeepsATabItTookExceptOverTheTabsOwnStrip() {
+        let away = Self.strip(of: Self.other)
+        #expect(destination(at: CGPoint(x: 400, y: 500), isTakenOutside: true) == .outside)
+        #expect(destination(at: CGPoint(x: 400, y: 560), isTakenOutside: true) == .outside)
+        #expect(destination(at: CGPoint(x: away.midX, y: away.midY), isTakenOutside: true) == .outside)
+        #expect(destination(at: CGPoint(x: 400, y: 581), isTakenOutside: true) == .strip)
+    }
+
+    @Test func aWindowInFrontHidesTheStripsBehindIt() {
+        let away = Self.strip(of: Self.other)
+        let over = CGPoint(x: away.minX + 600, y: away.midY)
+        // A window covering the other strip: the tab is over that window's page, and tears off.
+        let cover = CGRect(x: 1000, y: 0, width: 800, height: 720)
+        #expect(
+            destination(at: over, covered: cover)
+                == .newWindow(CGRect(x: over.x - 172, y: over.y - 581, width: 800, height: 600))
+        )
+        // A window covering the tab's own strip does not take the strip's place, but the tab is
+        // still level with its strip there.
+        let top = CGRect(x: 300, y: 500, width: 400, height: 200)
+        #expect(destination(at: CGPoint(x: 400, y: 581), isTakenOutside: true, covered: top) == .outside)
+        #expect(destination(at: CGPoint(x: 400, y: 581), covered: top) == .strip)
+    }
+
+    @Test func aGroupAndATabThatIsAlreadyThereStayInTheirStrip() throws {
+        let away = Self.strip(of: Self.other)
+        let over = CGPoint(x: away.minX + 600, y: away.midY)
+        var grouped = tabs(ids[..<3])
+        let group = grouped.group([ids[0], ids[1]], name: "Group", color: .blue)
+        #expect(destination(at: over, dragging: .group(group)) == .strip)
+        #expect(destination(at: CGPoint(x: 400, y: 300), dragging: .group(group)) == .strip)
+        // A strip that already holds the tab has no place for it: the tab tears off instead.
+        #expect(TabDrop.arrival(of: ids[5], in: tabs(ids[3...])) == nil)
+        #expect(
+            destination(at: over, dragging: .tab(ids[5]))
+                == .newWindow(CGRect(x: over.x - 172, y: over.y - 581, width: 800, height: 600))
+        )
+        #expect(
+            TabDrop.arrival(of: ids[0], in: tabs(ids[3...]))?.tabs.map(\.id) == Array(ids[3...]) + [ids[0]]
+        )
+    }
+}
