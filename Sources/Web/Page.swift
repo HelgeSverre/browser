@@ -244,6 +244,7 @@ public final class Page {
         package let userActions: UserActionState
         package let focus: FocusChange?
         package let canceled: Bool
+        package let handledKeyboardActivation: Bool
         package let title: String?
         package let navigation: DocumentNavigation?
         package let link: (href: String, target: String?)?
@@ -311,7 +312,9 @@ public final class Page {
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         return TaskUpdate(
             needsLayout: scripts?.needsLayout == true, userActions: outcome.changes,
-            focus: focus, canceled: outcome.canceled, title: scripts?.titleChanged == true ? title : nil,
+            focus: focus, canceled: outcome.canceled,
+            handledKeyboardActivation: outcome.handledKeyboardActivation,
+            title: scripts?.titleChanged == true ? title : nil,
             navigation: scripts?.location.takeRequest(), link: outcome.link)
     }
 

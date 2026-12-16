@@ -9,6 +9,47 @@ import Testing
 @MainActor
 @Suite("Browser viewport", .serialized)
 struct ViewportTests {
+    @Test func spacePressesAFocusedButtonWithoutPagingTheDocument() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 240, height: 120),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let viewport = Viewport()
+        window.contentView = viewport
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        <style>body { margin:0 } div { height:200px } button { width:30px } button:active { width:90px }</style>
+        <button>Action</button><div></div>
+        """.write(to: file, atomically: true, encoding: .utf8)
+        _ = try await viewport.content.navigate(to: file)
+        viewport.startPage()
+        await viewport.drawing?.value
+        try #require(window.makeFirstResponder(viewport))
+        viewport.moveFocus(.forward)
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        let event = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
+            isARepeat: false, keyCode: UInt16(kVK_Space)))
+        viewport.keyDown(with: event)
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.request.scroll == 0)
+        #expect(viewport.frameData?.focusTargets.first?.rects.first?.width == 90)
+        let release = try #require(NSEvent.keyEvent(
+            with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
+            isARepeat: false, keyCode: UInt16(kVK_Space)))
+        viewport.keyUp(with: release)
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.focusTargets.first?.rects.first?.width == 30)
+    }
+
     @Test func keyboardFocusRevealsLinksAndActivatesTheFocusedDestination() async throws {
         _ = NSApplication.shared
         let window = NSWindow(
@@ -52,6 +93,7 @@ struct ViewportTests {
         #expect(revealed.maxY == viewport.bounds.maxY)
         try press(kVK_Return)
         try press(kVK_Return, repeated: true)
+        await viewport.pageTasks?.value
         #expect(activated == ["/second"])
 
         var exited = false

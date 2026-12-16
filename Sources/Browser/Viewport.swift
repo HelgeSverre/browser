@@ -291,7 +291,7 @@ final class Viewport: NSView {
                     guard !Task.isCancelled, update.navigation == nil else { continue }
                     if let link = update.link {
                         followLink(link.href, target: link.target, disposition: event?.disposition)
-                    } else if let key = event?.key, !update.canceled {
+                    } else if let key = event?.key, !update.canceled, !update.handledKeyboardActivation {
                         if update.needsLayout { await drawing?.value }
                         guard !Task.isCancelled else { return }
                         applyingKeyDefault = true
@@ -476,7 +476,7 @@ final class Viewport: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard frameData?.hasScripts == true else {
+        guard frameData?.hasScripts == true || handlesKeyboardActivation(event) else {
             performKeyDefault(event)
             return
         }
@@ -484,8 +484,18 @@ final class Viewport: NSView {
     }
 
     override func keyUp(with event: NSEvent) {
-        guard frameData?.hasScripts == true else { super.keyUp(with: event); return }
+        guard frameData?.hasScripts == true || handlesKeyboardActivation(event) else {
+            super.keyUp(with: event)
+            return
+        }
         enqueue(.key(event.keyDetails, down: false))
+    }
+
+    private func handlesKeyboardActivation(_ event: NSEvent) -> Bool {
+        switch event.keyDetails.code {
+        case "Enter", "NumpadEnter", "Space": return true
+        default: return false
+        }
     }
 
     private func performKeyDefault(_ event: NSEvent) {
@@ -499,7 +509,7 @@ final class Viewport: NSView {
             scroll(to: scrollRange.offset(for: request, from: scroll))
         case .focus(let direction):
             moveFocus(direction)
-        case .activate: activateFocus(with: event)
+        case .activate: break
         case .back: onBack()
         case .forward: onForward()
         }

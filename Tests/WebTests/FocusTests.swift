@@ -91,4 +91,76 @@ import Testing
         #expect(focus.focused == nil)
         #expect(!secondParent.userActionState.contains(.focusWithin))
     }
+
+    @Test func keyboardActivationUsesControlSpecificDefaultsAndCleansUpThePressedState() throws {
+        let document = Node(tag: "#document")
+        let root = Node(tag: "html")
+        let body = Node(tag: "body")
+        let link = Node(tag: "a", attributes: ["href": "/next"])
+        let button = Node(tag: "button")
+        let checkbox = Node(tag: "input", attributes: ["type": "checkbox"])
+        let plain = Node(tag: "div", attributes: ["tabindex": "0"])
+        for (parent, child) in [(document, root), (root, body), (body, link), (body, button),
+                                (body, checkbox), (body, plain)] {
+            #expect(parent.append(child))
+        }
+        let interaction = DocumentInteraction(document: document)
+        var clicks: [String] = []
+        var cancelKeyDown = false
+        _ = button.addEventListener("keydown") { event in
+            if cancelKeyDown { event.preventDefault() }
+        }
+        _ = button.addEventListener("click") { _ in clicks.append("button") }
+        _ = checkbox.addEventListener("click") { _ in clicks.append("checkbox") }
+        _ = plain.addEventListener("click") { _ in clicks.append("plain") }
+        let enter = KeyboardEventDetails(key: "Enter", code: "Enter")
+        let space = KeyboardEventDetails(key: " ", code: "Space")
+
+        interaction.focus.focus(link, visible: true)
+        let linkResult = try interaction.handle(.key(enter, down: true))
+        #expect(linkResult.link?.href == "/next")
+        #expect(linkResult.handledKeyboardActivation)
+
+        interaction.focus.focus(button, visible: true)
+        let down = try interaction.handle(.key(space, down: true))
+        #expect(down.handledKeyboardActivation)
+        #expect(button.userActionState.contains(.active))
+        var repeatedSpace = space
+        repeatedSpace.isRepeat = true
+        let repeated = try interaction.handle(.key(repeatedSpace, down: true))
+        #expect(repeated.handledKeyboardActivation)
+        #expect(button.userActionState.contains(.active))
+        let up = try interaction.handle(.key(space, down: false))
+        #expect(!button.userActionState.contains(.active))
+        #expect(clicks == ["button"])
+        #expect(up.handledKeyboardActivation)
+
+        interaction.focus.focus(checkbox, visible: true)
+        _ = try interaction.handle(.key(space, down: true))
+        _ = try interaction.handle(.key(space, down: false))
+        #expect(clicks == ["button", "checkbox"])
+
+        interaction.focus.focus(button, visible: true)
+        cancelKeyDown = true
+        let canceled = try interaction.handle(.key(space, down: true))
+        #expect(canceled.canceled)
+        #expect(!button.userActionState.contains(.active))
+        _ = try interaction.handle(.key(space, down: false))
+        #expect(clicks == ["button", "checkbox"])
+
+        interaction.focus.focus(plain, visible: true)
+        let plainResult = try interaction.handle(.key(enter, down: true))
+        #expect(plainResult.handledKeyboardActivation)
+        #expect(clicks == ["button", "checkbox"])
+
+        interaction.focus.focus(button, visible: true)
+        cancelKeyDown = false
+        let pressed = try interaction.handle(.key(space, down: true))
+        #expect(button.userActionState.contains(.active))
+        _ = try interaction.handle(.focus(ObjectIdentifier(plain)))
+        #expect(!button.userActionState.contains(.active))
+        #expect(pressed.changes.contains(.active))
+        _ = try interaction.handle(.key(space, down: false))
+        #expect(clicks == ["button", "checkbox"])
+    }
 }
