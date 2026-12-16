@@ -216,10 +216,10 @@ indirect enum JSExpression {
     case sequence([JSExpression])
     case assignment(JSExpression, String, JSExpression)
     case member(JSExpression, JSExpression)
-    case call(JSExpression, [JSExpression])
+    case call(JSExpression, [JSExpression], JSSourcePosition?)
     case new(JSExpression, [JSExpression])
     case optionalMember(JSExpression, JSExpression)
-    case optionalCall(JSExpression, [JSExpression])
+    case optionalCall(JSExpression, [JSExpression], JSSourcePosition?)
     /// The extent of an optional chain. A short-circuit inside it produces `undefined` here.
     case optionalChain(JSExpression)
     case update(JSExpression, delta: Double, prefix: Bool)
@@ -243,6 +243,7 @@ indirect enum JSExpression {
 }
 
 indirect enum JSStatement {
+    case located(JSSourcePosition, JSStatement)
     case expression(JSExpression)
     case block(JSBlockNode)
     case variable(JSVariableKind, [JSVariableDeclarator])

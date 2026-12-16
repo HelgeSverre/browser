@@ -12,13 +12,27 @@ package struct JSSyntaxDiagnostic: Error, CustomStringConvertible {
     }
 }
 
-/// Only named scripts retain token starts. Compute line and UTF-16 column on failure,
-/// so successful parses need neither a line table nor a second pass over the source.
+/// Only named scripts retain token starts. Compute positions for successful
+/// parses only when the host requests source tracking.
 final class JSParseLocations {
-    private let name: String
+    private let start: JSSourcePosition
     var tokenStarts: [Int] = []
 
-    init(name: String) { self.name = name }
+    init(_ start: JSSourcePosition) { self.start = start }
+
+    func positions(in source: String) -> [JSSourcePosition] {
+        var cursor = source.unicodeScalars.makeIterator()
+        var offset = 0
+        var position = start
+        var afterCR = false
+        return tokenStarts.map { target in
+            while offset < target, let scalar = cursor.next() {
+                position.advance(scalar, afterCR: &afterCR)
+                offset += 1
+            }
+            return position
+        }
+    }
 
     func diagnostic(_ failure: JSSyntaxFailure, source: String) -> JSSyntaxDiagnostic {
         let offset: Int?
@@ -27,23 +41,16 @@ final class JSParseLocations {
         } else {
             offset = failure.scalarOffset ?? (failure.atEndOfInput ? nil : tokenStarts.last)
         }
-        var line = 1
-        var column = 1
+        var position = start
         var afterCR = false
         for (index, scalar) in source.unicodeScalars.enumerated() {
             if index == offset { break }
-            if JSLexer.isLineTerminator(scalar) {
-                if !afterCR || scalar != "\n" { line += 1 }
-                column = 1
-            } else {
-                column += scalar.utf16.count
-            }
-            afterCR = scalar == "\r"
+            position.advance(scalar, afterCR: &afterCR)
         }
         return JSSyntaxDiagnostic(
-            sourceName: name,
-            line: line,
-            column: column,
+            sourceName: start.address,
+            line: position.line,
+            column: position.column,
             message: failure.reason,
             unsupported: failure.unsupported
         )

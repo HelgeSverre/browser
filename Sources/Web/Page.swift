@@ -46,12 +46,38 @@ public final class Page {
         let snapshot = authorSheets.current
         let inputs = snapshot.inputs.map { SheetCacheKey(identifier: $0.identifier, css: $0.css) }
         var active = Set<ObjectIdentifier>()
-        let parsed = snapshot.inputs.map { input -> ParsedAuthorStyleSheet in
+        let parsed = zip(snapshot.inputs, snapshot.sheets).map { input, source -> ParsedAuthorStyleSheet in
             active.insert(input.identifier)
             if let cached = parsedAuthorSheets[input.identifier], cached.css == input.css {
                 return cached.sheet
             }
-            let sheet = StyleSheet.parseAuthorSheet(input.css, viewportWidth: viewportWidth)
+            let hasSourceMap = input.css == source.source && !source.rebased
+            var warnings = 0
+            let sheet = StyleSheet.parseAuthorSheet(input.css, viewportWidth: viewportWidth) {
+                [console, url] name, line, column in
+                // Media wrappers, rewritten URLs and CSSOM edits have no source map.
+                var position: PageConsole.Position?
+                guard warnings < 32 else { return }
+                warnings += 1
+                if hasSourceMap {
+                    if let href = source.href {
+                        position = .init(address: href.absoluteString, line: line, column: column)
+                    } else if let start = source.node.sourceStart {
+                        position = .init(
+                            address: url.absoluteString,
+                            line: start.line + line - 1,
+                            column: line == 1 ? start.column + column - 1 : column
+                        )
+                    }
+                }
+                console.append(
+                    .warn,
+                    .diagnostic,
+                    "Unsupported CSS property: \(jsDisplayText(name, limit: 128))",
+                    category: .css,
+                    position: position
+                )
+            }
             parsedAuthorSheets[input.identifier] = (input.css, sheet)
             authorSheetParseCount += 1
             return sheet
@@ -332,10 +358,8 @@ public final class Page {
                 if DocumentStyleSheets.isStyleSheet(node), let path = node["href"],
                     let response = fetched[path]
                 {
-                    let source = try Self.rebaseStyleSheet(
-                        String(decoding: response.data, as: UTF8.self),
-                        at: response.url
-                    )
+                    let original = String(decoding: response.data, as: UTF8.self)
+                    let source = try Self.rebaseStyleSheet(original, at: response.url)
                     externalSheet = DocumentStyleSheets.Sheet(
                         node: node,
                         source: source,
@@ -343,7 +367,8 @@ public final class Page {
                         originClean: !response.crossedOrigin
                             && (url.isFileURL
                                 ? response.url.isFileURL && response.url.host == url.host
-                                : HTTPOrigin(url).map { $0 == HTTPOrigin(response.url) } ?? false)
+                                : HTTPOrigin(url).map { $0 == HTTPOrigin(response.url) } ?? false),
+                        rebased: source != original
                     )
                 }
                 authorSheets.activate(node, externalSheet: externalSheet)
@@ -798,7 +823,10 @@ public final class Page {
                 insertion?.write("", final: true)
                 bridge.parserInsertion = nil
             }
-            try bridge.evaluate(source, sourceName: sourceName)
+            let start = script.sourceStart.map {
+                JSSourcePosition(address: sourceName, line: $0.line, column: $0.column)
+            }
+            try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
         }
     }
 
@@ -829,6 +857,7 @@ public final class Page {
                 entry = try moduleLoader.prepareInline(
                     source,
                     at: url,
+                    sourceStart: script.sourceStart,
                     credentials: credentials,
                     policy: policy
                 )
@@ -845,7 +874,7 @@ public final class Page {
         } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
             record(.scriptPolicyRejected)
         } catch let diagnostic as JSSyntaxDiagnostic {
-            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure)
+            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure, syntax: diagnostic)
         } catch JSError.syntax {
             record(.scriptSyntaxFailure)
         } catch JSError.budgetExceeded {
@@ -908,7 +937,7 @@ public final class Page {
         do {
             try operation()
         } catch let diagnostic as JSSyntaxDiagnostic {
-            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure)
+            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure, syntax: diagnostic)
         } catch JSError.syntax {
             record(.scriptSyntaxFailure)
         } catch JSError.budgetExceeded {
@@ -921,12 +950,12 @@ public final class Page {
     private func recordRuntimeFailure(_ error: Error) {
         record(.scriptRuntimeFailure)
         let failure = PageDiagnostic.RuntimeFailure(error)
-        console.record(failure)
+        console.record(failure, details: scripts?.context.takeExceptionDetails())
         if !runtimeFailures.contains(failure) { runtimeFailures.append(failure) }
     }
 
-    private func record(_ diagnostic: PageDiagnostic) {
-        if diagnostic != .scriptRuntimeFailure { console.record(diagnostic) }
+    private func record(_ diagnostic: PageDiagnostic, syntax: JSSyntaxDiagnostic? = nil) {
+        if diagnostic != .scriptRuntimeFailure { console.record(diagnostic, syntax: syntax) }
         // Retain the first occurrence of each category, in encounter order.
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }

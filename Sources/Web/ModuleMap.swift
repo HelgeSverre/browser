@@ -41,12 +41,14 @@ final class ModuleMap {
         _ source: String,
         identity: String,
         base: URL,
+        sourceStart: JSSourcePosition? = nil,
         credentials: ScriptCredentials,
         policy: ReferrerPolicy
     ) throws {
         records[identity] = try context.parseModule(
             source,
             sourceName: identity,
+            sourceStart: sourceStart,
             importMeta: context.moduleMetadata(base: base)
         )
         referrers[identity] = Referrer(base: base, credentials: credentials, policy: policy)
