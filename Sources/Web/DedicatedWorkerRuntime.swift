@@ -67,6 +67,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private var events: WorkerEvents?
         private var textEncoding: TextEncodingInstaller?
         private var webAssembly: WebAssemblyHost?
+        var modules: WorkerModuleLoader?
         private let emit: @Sendable (DedicatedWorkerEvent) -> Void
 
         init(limits: DedicatedWorkerLimits, emit: @escaping @Sendable (DedicatedWorkerEvent) -> Void) {
@@ -125,6 +126,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         func report(_ error: JSError) { emit(.scriptError(error)) }
 
         func invalidate() {
+            modules = nil
             events = nil
             textEncoding = nil
             webAssembly = nil
@@ -140,6 +142,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             webAssembly = WebAssemblyHost(context: context)
             let scope = context.installHostInterface("WorkerGlobalScope")
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
+            Navigator.worker.install(in: context)
             events = WorkerEvents(
                 context: context,
                 object: context.globalObject,
@@ -190,7 +193,17 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     }
 
     func run(_ script: WorkerScript) async -> DedicatedWorkerTaskResult {
-        await evaluate { try script.execute(in: $0) }
+        await evaluate { [weak self, realm, limits] context in
+            let modules = WorkerModuleLoader(
+                context: context,
+                script: script,
+                capacity: limits.maximumPendingTasks
+            ) { [weak self] reply in
+                self?.resumeImport(reply)
+            }
+            realm.modules = modules
+            return try modules.execute()
+        }
     }
 
     private func evaluate(_ operation: @escaping @Sendable (JSContext) throws -> JSValue) async
@@ -200,17 +213,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             let work = Work(kind: .evaluate(operation)) { result in
                 continuation.resume(returning: result)
             }
-            let disposition = state.withLock { state -> Submission in
-                guard state.lifecycle == .active else { return .terminated }
-                guard state.work.count < limits.maximumPendingTasks else { return .full }
-                state.work.append(work)
-                guard !state.draining else { return .accepted }
-                state.draining = true
-                return .schedule
-            }
-            switch disposition {
-            case .schedule:
-                queue.async { self.drain() }
+            switch submit(work) {
             case .accepted:
                 break
             case .full:
@@ -224,21 +227,42 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     }
 
     package func post(_ clone: JSStructuredClone) throws {
-        let shouldSchedule = try state.withLock { state -> Bool in
-            guard state.lifecycle == .active else { return false }
-            guard state.work.count < limits.maximumPendingTasks else {
-                throw JSError.budgetExceeded("Maximum pending worker tasks reached")
-            }
-            state.work.append(
-                Work(kind: .message(clone)) { [realm] result in
-                    if case .failure(let error) = result { realm.report(error) }
-                }
-            )
-            guard !state.draining else { return false }
-            state.draining = true
-            return true
+        if case .full = submit(event(.message(clone))) {
+            throw JSError.budgetExceeded("Maximum pending worker tasks reached")
         }
-        if shouldSchedule { queue.async { self.drain() } }
+    }
+
+    private func resumeImport(_ reply: WorkerModuleLoader.Reply?) {
+        let work = event(
+            .evaluate { [realm] _ in
+                try realm.modules?.advance(reply)
+                return .undefined
+            }
+        )
+        // Reserve one slot for the loader's sole outstanding reply. Owner
+        // messages must never leave a module promise permanently unsettled.
+        _ = submit(work, reserved: true)
+    }
+
+    private func event(_ kind: WorkKind) -> Work {
+        Work(kind: kind) { [realm] result in
+            if case .failure(let error) = result { realm.report(error) }
+        }
+    }
+
+    private func submit(_ work: Work, reserved: Bool = false) -> Submission {
+        state.withLock { state -> Submission in
+            guard state.lifecycle == .active else { return .terminated }
+            guard
+                state.work.count < limits.maximumPendingTasks
+                    || (reserved && state.work.count == limits.maximumPendingTasks)
+            else { return .full }
+            state.work.append(work)
+            guard !state.draining else { return .accepted }
+            state.draining = true
+            queue.async { self.drain() }
+            return .accepted
+        }
     }
 
     /// Requests shutdown without waiting for the worker thread.
@@ -257,7 +281,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
     package var pendingTaskCount: Int { state.withLock { $0.work.count } }
 
-    private enum Submission { case schedule, accepted, full, terminated }
+    private enum Submission { case accepted, full, terminated }
 
     private enum Next {
         case work(Work)

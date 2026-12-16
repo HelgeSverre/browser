@@ -237,6 +237,12 @@ struct JavaScriptTests {
         let backing = try context.evaluate("bytes.buffer")
         try context.interpreter.detachArrayBuffer(backing)
         #expect(throws: JSError.self) { try context.bufferSourceBytes(view, operation: "test") }
+        #expect(throws: JSError.self) { try context.uint8ArrayByteLength(view, operation: "test") }
+        #expect(try context.bufferSourceBytes(view, operation: "test", detachedAsEmpty: true).isEmpty)
+        #expect(try context.uint8ArrayByteLength(view, operation: "test", detachedAsEmpty: true) == 0)
+        #expect(throws: JSError.self) {
+            try context.uint8ArrayByteLength(backing, operation: "test", detachedAsEmpty: true)
+        }
         #expect(throws: JSError.self) {
             try context.replaceUint8ArrayBytes([65], in: view, at: 0, operation: "test")
         }

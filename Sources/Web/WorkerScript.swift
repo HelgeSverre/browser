@@ -103,11 +103,25 @@ final class WorkerScriptFetch: Sendable {
         ready.signal()
     }
 
-    func load(_ operation: @escaping @Sendable () async throws -> Response) throws -> Response {
+    /// Synchronous imports and asynchronous graph fetches share one budget.
+    func fetch(_ operation: @Sendable () async throws -> Response) async throws -> Response {
         try state.withLock { state in
             guard !state.cancelled else { throw CancellationError() }
             guard state.requests > 0, state.bytes > 0 else { throw BrowserSessionError.responseTooLarge }
             state.requests -= 1
+        }
+        let response = try await operation()
+        try state.withLock { state in
+            guard !state.cancelled else { throw CancellationError() }
+            state.bytes -= response.data.count
+            guard state.bytes >= 0 else { throw BrowserSessionError.responseTooLarge }
+        }
+        return response
+    }
+
+    func load(_ operation: @escaping @Sendable () async throws -> Response) throws -> Response {
+        try state.withLock { state in
+            guard !state.cancelled else { throw CancellationError() }
             state.task = Task { [self] in
                 defer { ready.signal() }
                 do {
@@ -127,8 +141,6 @@ final class WorkerScriptFetch: Sendable {
             guard !state.cancelled else { throw CancellationError() }
             defer { state.result = nil }
             guard let response = try state.result?.get() else { throw CancellationError() }
-            state.bytes -= response.data.count
-            guard state.bytes >= 0 else { throw BrowserSessionError.responseTooLarge }
             return response
         }
     }
@@ -143,7 +155,8 @@ struct WorkerScript: Sendable {
     let policy: ScriptPolicy
     let imports: WorkerScriptFetch
 
-    func execute(in context: JSContext) throws -> JSValue {
+    func execute(in map: ModuleMap) throws -> JSValue {
+        let context = map.context
         installLocation(in: context)
         context.globalObject.defineAccessor("name") { [name = options.name] in .string(name) }
         context.setHostFunction("importScripts") { [weak context] arguments in
@@ -162,7 +175,14 @@ struct WorkerScript: Sendable {
             for url in urls {
                 let response: Response
                 do {
-                    response = try fetch(url, from: base, referrerPolicy: policy.referrerPolicy)
+                    response = try imports.load {
+                        try await fetch(
+                            url,
+                            kind: .classic(sameOriginOnly: false),
+                            from: base,
+                            referrerPolicy: policy.referrerPolicy
+                        )
+                    }
                 } catch {
                     throw JSHostException("NetworkError", "Cannot load imported script")
                 }
@@ -178,7 +198,6 @@ struct WorkerScript: Sendable {
             return .undefined
         }
         guard options.module else { return try context.evaluate(source, sourceName: base.absoluteString) }
-        let map = ModuleMap(context: context)
         try map.register(
             source,
             identity: identity,
@@ -187,7 +206,7 @@ struct WorkerScript: Sendable {
             policy: policy.referrerPolicy
         )
         try map.loadDependencies(of: identity) { url, parent in
-            try fetch(url, from: parent.base, referrerPolicy: parent.policy)
+            try imports.load { try await fetchModule(url, from: parent) }
         }
         return try map.moduleGraph().evaluate(identity)
     }
@@ -214,16 +233,27 @@ struct WorkerScript: Sendable {
         context.globalObject.defineAccessor("origin") { .string(origin?.serialized ?? "null") }
     }
 
-    private func fetch(_ url: URL, from parent: URL, referrerPolicy: ReferrerPolicy) throws -> Response {
-        let kind: ScriptKind = options.module ? .module(options.credentials) : .classic(sameOriginOnly: false)
-        let response = try imports.load {
+    func fetchModule(_ url: URL, from referrer: ModuleMap.Referrer) async throws -> Response {
+        try await fetch(
+            url,
+            kind: .module(referrer.credentials),
+            from: referrer.base,
+            referrerPolicy: referrer.policy
+        )
+    }
+
+    private func fetch(_ url: URL, kind: ScriptKind, from parent: URL, referrerPolicy: ReferrerPolicy)
+        async throws -> Response
+    {
+        let credentials: ScriptCredentials? = if case .module(let mode) = kind { mode } else { nil }
+        let response = try await imports.fetch {
             try await session.fetchScriptResource(
                 url,
                 from: base,
-                credentials: options.credentials,
+                credentials: credentials ?? .sameOrigin,
                 referrer: ScriptReferrer(parent, policy: referrerPolicy),
                 requestPolicy: policy.externalScriptRequestPolicy(for: kind),
-                opaqueImport: !options.module
+                opaqueImport: credentials == nil
             )
         }
         guard (200..<300).contains(response.status),
