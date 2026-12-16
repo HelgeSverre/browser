@@ -89,6 +89,7 @@ struct Edges {
 
 final class Box {
     let node: Node
+    let isGenerated: Bool
     let style: [String: String]
     var children: [Box] = []
     var display: String
@@ -155,8 +156,12 @@ final class Box {
         return hintSize
     }
 
-    init(node: Node, style: [String: String], parent: Box?, engine: Engine) {
+    init(
+        node: Node, style: [String: String], parent: Box?, engine: Engine,
+        isGenerated: Bool = false
+    ) {
         self.node = node
+        self.isGenerated = isGenerated
         viewport = engine.viewport
         display = style["display"] ?? "inline"
         let parentSize = parent?.fontSize ?? 16
@@ -293,13 +298,46 @@ final class Engine {
                 box.children = [build(Node(tag: "#text", data: control.label), parent: box)]
             }
         } else if box.display != "none", !box.isReplaced {
+            if let generated = buildGenerated("before", for: node, parent: box) {
+                box.children.append(generated)
+                box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
+            }
             for child in node.children where !["#comment","head","meta","link","style","script","template","title","base"].contains(child.tag) && child["hidden"] == nil {
                 let item = build(child, parent: box)
                 if item.display != "none" { box.children.append(item) }
             }
+            if let generated = buildGenerated("after", for: node, parent: box) {
+                box.children.append(generated)
+                box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
+            }
         }
         fixupTableChildren(of: box)
         return box
+    }
+
+    private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
+        let rules = sheet.match(node, pseudoElement: pseudoElement)
+        let style = sheet.style(for: rules, inheriting: parent.style)
+        guard let content = GeneratedContent.text(from: style["content"], attributes: node.attributes) else {
+            return nil
+        }
+        let generated = Node(tag: "#generated")
+        // The pseudo box is never inserted into `node.children`. Its private
+        // parent link lets existing inline interaction lookup reach the
+        // originating element without exposing generated content to DOM APIs.
+        generated.parent = node
+        let box = Box(
+            node: generated, style: style, parent: parent, engine: self, isGenerated: true)
+        box.hasViewportTypography = ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
+            let value = style[key]?.lowercased() ?? ""
+            return ["vw", "vh", "vmin", "vmax"].contains { value.contains($0) }
+        }
+        if !content.isEmpty {
+            let text = Node(tag: "#text", data: content)
+            text.parent = generated
+            box.children = [build(text, parent: box)]
+        }
+        return box.display == "none" ? nil : box
     }
 
     func prepare(_ box: Box, width: Double) {

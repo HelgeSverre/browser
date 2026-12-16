@@ -63,4 +63,13 @@ import Testing
         #expect(malformedList.style(for: node)["color"] == nil)
         #expect(resetList.style(for: node)["color"] == "green")
     }
+
+    @Test func pseudoElementsMatchTheOriginatingElementOnlyInTheirOwnCascade() {
+        let node = Node(tag: "a")
+        let sheet = StyleSheet("a { color: black } a::before { color:red; content:'x' } a:after { color:blue; content:'y' }", viewportWidth: 800)
+        #expect(sheet.style(for: node)["color"] == "black")
+        #expect(sheet.style(for: sheet.match(node, pseudoElement: "before"), inheriting: [:])["color"] == "red")
+        #expect(sheet.style(for: sheet.match(node, pseudoElement: "after"), inheriting: [:])["color"] == "blue")
+        #expect(!ElementSelector("a::before").matches(node))
+    }
 }

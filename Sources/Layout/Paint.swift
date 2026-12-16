@@ -59,7 +59,7 @@ extension Engine {
             }
             let rect = space.map(local)
             let bounds = space.snapped(local)
-            result.frames[ObjectIdentifier(box.node)] = rect
+            if !box.isGenerated { result.frames[ObjectIdentifier(box.node)] = rect }
             if ["hidden", "collapse"].contains(box["visibility"]) { return }
             interactions.record(box.node, bounds: rect)
             let start = commands.count

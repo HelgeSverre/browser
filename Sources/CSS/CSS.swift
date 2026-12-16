@@ -54,10 +54,15 @@ public struct StyleSheet: Sendable {
         fileprivate let inline: [Declaration]
     }
 
-    public func match(_ node: Node) -> MatchedRules {
+    /// Matches ordinary element rules or the generated pseudo-element attached
+    /// to this element. Generated boxes are layout artifacts, so selectors
+    /// continue to match the originating DOM node.
+    public func match(_ node: Node, pseudoElement: String? = nil) -> MatchedRules {
         MatchedRules(
-            rules: matchingRules(for: node).filter { $0.selector.matches(node) },
-            inline: node["style"].map(CSSParser.declarations) ?? [])
+            rules: matchingRules(for: node).filter {
+                $0.selector.pseudoElement == pseudoElement && $0.selector.matchesOriginating(node)
+            },
+            inline: pseudoElement == nil ? node["style"].map(CSSParser.declarations) ?? [] : [])
     }
 
     public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {

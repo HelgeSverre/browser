@@ -51,7 +51,9 @@ struct InteractionGeometry {
         for node in candidates {
             let id = ObjectIdentifier(node)
             guard let frame = rendered[id], !node.excludedFromInteraction else { continue }
-            let rects = frame.isEmpty ? fragments[id] ?? [] : [frame]
+            // Text fragments describe inline descendants more precisely than
+            // their parent's content box, including generated content.
+            let rects = fragments[id].flatMap { $0.isEmpty ? nil : $0 } ?? (frame.isEmpty ? [] : [frame])
             guard !rects.isEmpty else { continue }
             let href = node.tag == "a" ? node["href"] : nil
             let target = href == nil ? nil : node["target"]

@@ -34,6 +34,7 @@ struct Selector: Sendable {
     private var isValid: Bool { !components.isEmpty }
     let specificity: Int
     let indexKey: String
+    let pseudoElement: String?
 
     init(_ source: String) { self.init(source, depth: 0) }
 
@@ -53,11 +54,17 @@ struct Selector: Sendable {
         var parser = SelectorParser(input: Array(source), depth: depth)
         let parts = parser.parse()
         components = parts
+        pseudoElement = parser.pseudoElement
         indexKey = parts.last?.key ?? "*"
         specificity = parts.reduce(0) { $0 + $1.specificity }
     }
 
     func matches(_ node: Node, scope: Node? = nil) -> Bool {
+        guard pseudoElement == nil else { return false }
+        return matchesOriginating(node, scope: scope)
+    }
+
+    func matchesOriginating(_ node: Node, scope: Node? = nil) -> Bool {
         guard !components.isEmpty else { return false }
         var context = MatchContext(scope: scope)
         return matches(node, index: components.count - 1, context: &context)
@@ -189,6 +196,7 @@ private struct SelectorParser {
     let input: [Character]
     let depth: Int
     var index = 0
+    var pseudoElement: String?
     var next: Character? { index < input.count ? input[index] : nil }
 
     mutating func parse() -> [Compound] {
@@ -223,8 +231,10 @@ private struct SelectorParser {
                     let pseudoElement = take(":")
                     guard let name = identifier()?.lowercased() else { return [] }
                     if pseudoElement || ["before", "after", "first-line", "first-letter"].contains(name) {
-                        guard depth == 0, pseudoElements.contains(name), next != "(" else { return [] }
-                        part.conditions.append(.never)
+                        guard depth == 0, self.pseudoElement == nil,
+                              pseudoElements.contains(name), next != "("
+                        else { return [] }
+                        self.pseudoElement = name
                         part.specificity += 1
                     } else if take("(") {
                         guard let argument = argument() else { return [] }
@@ -260,6 +270,9 @@ private struct SelectorParser {
             parts.append(part)
             let end = index
             skipWhitespace()
+            // A pseudo-element terminates a selector. It cannot be followed
+            // by another compound selector or predicate.
+            if pseudoElement != nil, next != nil { return [] }
             if let combinator = next, ">+~".contains(combinator) {
                 relation = combinator
                 index += 1
