@@ -266,7 +266,8 @@ struct ProbeTests {
         let above = try pixel(bitmap, in: surface, x: 20, y: -4)
         #expect(delta(above, palette.window) <= 8, "above the surface: \(above)")
         #expect(delta(above, palette.accent) > 60, "above the surface: \(above)")
-        expectClose(try pixel(bitmap, in: surface, x: 20, y: 3), palette.accent, "the row's shown part")
+        // Sampled left of the title, whose glyph edges depend on the host's text rendering.
+        expectClose(try pixel(bitmap, in: surface, x: 12, y: 3), palette.accent, "the row's shown part")
         expectClose(try pixel(bitmap, in: surface, x: 0, y: 100), palette.outline, "ring over the rows")
         // The thumb is 3 wide, 2 in from the trailing edge, from 8 to 59 down at this offset.
         expectClose(
