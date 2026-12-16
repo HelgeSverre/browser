@@ -135,8 +135,9 @@ public class InteractiveView: KitView {
 }
 
 /// An `NSControl` with no cell. It inherits target-action, enabling and the key loop; the kit draws
-/// the title, image, focus glow and pressed state.
-public class KitControl: NSControl, ThemeFollowing {
+/// the title, image, focus glow and pressed state. A shell view subclasses it for a control the kit
+/// does not draw, overriding `refresh()` to apply its own resolved style.
+open class KitControl: NSControl, ThemeFollowing {
     /// Replaces the live pointer, focus and enabled state when set.
     public var interactionOverride: InteractionOverride? {
         didSet { needsDisplay = true }
@@ -208,7 +209,7 @@ public class KitControl: NSControl, ThemeFollowing {
     public override func updateLayer() { refresh() }
 
     /// Resolves the style for the current state and theme and applies it. Tests may call it directly.
-    public func refresh() {}
+    open func refresh() {}
 
     public func themeDidChange() { needsDisplay = true }
 
@@ -239,7 +240,7 @@ public class KitControl: NSControl, ThemeFollowing {
     /// Shows or hides the glow outside the control's edge. The glow is a view of its own, because
     /// AppKit owns the sublayers of a view that has subviews.
     /// `rect` is the part of the control the glow surrounds; nil means all of it.
-    func setGlow(_ color: RGBA?, cornerRadius: CGFloat, around rect: NSRect? = nil) {
+    public func setGlow(_ color: RGBA?, cornerRadius: CGFloat, around rect: NSRect? = nil) {
         guard let color else {
             glow.isHidden = true
             return

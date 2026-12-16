@@ -4,7 +4,7 @@ import CoreGraphics
 public enum Icon: CaseIterable, Sendable {
     case back, forward, reload, download, sidebar, more
     case search, star, close, plus, check, chevronRight, chevronDown
-    case folder, audio, appearance, tabs, bookmark, shield, history
+    case folder, audio, appearance, tabs, bookmark, shield, history, sliders
 
     /// The side of the box the paths are drawn in.
     public static let box: CGFloat = 24
@@ -47,6 +47,7 @@ public enum Icon: CaseIterable, Sendable {
         case .bookmark: PathData.path("M7 4h10v16l-5-4-5 4z")
         case .shield: PathData.path("M12 3l8 3v6c0 4.5-3.2 7.9-8 9-4.8-1.1-8-4.5-8-9V6z")
         case .history: PathData.path("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2")
+        case .sliders: PathData.path("M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4")
         }
     }
 

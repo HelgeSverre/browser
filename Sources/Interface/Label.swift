@@ -43,7 +43,7 @@ public final class Label: NSTextField, ThemeFollowing {
     }
 
     /// A font that replaces the style's font, for glyphs drawn as marks.
-    var fontOverride: NSFont? {
+    public var fontOverride: NSFont? {
         didSet { update() }
     }
 

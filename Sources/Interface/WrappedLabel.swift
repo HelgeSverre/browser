@@ -8,17 +8,17 @@ public protocol HeightForWidth {
 }
 
 /// Static text in a kit text style that wraps onto as many lines as its width needs.
-final class WrappedLabel: NSTextField {
-    var text: String {
+public final class WrappedLabel: NSTextField {
+    public var text: String {
         get { stringValue }
         set { stringValue = newValue }
     }
 
-    var ink: RGBA? {
+    public var ink: RGBA? {
         didSet { textColor = ink?.nsColor }
     }
 
-    init(style: TextStyle, alignment: NSTextAlignment = .natural) {
+    public init(style: TextStyle, alignment: NSTextAlignment = .natural) {
         super.init(frame: .zero)
         isEditable = false
         isSelectable = false
@@ -34,12 +34,12 @@ final class WrappedLabel: NSTextField {
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    public required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     /// The size of the text wrapped to a width that includes the cell's inset on both sides.
-    func size(forWidth width: CGFloat) -> NSSize {
+    public func size(forWidth width: CGFloat) -> NSSize {
         let size =
             cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: max(0, width), height: 10_000)) ?? .zero
         return NSSize(width: min(max(0, width), ceil(size.width)), height: ceil(size.height))
