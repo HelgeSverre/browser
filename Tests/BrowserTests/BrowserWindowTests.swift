@@ -40,7 +40,7 @@ extension ViewportTests {
         defer { for tab in browser.tabs { tab.close() } }
         let (window, front, control) = try await windowWithAFocusedControl(in: browser)
         front.addressText = "draft"
-        #expect(window.address.stringValue == "draft")
+        #expect(window.address.text == "draft")
 
         let behind = window.openTab(beside: front, selected: false)
         #expect(window.strip.selected == front.id)
@@ -58,11 +58,11 @@ extension ViewportTests {
 
         await settle(front)
         #expect(window.window?.firstResponder === front.viewport)
-        #expect(window.address.stringValue == "draft")
+        #expect(window.address.text == "draft")
         #expect(window.window?.title == "Control")
         #expect(front.title == "Control")
         #expect(front.viewport.focusedTargetID == control)
-        #expect(window.tabStrip.items.map(\.title) == ["Control", "answer=kept"])
+        #expect(window.tabStrip.titles == ["Control", "answer=kept"])
     }
 
     @Test func onlyTheSelectedTabMayMoveFocusToTheAddressFieldOrRejectInputAloud() async throws {
@@ -146,16 +146,16 @@ extension ViewportTests {
         }
         try type("first draft")
         let second = window.openTab(beside: first)
-        #expect(window.address.stringValue == "")
+        #expect(window.address.text == "")
         try type("second draft")
         #expect(first.addressText == "first draft")
         #expect(second.addressText == "second draft")
         window.showPreviousTab(nil)
         #expect(window.strip.selected == first.id)
-        #expect(window.address.stringValue == "first draft")
+        #expect(window.address.text == "first draft")
         #expect(window.window?.firstResponder is NSTextView)
         window.showNextTab(nil)
-        #expect(window.address.stringValue == "second draft")
+        #expect(window.address.text == "second draft")
 
         // Focus the user moved by hand, as a click on the page does, returns with the tab.
         #expect(window.window?.makeFirstResponder(second.viewport) == true)
@@ -180,7 +180,7 @@ extension ViewportTests {
         #expect(second.host == nil && second.viewport.superview == nil)
         #expect(!first.viewport.isHidden)
         #expect(window.window?.title == "First")
-        #expect(window.address.stringValue == "https://example.test/start")
+        #expect(window.address.text == "https://example.test/start")
         #expect(window.window?.firstResponder === first.viewport)
         window.closeTab(nil)
         #expect(browser.windows.isEmpty)
@@ -227,7 +227,7 @@ extension ViewportTests {
         window.moveTabLeft(nil)
         #expect(window.strip.tabs.map(\.id) == [second.id, first.id, third.id])
         #expect(window.strip.selected == first.id)
-        #expect(window.tabStrip.items.map(\.id) == [second.id, first.id, third.id])
+        #expect(window.tabStrip.tabIDs == [second.id, first.id, third.id])
         #expect(window.tabStrip.selected == first.id)
     }
 
@@ -252,7 +252,7 @@ extension ViewportTests {
         #expect(!viewport.isHidden)
         #expect(target.window?.firstResponder === viewport)
         #expect(target.window?.title == "Control")
-        #expect(target.address.stringValue == "https://example.test/control")
+        #expect(target.address.text == "https://example.test/control")
         #expect(tab.title == "Control")
         #expect(tab.current?.path == "/control")
         #expect(viewport.focusedTargetID == control)
@@ -291,5 +291,225 @@ extension ViewportTests {
             .filter { !$0.keyEquivalent.isEmpty }
             .map { "\($0.keyEquivalentModifierMask.rawValue):\($0.keyEquivalent)" }
         #expect(Set(keys).count == keys.count)
+    }
+}
+
+/// What automation sees of one element.
+private struct Seen: Equatable, CustomStringConvertible {
+    var identifier: String
+    var role: NSAccessibility.Role?
+    var label: String
+
+    var description: String { "\(identifier) \(role?.rawValue ?? "-") \"\(label)\"" }
+}
+
+extension ViewportTests {
+    /// The elements assistive technology meets directly below `element`, in its order.
+    private func children(of element: NSObject) -> [NSObject] {
+        let all = (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []
+        return NSAccessibility.unignoredChildren(from: all).compactMap { $0 as? NSObject }
+    }
+
+    private func seen(_ element: NSObject) -> Seen {
+        let item = element as? NSAccessibilityProtocol
+        return Seen(
+            identifier: item?.accessibilityIdentifier() ?? "",
+            role: item?.accessibilityRole(),
+            label: item?.accessibilityLabel() ?? ""
+        )
+    }
+
+    @Test func theAccessibilityTreeNamesEveryShellControlInReadingOrder() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let first = browser.openTab()
+        let window = try #require(first.host as? BrowserWindow)
+        first.addressText = "https://example.test/start"
+        first.go()
+        await first.loading?.value
+        let second = window.openTab(beside: first)
+        second.addressText = "draft"
+
+        let root = try #require(window.window?.contentView)
+        let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
+        #expect(regions.map { seen($0).identifier } == ["tab-strip", "toolbar", "page-container"])
+        let strip = regions[0]
+        let toolbar = regions[1]
+        #expect(seen(strip) == Seen(identifier: "tab-strip", role: .tabGroup, label: "Tabs"))
+        #expect(seen(toolbar) == Seen(identifier: "toolbar", role: .toolbar, label: "Toolbar"))
+        #expect(seen(regions[2]) == Seen(identifier: "page-container", role: .group, label: "Page"))
+
+        let stripItems = children(of: strip)
+        #expect(
+            stripItems.map(seen) == [
+                Seen(identifier: "tab-1", role: .radioButton, label: "First"),
+                Seen(identifier: "tab-2", role: .radioButton, label: "New Tab"),
+                Seen(identifier: "new-tab", role: .button, label: "New Tab"),
+                Seen(identifier: "tab-search", role: .button, label: "Search Tabs"),
+            ]
+        )
+        let tabItems = stripItems.prefix(2).compactMap { $0 as? NSAccessibilityProtocol }
+        #expect(tabItems.map { $0.accessibilitySubrole() } == [.tabButtonSubrole, .tabButtonSubrole])
+        #expect(tabItems.map { $0.accessibilityValue() as? Int } == [0, 1])
+        #expect((strip as? NSAccessibilityProtocol)?.accessibilityValue() as? String == "New Tab")
+
+        #expect(
+            children(of: toolbar).map(seen) == [
+                Seen(identifier: "back", role: .button, label: "Back"),
+                Seen(identifier: "forward", role: .button, label: "Forward"),
+                Seen(identifier: "reload", role: .button, label: "Reload"),
+                Seen(identifier: "address-bar", role: .group, label: "Address bar"),
+                Seen(identifier: "downloads", role: .button, label: "Downloads"),
+                Seen(identifier: "bookmarks-panel-toggle", role: .button, label: "Bookmarks Panel"),
+                Seen(identifier: "menu", role: .button, label: "Menu"),
+            ]
+        )
+        let enabled = children(of: toolbar).map { ($0 as? NSAccessibilityProtocol)?.isAccessibilityEnabled() }
+        #expect(enabled == [false, false, true, true, false, false, true])
+        let bar = children(of: toolbar)[3]
+        #expect(
+            children(of: bar).map(seen) == [
+                Seen(identifier: "address-field", role: .textField, label: "Address"),
+                Seen(identifier: "bookmark-star", role: .button, label: "Bookmark This Page"),
+            ]
+        )
+        let field = children(of: bar)[0] as? NSAccessibilityProtocol
+        #expect(field?.accessibilityValue() as? String == "draft")
+
+        // Pressing a tab selects it, and its Close action closes it, with no pointer involved.
+        #expect(tabItems[0].accessibilityPerformPress())
+        #expect(window.strip.selected == first.id)
+        #expect((strip as? NSAccessibilityProtocol)?.accessibilityValue() as? String == "First")
+        #expect(field?.accessibilityValue() as? String == "https://example.test/start")
+        let close = try #require(tabItems[1].accessibilityCustomActions()?.first { $0.name == "Close" })
+        #expect(close.handler?() == true)
+        #expect(browser.tabs == [first])
+        #expect(children(of: strip).map { seen($0).identifier } == ["tab-1", "new-tab", "tab-search"])
+    }
+}
+
+extension ViewportTests {
+    private func press(
+        _ type: NSEvent.EventType,
+        in view: NSView,
+        at point: CGPoint,
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try #require(
+            NSEvent.mouseEvent(
+                with: type,
+                location: view.convert(point, to: nil),
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: view.window?.windowNumber ?? 0,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            )
+        )
+    }
+
+    @Test func aPressSelectsATabAndAPressOnItsCloseMarkClosesItOnRelease() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let first = browser.openTab()
+        let window = try #require(first.host as? BrowserWindow)
+        let second = window.openTab(beside: first)
+        let strip = window.tabStrip
+        let frame = try #require(strip.frame(of: first.id))
+        #expect(
+            strip.hitTest(strip.convert(CGPoint(x: frame.midX, y: frame.midY), to: strip.superview)) === strip
+        )
+
+        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: CGPoint(x: frame.midX, y: frame.midY)))
+        #expect(window.strip.selected == first.id)
+
+        // The close mark sits at the trailing end of the selected tab. The strip follows the press
+        // in a loop of its own, so the drag and the release are handed to it here.
+        let mark = CGPoint(x: frame.maxX - 15, y: frame.midY)
+        var pending = [
+            try press(.leftMouseDragged, in: strip, at: mark),
+            try press(.leftMouseUp, in: strip, at: mark),
+        ]
+        strip.nextPointerEvent = { pending.isEmpty ? nil : pending.removeFirst() }
+        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: mark))
+        #expect(pending.isEmpty)
+        #expect(browser.tabs == [second])
+        #expect(strip.tabIDs == [second.id])
+
+        // A release away from the mark keeps the tab.
+        let other = try #require(strip.frame(of: second.id))
+        let away = CGPoint(x: other.midX, y: other.midY)
+        let remaining = CGPoint(x: other.maxX - 15, y: other.midY)
+        pending = [try press(.leftMouseUp, in: strip, at: away)]
+        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: remaining))
+        #expect(browser.tabs == [second])
+    }
+
+    @Test func theTabMenuActsOnTheTabItWasOpenedFor() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let first = browser.openTab()
+        let window = try #require(first.host as? BrowserWindow)
+        let second = window.openTab(beside: first)
+        #expect(window.tabMenu(for: nil).items.map(\.title) == ["New Tab"])
+        let menu = window.tabMenu(for: first.id)
+        #expect(menu.items.map(\.title) == ["New Tab", "", "Close Tab", "Move Tab to New Window"])
+        #expect(window.strip.selected == second.id)
+        menu.performActionForItem(at: 3)
+        #expect(browser.windows.count == 2)
+        #expect(first.host !== window && first.host != nil)
+        window.tabMenu(for: second.id).performActionForItem(at: 2)
+        #expect(browser.tabs == [first])
+    }
+
+    @Test func theStripSitsInTheMeasuredTitleBarOfAWindowTheSystemCannotMoveByItself() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let controller = try #require(tab.host as? BrowserWindow)
+        let window = try #require(controller.window as? ChromeWindow)
+        #expect(window.styleMask.contains(.fullSizeContentView))
+        #expect(window.toolbarStyle == .unifiedCompact)
+        #expect(!window.isMovable)
+        #expect(window.titleVisibility == .hidden)
+        #expect(window.tabbingMode == .disallowed)
+
+        let content = try #require(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let expected = ChromeLayout.frames(
+            size: content.bounds.size,
+            stripHeight: window.frame.height - window.contentLayoutRect.height,
+            leadingInset: window.leadingInset,
+            position: .hidden,
+            fullScreen: false
+        )
+        #expect(expected.strip.height > 0)
+        #expect(expected.strip.minX > ChromeLayout.edgeInset)
+        #expect(controller.tabStrip.frame == expected.strip)
+        #expect(controller.toolbar.frame == expected.toolbar)
+        #expect(tab.viewport.superview?.frame == expected.page)
+        #expect(tab.viewport.frame.size == expected.page.size)
+
+        // The system may report a taller minimum under the toolbar; it never reports a smaller one.
+        #expect(window.minSize.width == 480 && window.minSize.height >= 600)
+        let options = controller.window(window, willUseFullScreenPresentationOptions: [.fullScreen])
+        #expect(options == [.fullScreen, .autoHideMenuBar, .autoHideToolbar])
+    }
+
+    @Test(
+        arguments: [
+            (nil, WindowChrome.DoubleClickAction.zoom),
+            ("Maximize", .zoom),
+            ("Minimize", .miniaturize),
+            ("None", .none),
+        ] as [(String?, WindowChrome.DoubleClickAction)]
+    )
+    func aDoubleClickOnEmptyChromeFollowsTheSystemSetting(
+        preference: String?,
+        action: WindowChrome.DoubleClickAction
+    ) {
+        #expect(WindowChrome.DoubleClickAction(preference: preference) == action)
     }
 }

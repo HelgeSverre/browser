@@ -25,6 +25,8 @@ final class Browser: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Until the profile supplies the colour mode, a launch argument may choose it.
+        ThemeBridge.apply(ThemeBridge.colorMode(in: CommandLine.arguments))
         let menus = MenuCommands.mainMenu()
         NSApp.mainMenu = menus.main
         NSApp.windowsMenu = menus.window

@@ -58,6 +58,22 @@ enum MenuCommands {
         return command.isEnabled?(window) ?? true
     }
 
+    /// The window's own commands as one menu, for the toolbar's menu button.
+    static func actionsMenu() -> NSMenu {
+        let menu = NSMenu()
+        for group in [MenuCommand.Menu.file, .go, .window] {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            for command in all where command.menu == group && !command.isHiddenAlternate {
+                guard let action = command.action else {
+                    menu.addItem(.separator())
+                    continue
+                }
+                menu.addItem(withTitle: command.title, action: action, keyEquivalent: "")
+            }
+        }
+        return menu
+    }
+
     /// The menu bar, with the menus in `Menu` order and each menu's items in table order.
     static func mainMenu() -> (main: NSMenu, window: NSMenu?) {
         let main = NSMenu()

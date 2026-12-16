@@ -1,0 +1,169 @@
+import AppKit
+import Interface
+
+/// A window whose title bar holds the tab strip. The system still owns the traffic lights: an
+/// empty compact toolbar gives the title bar its height and keeps the lights centred in it.
+@MainActor
+final class ChromeWindow: NSWindow {
+    /// Receives right clicks inside its bounds. The toolbar view over the title bar swallows
+    /// them before any content view is asked.
+    weak var rightClickTarget: NSView?
+    private var windowedStripHeight: CGFloat = 0
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .rightMouseDown, let target = rightClickTarget, !target.isHiddenOrHasHiddenAncestor,
+            target.bounds.contains(target.convert(event.locationInWindow, from: nil))
+        {
+            target.rightMouseDown(with: event)
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    var isFullScreen: Bool { styleMask.contains(.fullScreen) }
+
+    /// The title-bar height. A full-screen window hides its title bar, so the strip keeps the
+    /// height it had before.
+    var stripHeight: CGFloat {
+        let measured = frame.height - contentLayoutRect.height
+        if !isFullScreen, measured > 0 { windowedStripHeight = measured }
+        return windowedStripHeight > 0 ? windowedStripHeight : measured
+    }
+
+    /// Where content may start after the traffic lights.
+    var leadingInset: CGFloat {
+        guard let zoom = standardWindowButton(.zoomButton), let container = zoom.superview else {
+            return ChromeLayout.edgeInset
+        }
+        return container.convert(zoom.frame, to: nil).maxX + WindowChrome.spaceAfterButtons
+    }
+}
+
+@MainActor
+enum WindowChrome {
+    static let minimumSize = NSSize(width: 480, height: 600)
+    static let spaceAfterButtons: CGFloat = 8
+    /// The toolbar hides with the menu bar, so nothing covers the content of a full-screen window.
+    static let fullScreenOptions: NSApplication.PresentationOptions = [
+        .fullScreen, .autoHideMenuBar, .autoHideToolbar,
+    ]
+
+    static func makeWindow(size: NSSize) -> ChromeWindow {
+        NSWindow.allowsAutomaticWindowTabbing = false
+        let window = ChromeWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        let toolbar = NSToolbar(identifier: "chrome")
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unifiedCompact
+        // The system would move the window for a press on a tab as well. Every move goes
+        // through `performDrag` from empty space instead.
+        window.isMovable = false
+        window.minSize = minimumSize
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        return window
+    }
+
+    enum DoubleClickAction: Equatable {
+        case zoom, miniaturize, none
+
+        /// The action for the system's "double-click a window's title bar" setting.
+        init(preference: String?) {
+            switch preference {
+            case "Minimize": self = .miniaturize
+            case "None": self = .none
+            default: self = .zoom
+            }
+        }
+    }
+
+    /// A press on empty strip or toolbar space: a double-click follows the system setting, and
+    /// anything else may become a window drag.
+    static func mouseDownOnEmptySpace(_ event: NSEvent, in window: NSWindow) {
+        guard event.clickCount == 2 else {
+            window.performDrag(with: event)
+            return
+        }
+        let preference = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")
+        switch DoubleClickAction(preference: preference) {
+        case .zoom: window.zoom(nil)
+        case .miniaturize: window.miniaturize(nil)
+        case .none: break
+        }
+    }
+}
+
+/// The window's content below the theme root: it paints the window colour, places the strip, the
+/// toolbar and the page from `ChromeLayout`, and turns presses on its empty space into drags.
+@MainActor
+final class ChromeView: NSView {
+    private let strip: NSView
+    private let toolbar: NSView
+    private let pages: NSView
+    private let separator = Separator()
+    var position = ChromeLayout.Position.hidden {
+        didSet { needsLayout = true }
+    }
+    private(set) var arrangement: ChromeLayout?
+
+    init(strip: NSView, toolbar: NSView, pages: NSView) {
+        self.strip = strip
+        self.toolbar = toolbar
+        self.pages = pages
+        super.init(frame: .zero)
+        wantsLayer = true
+        // In reading order, which is also the order assistive technology meets them.
+        for view in [strip, toolbar, separator, pages] { addSubview(view) }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        let color = interfaceTheme.palette.window
+        layer?.backgroundColor = color.cgColor
+        window?.backgroundColor = color.nsColor
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        guard let window = window as? ChromeWindow else { return }
+        let frames = ChromeLayout.frames(
+            size: bounds.size,
+            stripHeight: window.stripHeight,
+            leadingInset: window.leadingInset,
+            position: ChromeLayout.supported(position),
+            fullScreen: window.isFullScreen
+        )
+        arrangement = frames
+        strip.frame = frames.strip
+        toolbar.frame = frames.toolbar
+        separator.frame = frames.separator
+        pages.frame = frames.page
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        WindowChrome.mouseDownOnEmptySpace(event, in: window)
+    }
+}

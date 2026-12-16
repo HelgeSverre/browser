@@ -1,4 +1,5 @@
 import AppKit
+import Interface
 import Networking
 import Workspace
 
@@ -6,6 +7,18 @@ import Workspace
 /// background tab still loads and lays out at the real width.
 @MainActor
 final class PageContainer: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityIdentifier("page-container")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "Page" }
+    override func isAccessibilityEnabled() -> Bool { true }
+
     func add(_ viewport: Viewport) {
         viewport.translatesAutoresizingMaskIntoConstraints = true
         viewport.autoresizingMask = [.width, .height]
@@ -19,7 +32,7 @@ final class PageContainer: NSView {
 /// the single address field, keyboard focus and the title. Tabs report changes and the window
 /// applies them only for the selected tab.
 @MainActor
-final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDelegate, NSMenuItemValidation,
+final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValidation,
     TabHost
 {
     private weak var browser: Browser?
@@ -29,10 +42,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
     var selectedTab: BrowserTab? { strip.selected.flatMap { tabs[$0] } }
     /// The tab whose viewport is visible. It differs from `selectedTab` only inside `present()`.
     private var shown: BrowserTab?
-    let address = NSTextField()
-    let tabStrip = PlainTabStrip()
-    private let back = NSButton()
-    private let forward = NSButton()
+    let tabStrip = TabStripView()
+    let toolbar = ToolbarView()
+    var address: AddressField { toolbar.address }
     private let pages = PageContainer()
     /// How the user learns that the selected tab refused an address.
     var onRejectedInput: () -> Void = { NSSound.beep() }
@@ -138,70 +150,39 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
     init(browser: Browser, session: BrowserSession) {
         self.browser = browser
         self.session = session
-        NSWindow.allowsAutomaticWindowTabbing = false
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 940),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
+        let window = WindowChrome.makeWindow(size: NSSize(width: 1280, height: 900))
         super.init(window: window)
         window.delegate = self
         window.title = "New Tab"
-        window.minSize = NSSize(width: 360, height: 240)
-        window.isReleasedWhenClosed = false
-        window.tabbingMode = .disallowed
         configureControls(in: window)
-        window.initialFirstResponder = address
+        window.initialFirstResponder = address.keyView
     }
 
     required init?(coder: NSCoder) { nil }
 
-    private func configureControls(in window: NSWindow) {
-        let refresh = NSButton()
-        for (button, symbol, title, selector) in [
-            (back, "chevron.left", "Back", #selector(goBack(_:))),
-            (forward, "chevron.right", "Forward", #selector(goForward(_:))),
-            (refresh, "arrow.clockwise", "Reload", #selector(reload(_:))),
-        ] {
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-            button.bezelStyle = .toolbar
+    private func configureControls(in window: ChromeWindow) {
+        for button in [toolbar.back, toolbar.forward, toolbar.reload, tabStrip.newTab] {
             button.target = self
-            button.action = selector
-            button.toolTip = title
-            button.isEnabled = button === refresh
         }
-        address.placeholderString = "Enter a web address"
-        address.bezelStyle = .roundedBezel
-        address.delegate = self
-        address.target = self
-        address.action = #selector(commitAddress)
-        address.lineBreakMode = .byTruncatingTail
-        address.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        address.onChange = { [weak self] text in self?.shown?.addressText = text }
+        address.onCommit = { [weak self] in self?.shown?.go() }
+        address.onLeave = { [weak self] direction in self?.moveFocusIntoPage(direction) ?? false }
         tabStrip.onSelect = { [weak self] id in self?.update { $0.select(id) } }
-        let bar = NSStackView(views: [back, forward, refresh, address])
-        bar.orientation = .horizontal
-        bar.spacing = 6
-        let root = NSView()
-        window.contentView = root
-        for view in [tabStrip, bar, pages] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(view)
+        tabStrip.onClose = { [weak self] id in
+            if let tab = self?.tabs[id] { self?.close(tab) }
         }
-        NSLayoutConstraint.activate([
-            tabStrip.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
-            tabStrip.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
-            tabStrip.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),
-            bar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
-            bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
-            bar.topAnchor.constraint(equalTo: tabStrip.bottomAnchor, constant: 6),
-            pages.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 8),
-            pages.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            pages.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            pages.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-        ])
+        tabStrip.onContextMenu = { [weak self] id, event in
+            guard let self else { return }
+            NSMenu.popUpContextMenu(tabMenu(for: id), with: event, for: tabStrip)
+        }
+        window.rightClickTarget = tabStrip
+        let root = ThemeBridge.installRoot(in: window)
+        let chrome = ChromeView(strip: tabStrip, toolbar: toolbar, pages: pages)
+        chrome.frame = root.bounds
+        chrome.autoresizingMask = [.width, .height]
+        root.addSubview(chrome)
         // A tab added before the window is shown must already see the page size.
-        root.layoutSubtreeIfNeeded()
+        chrome.layoutSubtreeIfNeeded()
     }
 
     // MARK: - Tabs
@@ -276,7 +257,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
         next.viewport.isHidden = false
         if window?.isKeyWindow == true { next.viewport.windowDidBecomeKey() }
         next.viewport.resumeFocus()
-        address.stringValue = next.addressText
+        address.text = next.addressText
         window?.title = next.title
         refreshControls()
         applyFocus(of: next)
@@ -286,7 +267,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
     private func conceal(_ tab: BrowserTab) {
         if window?.firstResponder === tab.viewport {
             tab.focus = .page
-        } else if address.currentEditor() != nil {
+        } else if address.isEditing {
             tab.focus = .address
         }
         tab.viewport.suspendFocus()
@@ -297,37 +278,52 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
     private func applyFocus(of tab: BrowserTab) {
         switch tab.focus {
         case .page: window?.makeFirstResponder(tab.viewport)
-        case .address: address.selectText(nil)
+        case .address: address.selectAll()
         }
     }
 
     private func refreshStrip() {
         tabStrip.show(
-            strip.tabs.compactMap { entry in
-                tabs[entry.id].map { PlainTabStrip.Item(id: entry.id, title: $0.title) }
-            },
-            selected: strip.selected
+            runs: strip.runs,
+            selected: strip.selected,
+            content: tabs.mapValues { TabStripView.Content(title: $0.title, isLoading: $0.load == .loading) }
         )
     }
 
     private func refreshControls() {
-        back.isEnabled = shown?.canGoBack == true
-        forward.isEnabled = shown?.canGoForward == true
+        toolbar.back.isEnabled = shown?.canGoBack == true
+        toolbar.forward.isEnabled = shown?.canGoForward == true
         #if DEBUG
             address.toolTip = shown?.diagnostics
         #endif
+    }
+
+    /// The menu for a right click on a tab, or on empty strip when `id` is nil.
+    func tabMenu(for id: TabID?) -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = id.flatMap { tabs[$0] }
+        }
+        add("New Tab", #selector(newTab(_:)))
+        guard id.flatMap({ tabs[$0] }) != nil else { return menu }
+        menu.addItem(.separator())
+        add("Close Tab", #selector(closeTabFromMenu(_:)))
+        add("Move Tab to New Window", #selector(moveTabFromMenu(_:)))
+        return menu
     }
 
     // MARK: - TabHost
 
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change) {
         guard tabs[tab.id] === tab else { return }
-        if change == .title { refreshStrip() }
+        if change == .title || change == .load { refreshStrip() }
         guard tab === shown else { return }
         switch change {
         case .title: window?.title = tab.title
         case .address:
-            if address.stringValue != tab.addressText { address.stringValue = tab.addressText }
+            address.text = tab.addressText
         case .focus: applyFocus(of: tab)
         case .history, .load: refreshControls()
         }
@@ -359,17 +355,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
 
     func windowDidBecomeKey(_ notification: Notification) { shown?.viewport.windowDidBecomeKey() }
 
-    func controlTextDidChange(_ notification: Notification) {
-        shown?.addressText = address.stringValue
+    func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
+    ) -> NSApplication.PresentationOptions {
+        WindowChrome.fullScreenOptions
     }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        let direction: KeyboardNavigation.FocusDirection
-        switch selector {
-        case #selector(NSResponder.insertTab(_:)): direction = .forward
-        case #selector(NSResponder.insertBacktab(_:)): direction = .backward
-        default: return false
-        }
+    /// Tab from the address field goes to the first or last control of the selected page.
+    private func moveFocusIntoPage(_ direction: KeyboardNavigation.FocusDirection) -> Bool {
         guard let viewport = shown?.viewport, let frame = viewport.frameData,
             window?.makeFirstResponder(viewport) == true
         else { return false }
@@ -377,12 +371,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
         return true
     }
 
-    @objc private func commitAddress() { shown?.go() }
-
     // MARK: - Commands
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        MenuCommands.isEnabled(item.action, in: self)
+        if item.action == #selector(moveTabFromMenu(_:)) { return tabs.count > 1 }
+        return MenuCommands.isEnabled(item.action, in: self)
     }
 
     func canMoveSelectedTab(by offset: Int) -> Bool {
@@ -413,7 +406,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSTextFieldDele
     }
     @objc func openLocation(_ sender: Any?) {
         shown?.focus = .address
-        address.selectText(nil)
+        address.selectAll()
+    }
+    @objc private func closeTabFromMenu(_ item: NSMenuItem) {
+        if let tab = item.representedObject as? BrowserTab { close(tab) }
+    }
+    @objc private func moveTabFromMenu(_ item: NSMenuItem) {
+        if tabs.count > 1, let tab = item.representedObject as? BrowserTab { browser?.moveToNewWindow(tab) }
     }
     @objc func reload(_ sender: Any?) { shown?.reload() }
     @objc func goBack(_ sender: Any?) { shown?.previous() }

@@ -1,0 +1,83 @@
+import AppKit
+import Interface
+
+/// The bar under the strip: navigation, the address field, and the buttons for what is to come.
+/// Presses on its empty space reach the chrome view, which drags the window.
+@MainActor
+final class ToolbarView: NSView {
+    let back = IconButton(.back, label: "Back")
+    let forward = IconButton(.forward, label: "Forward")
+    let reload = IconButton(.reload, label: "Reload")
+    let address = AddressField()
+    let downloads = IconButton(.download, label: "Downloads")
+    let bookmarksPanel = IconButton(.sidebar, label: "Bookmarks Panel")
+    let more = IconButton(.more, label: "Menu")
+
+    init() {
+        super.init(frame: .zero)
+        back.action = #selector(BrowserWindow.goBack(_:))
+        forward.action = #selector(BrowserWindow.goForward(_:))
+        reload.action = #selector(BrowserWindow.reload(_:))
+        back.isEnabled = false
+        forward.isEnabled = false
+        downloads.isEnabled = false
+        downloads.toolTip = "Downloads are not available yet"
+        // The bookmarks panel arrives with the bookmarks themselves.
+        bookmarksPanel.isEnabled = false
+        more.onPress = { [weak self] in self?.showMenu() }
+        for view in ordered { addSubview(view) }
+        setAccessibilityIdentifier("toolbar")
+        for (button, identifier) in [
+            (back, "back"), (forward, "forward"), (reload, "reload"), (downloads, "downloads"),
+            (bookmarksPanel, "bookmarks-panel-toggle"), (more, "menu"),
+        ] {
+            button.setAccessibilityIdentifier(identifier)
+        }
+    }
+
+    /// The controls as they read from the leading edge.
+    private var ordered: [NSView] { [back, forward, reload, address, downloads, bookmarksPanel, more] }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .toolbar }
+    override func accessibilityLabel() -> String? { "Toolbar" }
+    override func isAccessibilityEnabled() -> Bool { true }
+    override func accessibilityChildren() -> [Any]? { ordered }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func layout() {
+        super.layout()
+        let side = IconButton.Size.toolbar.side
+        let y = ((bounds.height - side) / 2).rounded()
+        var x = Space.x10
+        for button in [back, forward, reload] {
+            button.frame = NSRect(x: x, y: y, width: side, height: side)
+            x += side + Space.x4
+        }
+        var end = bounds.width - Space.x10
+        for button in [more, bookmarksPanel, downloads] {
+            button.frame = NSRect(x: end - side, y: y, width: side, height: side)
+            end -= side + Space.x4
+        }
+        // The field keeps six points of margin beside the buttons' gap.
+        let start = x + Space.x6
+        address.frame = NSRect(
+            x: start,
+            y: ((bounds.height - AddressField.height) / 2).rounded(),
+            width: max(0, end - Space.x6 - start),
+            height: AddressField.height
+        )
+    }
+
+    private func showMenu() {
+        MenuCommands.actionsMenu().popUp(
+            positioning: nil,
+            at: NSPoint(x: 0, y: -Space.x4),
+            in: more
+        )
+    }
+}
