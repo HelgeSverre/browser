@@ -15,6 +15,27 @@ struct StyleSheetTests {
         #expect(sheet.style(for: node)["color"] == "green")
     }
 
+    @Test func insetClipPathRejectsUnsupportedAndMalformedValues() {
+        let sheet = StyleSheet(
+            """
+            div {
+                clip-path: content-box inset(2px 15% 4px -1em);
+                clip-path: inset(1px, 2px);
+                clip-path: inset(2 1px);
+                clip-path: inset(calc(2px + 1));
+                clip-path: inset(0) margin-box padding-box;
+                clip-path: circle(20px);
+            }
+            """,
+            viewportWidth: 80
+        )
+        #expect(sheet.style(for: Node(tag: "div"))["clip-path"] == "content-box inset(2px 15% 4px -1em)")
+        #expect(StyleSheet.supports("clip-path: inset(0 calc(25% - 2px)) half-border-box"))
+        #expect(!StyleSheet.supports("clip-path: inset()"))
+        #expect(!StyleSheet.supports("clip-path: inset(0 1px 2px 3px 4px)"))
+        #expect(!StyleSheet.supports("clip-path: inset(0 round 4px)"))
+    }
+
     @Test func invalidDeclarationsLeaveThePreviousValueInTheCascade() {
         let sheet = StyleSheet(
             """

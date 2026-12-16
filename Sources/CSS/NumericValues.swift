@@ -125,6 +125,9 @@ enum CSSPropertyValue {
             }
             if name == "caret-color", lower == "auto" { return lower }
             return serializedCSSColor(input)
+        case "clip-path":
+            if input.lowercased() == "none" { return "none" }
+            return CSSInsetClipPath(input) == nil ? nil : input
         case "background-image":
             return normalizedBackgroundImages(input)
         case "transform":

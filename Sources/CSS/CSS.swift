@@ -1452,7 +1452,7 @@ func isLengthOrPercentage(_ token: String, allowNegative: Bool = true) -> Bool {
 }
 
 /// Clockwise from the top edge for sides or the top-left for corners.
-private func expandedQuad(_ values: [String]) -> [String] {
+func expandedQuad(_ values: [String]) -> [String] {
     let first = values[0]
     let second = values.count > 1 ? values[1] : first
     return [first, second, values.count > 2 ? values[2] : first, values.count > 3 ? values[3] : second]
