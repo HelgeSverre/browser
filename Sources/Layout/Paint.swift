@@ -72,7 +72,7 @@ extension Engine {
             _ box: Box,
             at point: CGPoint,
             in parent: PaintSpace,
-            clippingTo hitClip: CGRect = canvas,
+            clippingTo hitClip: HitClip = HitClip(bounds: canvas),
             inheritedCursor: String = "",
             inheritedPointerEvents: String = "",
             inheritedVisibility: String = "",
@@ -102,11 +102,13 @@ extension Engine {
                 )
             }
             if ["hidden", "collapse"].contains(visibility) { return }
+            let radii = box.cornerRadii(in: rect.size)
             if !box.isGenerated {
                 interactions.recordHit(
                     box.node,
                     bounds: rect,
                     clippingTo: hitClip,
+                    radii: radii,
                     cursor: cursor,
                     pointerEvents: pointerEvents
                 )
@@ -118,12 +120,8 @@ extension Engine {
                     commands.isolate(effects, from: start, clippedTo: canvas)
                 }
             }
-            let radius = min(
-                min(rect.width, rect.height) / 2,
-                box.value("border-radius", rect.width) ?? 0
-            )
             if !rect.isEmpty {
-                let shadows = box.shadows(in: bounds, radius: radius)
+                let shadows = box.shadows(in: bounds, radii: radii)
                 for shadow in shadows where !shadow.inset {
                     let margin = shadow.blur * 1.5
                     if shadow.silhouette.insetBy(dx: -margin, dy: -margin).intersects(canvas) {
@@ -132,12 +130,12 @@ extension Engine {
                 }
                 if bounds.intersects(canvas) {
                     if box !== canvasSource {
-                        paintBackground(box, rect: local, in: space, radius: radius, commands: &commands)
+                        paintBackground(box, rect: local, in: space, radii: radii, commands: &commands)
                     }
                     for shadow in shadows where shadow.inset { commands.append(.shadow(shadow)) }
                     box.paintBorder(
                         in: bounds,
-                        radius: radius,
+                        radii: radii,
                         viewport: canvas,
                         scale: scale,
                         commands: &commands
@@ -149,10 +147,14 @@ extension Engine {
             }
             let content = box.contentBox(in: local)
             let origin = space.map(content).origin
-            let clip =
-                box.clipsContents || box.isReplaced && radius > 0
-            let contentClip = clip ? hitClip.intersection(rect) : hitClip
-            if clip { commands.append(.clip(bounds, radius: radius)) }
+            let clip = box.clipsContents || box.isReplaced && radii != .zero
+            var contentClip = hitClip
+            if clip {
+                let area = box.isReplaced ? content : local.inset(by: box.border)
+                let innerRadii = radii.inset(from: local, to: area)
+                commands.append(.clip(space.snapped(area), radii: innerRadii))
+                contentClip = hitClip.intersecting(space.map(area), radii: innerRadii)
+            }
             func paintContents() {
                 for (fragment, target) in box.interactionFragments {
                     let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
@@ -235,7 +237,7 @@ extension Engine {
                     child,
                     at: fixed ? .zero : content.origin,
                     in: fixed ? viewportSpace : space,
-                    clippingTo: fixed ? canvas : contentClip,
+                    clippingTo: fixed ? HitClip(bounds: canvas) : contentClip,
                     inheritedCursor: cursor,
                     inheritedPointerEvents: pointerEvents,
                     inheritedVisibility: visibility,
@@ -268,7 +270,7 @@ extension Engine {
                     } else if child.display.hasPrefix("inline") {
                         layers.inline.append { paintChild(child) }
                     } else if child.display != "block" || child.clipsContents || child.groupEffects != nil
-                        || child.isReplaced && child["border-radius"] != ""
+                        || child.isReplaced && child.hasBorderRadius
                     {
                         paintChild(child)
                     } else {
@@ -301,7 +303,7 @@ extension Engine {
                 source,
                 rect: rootRect,
                 in: viewportSpace,
-                radius: 0,
+                radii: .zero,
                 root: html,
                 commands: &commands
             )
@@ -344,7 +346,7 @@ extension Box {
         return children.sorted { order($0) < order($1) }
     }
 
-    fileprivate func shadows(in rect: CGRect, radius: Double) -> [BoxShadow] {
+    fileprivate func shadows(in rect: CGRect, radii: CornerRadii) -> [BoxShadow] {
         let value = self["box-shadow"]
         guard !value.isEmpty, value != "none" else { return [] }
         return splitTopLevel(value, separator: ",").reversed().compactMap { entry in
@@ -353,18 +355,11 @@ extension Box {
             let sizes = tokens.compactMap { length($0, rect.width) }
             guard (2...4).contains(sizes.count), sizes.count == 2 || sizes[2] >= 0 else { return nil }
             let ink = tokens.compactMap(parseColor).first ?? color
-            let box =
-                inset
-                ? CGRect(
-                    x: rect.minX + border.left,
-                    y: rect.minY + border.top,
-                    width: max(0, rect.width - border.horizontal),
-                    height: max(0, rect.height - border.vertical)
-                ) : rect
+            let box = inset ? rect.inset(by: border) : rect
             return BoxShadow(
                 box,
                 color: ink,
-                radius: inset ? radius - max(border.top, border.left) : radius,
+                radii: radii.inset(from: rect, to: box),
                 blur: sizes.count > 2 ? sizes[2] : 0,
                 offset: CGSize(width: sizes[0], height: sizes[1]),
                 spread: sizes.count > 3 ? sizes[3] : 0,
@@ -400,12 +395,17 @@ extension Array where Element == DrawCommand {
     }
 
     /// A second clip along the same fractional boundary would square its coverage.
-    mutating func append(_ command: DrawCommand, bounds: CGRect, clippedTo clip: CGRect, radius: Double = 0) {
+    mutating func append(
+        _ command: DrawCommand,
+        bounds: CGRect,
+        clippedTo clip: CGRect,
+        radii: CornerRadii = .zero
+    ) {
         guard clip.intersects(bounds) else { return }
-        if radius == 0, clip.contains(bounds) {
+        if radii == .zero, clip.contains(bounds) {
             append(command)
         } else {
-            append(.clip(clip, radius: radius))
+            append(.clip(clip, radii: radii))
             append(command)
             append(.restore)
         }
@@ -416,9 +416,10 @@ extension DrawCommand {
     func offset(_ p: CGPoint) -> DrawCommand {
         func move(_ r: CGRect) -> CGRect { r.offsetBy(dx: p.x, dy: p.y) }
         switch self {
-        case .fill(let r, let c, let radius): return .fill(move(r), c, radius: radius)
-        case .stroke(let r, let c, let w, let radius): return .stroke(move(r), c, width: w, radius: radius)
-        case .clip(let r, let radius): return .clip(move(r), radius: radius)
+        case .fill(let r, let c, let radii): return .fill(move(r), c, radii: radii)
+        case .stroke(let r, let c, let w, let radii): return .stroke(move(r), c, width: w, radii: radii)
+        case .clip(let r, let radii): return .clip(move(r), radii: radii)
+        case .clipOut(let r, let radii): return .clipOut(move(r), radii: radii)
         case .shadow(var shadow):
             shadow.box = move(shadow.box)
             return .shadow(shadow)

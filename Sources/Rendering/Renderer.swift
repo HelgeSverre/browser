@@ -111,23 +111,25 @@ private final class SoftwarePass {
 
         for command in commands {
             switch command {
-            case .fill(let rect, let color, let radius):
+            case .fill(let rect, let color, let radii):
                 context.saveGState()
                 context.setFillColor(cgColor(color))
-                context.addPath(roundedPath(rect, radius: radius))
+                context.addPath(radii.path(in: rect))
                 context.fillPath()
                 context.restoreGState()
 
-            case .stroke(let rect, let color, let width, let radius):
+            case .stroke(let rect, let color, let width, let radii):
                 guard width > 0 else { continue }
                 context.saveGState()
-                // CSS borders are inside their border box. Clipping preserves that edge.
-                context.addPath(roundedPath(rect, radius: radius))
-                context.clip()
-                context.setStrokeColor(cgColor(color))
-                context.setLineWidth(CGFloat(width * 2))
-                context.addPath(roundedPath(rect, radius: radius))
-                context.strokePath()
+                // The inner boundary of an elliptical border is another
+                // ellipse with reduced axes, not a constant-distance stroke.
+                context.addPath(radii.path(in: rect))
+                if 2 * width < min(rect.width, rect.height) {
+                    let inner = rect.insetBy(dx: width, dy: width)
+                    context.addPath(radii.inset(from: rect, to: inner).path(in: inner))
+                }
+                context.setFillColor(cgColor(color))
+                context.fillPath(using: .evenOdd)
                 context.restoreGState()
 
             case .shadow(let shadow):
@@ -190,12 +192,19 @@ private final class SoftwarePass {
                     context.draw(sampled, in: CGRect(origin: .zero, size: rect.size))
                 }
 
-            case .clip(let rect, let radius):
+            case .clipOut(let rect, let radii):
                 context.saveGState()
-                context.addPath(roundedPath(rect, radius: radius))
+                context.addRect(context.boundingBoxOfClipPath.integral)
+                context.addPath(radii.path(in: rect))
+                context.clip(using: .evenOdd)
+                complexClips.append(true)
+
+            case .clip(let rect, let radii):
+                context.saveGState()
+                context.addPath(radii.path(in: rect))
                 context.clip()
                 let deviceRect = pixelRect(rect, scale: scale)
-                complexClips.append(radius > 0 || deviceRect.integral != deviceRect)
+                complexClips.append(radii != .zero || deviceRect.integral != deviceRect)
 
             case .restore:
                 if complexClips.popLast() != nil { context.restoreGState() }
@@ -328,17 +337,25 @@ public final class MetalRenderer {
         #include <metal_stdlib>
         using namespace metal;
 
+        struct CornerRadii {
+            float4 x;
+            float4 y;
+        };
+
+        struct ClipRegion {
+            float4 rect;
+            CornerRadii radii;
+            uint exclude;
+        };
+
         struct DrawUniforms {
             float4 rect;
             float4 visible;
             float4 color;
             float4 style;
             float4 canvas;
-            float4 clip0;
-            float4 clip1;
-            float4 clip2;
-            float4 clip3;
-            float4 clipRadii;
+            CornerRadii radii;
+            ClipRegion clips[4];
         };
 
         struct VertexOutput {
@@ -354,15 +371,41 @@ public final class MetalRenderer {
             return 1.0 - smoothstep(-0.5, 0.5, distance);
         }
 
-        float clipCoverage(float2 point, DrawUniforms uniforms) {
+        float shapeCoverage(float2 point, float4 rect, CornerRadii radii) {
+            if (any(rect.zw <= 0.0)) return 0.0;
+            if (all(radii.x == radii.x.x) && all(radii.y == radii.x.x)) {
+                return roundedCoverage(point, rect, radii.x.x);
+            }
+            // Evaluate each corner against its own center. An individual
+            // ellipse may extend past the midpoint of the box.
+            float2 start = point - rect.xy;
+            float2 end = rect.zw - start;
+            float4 dx = radii.x - float4(start.x, end.x, end.x, start.x);
+            float4 dy = radii.y - float4(start.y, start.y, end.y, end.y);
+            float coverage = roundedCoverage(point, rect, 0.0);
+            for (int i = 0; i < 4; ++i) {
+                float2 r = float2(radii.x[i], radii.y[i]);
+                if (dx[i] <= 0.0 || dy[i] <= 0.0 || any(r <= 0.0)) continue;
+                float2 q = float2(dx[i], dy[i]) / r;
+                // Normalize the implicit ellipse by its local gradient for
+                // a pixel-wide antialiasing transition on either axis.
+                float distance = (dot(q, q) - 1.0) / (2.0 * length(q / r));
+                coverage = min(coverage, 1.0 - smoothstep(-0.5, 0.5, distance));
+            }
+            return coverage;
+        }
+
+        float clipCoverage(float2 point, constant DrawUniforms& uniforms) {
             // Intersect straight clips before measuring pixel coverage. A repeated
             // boundary must not multiply its own fractional coverage.
             float2 span = min(point + 0.5, uniforms.visible.zw) - max(point - 0.5, uniforms.visible.xy);
             float result = floor(saturate(span.x) * saturate(span.y) * 255.0) / 255.0;
-            if (uniforms.clipRadii.x >= 0.0) result = min(result, roundedCoverage(point, uniforms.clip0, uniforms.clipRadii.x));
-            if (uniforms.clipRadii.y >= 0.0) result = min(result, roundedCoverage(point, uniforms.clip1, uniforms.clipRadii.y));
-            if (uniforms.clipRadii.z >= 0.0) result = min(result, roundedCoverage(point, uniforms.clip2, uniforms.clipRadii.z));
-            if (uniforms.clipRadii.w >= 0.0) result = min(result, roundedCoverage(point, uniforms.clip3, uniforms.clipRadii.w));
+            for (int i = 0; i < 4; ++i) {
+                constant ClipRegion& clip = uniforms.clips[i];
+                if (clip.rect.z == 0.0) break;
+                float area = shapeCoverage(point, clip.rect, clip.radii);
+                result = min(result, clip.exclude ? 1.0 - area : area);
+            }
             return result;
         }
 
@@ -452,18 +495,22 @@ public final class MetalRenderer {
             float coverage = clipCoverage(point, uniforms);
             if (coverage <= 0.0) discard_fragment();
             int kind = int(uniforms.style.z);
-            if (kind == kindFill) {
-                if (uniforms.style.x > 0.0) {
-                    coverage = min(coverage, roundedCoverage(point, uniforms.rect, uniforms.style.x));
+            if (kind == kindFill || kind == kindStroke) {
+                if (any(uniforms.radii.x > 0.0)) {
+                    coverage = min(coverage, shapeCoverage(point, uniforms.rect, uniforms.radii));
                 }
-                return float4(uniforms.color.rgb * uniforms.color.a, uniforms.color.a) * coverage;
-            }
-            if (kind == kindStroke) {
-                float outer = roundedCoverage(point, uniforms.rect, uniforms.style.x);
-                float4 inner = uniforms.rect + float4(uniforms.style.y, uniforms.style.y, -2.0 * uniforms.style.y, -2.0 * uniforms.style.y);
-                float innerRadius = max(0.0, uniforms.style.x - uniforms.style.y);
-                if (uniforms.style.x > 0.0) coverage = min(coverage, outer);
-                coverage *= 1.0 - roundedCoverage(point, inner, innerRadius);
+                if (kind == kindStroke) {
+                    float width = uniforms.style.y;
+                    float4 inner = uniforms.rect + float4(width, width, -2.0 * width, -2.0 * width);
+                    if (all(inner.zw > 0.0)) {
+                        if (uniforms.style.x > 0.0) {
+                            CornerRadii inset = {parameters[0], parameters[1]};
+                            coverage *= 1.0 - shapeCoverage(point, inner, inset);
+                        } else {
+                            coverage *= 1.0 - roundedCoverage(point, inner, uniforms.radii.x.x - width);
+                        }
+                    }
+                }
                 return float4(uniforms.color.rgb * uniforms.color.a, uniforms.color.a) * coverage;
             }
             constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
@@ -552,12 +599,6 @@ enum RenderKind: Int32 {
     case tile = 5
     case maskTexture = 6
     case groupTexture = 7
-}
-
-func roundedPath(_ rect: CGRect, radius: Double) -> CGPath {
-    let normalized = rect.standardized
-    let capped = max(0, min(CGFloat(radius), min(normalized.width, normalized.height) / 2))
-    return CGPath(roundedRect: normalized, cornerWidth: capped, cornerHeight: capped, transform: nil)
 }
 
 func makeTextLine(_ string: String, font: CTFont, color: Color, spacing: TextSpacing) -> CTLine {

@@ -689,14 +689,9 @@ private struct CSSParser {
         let values = splitWhitespace(value)
         func quad(_ prefix: String) -> [Declaration] {
             guard !values.isEmpty else { return [] }
-            let top = values[0]
-            let right = values.count > 1 ? values[1] : top
-            let bottom = values.count > 2 ? values[2] : top
-            let left = values.count > 3 ? values[3] : right
-            return [
-                declaration("\(prefix)-top", top), declaration("\(prefix)-right", right),
-                declaration("\(prefix)-bottom", bottom), declaration("\(prefix)-left", left),
-            ]
+            return zip(["top", "right", "bottom", "left"], expandedQuad(values)).map {
+                declaration("\(prefix)-\($0.0)", $0.1)
+            }
         }
         switch name {
         case "filter", "aspect-ratio":
@@ -755,6 +750,40 @@ private struct CSSParser {
             let row = values.first ?? value
             let column = values.dropFirst().first ?? row
             return [declaration("row-gap", row), declaration("column-gap", column)]
+        case "border-radius", "border-top-left-radius", "border-top-right-radius",
+            "border-bottom-right-radius", "border-bottom-left-radius":
+            let shorthand = name == "border-radius"
+            let properties =
+                shorthand
+                ? [
+                    "border-top-left-radius", "border-top-right-radius",
+                    "border-bottom-right-radius", "border-bottom-left-radius",
+                ] : [name]
+            let lower = value.lowercased()
+            if lower.contains("var(") {
+                return properties.map {
+                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
+                }
+            }
+            if ["inherit", "initial", "unset", "revert", "revert-layer"].contains(lower) {
+                return properties.map { declaration($0, value) }
+            }
+            func valid(_ component: String) -> Bool {
+                isLengthOrPercentage(component, allowNegative: false)
+            }
+            if !shorthand {
+                guard (1...2).contains(values.count), values.allSatisfy(valid) else { return [] }
+                return [declaration(name, value)]
+            }
+            let axes = splitTopLevel(value, separator: "/").map(splitWhitespace)
+            guard !value.hasSuffix("/"), (1...2).contains(axes.count),
+                axes.allSatisfy({ (1...4).contains($0.count) && $0.allSatisfy(valid) })
+            else { return [] }
+            let x = expandedQuad(axes[0])
+            let y = axes.count == 2 ? expandedQuad(axes[1]) : x
+            return properties.indices.map { index in
+                declaration(properties[index], x[index] == y[index] ? x[index] : x[index] + " " + y[index])
+            }
         case "border":
             let allSides = border(prefix: "border", values: values, make: declaration)
             let sideValues = allSides.flatMap { item -> [Declaration] in
@@ -1039,18 +1068,26 @@ func lengthComponent(_ token: String) -> (number: Double, unit: String)? {
     return (value, unit)
 }
 
+func isLengthOrPercentage(_ token: String, allowNegative: Bool = true) -> Bool {
+    if let length = lengthComponent(token) { return allowNegative || length.number >= 0 }
+    return token.last == ")"
+        && ["calc(", "min(", "max(", "clamp("].contains(where: token.lowercased().hasPrefix)
+}
+
+/// Clockwise from the top edge for sides or the top-left for corners.
+private func expandedQuad(_ values: [String]) -> [String] {
+    let first = values[0]
+    let second = values.count > 1 ? values[1] : first
+    return [first, second, values.count > 2 ? values[2] : first, values.count > 3 ? values[3] : second]
+}
+
 private func borderQuad(component: String, values: [String], make: (String, String) -> Declaration)
     -> [Declaration]
 {
     guard !values.isEmpty else { return [] }
-    let top = values[0]
-    let right = values.count > 1 ? values[1] : top
-    let bottom = values.count > 2 ? values[2] : top
-    let left = values.count > 3 ? values[3] : right
-    return [
-        make("border-top-\(component)", top), make("border-right-\(component)", right),
-        make("border-bottom-\(component)", bottom), make("border-left-\(component)", left),
-    ]
+    return zip(["top", "right", "bottom", "left"], expandedQuad(values)).map {
+        make("border-\($0.0)-\(component)", $0.1)
+    }
 }
 
 private func font(_ value: String, make: (String, String) -> Declaration) -> [Declaration] {

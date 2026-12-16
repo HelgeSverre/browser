@@ -12,9 +12,9 @@ struct ShadowRaster {
         let box = pixelRect(shadow.box, scale: scale)
         let shape = pixelRect(shadow.silhouette, scale: scale)
         let blur = shadow.blur * scale
-        let radius = shadow.silhouetteRadius * scale
+        let radii = shadow.silhouetteRadii.scaled(by: scale)
         let color = simd_clamp(shadow.color, .zero, SIMD4(repeating: 1))
-        guard !box.isEmpty, color.w > 0, blur.isFinite, radius.isFinite,
+        guard !box.isEmpty, color.w > 0, blur.isFinite,
             (shape.minX + shape.minY + shape.width + shape.height).isFinite,
             shadow.inset || !shape.isEmpty
         else {
@@ -25,14 +25,14 @@ struct ShadowRaster {
         bounds = area.intersection(clip).integral
         guard !bounds.isEmpty else { return nil }
         let (width, height) = try rasterDimensions(size: bounds.size, scale: 1)
-        let cutout = try Self.mask(box, radius: shadow.radius * scale, in: bounds)
+        let cutout = try Self.mask(box, radii: shadow.radii.scaled(by: scale), in: bounds)
         let coverage: [UInt8]
         if blur == 0 {
-            coverage = try Self.mask(shape, radius: radius, in: bounds)
-        } else if radius == 0 && min(shape.width, shape.height) > 3 * blur {
+            coverage = try Self.mask(shape, radii: radii, in: bounds)
+        } else if radii == .zero && min(shape.width, shape.height) > 3 * blur {
             coverage = Self.rectangle(shape, blur: blur, in: bounds)
         } else {
-            coverage = try Self.blurredMask(shape, radius: radius, blur: blur, in: bounds)
+            coverage = try Self.blurredMask(shape, radii: radii, blur: blur, in: bounds)
         }
 
         let colors = (0...255).map { intensity -> SIMD4<UInt8> in
@@ -64,7 +64,7 @@ struct ShadowRaster {
         }
     }
 
-    private static func mask(_ shape: CGRect, radius: Double, in bounds: CGRect) throws -> [UInt8] {
+    private static func mask(_ shape: CGRect, radii: CornerRadii, in bounds: CGRect) throws -> [UInt8] {
         let width = Int(bounds.width)
         let height = Int(bounds.height)
         var result = [UInt8](repeating: 0, count: width * height)
@@ -84,7 +84,7 @@ struct ShadowRaster {
             context.translateBy(x: -bounds.minX, y: bounds.maxY)
             context.scaleBy(x: 1, y: -1)
             context.setFillColor(gray: 1, alpha: 1)
-            context.addPath(roundedPath(shape, radius: radius))
+            context.addPath(radii.path(in: shape))
             context.fillPath()
         }
         return result
@@ -118,7 +118,7 @@ struct ShadowRaster {
     /// Even windows straddle successive pixel boundaries in opposite directions.
     private static func blurredMask(
         _ shape: CGRect,
-        radius: Double,
+        radii: CornerRadii,
         blur: Double,
         in bounds: CGRect
     ) throws -> [UInt8] {
@@ -135,7 +135,7 @@ struct ShadowRaster {
         guard stride * rows <= RenderLimits.maximumPixels else {
             throw RenderingError.invalidCanvasSize(area.size)
         }
-        var mask = try mask(shape, radius: radius, in: area)
+        var mask = try mask(shape, radii: radii, in: area)
         let divisor = widths.reduce(1, *)
         var line = [Int](repeating: 0, count: max(stride, rows))
         var scratch = line

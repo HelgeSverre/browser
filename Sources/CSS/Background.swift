@@ -122,11 +122,6 @@ private func isBackgroundSizeToken(_ token: String) -> Bool {
     ["auto", "cover", "contain"].contains(token) || (!token.hasPrefix("-") && isLengthOrPercentage(token))
 }
 
-private func isLengthOrPercentage(_ token: String) -> Bool {
-    if ["calc(", "min(", "max(", "clamp("].contains(where: token.hasPrefix) { return true }
-    return lengthComponent(token) != nil
-}
-
 private func isColorToken(_ token: String) -> Bool {
     if token.hasPrefix("#") {
         return [4, 5, 7, 9].contains(token.count) && token.dropFirst().allSatisfy(\.isHexDigit)

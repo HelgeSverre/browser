@@ -27,7 +27,7 @@ struct ViewportInput {
 
 extension Frame {
     func hit(at point: CGPoint) -> HitRegion? {
-        hitRegions.last { $0.rect.contains(point) }
+        hitRegions.last { $0.contains(point) }
     }
 }
 

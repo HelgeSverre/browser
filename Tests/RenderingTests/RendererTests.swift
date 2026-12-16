@@ -523,6 +523,58 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 1, y: 0), [0, 0, 0, 0])
     }
 
+    func testCornerRadiiOnBackgroundsBordersAndClippedContent() throws {
+        let source = try rgbaImage(width: 1, height: 1, pixels: [255, 0, 0, 255])
+        let document = HTMLParser.parse(
+            "<div></div><section><aside></aside></section><img src=tile><footer></footer>"
+        )
+        let list = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                div { width:40px; height:20px; background:red; border-radius:100% 50% 0 0 / 60% 60% 0 0 }
+                section { width:40px; height:24px; border:4px solid blue; border-left-color:lime; overflow:hidden;
+                          border-top-left-radius:24px 16px }
+                aside { height:40px; margin:-4px; background:red }
+                img { display:block; width:40px; height:24px; padding:4px; background:blue;
+                      border-top-right-radius:24px 16px }
+                footer { width:40px; height:24px; border:4px solid blue; border-radius: 0 0 24px 0 / 0 0 16px 0 }
+                """,
+            viewport: CGSize(width: 48, height: 116),
+            images: ["tile": source]
+        ).displayList
+        func check(_ image: CGImage, scale: Int) {
+            let white: [UInt8] = [255, 255, 255, 255]
+            let red: [UInt8] = [255, 0, 0, 255]
+            let blue: [UInt8] = [0, 0, 255, 255]
+            func sample(_ x: Int, _ y: Int) -> [UInt8] { pixel(image, x: x * scale, y: y * scale) }
+            // The top radii total 150%, scaling both axes by 2/3.
+            XCTAssertEqual(sample(1, 1), white)
+            XCTAssertEqual(sample(8, 4), red)
+            XCTAssertEqual(sample(39, 0), white)
+            XCTAssertEqual(sample(39, 19), red)
+            // The inner corner is 20 by 12 after subtracting the border or padding.
+            XCTAssertEqual(sample(1, 21), white)
+            XCTAssertEqual(sample(8, 25), blue)
+            XCTAssertEqual(sample(5, 27), [0, 255, 0, 255])
+            XCTAssertEqual(sample(12, 31), red)
+            XCTAssertEqual(sample(47, 51), blue)
+            XCTAssertEqual(sample(47, 52), white)
+            XCTAssertEqual(sample(40, 58), blue)
+            XCTAssertEqual(sample(35, 63), red)
+            XCTAssertEqual(sample(4, 56), red)
+            XCTAssertEqual(sample(47, 115), white)
+            XCTAssertEqual(sample(40, 109), blue)
+            XCTAssertEqual(sample(1, 114), blue)
+        }
+        for scale in [1, 2] {
+            check(try SoftwareRenderer.render(list, scale: Double(scale)), scale: scale)
+            if MTLCreateSystemDefaultDevice() != nil {
+                check(try MetalRenderer().render(list, scale: Double(scale)), scale: scale)
+            }
+        }
+    }
+
     func testSolidBorderJoinsFollowTheInnerCorner() throws {
         let document = HTMLParser.parse("<div></div>")
         let css = """

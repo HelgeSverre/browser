@@ -15,7 +15,6 @@ extension Box {
         let ink = parseColor(self["outline-color"]) ?? color
         guard ink.w > 0 else { return }
         let offset = lengths.resolve(self["outline-offset"], basis: frame.width) ?? 0
-        let radius = value("border-radius", frame.width) ?? 0
         for shape in shapes where !shape.isEmpty {
             // Negative offsets can collapse the inner edge, but the stroke
             // itself still has its full width on both sides.
@@ -23,8 +22,8 @@ extension Box {
             let dy = width + max(offset, -shape.height / 2)
             let outer = shape.insetBy(dx: -dx, dy: -dy).snapped(to: scale)
             guard outer.intersects(viewport) else { continue }
-            let corner = radius == 0 ? 0 : max(0, min(radius + dx, min(outer.width, outer.height) / 2))
-            commands.append(.stroke(outer, ink, width: width, radius: corner))
+            let corner = cornerRadii(in: shape.size).inset(from: shape, to: outer)
+            commands.append(.stroke(outer, ink, width: width, radii: corner))
         }
     }
 }

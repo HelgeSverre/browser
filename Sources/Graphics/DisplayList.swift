@@ -38,14 +38,15 @@ public struct GroupEffects: Sendable {
 
 /// CSS pixels from the top left. Text origins specify the baseline.
 public enum DrawCommand {
-    case fill(CGRect, Color, radius: Double)
-    case stroke(CGRect, Color, width: Double, radius: Double)
+    case fill(CGRect, Color, radii: CornerRadii)
+    case stroke(CGRect, Color, width: Double, radii: CornerRadii)
     case shadow(BoxShadow)
     case text(String, CTFont, Color, origin: CGPoint, spacing: TextSpacing)
     case image(CGImage, CGRect)
     case tile(CGImage, CGRect, pattern: TilePattern)
     case gradient(Gradient, CGRect)
-    case clip(CGRect, radius: Double)
+    case clip(CGRect, radii: CornerRadii)
+    case clipOut(CGRect, radii: CornerRadii)
     case restore
     /// Paint children into an isolated surface, then composite that surface once.
     /// Bounds are in CSS pixels and conservatively include every child’s ink.
@@ -53,6 +54,18 @@ public enum DrawCommand {
 }
 
 extension DrawCommand {
+    public static func fill(_ rect: CGRect, _ color: Color, radius: Double) -> Self {
+        .fill(rect, color, radii: CornerRadii(radius).fitted(to: rect.size))
+    }
+
+    public static func stroke(_ rect: CGRect, _ color: Color, width: Double, radius: Double) -> Self {
+        .stroke(rect, color, width: width, radii: CornerRadii(radius).fitted(to: rect.size))
+    }
+
+    public static func clip(_ rect: CGRect, radius: Double) -> Self {
+        .clip(rect, radii: CornerRadii(radius).fitted(to: rect.size))
+    }
+
     /// Conservative ink bounds used to limit transient compositing surfaces.
     private var paintBounds: CGRect? {
         switch self {
@@ -69,7 +82,7 @@ extension DrawCommand {
             return textBounds(line, at: origin).insetBy(dx: -1, dy: -1)
         case .group(let bounds, _, _):
             return bounds
-        case .clip, .restore:
+        case .clip, .clipOut, .restore:
             return nil
         }
     }
@@ -81,6 +94,8 @@ extension DrawCommand {
             switch command {
             case .clip(let rect, _):
                 clips.append(clips.last?.intersection(rect) ?? rect)
+            case .clipOut:
+                clips.append(clips.last ?? .infinite)
             case .restore:
                 _ = clips.popLast()
             default:
@@ -99,7 +114,7 @@ extension DrawCommand {
 public struct BoxShadow {
     public var box: CGRect
     public let color: Color
-    public let radius: Double
+    public let radii: CornerRadii
     public let blur: Double
     public let offset: CGSize
     public let spread: Double
@@ -108,7 +123,7 @@ public struct BoxShadow {
     public init(
         _ box: CGRect,
         color: Color,
-        radius: Double = 0,
+        radii: CornerRadii = .zero,
         blur: Double = 0,
         offset: CGSize = .zero,
         spread: Double = 0,
@@ -116,7 +131,7 @@ public struct BoxShadow {
     ) {
         self.box = box
         self.color = color
-        self.radius = max(0, min(radius, box.width / 2, box.height / 2))
+        self.radii = radii.fitted(to: box.size)
         self.blur = max(0, blur)
         self.offset = offset
         self.spread = spread
@@ -133,14 +148,8 @@ public struct BoxShadow {
         )
     }
 
-    public var silhouetteRadius: Double {
-        var amount = inset ? -spread : spread
-        if amount > radius {
-            // CSS Backgrounds 3 §6.1.1 keeps sharp corners sharp during expansion.
-            let ratio = radius / amount - 1
-            amount *= 1 + ratio * ratio * ratio
-        }
-        return max(0, min(radius + amount, silhouette.width / 2, silhouette.height / 2))
+    package var silhouetteRadii: CornerRadii {
+        radii.spreading(inset ? -spread : spread, to: silhouette.size)
     }
 }
 

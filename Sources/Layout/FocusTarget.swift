@@ -1,5 +1,6 @@
 import CoreGraphics
 import DOM
+import Graphics
 
 /// A clickable fragment and its HTML browsing context target.
 public struct LinkRegion: Sendable, Equatable {
@@ -27,10 +28,29 @@ public struct FocusTarget: Sendable, Identifiable, Equatable {
     }
 }
 
+/// Retain only curved boundaries in addition to the rectangular intersection.
+struct HitClip: Sendable {
+    var bounds: CGRect
+    var curves: [(rect: CGRect, radii: CornerRadii)] = []
+
+    func intersecting(_ rect: CGRect, radii: CornerRadii) -> Self {
+        var result = self
+        result.bounds = bounds.intersection(rect)
+        if radii != .zero, !result.bounds.isEmpty { result.curves.append((rect, radii)) }
+        return result
+    }
+}
+
 /// A painted element area used for pointer targeting.
 package struct HitRegion: Sendable {
     package let nodeID: ObjectIdentifier
-    package let rect: CGRect
+    let clip: HitClip
+    package var rect: CGRect { clip.bounds }
+
+    package func contains(_ point: CGPoint) -> Bool {
+        rect.contains(point) && clip.curves.allSatisfy { $0.radii.path(in: $0.rect).contains(point) }
+    }
+
     package let linkID: ObjectIdentifier?
     package let focusID: ObjectIdentifier?
     package let cursor: String
@@ -59,7 +79,7 @@ struct InteractionGeometry {
 
     private struct RecordedHit {
         let node: Node
-        let rect: CGRect
+        let clip: HitClip
         let cursor: String
         let pointerEvents: String
     }
@@ -108,14 +128,15 @@ struct InteractionGeometry {
     mutating func recordHit(
         _ node: Node,
         bounds: CGRect,
-        clippingTo clip: CGRect,
+        clippingTo clip: HitClip,
+        radii: CornerRadii = .zero,
         cursor: String,
         pointerEvents: String
     ) {
         guard !node.tag.hasPrefix("#") else { return }
-        let rect = bounds.intersection(clip)
-        guard !rect.isNull, !rect.isEmpty else { return }
-        hits.append(RecordedHit(node: node, rect: rect, cursor: cursor, pointerEvents: pointerEvents))
+        let region = clip.intersecting(bounds, radii: radii)
+        guard !region.bounds.isEmpty else { return }
+        hits.append(RecordedHit(node: node, clip: region, cursor: cursor, pointerEvents: pointerEvents))
     }
 
     func apply(to result: inout LayoutResult, candidates: [Node]) {
@@ -153,7 +174,7 @@ struct InteractionGeometry {
             let cursor = style?.cursor ?? hit.cursor
             return HitRegion(
                 nodeID: id,
-                rect: hit.rect,
+                clip: hit.clip,
                 linkID: action.linkID,
                 focusID: action.focusID,
                 cursor: cursor.isEmpty ? (action.linkID == nil ? "auto" : "pointer") : cursor
