@@ -72,14 +72,41 @@ public struct JSExecutionLimits: Sendable, Equatable {
     }
 }
 
+/// A scalar property carried by a named host exception.
+package enum JSHostExceptionProperty: Sendable {
+    case boolean(Bool)
+    case number(Double)
+    case string(String)
+
+    var value: JSValue {
+        switch self {
+        case .boolean(let value): .boolean(value)
+        case .number(let value): .number(value)
+        case .string(let value): .string(value)
+        }
+    }
+}
+
 /// A named exception thrown by a host binding and materialized in the calling realm.
 package struct JSHostException: Error {
     let name: String
     let message: String
+    /// The embedding layer may expose a constructor whose prototype should
+    /// identify this exception to script. The engine has no dependency on a
+    /// particular host exception taxonomy.
+    let constructor: String?
+    let properties: [String: JSHostExceptionProperty]
 
-    package init(_ name: String, _ message: String) {
+    package init(
+        _ name: String,
+        _ message: String,
+        constructor: String? = nil,
+        properties: [String: JSHostExceptionProperty] = [:]
+    ) {
         self.name = name
         self.message = message
+        self.constructor = constructor
+        self.properties = properties
     }
 }
 
@@ -331,10 +358,18 @@ public final class JSContext {
         interpreter.hostFunctions[name] = body
         let function = interpreter.makeObject(prototype: interpreter.functionPrototype, kind: .function)
         function.callable = .host(name)
+        function.defineOwn("name", .hidden(.string(name)))
         interpreter.globalObject.defineOwn(name, JSProperty(slot: .data(.object(function))))
     }
 
     package var globalObject: JSObject { interpreter.globalObject }
+
+    /// Allocates an ordinary host object in this realm. Embeddings use this
+    /// when a host constructor needs to return an object with its Web IDL
+    /// prototype, while the interpreter remains independent of that API.
+    package func makeHostObject(prototype: JSObject? = nil) -> JSObject {
+        interpreter.makeObject(prototype: prototype ?? interpreter.objectPrototype)
+    }
 
     /// Install a host's named properties on the prototype chain so ordinary global
     /// bindings can shadow them without deleting or mutating the host's values.

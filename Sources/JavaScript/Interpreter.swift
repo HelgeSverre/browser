@@ -955,8 +955,23 @@ final class JSInterpreter {
             } catch let error as JSError { throw error } catch let error as JSThrow { throw error } catch let
                 exception as JSHostException
             {
-                let error = makeError("Error", exception.message)
+                let prototype: JSObject?
+                if let constructor = exception.constructor,
+                    case .object(let function) = try get(globalObject, constructor),
+                    case .object(let value) = try get(function, "prototype")
+                {
+                    prototype = value
+                } else {
+                    prototype = nil
+                }
+                let error =
+                    prototype.map { makeObject(prototype: $0, kind: .error) }
+                    ?? makeError("Error", exception.message)
+                error.defineOwn("message", .hidden(.string(exception.message)))
                 error.defineOwn("name", .hidden(.string(exception.name)))
+                for (name, value) in exception.properties {
+                    error.defineOwn(name, .hidden(value.value))
+                }
                 throw JSThrow(value: .object(error))
             } catch { throw JSError.host(String(describing: error)) }
         case .host(let name): return realm.adopt(try callHost(name, arguments: arguments))

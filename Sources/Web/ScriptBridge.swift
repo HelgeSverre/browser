@@ -81,6 +81,7 @@ final class ScriptBridge {
         nodes[ObjectIdentifier(host)] = document
         objects[ObjectIdentifier(windowTarget)] = window
         window["document"] = .object(host)
+        DOMException.install(in: context)
         for name in ["window", "self", "frames", "parent", "top"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
         }
