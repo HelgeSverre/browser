@@ -108,7 +108,7 @@ final class ConsoleToolView: NSView {
     func reload() {
         if generation != model.generation {
             generation = model.generation
-            prompt.hideCompletions()
+            prompt.discardDraft()
             // Row ids and their disclosure state are local to a document.
             log.entries = []
             log.scrollToTail()
@@ -116,7 +116,7 @@ final class ConsoleToolView: NSView {
         let matching = ConsoleModel.matching(model.rows, text: filter.text)
         let counts = ConsoleModel.counts(of: matching)
         shownRows = matching.filter(level.includes)
-        let hasRows = !model.rows.isEmpty
+        let hasRows = !model.messages.isEmpty
         levels.options = ConsoleModel.LevelFilter.allCases.map { choice in
             PillOption(
                 choice.title,
@@ -127,17 +127,24 @@ final class ConsoleToolView: NSView {
         }
         let expanded = model.canExpand ? model.expanded : nil
         log.entries = shownRows.map { Self.entry(for: $0, expanded: expanded) }
-        if model.feed == nil {
+        needsLayout = true
+    }
+
+    func refreshPrompt(isLoading: Bool) {
+        guard model.feed != nil else {
+            prompt.disabledReason = Self.noConsolePrompt
             (log.emptyTitle, log.emptyMessage) = (Self.noConsoleTitle, Self.noConsoleMessage)
-        } else if hasRows {
+            return
+        }
+        let reason =
+            isLoading ? "Waiting for navigation to finish" : model.canEvaluate ? nil : Self.cannotEvaluate
+        if prompt.disabledReason != reason { prompt.disabledReason = reason }
+        if !model.messages.isEmpty {
             (log.emptyTitle, log.emptyMessage) = (Self.noMatchTitle, "")
         } else {
             log.emptyTitle = Self.emptyTitle
-            log.emptyMessage = Self.emptyMessage + (model.canEvaluate ? Self.emptyPromptHint : "")
+            log.emptyMessage = Self.emptyMessage + (prompt.isEnabled ? Self.emptyPromptHint : "")
         }
-        prompt.disabledReason =
-            model.feed == nil ? Self.noConsolePrompt : model.canEvaluate ? nil : Self.cannotEvaluate
-        needsLayout = true
     }
 
     /// Give the keyboard to the prompt, or to the filter while the prompt cannot run anything.
