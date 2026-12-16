@@ -38,6 +38,35 @@ struct DeclarationTests {
         #expect(style["background-color"] == "yellow")
     }
 
+    @Test("CSS escapes participate in declaration names and priorities")
+    func escapedIdentifiersAndImportantPriority() {
+        let node = Node(tag: "div", attributes: ["class": "subject"])
+        let sheet = StyleSheet(
+            ".subject { c\\6Flor: red !\\69mportant; color: green; --\\31tone: blue; background-color: var(--\\31tone); }",
+            viewportWidth: 800
+        )
+
+        let style = sheet.style(for: node)
+
+        #expect(style["color"] == "red")
+        #expect(style["background-color"] == "blue")
+    }
+
+    @Test("semicolon inside a braced custom-property value remains a component value")
+    func bracedCustomPropertyValueDoesNotSplitDeclarations() {
+        let node = Node(tag: "div", attributes: ["class": "subject"])
+        let sheet = StyleSheet(
+            ".subject { --component: { before; after: value }; color: var(--component); border-color: var(--missing, { fallback; nested: (value) }); background-color: green; }",
+            viewportWidth: 800
+        )
+
+        let style = sheet.style(for: node)
+
+        #expect(style["color"] == "{ before; after: value }")
+        #expect(style["border-top-color"] == "{ fallback; nested: (value) }")
+        #expect(style["background-color"] == "green")
+    }
+
     @Test("background none resets the prior layers")
     func backgroundNoneResetsPriorBackground() {
         let node = Node(tag: "div", attributes: ["class": "picture"])

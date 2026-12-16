@@ -763,7 +763,8 @@ private struct CSSParser {
         for item in splitTopLevel(text, separator: ";") {
             guard let colon = firstTopLevelColon(item) else { continue }
             let rawName = item[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = rawName.hasPrefix("--") ? rawName : rawName.lowercased()
+            guard let unescapedName = cssUnescapeIdentifier(String(rawName)) else { continue }
+            let name = unescapedName.hasPrefix("--") ? unescapedName : unescapedName.lowercased()
             var value = item[item.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
             guard isSupportedProperty(name), !value.isEmpty else { continue }
             guard let priority = extractImportant(from: value) else { continue }
@@ -1016,41 +1017,17 @@ private struct DeclarationPriority {
 }
 
 private func extractImportant(from value: String) -> DeclarationPriority? {
-    var importantIndex: String.Index?
-    var depth = 0
-    var quote: Character?
-    var escaped = false
-    for index in value.indices {
-        let character = value[index]
-        if escaped {
-            escaped = false
-            continue
-        }
-        if character == "\\" {
-            escaped = true
-            continue
-        }
-        if character == "\"" || character == "'" {
-            quote = quote == character ? nil : (quote ?? character)
-            continue
-        }
-        guard quote == nil else { continue }
-        if character == "(" || character == "[" { depth += 1 }
-        if character == ")" || character == "]" { depth = max(0, depth - 1) }
-        if character == "!" && depth == 0 {
-            guard importantIndex == nil else { return nil }
-            importantIndex = index
-        }
-    }
+    let importantIndex = CSSComponentScanner.topLevelExclamation(in: value)
     guard let importantIndex else {
         return DeclarationPriority(
             value: value.trimmingCharacters(in: .whitespacesAndNewlines),
             important: false
         )
     }
-    let suffix = value[value.index(after: importantIndex)...]
-        .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard suffix == "important" else { return nil }
+    let suffix = String(
+        value[value.index(after: importantIndex)...].trimmingCharacters(in: .whitespacesAndNewlines)
+    )
+    guard cssUnescapeIdentifier(suffix)?.lowercased() == "important" else { return nil }
     let ordinaryValue = value[..<importantIndex].trimmingCharacters(in: .whitespacesAndNewlines)
     guard !ordinaryValue.isEmpty else { return nil }
     return DeclarationPriority(value: ordinaryValue, important: true)
@@ -1058,7 +1035,12 @@ private func extractImportant(from value: String) -> DeclarationPriority? {
 
 private func isSupportedProperty(_ name: String) -> Bool {
     if name.hasPrefix("--") {
-        return name.count > 2 && name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        return name.count > 2
+            && name.unicodeScalars.allSatisfy {
+                !Character(String($0)).isWhitespace && $0.value >= 0x20
+                    && ![0x22, 0x27, 0x28, 0x29, 0x3B, 0x5B, 0x5D, 0x7B, 0x7D]
+                        .contains($0.value)
+            }
     }
     return CSSProperty(rawValue: name) != nil
 }
@@ -1224,40 +1206,7 @@ private func font(_ value: String, make: (String, String) -> Declaration) -> [De
 }
 
 package func splitTopLevel(_ text: String, separator: Character) -> [String] {
-    var result: [String] = []
-    var token = ""
-    var depth = 0
-    var quote: Character? = nil
-    var escaped = false
-    for character in text {
-        if escaped {
-            token.append(character)
-            escaped = false
-            continue
-        }
-        if character == "\\" {
-            token.append(character)
-            escaped = true
-            continue
-        }
-        if character == "\"" || character == "'" {
-            quote = quote == character ? nil : (quote ?? character)
-        }
-        if quote == nil {
-            if character == "(" || character == "[" { depth += 1 }
-            if character == ")" || character == "]" { depth -= 1 }
-        }
-        if character == separator && depth == 0 && quote == nil {
-            result.append(token.trimmingCharacters(in: .whitespacesAndNewlines))
-            token = ""
-        } else {
-            token.append(character)
-        }
-    }
-    if !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        result.append(token.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-    return result
+    CSSComponentScanner.splitTopLevel(text, separator: separator)
 }
 package func splitWhitespace(_ value: String) -> [String] {
     var output: [String] = []
@@ -1315,27 +1264,7 @@ func cssDescriptors(in body: String) -> [(name: String, value: String)] {
 }
 
 private func firstTopLevelColon(_ text: String) -> String.Index? {
-    var depth = 0
-    var quote: Character? = nil
-    var escaped = false
-    for index in text.indices {
-        let c = text[index]
-        if escaped {
-            escaped = false
-            continue
-        }
-        if c == "\\" {
-            escaped = true
-            continue
-        }
-        if c == "\"" || c == "'" { quote = quote == c ? nil : (quote ?? c) }
-        if quote == nil {
-            if c == "(" { depth += 1 }
-            if c == ")" { depth -= 1 }
-            if c == ":" && depth == 0 { return index }
-        }
-    }
-    return nil
+    CSSComponentScanner.firstTopLevelColon(in: text)
 }
 private func matchingBrace(in source: String, from open: String.Index) -> String.Index? {
     matching(in: source, from: open, open: "{", close: "}")
@@ -1349,28 +1278,7 @@ private func matching(
     open openCharacter: Character,
     close closeCharacter: Character
 ) -> String.Index? {
-    var depth = 0
-    var quote: Character? = nil
-    var escaped = false
-    for index in source[open...].indices {
-        let c = source[index]
-        if escaped {
-            escaped = false
-            continue
-        }
-        if c == "\\" {
-            escaped = true
-            continue
-        }
-        if c == "\"" || c == "'" { quote = quote == c ? nil : (quote ?? c) }
-        guard quote == nil else { continue }
-        if c == openCharacter { depth += 1 }
-        if c == closeCharacter {
-            depth -= 1
-            if depth == 0 { return index }
-        }
-    }
-    return nil
+    CSSComponentScanner.matching(in: source, from: open, open: openCharacter, close: closeCharacter)
 }
 
 private func ruleBoundary(in source: String, from start: String.Index) -> String.Index? {
