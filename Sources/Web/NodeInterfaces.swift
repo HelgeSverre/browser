@@ -1,0 +1,48 @@
+import DOM
+import JavaScript
+
+/// Keep the intrinsic prototypes even if script replaces their global bindings.
+struct NodeInterfaces {
+    private let document: JSObject
+    private let html: JSObject
+    private let svg: JSObject
+    private let mathML: JSObject
+    private let text: JSObject
+    private let comment: JSObject
+
+    init(_ bridge: ScriptBridge) {
+        let context = bridge.context
+        let target = context.installHostInterface("EventTarget")
+        let node = context.installHostInterface(
+            "Node",
+            inheriting: target,
+            configure: bridge.installNodePrototype
+        )
+        document = context.installHostInterface("Document", inheriting: node)
+        let characterData = context.installHostInterface("CharacterData", inheriting: node)
+        text = context.installHostInterface("Text", inheriting: characterData)
+        comment = context.installHostInterface("Comment", inheriting: characterData)
+        let element = context.installHostInterface(
+            "Element",
+            inheriting: node,
+            configure: bridge.installElementPrototype
+        )
+        html = context.installHostInterface("HTMLElement", inheriting: element)
+        svg = context.installHostInterface("SVGElement", inheriting: element)
+        mathML = context.installHostInterface("MathMLElement", inheriting: element)
+    }
+
+    func prototype(for node: Node) -> JSObject {
+        switch node.tag {
+        case "#document": document
+        case "#text": text
+        case "#comment": comment
+        default:
+            switch node.namespace {
+            case .html: html
+            case .svg: svg
+            case .mathML: mathML
+            }
+        }
+    }
+}

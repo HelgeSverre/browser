@@ -16,9 +16,10 @@ package final class JSHostInterface {
         length: Int,
         _ body: @escaping (JSValue, [JSValue]) throws -> JSValue
     ) {
-        interpreter.method(prototype, name, length) { _, receiver, arguments, _ in
-            try body(receiver, arguments)
+        let method = interpreter.makeBuiltin(name, length) { interpreter, receiver, arguments, _ in
+            try interpreter.callHost({ try body(receiver, $0) }, arguments: arguments)
         }
+        prototype[name] = .object(method)
     }
 
     package func getter(_ name: String, _ body: @escaping (JSValue) throws -> JSValue) {
@@ -32,12 +33,20 @@ package final class JSHostInterface {
 extension JSContext {
     /// Register a host interface whose instances are supplied by the embedder.
     /// Its intrinsic prototype remains valid if script replaces the global.
-    package func installHostInterface(_ name: String, inheriting parent: JSObject? = nil) -> JSObject {
+    package func installHostInterface(
+        _ name: String,
+        inheriting parent: JSObject? = nil,
+        configure: (JSHostInterface) -> Void = { _ in }
+    ) -> JSObject {
         let prototype = interpreter.makeObject(prototype: parent ?? interpreter.objectPrototype)
         interpreter.defineTag(prototype, name)
-        interpreter.constructor(name, 0, prototype: prototype) { _, _, _, _ in
+        let constructor = interpreter.constructor(name, 0, prototype: prototype) { _, _, _, _ in
             throw JSError.type("\(name) cannot be constructed directly")
         }
+        if case .object(let inherited) = parent?["constructor"] {
+            constructor.prototype = inherited
+        }
+        configure(JSHostInterface(prototype: prototype, interpreter: interpreter))
         return prototype
     }
 
