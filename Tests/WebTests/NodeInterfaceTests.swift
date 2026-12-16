@@ -194,6 +194,9 @@ import Web
                   if (document instanceof Document && document instanceof Node &&
                       document instanceof EventTarget && !(document instanceof Element) &&
                       parent instanceof HTMLElement && parent instanceof Element && parent instanceof Node &&
+                      parent.localName === "section" && parent.tagName === "SECTION" &&
+                      parent.tagName === parent.nodeName && text.tagName === undefined &&
+                      graphic.tagName === "svg" && graphic.tagName === graphic.nodeName &&
                       text instanceof Text && comment instanceof Comment &&
                       text instanceof CharacterData && comment instanceof CharacterData &&
                       text instanceof Node && !(text instanceof Element) && !(comment instanceof Element) &&
@@ -284,7 +287,8 @@ import Web
                     () => proto.hasAttribute.call(document, "id"),
                     () => proto.setAttribute.call(document.createTextNode(""), "id", "x"),
                     () => proto.removeAttribute.call(null, "title"),
-                    () => getter.call(fake)
+                    () => getter.call(fake),
+                    () => Object.getOwnPropertyDescriptor(proto, "tagName").get.call(fake)
                   ];
                   document.title = checks.every(check => {
                     try { check(); } catch (error) { return error instanceof TypeError; }

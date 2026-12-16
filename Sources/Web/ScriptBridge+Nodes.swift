@@ -124,6 +124,10 @@ extension ScriptBridge {
     func installElementPrototype(on prototype: JSHostInterface) {
         installParentNodeMethods(on: prototype, forDocument: false)
         installElementSelectors(on: prototype)
+        prototype.getter("tagName") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .string(nodeName(of: try wrappedElement(from: receiver)))
+        }
         prototype.getter("localName") { [weak self] receiver in
             guard let self else { return .undefined }
             return .string(try wrappedElement(from: receiver).tag)
