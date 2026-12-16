@@ -1,0 +1,100 @@
+import JavaScript
+
+/// HTML timers are owned by a single document. Only the embedding event loop
+/// sleeps. These entries never cross the document's isolation boundary.
+final class DocumentTimers {
+    private struct Entry {
+        let id: Int32
+        let callback: JSCallback
+        let arguments: [JSValue]
+        let interval: Int32?
+        let deadline: ContinuousClock.Instant
+        let level: Int
+    }
+
+    let now: @Sendable () -> ContinuousClock.Instant
+    private var pending: [Entry] = []
+    private var nextID: Int32 = 1
+    private var runningID: Int32?
+    private var nesting = 0
+
+    init(now: @escaping @Sendable () -> ContinuousClock.Instant) {
+        self.now = now
+    }
+
+    var nextDeadline: ContinuousClock.Instant? { pending.last?.deadline }
+    var isDue: Bool { nextDeadline.map { $0 <= now() } ?? false }
+
+    func schedule(_ callback: JSCallback, delay: Int32, arguments: [JSValue], repeats: Bool) throws -> Int32 {
+        guard pending.count + (runningID == nil ? 0 : 1) < 1_024, arguments.count <= 256 else {
+            throw JSError.budgetExceeded("Timer capacity exceeded")
+        }
+        let id = nextID
+        repeat {
+            nextID = nextID == .max ? 1 : nextID + 1
+        } while nextID == runningID || pending.contains(where: { $0.id == nextID })
+        enqueue(id, callback, delay: delay, arguments: arguments, repeats: repeats)
+        return id
+    }
+
+    func cancel(_ id: Int32) {
+        if runningID == id { runningID = nil }
+        if let index = pending.firstIndex(where: { $0.id == id }) { pending.remove(at: index) }
+    }
+
+    func cancelAll() {
+        pending.removeAll()
+        runningID = nil
+    }
+
+    func runNext(in context: JSContext, window: JSObject) throws {
+        guard isDue, let task = pending.popLast() else { return }
+        runningID = task.id
+        nesting = task.level
+        defer {
+            if runningID == task.id, let interval = task.interval {
+                enqueue(task.id, task.callback, delay: interval, arguments: task.arguments, repeats: true)
+            }
+            runningID = nil
+            nesting = 0
+        }
+        try context.invoke(task.callback, this: .object(window), arguments: task.arguments)
+    }
+
+    private func enqueue(
+        _ id: Int32, _ callback: JSCallback, delay: Int32, arguments: [JSValue], repeats: Bool
+    ) {
+        // HTML timer initialization steps 4–6 apply the same nesting rule
+        // to repeating timers and to timers installed from another callback.
+        let milliseconds = max(nesting > 5 ? 4 : 0, delay)
+        let deadline = now().advanced(by: .milliseconds(milliseconds))
+        let task = Entry(
+            id: id, callback: callback, arguments: arguments, interval: repeats ? milliseconds : nil,
+            deadline: deadline, level: min(nesting + 1, 6))
+        // Earliest first on removal. Insert before ties so equal deadlines are FIFO.
+        let index = pending.firstIndex { $0.deadline <= deadline } ?? pending.endIndex
+        pending.insert(task, at: index)
+    }
+}
+
+extension ScriptBridge {
+    func installTimers() {
+        for (name, repeats) in [("setTimeout", false), ("setInterval", true)] {
+            defineMethod(name, on: window) { [weak self] arguments in
+                guard let self else { return .undefined }
+                let callback = try context.callback(from: arguments.first ?? .undefined)
+                let delay = try context.int32(arguments.dropFirst().first ?? .undefined)
+                let id = try timers.schedule(
+                    callback, delay: delay, arguments: Array(arguments.dropFirst(2)), repeats: repeats)
+                return .number(Double(id))
+            }
+        }
+        for name in ["clearTimeout", "clearInterval"] {
+            defineMethod(name, on: window) { [weak self] arguments in
+                guard let self else { return .undefined }
+                timers.cancel(try context.int32(arguments.first ?? .undefined))
+                return .undefined
+            }
+        }
+    }
+}

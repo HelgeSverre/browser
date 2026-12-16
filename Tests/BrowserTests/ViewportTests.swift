@@ -68,11 +68,47 @@ struct ViewportTests {
         #expect(viewport.focusedTargetID == nil)
     }
 
-    @Test func tabsShareCookiesButKeepTheirOwnNavigationAndScroll() async throws {
+    private func makeBrowser() -> Browser {
         _ = NSApplication.shared
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [TabPages.self]
-        let browser = Browser(session: BrowserSession(configuration: configuration))
+        return Browser(session: BrowserSession(configuration: configuration))
+    }
+
+    @Test func timerMutationUpdatesAnExistingFrameAndTheOwningTab() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        tab.address.stringValue = "https://example.test/timer"
+        tab.go()
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        await tab.viewport.drawing?.value
+        #expect(tab.window?.title == "Updated")
+        let link = try #require(tab.viewport.frameData?.links.first)
+        #expect(link.rect.minY == 140)
+    }
+
+    @Test func delayedReplacementSendsCookiesAndReplacesTheHistoryEntry() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        for path in ["/before", "/redirect"] {
+            tab.address.stringValue = "https://example.test\(path)"
+            tab.go()
+            await tab.loading?.value
+        }
+        await tab.viewport.pageTasks?.value
+        await tab.loading?.value
+        #expect(tab.current?.path == "/next")
+        #expect(tab.window?.title == "answer=kept")
+        tab.previous()
+        await tab.loading?.value
+        #expect(tab.current?.path == "/before")
+    }
+
+    @Test func tabsShareCookiesButKeepTheirOwnNavigationAndScroll() async throws {
+        let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
         let first = browser.openTab()
         first.address.stringValue = "https://example.test/start"
@@ -128,6 +164,10 @@ struct ViewportTests {
         try """
         <title>Initial</title><style>body{margin:0} div{height:180px}</style>
         <div></div><div id="second"></div>
+        <script>
+          setTimeout(() => { document.title = location.hash; }, 0);
+          setTimeout(() => { document.title = 'obsolete'; }, 0);
+        </script>
         """.write(to: url, atomically: true, encoding: .utf8)
         let first = try await content.navigate(to: url)
         #expect(first.title == "Initial")
@@ -136,15 +176,18 @@ struct ViewportTests {
         let next = try await content.navigate(to: fragment)
         #expect(next.url == fragment)
         #expect(next.title == "Initial")
+        let update = try await content.nextTask()
+        #expect(update?.title == "#second")
         let request = FrameRequest(size: CGSize(width: 250, height: 100), scale: 1, scroll: 0)
         let frame = try await content.frame(for: request, target: nil)
         #expect(frame?.request.scroll == 180)
         let back = try await content.navigate(to: url)
-        #expect(back.title == "Initial")
+        #expect(back.title == "#second")
         let top = try await content.frame(for: request, target: nil)
         #expect(top?.request.scroll == 0)
         let reloaded = try await content.navigate(to: fragment, action: .userReload)
         #expect(reloaded.title == "Reloaded")
+        #expect(try await content.nextTask() == nil)
     }
 
     @Test func liveResizeReflowsAndClampsScroll() async throws {
@@ -225,9 +268,31 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
         guard let url = request.url, let client else { return }
         let first = url.path == "/start"
         let cookie = request.value(forHTTPHeaderField: "Cookie") ?? "missing"
-        let body = first
-            ? "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
-            : "<title>\(cookie)</title>"
+        let body: String = switch url.path {
+        case "/start":
+            "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
+        case "/redirect":
+            """
+            <script>setTimeout(() => {
+              document.cookie = 'answer=kept; Path=/';
+              location.replace('/next');
+            }, 0)</script>
+            """
+        case "/timer":
+            """
+            <title>Initial</title>
+            <style>body { margin:0 } .tall { height:140px } a { display:block; height:20px }</style>
+            <div id="block"></div><a href="/next">Next</a>
+            <script>
+              setTimeout(() => {
+                document.getElementById("block").className = "tall";
+                document.title = "Updated";
+              }, 0);
+            </script>
+            """
+        default:
+            "<title>\(cookie)</title>"
+        }
         var headers = ["Content-Type": "text/html"]
         if first { headers["Set-Cookie"] = "session=shared; Path=/" }
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!

@@ -9,6 +9,7 @@ struct FrameRequest: Sendable, Equatable {
     let size: CGSize
     let scale: Double
     let scroll: Double
+    var revision: UInt64 = 0
 }
 
 struct Frame: Sendable {
@@ -23,6 +24,7 @@ enum NavigationAction: Sendable, Equatable {
     case direct
     case initiatedBy(URL)
     case userReload
+    case scriptReload
 }
 
 /// Keep the mutable DOM, layout tree and device queue off the window's event loop.
@@ -31,7 +33,6 @@ actor Content {
     private var page: Page?
     private var layout: LayoutEngine?
     private var pendingFragment: String?
-    private var activeURL: URL?
     private var renderer: MetalRenderer?
 
     init(session: BrowserSession = BrowserSession()) {
@@ -41,16 +42,17 @@ actor Content {
     func navigate(to url: URL, action: NavigationAction = .direct) async throws
         -> (url: URL, title: String, diagnostics: String?)
     {
-        if action != .userReload, let page, let activeURL,
-            activeURL.fragment != nil || url.fragment != nil,
-            activeURL.hasSameDocumentURL(as: url)
+        if action != .userReload, action != .scriptReload, let page,
+            page.url.fragment != nil || url.fragment != nil,
+            page.url.hasSameDocumentURL(as: url)
         {
             pendingFragment = url.fragment
-            self.activeURL = url
+            page.updateFragment(to: url)
             return (url, page.title, page.diagnosticSummary)
         }
         let source: NavigationSource = switch action {
         case .direct: .direct
+        case .scriptReload: .scriptReload
         case .initiatedBy(let document): .initiatedBy(document)
         case .userReload: .userReload(page?.navigationContext ?? .sameSite)
         }
@@ -60,8 +62,27 @@ actor Content {
         page = loaded
         layout = nil
         pendingFragment = loaded.url.fragment
-        activeURL = loaded.url
         return (loaded.url, loaded.title, loaded.diagnosticSummary)
+    }
+
+    func close() {
+        page?.close()
+        page = nil
+        layout = nil
+        pendingFragment = nil
+    }
+
+    /// Sleep without occupying the document actor. A navigation can replace
+    /// the document while the deadline or the latest cookie view is pending.
+    func nextTask() async throws -> Page.TaskUpdate? {
+        guard let current = page, let deadline = current.nextTaskDeadline else { return nil }
+        try await Task.sleep(until: deadline, clock: .continuous)
+        try Task.checkCancellation()
+        guard page === current,
+            let update = try await current.runDueTask(session: session),
+            page === current else { return nil }
+        if update.needsLayout { layout = nil }
+        return update
     }
 
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
@@ -91,7 +112,7 @@ actor Content {
         return Frame(
             image: image, links: result.links, focusTargets: result.focusTargets,
             height: result.contentHeight,
-            request: FrameRequest(size: request.size, scale: request.scale, scroll: offset))
+            request: FrameRequest(size: request.size, scale: request.scale, scroll: offset, revision: request.revision))
     }
 }
 
@@ -121,12 +142,15 @@ final class Viewport: NSView {
     }
 
     var onLink: (String, LinkDisposition) -> Void = { _, _ in }
+    var onDocumentUpdate: (Page.TaskUpdate) -> Void = { _ in }
     var onBack: () -> Void = {}
     var onForward: () -> Void = {}
     var onFocusExit: () -> Void = {}
     var onError: (Error) -> Void = { _ in }
     private(set) var frameData: Frame?
     private(set) var drawing: Task<Void, Never>?
+    private(set) var pageTasks: Task<Void, Never>?
+    private var revision: UInt64 = 0
     private var pending: FrameRequest?
     private var active: FrameRequest?
     private var scroll = 0.0
@@ -155,6 +179,13 @@ final class Viewport: NSView {
     required init?(coder: NSCoder) { nil }
 
     func stop() {
+        reset()
+        Task { [content] in await content.close() }
+    }
+
+    private func reset() {
+        pausePageTasks()
+        revision = 0
         hasPage = false
         drawing?.cancel()
         drawing = nil
@@ -166,9 +197,34 @@ final class Viewport: NSView {
     }
 
     func startPage() {
-        stop()
+        reset()
         hasPage = true
         requestFrame()
+        resumePageTasks()
+    }
+
+    func pausePageTasks() {
+        pageTasks?.cancel()
+        pageTasks = nil
+    }
+
+    func resumePageTasks() {
+        guard hasPage, pageTasks == nil else { return }
+        pageTasks = Task { [weak self, content] in
+            defer { if !Task.isCancelled { self?.pageTasks = nil } }
+            do {
+                while !Task.isCancelled, let update = try await content.nextTask() {
+                    guard !Task.isCancelled, let self else { return }
+                    if update.needsLayout {
+                        revision &+= 1
+                        requestFrame()
+                    }
+                    onDocumentUpdate(update)
+                }
+            } catch {
+                if !Task.isCancelled { self?.onError(error) }
+            }
+        }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -261,7 +317,8 @@ final class Viewport: NSView {
     private func requestFrame() {
         let size = bounds.size
         guard hasPage, size.width > 0, size.height > 0 else { return }
-        let request = FrameRequest(size: size, scale: Double(window?.backingScaleFactor ?? 1), scroll: scroll)
+        let request = FrameRequest(
+            size: size, scale: Double(window?.backingScaleFactor ?? 1), scroll: scroll, revision: revision)
         if let active {
             pending = active == request ? nil : request
             return

@@ -1,19 +1,29 @@
 import Foundation
 import JavaScript
 
-/// Script requests are applied by the document loader after evaluation. None
-/// of the callbacks can directly access the network or the window's history.
+package enum DocumentNavigation: Sendable, Equatable {
+    case navigate(URL, replace: Bool = false)
+    case reload
+}
+
+/// Host callbacks request a navigation. The embedder applies the request after
+/// the script finishes, without exposing the network or window history.
 final class DocumentLocation {
-    enum Request: Equatable {
-        case navigate(URL)
-        case reload
-    }
 
     private var url: URL
-    private(set) var pending: Request?
+    private var pending: DocumentNavigation?
     private(set) var rejected = false
 
     init(url: URL) {
+        self.url = url
+    }
+
+    func takeRequest() -> DocumentNavigation? {
+        defer { pending = nil }
+        return pending
+    }
+
+    func updateURL(_ url: URL) {
         self.url = url
     }
 
@@ -65,12 +75,10 @@ final class DocumentLocation {
             getter: { [self] in
                 .string(url.query.map { $0.isEmpty ? "" : "?" + $0 } ?? "")
             })
-        // During initial parsing there is no user activation. HTML §7.2
-        // replaces the pending history entry for either navigation method.
         for name in ["assign", "replace"] {
-            location.defineHostFunction(name) { args in
+            location.defineHostFunction(name) { [weak self] args in
                 guard let value = args.first else { throw JSError.type("Missing URL argument") }
-                navigate(value)
+                self?.request(value.description, replace: name == "replace")
                 return .undefined
             }
         }
@@ -82,7 +90,7 @@ final class DocumentLocation {
 
     private var host: String { (url.host ?? "") + (url.port.map { ":\($0)" } ?? "") }
 
-    private func request(_ input: String) {
+    private func request(_ input: String, replace: Bool = false) {
         let reference = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard reference.utf8.count <= 65_536,
             let destination = URL(string: reference, relativeTo: url)?.absoluteURL
@@ -96,7 +104,7 @@ final class DocumentLocation {
             return
         }
         if fragmentChange { url = destination }
-        pending = .navigate(destination)
+        pending = .navigate(destination, replace: replace)
     }
 }
 

@@ -132,6 +132,15 @@ public final class JSContext {
         try perform { try interpreter.run(try interpreter.parse(source)) }
     }
 
+    /// The host may perform a checkpoint after unwinding the outermost callback.
+    package var isExecuting: Bool { interpreter.activations != 0 }
+
+    /// Web IDL long conversion for host bindings running inside this realm.
+    package func int32(_ value: JSValue) throws -> Int32 {
+        try requireLive()
+        return try interpreter.toInt32(value)
+    }
+
     /// Converts a callable value from this realm into a stable host callback.
     public func callback(from value: JSValue) throws -> JSCallback {
         try requireLive()

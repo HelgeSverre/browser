@@ -3,6 +3,7 @@ import Foundation
 import Graphics
 import Layout
 import Networking
+import Synchronization
 import Testing
 import Web
 
@@ -106,6 +107,110 @@ import Web
         page.close()
         #expect(try click())
         #expect(page.title == "ready!!")
+    }
+
+    @Test func microtasksShareThePromiseQueueBeforeTheNextScriptAndLoad() async throws {
+        let page = Page(html: """
+            <title>start</title>
+            <script>
+              window.queueMicrotask(() => { document.title += 'A'; throw new Error('job'); });
+              Promise.resolve('B').then(value => { document.title += value; });
+              queueMicrotask(() => { document.title += 'C'; });
+              document.addEventListener('DOMContentLoaded', () => {
+                document.title += 'D';
+                queueMicrotask(() => { document.title += 'E'; });
+              });
+              document.addEventListener('DOMContentLoaded', () => { document.title += 'F'; });
+              addEventListener('load', () => { document.title += 'G'; });
+            </script>
+            <script>document.title += '-';</script>
+            """, url: origin)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "startABC-DEFG")
+        #expect(page.diagnostics == [.scriptRuntimeFailure])
+    }
+
+    @Test func timersShareIDsAndRespectDeadlinesCancellationAndDocumentLifetime() async throws {
+        let session = BrowserSession()
+        let time = Mutex(ContinuousClock.now)
+        let page = Page(html: """
+            <title>ready</title><p id="label">old</p>
+            <script>
+              clearInterval(window.setTimeout(() => { document.title = 'cancelled'; }, 0));
+              const interval = setInterval(function(value) {
+                if (this === window) document.title += value;
+                clearTimeout(interval);
+              }, "2", "A");
+              window.setTimeout(() => {
+                document.title += "B";
+                document.getElementById("label").textContent = document.cookie;
+                document.cookie = "result=yes; Path=/";
+              }, 2);
+              setTimeout(() => { queueMicrotask(() => { document.title += "0"; }); }, -5);
+              setTimeout(() => { document.title = 'late'; }, 20);
+            </script>
+            """, url: origin)
+        try await page.prepare(session: session, now: { time.withLock { $0 } })
+        #expect(page.title == "ready")
+        #expect(try await page.runDueTask(session: session)?.needsLayout == false)
+        #expect(page.title == "ready0")
+        #expect(try await page.runDueTask(session: session) == nil)
+        await session.setDocumentCookie("message=new; Path=/", for: origin)
+        time.withLock { $0 += .milliseconds(2) }
+        #expect(try await page.runDueTask(session: session)?.needsLayout == false)
+        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
+        #expect(page.title == "ready0AB")
+        #expect(page.document.descendants.first { $0["id"] == "label" }?.textContent == "message=new")
+        #expect(await session.documentCookie(for: origin) == "message=new; result=yes")
+        #expect(page.nextTaskDeadline == time.withLock { $0 + .milliseconds(18) })
+        page.close()
+        time.withLock { $0 += .seconds(1) }
+        #expect(page.nextTaskDeadline == nil)
+        #expect(try await page.runDueTask(session: session) == nil)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func longMicrotaskChainsKeepTheirRealmAndYieldToTimers(unbounded: Bool) async throws {
+        let session = BrowserSession()
+        let now = ContinuousClock.now
+        let page = Page(html: """
+            <title>start</title><script>
+              let count = 0, stopped = false;
+              function next() {
+                if (!stopped && (\(unbounded) || ++count < 300)) queueMicrotask(next);
+                else document.title += " jobs";
+              }
+              setTimeout(() => queueMicrotask(next), 0);
+              setTimeout(() => { stopped = true; document.title += " timer"; }, 0);
+            </script>
+            """, url: origin)
+        try await page.prepare(session: session, now: { now })
+        for _ in 0..<5 where page.nextTaskDeadline != nil {
+            _ = try await page.runDueTask(session: session)
+        }
+        #expect(page.title == (unbounded ? "start timer jobs" : "start jobs timer"))
+        #expect(page.nextTaskDeadline == nil)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func nestedTimersClampTheirDelayAndBoundPendingWork() async throws {
+        let now = ContinuousClock.now
+        let session = BrowserSession()
+        let page = Page(html: """
+            <title>ticks</title><script>
+              const tick = () => { document.title += '.'; };
+              setInterval(tick, 0);
+              for (let i = 0; i < 1100; ++i) setTimeout(tick, 5000);
+              document.title = 'unbounded';
+            </script>
+            """, url: origin)
+        try await page.prepare(session: session, now: { now })
+        #expect(page.diagnostics == [.scriptRuntimeFailure])
+        for _ in 0..<6 { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "ticks......")
+        #expect(page.nextTaskDeadline == now + .milliseconds(4))
+        #expect(try await page.runDueTask(session: session) == nil)
     }
 
     @Test func disabledScripts() async throws {

@@ -12,7 +12,7 @@ extension ScriptBridge {
 
     func installListeners(on object: JSObject, target: DOMEventTarget) {
         for (name, adding) in [("addEventListener", true), ("removeEventListener", false)] {
-            object.defineHostFunction(name) { [weak self, weak target] arguments in
+            defineMethod(name, on: object) { [weak self, weak target] arguments in
                 guard let self, let target else { return .undefined }
                 guard arguments.count >= 2 else { throw JSError.type("Missing event type or listener") }
                 switch arguments[1] {
@@ -31,9 +31,6 @@ extension ScriptBridge {
                 }
                 return .undefined
             }
-            if target === windowTarget, let function = object[name] {
-                context.setGlobal(name, value: function)
-            }
         }
     }
 
@@ -45,6 +42,7 @@ extension ScriptBridge {
         let token = target.addEventListener(listener.type, options: options) { [weak self] event in
             guard let self else { return }
             if options.once { listeners.removeValue(forKey: listener) }
+            defer { checkpoint() }
             do {
                 try context.invoke(
                     listener.callback, this: wrap(event.currentTarget), arguments: [.object(wrap(event))])

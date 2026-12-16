@@ -10,8 +10,16 @@ final class ScriptBridge {
 
     let context = JSContext()
     let document: Node
+    let timers: DocumentTimers
+    private enum JobContinuation {
+        case ready
+        case deferred(ContinuousClock.Instant)
+    }
+    private var continuation: JobContinuation?
+    var needsLayout = false
+    var titleChanged = false
     let windowTarget = DOMEventTarget()
-    private let window = JSObject()
+    let window = JSObject()
     var readyState: ReadyState = .loading
     var listeners: [Listener: (target: DOMEventTarget, token: DOMEventListenerToken)] = [:]
     var reportException: () -> Void = {}
@@ -22,7 +30,8 @@ final class ScriptBridge {
     var cookies: CookieView?
     var writes: [String] = []
 
-    init(document: Node, url: URL) {
+    init(document: Node, url: URL, now: @escaping @Sendable () -> ContinuousClock.Instant) {
+        timers = DocumentTimers(now: now)
         self.document = document
         location = DocumentLocation(url: url)
         let host = JSObject()
@@ -33,11 +42,21 @@ final class ScriptBridge {
         location.install(in: context, document: host, window: window)
         installListeners(on: host, target: document)
         installListeners(on: window, target: windowTarget)
+        installTimers()
+        defineMethod("queueMicrotask", on: window) { [weak self] arguments in
+            guard let self else { return .undefined }
+            let callback = try context.callback(from: arguments.first ?? .undefined)
+            try context.enqueueMicrotask(callback)
+            return .undefined
+        }
         host.defineAccessor("defaultView", getter: { [weak window] in window.map(JSValue.object) ?? .null })
         host.defineAccessor("readyState", getter: { [weak self] in .string(self?.readyState.rawValue ?? "") })
         host.defineAccessor(
             "title", getter: { .string(document.documentTitle ?? "") },
-            setter: { document.setDocumentTitle($0.description) })
+            setter: { [weak self] value in
+                document.setDocumentTitle(value.description)
+                self?.titleChanged = true
+            })
         host.defineAccessor(
             "cookie", getter: { [weak self] in .string(self?.cookies?.value ?? "") },
             setter: { [weak self] value in
@@ -56,7 +75,55 @@ final class ScriptBridge {
         }
     }
 
+    func defineMethod(
+        _ name: String, on object: JSObject, body: @escaping ([JSValue]) throws -> JSValue
+    ) {
+        object.defineHostFunction(name, body: body)
+        if object === window, let function = object[name] {
+            context.setGlobal(name, value: function)
+        }
+    }
+
     func evaluate(_ source: String) throws { try context.evaluate(source) }
+
+    var nextTaskDeadline: ContinuousClock.Instant? {
+        switch continuation {
+        case .none: timers.nextDeadline
+        case .ready: timers.now()
+        case .deferred(let deadline): min(timers.nextDeadline ?? deadline, deadline)
+        }
+    }
+
+    var hasDueTask: Bool {
+        nextTaskDeadline.map { $0 <= timers.now() } ?? false
+    }
+
+    func runNextTask() throws {
+        // The host performs a checkpoint after each task. An immediate continuation
+        // takes that turn before a timer, while a sustained chain lets timers run.
+        if case .ready = continuation { return }
+        try timers.runNext(in: context, window: window)
+    }
+
+    /// Native callbacks may finish with an empty script stack even while
+    /// event dispatch continues. A nested callback returns to its caller first.
+    func checkpoint() {
+        guard !context.isExecuting else { return }
+        do {
+            let result = try context.performMicrotaskCheckpoint()
+            if !result.uncaughtErrors.isEmpty { reportException() }
+            if result.pendingJobs == 0 {
+                continuation = nil
+            } else if continuation == nil {
+                continuation = .ready
+            } else {
+                continuation = .deferred(timers.now().advanced(by: .milliseconds(4)))
+            }
+        } catch {
+            continuation = nil
+            reportException()
+        }
+    }
 
     func close() {
         for (listener, registration) in listeners {
@@ -64,6 +131,8 @@ final class ScriptBridge {
         }
         listeners.removeAll()
         if document.documentWindow === windowTarget { document.documentWindow = nil }
+        continuation = nil
+        timers.cancelAll()
         context.invalidate()
         eventObjects.removeAllObjects()
         objects.removeAll()
@@ -79,11 +148,22 @@ final class ScriptBridge {
         installListeners(on: object, target: node)
         object.defineAccessor(
             "textContent", getter: { .string(node.textContent) },
-            setter: { node.textContent = $0.description })
+            setter: { [weak self] value in
+                let text = value.description
+                if node.children.count == 1, let child = node.children.first,
+                    child.tag == "#text", child.data == text { return }
+                node.textContent = text
+                self?.needsLayout = true
+            })
         for (key, attribute) in [("id", "id"), ("className", "class")] {
             object.defineAccessor(
                 key, getter: { .string(node[attribute] ?? "") },
-                setter: { node.attributes[attribute] = $0.description })
+                setter: { [weak self] value in
+                    let text = value.description
+                    guard node.attributes[attribute] != text else { return }
+                    node.attributes[attribute] = text
+                    self?.needsLayout = true
+                })
         }
         return .object(object)
     }

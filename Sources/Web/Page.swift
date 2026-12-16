@@ -15,7 +15,7 @@ public final class Page {
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
     private var scripts: ScriptBridge?
-    private var navigation: DocumentLocation.Request?
+    private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
     public private(set) var styles = ""
     public private(set) var images: [String: CGImage] = [:]
@@ -81,7 +81,7 @@ public final class Page {
             case .reload:
                 target = page.url
                 navigationSource = .scriptReload
-            case .navigate(let next):
+            case .navigate(let next, _):
                 if next.fragment != nil, next.hasSameDocumentURL(as: page.url) {
                     page.url = next
                     page.navigation = nil
@@ -116,7 +116,8 @@ public final class Page {
     }
 
     public func prepare(
-        session: BrowserSession, scripting: Bool = true, policyHeaders: [String] = [], embedderPolicy: String? = nil
+        session: BrowserSession, scripting: Bool = true, policyHeaders: [String] = [], embedderPolicy: String? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
         var resources = Resources(base: url, session: session)
@@ -128,7 +129,7 @@ public final class Page {
         let fetched = try await resources.fetch(sheets)
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(documentURL: url, headerValues: policyHeaders, embedderPolicy: embedderPolicy)
-        let bridge = scripting && scriptingEnabled ? ScriptBridge(document: document, url: url) : nil
+        let bridge = scripting && scriptingEnabled ? ScriptBridge(document: document, url: url, now: now) : nil
         scripts = bridge
         bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
         var deferred: [(Node, ScriptPolicy)] = []
@@ -197,8 +198,45 @@ public final class Page {
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
         }
-        navigation = bridge?.location.pending
+        navigation = bridge?.location.takeRequest()
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
+    }
+
+    package struct TaskUpdate: Sendable {
+        package let needsLayout: Bool
+        package let title: String?
+        package let navigation: DocumentNavigation?
+    }
+
+    package var nextTaskDeadline: ContinuousClock.Instant? { scripts?.nextTaskDeadline }
+
+    /// Run one due task on the document owner's executor, rechecking the realm
+    /// after each suspension in case the tab has committed another document.
+    package func runDueTask(
+        session: BrowserSession, isolation: isolated (any Actor)? = #isolation
+    ) async throws -> TaskUpdate? {
+        guard let bridge = scripts, bridge.hasDueTask else { return nil }
+        let cookies = await session.cookieView(for: url)
+        try Task.checkCancellation()
+        guard scripts === bridge else { return nil }
+        bridge.needsLayout = false
+        bridge.titleChanged = false
+        let writes = performTask(using: bridge, cookies: cookies) {
+            try bridge.runNextTask()
+        }
+        if bridge.location.rejected { record(.navigationPolicyRejected) }
+        let update = TaskUpdate(
+            needsLayout: bridge.needsLayout, title: bridge.titleChanged ? title : nil,
+            navigation: bridge.location.takeRequest())
+        if !writes.isEmpty { await session.applyDocumentCookies(writes, for: url) }
+        try Task.checkCancellation()
+        return scripts === bridge ? update : nil
+    }
+
+    package func updateFragment(to destination: URL) {
+        guard destination.hasSameDocumentURL(as: url) else { return }
+        url = destination
+        scripts?.location.updateURL(destination)
     }
 
     private func loadAssets(using resources: inout Resources) async throws {
@@ -261,8 +299,20 @@ public final class Page {
     ) async throws {
         try Task.checkCancellation()
         guard let bridge else { return try operation() }
-        bridge.cookies = await session.cookieView(for: url)
+        let cookies = await session.cookieView(for: url)
         try Task.checkCancellation()
+        let writes = performTask(using: bridge, cookies: cookies, operation)
+        if !writes.isEmpty { await session.applyDocumentCookies(writes, for: url) }
+    }
+
+    private func performTask(
+        using bridge: ScriptBridge, cookies: CookieView, _ operation: () throws -> Void
+    ) -> [String] {
+        bridge.cookies = cookies
+        defer {
+            bridge.cookies = nil
+            bridge.writes.removeAll()
+        }
         do {
             try operation()
         } catch JSError.syntax {
@@ -270,8 +320,8 @@ public final class Page {
         } catch {
             record(.scriptRuntimeFailure)
         }
-        for value in bridge.writes { await session.setDocumentCookie(value, for: url) }
-        bridge.writes.removeAll()
+        bridge.checkpoint()
+        return bridge.writes
     }
 
     private static func isStyleSheet(_ link: Node) -> Bool {
@@ -328,6 +378,12 @@ public final class Page {
             else { return nil }
             return (name.trimmingCharacters(in: .whitespacesAndNewlines), source.value)
         }
+    }
+}
+
+private extension BrowserSession {
+    func applyDocumentCookies(_ writes: [String], for url: URL) {
+        for value in writes { setDocumentCookie(value, for: url) }
     }
 }
 

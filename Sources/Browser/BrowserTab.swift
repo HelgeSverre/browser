@@ -76,6 +76,7 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
         viewport.onLink = { [weak self] href, disposition in
             self?.follow(href, disposition: disposition)
         }
+        viewport.onDocumentUpdate = { [weak self] update in self?.apply(update) }
         viewport.onBack = { [weak self] in self?.previous() }
         viewport.onForward = { [weak self] in self?.next() }
         viewport.onFocusExit = { [weak self] in self?.focus() }
@@ -97,6 +98,20 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
         loading = nil
         viewport.stop()
         browser?.didClose(self)
+    }
+
+    private func apply(_ update: Page.TaskUpdate) {
+        guard let current else { return }
+        if let title = update.title {
+            window?.title = title.isEmpty ? current.host ?? current.absoluteString : title
+        }
+        switch update.navigation {
+        case .none: break
+        case .navigate(let url, let replace):
+            navigate(url, action: .initiatedBy(current), replacing: replace ? history.current : nil)
+        case .reload:
+            navigate(current, action: .scriptReload, replacing: history.current)
+        }
     }
 
     private func follow(_ href: String, disposition: Viewport.LinkDisposition) {
@@ -148,6 +163,7 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
             return
         }
         loading?.cancel()
+        viewport.pausePageTasks()
         window?.makeFirstResponder(viewport)
         window?.title = "Loading…"
         address.stringValue = url.absoluteString
@@ -166,6 +182,7 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
                 viewport.startPage()
             } catch {
                 guard let self, !Task.isCancelled else { return }
+                viewport.resumePageTasks()
                 window?.title = error.localizedDescription
                 if let current, address.stringValue == url.absoluteString {
                     address.stringValue = current.absoluteString
