@@ -22,7 +22,14 @@ extension ScriptBridge {
                     url: url,
                     document: document,
                     credentials: options.credentials,
-                    policy: policy.connectionPolicy(sameOriginOnly: options.sameOriginOnly)
+                    policy: policy.connectionPolicy(sameOriginOnly: options.sameOriginOnly),
+                    inspector: policy.network?.source(
+                        .fetch,
+                        from: document,
+                        position: PageConsole.position(in: context),
+                        policy: options.sameOriginOnly && !matchesCSPOrigin(url, document)
+                            ? "Same-origin policy" : "Content Security Policy"
+                    )
                 )
             } catch {
                 try context.reject(promise, because: error)
