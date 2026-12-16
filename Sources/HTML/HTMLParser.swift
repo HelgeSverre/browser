@@ -9,19 +9,19 @@ import DOM
 public enum HTMLParser {
     public static func parse(_ source: String, scriptingEnabled: Bool = true) -> Node {
         var tokenizer = Tokenizer(source, scriptingEnabled: scriptingEnabled)
-        return Builder(tokens: tokenizer.tokens(), scriptingEnabled: scriptingEnabled).build()
+        return Builder(scriptingEnabled: scriptingEnabled).build(tokenizer.tokens())
     }
 }
 
-private enum Token {
+enum Token {
     case startTag(name: String, attributes: [String: String], selfClosing: Bool)
     case endTag(name: String)
     case text(String)
     case comment(String)
 }
 
-private struct Tokenizer {
-    private let input: [Character]
+struct Tokenizer {
+    private var input: [Character]
     private let scriptingEnabled: Bool
     private var position = 0
     private var rawTextTag: String?
@@ -31,31 +31,78 @@ private struct Tokenizer {
         self.scriptingEnabled = scriptingEnabled
     }
 
-    mutating func tokens() -> [Token] {
+    /// Stop before tokenizing past a script. Its writes may supply part of
+    /// the very next token, including the beginning of a tag or reference.
+    mutating func feed(_ source: String, final: Bool, emit: ([Token]) -> Tokenizer) {
+        input.append(contentsOf: source)
+        while true {
+            let batch = tokens(final: final, pauseAtScript: true)
+            let nested = emit(batch)
+            guard case .endTag("script") = batch.last else { break }
+            rawTextTag = nested.rawTextTag
+            if !nested.input.isEmpty { input.insert(contentsOf: nested.input, at: position) }
+        }
+        input.removeFirst(position)
+        position = 0
+    }
+
+    var pendingBytes: Int { input.reduce(0) { $0 + $1.utf8.count } }
+
+    private var incomplete = false
+
+    mutating func tokens(final: Bool = true, pauseAtScript: Bool = false) -> [Token] {
         var result: [Token] = []
         while position < input.count {
+            let start = position
+            let count = result.count
+            incomplete = false
             if let rawTextTag {
                 consumeRawText(for: rawTextTag, into: &result)
+                if !final, position == input.count {
+                    self.rawTextTag = rawTextTag
+                    result.removeSubrange(count...)
+                    position = start
+                    break
+                }
                 continue
             }
 
+            if !final, input[position] == "<", position + 1 == input.count { break }
             if hasPrefix("<!--") {
                 result.append(.comment(consumeComment()))
             } else if hasPrefixCaseInsensitive("<!doctype") {
                 _ = consume(upTo: ">")
-                if position < input.count { position += 1 }
+                if position < input.count { position += 1 } else { incomplete = true }
             } else if hasPrefix("<?") {
                 result.append(.comment(consumeBogusComment()))
             } else if hasPrefix("<!") {
                 _ = consume(upTo: ">")
-                if position < input.count { position += 1 }
+                if position < input.count { position += 1 } else { incomplete = true }
             } else if hasPrefix("</") {
                 consumeEndTag(into: &result)
+                if pauseAtScript, !incomplete, case .endTag("script") = result.last { break }
             } else if input[position] == "<", position + 1 < input.count, isTagStart(input[position + 1]) {
                 consumeStartTag(into: &result)
             } else {
-                let text = consumeText()
-                if !text.isEmpty { result.append(.text(decodeCharacterReferences(in: text))) }
+                // A less-than sign that cannot open markup is literal text.
+                position += 1
+                while position < input.count, input[position] != "<" { position += 1 }
+                if !final, position == input.count, let amp = input[start...].lastIndex(of: "&"),
+                    input[(amp + 1)...].allSatisfy(Self.isReferenceCharacter)
+                {
+                    position = amp
+                    incomplete = true
+                }
+                if position > start {
+                    result.append(.text(decodeCharacterReferences(in: String(input[start..<position]))))
+                }
+                if incomplete { break }
+            }
+            if !final, incomplete {
+                result.removeSubrange(count...)
+                position = start
+                rawTextTag = nil
+                break
             }
         }
         return result
@@ -158,6 +205,7 @@ private struct Tokenizer {
             }
             position += 1
         }
+        incomplete = true
         return String(input[start..<position])
     }
 
@@ -166,7 +214,7 @@ private struct Tokenizer {
         // instruction in HTML syntax.
         position += 1
         let comment = consume(upTo: ">")
-        if position < input.count { position += 1 }
+        if position < input.count { position += 1 } else { incomplete = true }
         return comment
     }
 
@@ -175,7 +223,7 @@ private struct Tokenizer {
         skipWhitespace()
         let name = consumeName().lowercased()
         consumeMarkupRemainder()
-        if !name.isEmpty { tokens.append(.endTag(name: name)) }
+        if !incomplete, !name.isEmpty { tokens.append(.endTag(name: name)) }
     }
 
     private mutating func consumeStartTag(into tokens: inout [Token]) {
@@ -183,11 +231,13 @@ private struct Tokenizer {
         let name = consumeName().lowercased()
         var attributes: [String: String] = [:]
         var selfClosing = false
+        incomplete = true
 
         while position < input.count {
             skipWhitespace()
             guard position < input.count else { break }
             if input[position] == ">" {
+                incomplete = false
                 position += 1
                 break
             }
@@ -195,12 +245,14 @@ private struct Tokenizer {
                 position += 1
                 skipWhitespace()
                 if position < input.count, input[position] == ">" {
+                    incomplete = false
                     selfClosing = true
                     position += 1
                     break
                 }
             }
 
+            guard position < input.count else { break }
             let attributeName = consumeAttributeName().lowercased()
             guard !attributeName.isEmpty else {
                 position += 1
@@ -217,7 +269,7 @@ private struct Tokenizer {
             if attributes[attributeName] == nil { attributes[attributeName] = value }
         }
 
-        guard !name.isEmpty else { return }
+        guard !incomplete, !name.isEmpty else { return }
         tokens.append(.startTag(name: name, attributes: attributes, selfClosing: selfClosing))
         if !selfClosing,
             ["script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext", "title", "textarea"]
@@ -225,12 +277,6 @@ private struct Tokenizer {
         {
             rawTextTag = name
         }
-    }
-
-    private mutating func consumeText() -> String {
-        let start = position
-        while position < input.count, input[position] != "<" { position += 1 }
-        return String(input[start..<position])
     }
 
     private mutating func consume(upTo terminator: String) -> String {
@@ -285,6 +331,7 @@ private struct Tokenizer {
             }
             position += 1
         }
+        incomplete = true
     }
 
     private mutating func skipWhitespace() {
@@ -317,8 +364,12 @@ private struct Tokenizer {
     private func hasAppropriateRawTextEndTag(_ prefix: String, at offset: Int) -> Bool {
         guard hasPrefixCaseInsensitive(prefix, at: offset) else { return false }
         let next = offset + prefix.count
-        guard next < input.count else { return true }
+        guard next < input.count else { return false }
         return input[next].isWhitespace || input[next] == "/" || input[next] == ">"
+    }
+
+    private static func isReferenceCharacter(_ character: Character) -> Bool {
+        character.isASCII && (character.isLetter || character.isNumber || character == "#")
     }
 
     private func isTagStart(_ character: Character) -> Bool {
@@ -329,6 +380,8 @@ private struct Tokenizer {
         character.isASCII
             && (character.isLetter || character.isNumber || character == "-" || character == ":")
     }
+
+    private static let longestEntity = NamedEntities.values.keys.lazy.map(\.utf8.count).max() ?? 0
 
     private func decodeCharacterReferences(in value: String, inAttribute: Bool = false) -> String {
         let characters = Array(value)
@@ -359,7 +412,7 @@ private struct Tokenizer {
                 for candidateEnd in stride(
                     from: min(
                         end + (end < characters.count && characters[end] == ";" ? 1 : 0),
-                        characters.count
+                        start + Self.longestEntity
                     ),
                     through: start + 1,
                     by: -1
@@ -455,13 +508,13 @@ private struct Tokenizer {
     }
 }
 
-private final class Builder {
+final class Builder {
     /// A hostile document should not make parser state unbounded. Nodes beyond
     /// this nesting depth remain siblings of the deepest accepted element.
     private static let maximumTreeDepth = Node.maximumTreeDepth
-    private let tokens: [Token]
     private let scriptingEnabled: Bool
-    private let document = Node(tag: "#document")
+    private let document: Node
+    private let insertion: InsertionPoint?
     private var stack: [Node]
     private var html: Node?
     private var head: Node?
@@ -487,23 +540,51 @@ private final class Builder {
         "a", "b", "big", "code", "em", "font", "i", "s", "small", "span", "strike", "strong", "tt", "u",
     ]
 
-    init(tokens: [Token], scriptingEnabled: Bool) {
-        self.tokens = tokens
+    init(scriptingEnabled: Bool) {
         self.scriptingEnabled = scriptingEnabled
+        document = Node(tag: "#document")
+        insertion = nil
         stack = [document]
     }
 
-    func build() -> Node {
-        for token in tokens {
-            switch token {
-            case .startTag(let name, let attributes, let selfClosing): start(name, attributes, selfClosing)
-            case .endTag(let name): end(name)
-            case .text(let value): text(value)
-            case .comment(let value): current.append(Node(tag: "#comment", data: value))
-            }
-        }
+    init(insertion: InsertionPoint, ancestors: [Node]) {
+        self.insertion = insertion
+        scriptingEnabled = true
+        stack = ancestors
+        document = ancestors[0]
+        html = ancestors.first { $0.tag == "html" }
+        head = html?.children.first { $0.tag == "head" }
+        body = ancestors.first { $0.tag == "body" }
+    }
+
+    func build(_ tokens: [Token]) -> Node {
+        for token in tokens { consume(token) }
         ensureBody()
         return document
+    }
+
+    func consume(_ token: Token) {
+        switch token {
+        case .startTag(let name, let attributes, let selfClosing): start(name, attributes, selfClosing)
+        case .endTag(let name):
+            let closed = current
+            end(name)
+            if closed.tag == name, name == "script" || name == "style" {
+                insertion?.completed(closed)
+            }
+        case .text(let value): text(value)
+        case .comment(let value): append(Node(tag: "#comment", data: value), to: current)
+        }
+    }
+
+    private func append(_ node: Node, to parent: Node) {
+        if let index = insertion?.index(in: parent) {
+            node.parent = parent
+            parent.children.insert(node, at: index)
+        } else {
+            parent.append(node)
+        }
+        if node.tag == "meta" || node.tag == "link" { insertion?.completed(node) }
     }
 
     private var current: Node { stack.last ?? document }
@@ -511,9 +592,8 @@ private final class Builder {
     private func start(_ name: String, _ attributes: [String: String], _ selfClosing: Bool) {
         if name == "html" {
             if let html {
-                for (key, value) in attributes where html.attributes[key] == nil {
-                    html.attributes[key] = value
-                }
+                guard !stack.contains(where: { $0.tag == "template" }) else { return }
+                html.attributes.merge(attributes) { existing, _ in existing }
             } else {
                 let node = Node(tag: name, attributes: attributes)
                 document.append(node)
@@ -535,22 +615,17 @@ private final class Builder {
             return
         }
         if name == "body" {
-            _ = ensureHead()
-            closeThrough("head")
-            let parent = ensureHTML()
+            guard !stack.contains(where: { $0.tag == "template" }) else { return }
             if let body {
-                if !stack.contains(where: { $0 === body }) { stack.append(body) }
+                body.attributes.merge(attributes) { existing, _ in existing }
             } else {
-                let node = Node(tag: name, attributes: attributes)
-                parent.append(node)
-                body = node
-                stack.append(node)
+                ensureBody().attributes.merge(attributes) { _, inserted in inserted }
             }
             return
         }
         if headElements.contains(name), body == nil {
-            ensureHead().append(Node(tag: name, attributes: attributes))
-            let node = ensureHead().children.last!
+            let node = Node(tag: name, attributes: attributes)
+            append(node, to: ensureHead())
             if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
                 stack = [document, ensureHTML(), ensureHead(), node]
             }
@@ -558,7 +633,7 @@ private final class Builder {
         }
         if !scriptingEnabled, body == nil, current.tag == "noscript" {
             let node = Node(tag: name, attributes: attributes)
-            current.append(node)
+            append(node, to: current)
             if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
                 stack.append(node)
             }
@@ -601,14 +676,14 @@ private final class Builder {
         }
         if name == "caption", current.tag == "table" {
             let node = Node(tag: name, attributes: attributes)
-            current.append(node)
+            append(node, to: current)
             if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
             return
         }
         closeForStartTag(name)
         if name == "col", current.tag == "table" {
             let group = Node(tag: "colgroup")
-            current.append(group)
+            append(group, to: current)
             stack.append(group)
         }
         if name == "td" || name == "th" {
@@ -616,12 +691,12 @@ private final class Builder {
         }
         if name == "tr", current.tag == "table" {
             let section = Node(tag: "tbody")
-            current.append(section)
+            append(section, to: current)
             stack.append(section)
         }
         let node = makeElement(name, attributes: attributes)
         let parent = stack.count < Self.maximumTreeDepth ? current : stack[Self.maximumTreeDepth - 2]
-        parent.append(node)
+        append(node, to: parent)
         if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
             stack.append(node)
         }
@@ -640,15 +715,30 @@ private final class Builder {
 
     private func text(_ value: String) {
         guard !value.isEmpty else { return }
-        if current === document { ensureBody() }
+        // The tokenizer coalesces character tokens. Only the initial HTML spaces
+        // belong to the old insertion mode when text starts an implied body.
+        if body == nil, current === document || current === html || current === head {
+            let scalars = value.unicodeScalars
+            let spaces = scalars.prefix { [9, 10, 12, 13, 32].contains($0.value) }
+            if head != nil, !spaces.isEmpty { appendText(String(spaces)) }
+            guard spaces.endIndex != scalars.endIndex else { return }
+            ensureBody()
+            appendText(String(scalars[spaces.endIndex...]))
+            return
+        }
         if isInTableContext, !value.allSatisfy(\.isWhitespace) {
             fosterText(value)
             return
         }
-        if let prior = current.children.last, prior.tag == "#text" {
-            prior.data += value
+        appendText(value)
+    }
+
+    private func appendText(_ value: String) {
+        let index = insertion?.index(in: current) ?? current.children.count
+        if index > 0, current.children[index - 1].tag == "#text" {
+            current.children[index - 1].data += value
         } else {
-            current.append(Node(tag: "#text", data: value))
+            append(Node(tag: "#text", data: value), to: current)
         }
     }
 
@@ -777,7 +867,7 @@ private final class Builder {
         guard let tableIndex, let parent = stack[tableIndex].parent,
             let insertionIndex = parent.children.firstIndex(where: { $0 === stack[tableIndex] })
         else {
-            current.append(node)
+            append(node, to: current)
             return
         }
         node.parent = parent
@@ -788,7 +878,7 @@ private final class Builder {
         guard let tableIndex, let parent = stack[tableIndex].parent,
             let insertionIndex = parent.children.firstIndex(where: { $0 === stack[tableIndex] })
         else {
-            current.append(Node(tag: "#text", data: value))
+            append(Node(tag: "#text", data: value), to: current)
             return
         }
         if insertionIndex > 0, parent.children[insertionIndex - 1].tag == "#text" {
@@ -859,10 +949,10 @@ private final class Builder {
     @discardableResult
     private func ensureBody() -> Node {
         if let body { return body }
-        _ = ensureHead()
+        let head = ensureHead()
         closeThrough("head")
-        let node = Node(tag: "body")
-        ensureHTML().append(node)
+        let node = insertion?.openBody(after: head) ?? Node(tag: "body")
+        if node.parent == nil { ensureHTML().append(node) }
         body = node
         stack = [document, ensureHTML(), node]
         return node
@@ -871,12 +961,12 @@ private final class Builder {
     private func ensureTableRow() {
         if current.tag == "table" {
             let section = Node(tag: "tbody")
-            current.append(section)
+            append(section, to: current)
             stack.append(section)
         }
         if current.tag == "tbody" || current.tag == "thead" || current.tag == "tfoot" {
             let row = Node(tag: "tr")
-            current.append(row)
+            append(row, to: current)
             stack.append(row)
         }
     }

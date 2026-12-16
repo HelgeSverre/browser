@@ -8,11 +8,18 @@ struct AcidComparison {
     let actual: CGImage
     let reference: CGImage
     let difference: PixelDifference
+    let progress: Acid3Progress?
+
+    var displaySize: (width: Int, height: Int) {
+        let scale = min(actual.width <= 250 ? 2.0 : 1.0, 525.0 / Double(actual.width))
+        return (Int((Double(actual.width) * scale).rounded()), Int((Double(actual.height) * scale).rounded()))
+    }
 
     var area: Int { actual.width * actual.height }
 
-    init(name: String, actual: CGImage, reference: CGImage) throws {
+    init(name: String, actual: CGImage, reference: CGImage, progress: Acid3Progress? = nil) throws {
         self.name = name
+        self.progress = progress
         self.actual = actual
         self.reference = reference
         self.difference = try PixelDifference(reference, actual)
@@ -28,6 +35,14 @@ enum AcidReport {
         let previous = (try? JSONDecoder().decode([String: Int].self, from: Data(contentsOf: scores))) ?? [:]
         for result in results {
             let name = result.name.lowercased()
+            if let progress = result.progress {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                try encoder.encode(progress).write(
+                    to: directory.appending(path: "\(name).json"),
+                    options: .atomic
+                )
+            }
             try PNG.write(result.actual, to: directory.appending(path: "\(name)-browser.png"))
             try PNG.write(result.reference, to: directory.appending(path: "\(name)-reference.png"))
             try PNG.write(result.difference.image, to: directory.appending(path: "\(name)-diff.png"))
@@ -40,7 +55,7 @@ enum AcidReport {
 
     private static func sheet(_ results: [AcidComparison], previous: [String: Int]) throws -> CGImage {
         let w = 1743
-        let h = 1192
+        let h = 220 + results.reduce(0) { $0 + $1.displaySize.height + 112 }
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
             let cg = CGContext(
                 data: nil,
@@ -110,14 +125,23 @@ enum AcidReport {
         var y = 163
         for result in results {
             let count = result.difference.count
-            let zoom = result.actual.width <= 250 ? 2 : 1
-            let width = result.actual.width * zoom
-            let height = result.actual.height * zoom
+            let (width, height) = result.displaySize
             fill(rect(36, y, w - 72, 1), line)
             label(result.name, 36, y + 43, 27, color: ink, bold: true)
-            let dimensions =
-                "\(result.actual.width) × \(result.actual.height) px" + (zoom > 1 ? "   ·   2× view" : "")
+            let dimensions = "\(result.actual.width) × \(result.actual.height) px"
             label(dimensions, 138, y + 42, 19, color: muted)
+            if let progress = result.progress {
+                label(
+                    progress.label,
+                    323,
+                    y + 42,
+                    21,
+                    color: progress.state == .complete ? ink : rose,
+                    bold: true
+                )
+            } else if width > result.actual.width {
+                label("2× view", 323, y + 42, 19, color: muted)
+            }
             let percent = 100.0 * Double(result.area - count) / Double(result.area)
             let formatted = String(format: "%.2f%% match", percent)
             label(formatted, 601, y + 42, 22, color: count == 0 ? green : ink, bold: true)
@@ -151,7 +175,7 @@ enum AcidReport {
                 fill(box, white)
                 let target = rect(x + (541 - width) / 2, y + 8, width, height)
                 cg.saveGState()
-                cg.interpolationQuality = .none
+                cg.interpolationQuality = width < result.actual.width ? .high : .none
                 if column == 2 {
                     cg.clip(to: target, mask: bitmap)
                     fill(target, rose)

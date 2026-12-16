@@ -128,7 +128,7 @@ public struct StyleSheet: Sendable {
         if let end, source.index(after: end) != source.endIndex { return nil }
         if nestingDepth > 0 {
             guard source[open] == "{" else { return nil }
-            let prelude = String(source[..<open]).trimmingCharacters(in: .cssWhitespace)
+            let prelude = source[..<open].trimmingCSSWhitespace()
             let body = String(source[source.index(after: open)..<(end ?? source.endIndex)])
             return CSSParser.declarationRule(prelude: prelude, body: body, depth: nestingDepth)
         }
@@ -152,7 +152,7 @@ public struct StyleSheet: Sendable {
             !rejectsNonzeroUnitlessLength(property: name, value: value.text)
         else { return nil }
         if descriptor { return FontFaceRule.descriptor(value.text, named: name) }
-        return custom ? value.text : CSSPropertyValue.normalized(value.text, for: name)
+        return custom ? value.text : CSSParser.normalizedValue(value.text, for: name)
     }
 
     /// The one-argument form of CSS.supports also accepts a bare declaration.
@@ -274,7 +274,7 @@ public struct StyleSheet: Sendable {
                 if keyword.contains("var(") { deferred.append(winner.declaration) }
             }
         }
-        guard !deferred.isEmpty else { return result }
+        guard !deferred.isEmpty else { return resolvingFloat(in: result) }
         var resolver = CustomPropertyResolver(values: result, registrations: registeredProperties)
         // A shorthand with var() participates in the cascade as individual
         // longhands, but its token stream can only be parsed after substitution.
@@ -293,6 +293,18 @@ public struct StyleSheet: Sendable {
                     } ?? []
             }
             result[name] = expansions[shorthand]?.first { $0.name == name }?.value ?? inherited
+        }
+        return resolvingFloat(in: result)
+    }
+
+    private func resolvingFloat(in style: [String: String]) -> [String: String] {
+        guard let value = style["float"] else { return style }
+        var result = style
+        switch style["position"]?.lowercased() {
+        case "absolute", "fixed":
+            result["float"] = "none"
+        default:
+            result["float"] = CSSPropertyValue.normalized(value, for: "float")
         }
         return result
     }
@@ -566,11 +578,11 @@ private struct CSSParser {
         var index = source.startIndex
         while let boundary = CSSComponentScanner.ruleBoundary(in: source, from: index) {
             var prelude = CSSComponentScanner.strippingComments(String(source[index..<boundary]))
-                .trimmingCharacters(in: .cssWhitespace)
+                .trimmingCSSWhitespace()
             if depth == 0 {
                 while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
                     prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3)
-                        .trimmingCharacters(in: .cssWhitespace)
+                        .trimmingCSSWhitespace()
                 }
             }
             index = source.index(after: boundary)
@@ -859,7 +871,7 @@ private struct CSSParser {
             guard let value = CSSComponentScanner.declarationValue(rawValue, custom: custom),
                 !rejectsNonzeroUnitlessLength(property: name, value: value.text)
             else { continue }
-            guard let normalized = custom ? value.text : CSSPropertyValue.normalized(value.text, for: name)
+            guard let normalized = custom ? value.text : normalizedValue(value.text, for: name)
             else { continue }
             visit(
                 CSSSpecifiedDeclaration(
@@ -869,6 +881,15 @@ private struct CSSParser {
                 )
             )
         }
+    }
+
+    static func normalizedValue(_ value: String, for name: String) -> String? {
+        guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return nil }
+        guard name == "white-space", !CSSPropertyValue.cssWideKeywords.contains(normalized) else {
+            return normalized
+        }
+        guard !expand(name: name, value: normalized, important: false).isEmpty else { return nil }
+        return normalized
     }
 
     static func expand(name: String, value: String, important: Bool) -> [Declaration] {
@@ -884,6 +905,9 @@ private struct CSSParser {
             }
         }
         switch name {
+        case "float":
+            guard let value = CSSPropertyValue.normalized(value, for: name) else { return [] }
+            return [declaration(name, value)]
         case "filter", "aspect-ratio":
             let lower = value.lowercased()
             guard
@@ -904,6 +928,11 @@ private struct CSSParser {
             }
             return outline(values: values, make: declaration)
         case "text-wrap", "white-space":
+            if value.lowercased().contains("var(") {
+                return wrappingLonghands[name, default: []].map {
+                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
+                }
+            }
             return wrapping(name, values: values, make: declaration)
         case "margin", "padding": return quad(name)
         case "inset":
@@ -1031,6 +1060,30 @@ private struct CSSParser {
     }
 }
 
+private let wrappingLonghands = [
+    "white-space": ["white-space-collapse", "text-wrap-mode", "white-space-trim"],
+    "text-wrap": ["text-wrap-style", "text-wrap-mode"],
+]
+
+private let legacyWhiteSpace: [String: (collapse: String, wrap: String)] = [
+    "normal": ("collapse", "wrap"),
+    "pre": ("preserve", "nowrap"),
+    "pre-wrap": ("preserve", "wrap"),
+    "pre-line": ("preserve-breaks", "wrap"),
+]
+
+/// Serialize the white-space shorthand from its resolved longhands.
+package func serializedCSSWhiteSpace(collapse: String, wrap: String, trim: String) -> String {
+    if trim == "none", let legacy = legacyWhiteSpace.first(where: { $0.value == (collapse, wrap) }) {
+        return legacy.key
+    }
+    var values: [String] = []
+    if collapse != "collapse" { values.append(collapse) }
+    if wrap != "wrap" { values.append(wrap) }
+    if trim != "none" { values.append(trim) }
+    return values.joined(separator: " ")
+}
+
 /// CSS Text 4. Both shorthands set the wrapping mode. Only text-wrap sets the style.
 private func wrapping(
     _ name: String,
@@ -1041,27 +1094,13 @@ private func wrapping(
     let tokens = values.map { $0.lowercased() }
     if tokens.count == 1, let value = tokens.first {
         if ["inherit", "initial", "unset"].contains(value) {
-            let properties =
-                whitespace
-                ? ["white-space-collapse", "text-wrap-mode", "white-space-trim"]
-                : ["text-wrap-style", "text-wrap-mode"]
-            return properties.map { make($0, value) }
+            return wrappingLonghands[name, default: []].map { make($0, value) }
         }
-        if whitespace {
-            let legacy: (collapse: String, mode: String)? =
-                switch value {
-                case "normal": ("collapse", "wrap")
-                case "pre": ("preserve", "nowrap")
-                case "pre-wrap": ("preserve", "wrap")
-                case "pre-line": ("preserve-breaks", "wrap")
-                default: nil
-                }
-            if let legacy {
-                return [
-                    make("white-space-collapse", legacy.collapse), make("text-wrap-mode", legacy.mode),
-                    make("white-space-trim", "none"),
-                ]
-            }
+        if whitespace, let legacy = legacyWhiteSpace[value] {
+            return [
+                make("white-space-collapse", legacy.collapse), make("text-wrap-mode", legacy.wrap),
+                make("white-space-trim", "none"),
+            ]
         }
     }
     var mode: String?

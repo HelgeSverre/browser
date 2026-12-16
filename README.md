@@ -64,7 +64,7 @@ Use macOS 15 or later and Xcode. Swift 6.4.4 is the preferred toolchain. The pac
 | `just dev https://example.com/` | Launch and navigate to the supplied URL |
 | `just screenshot https://example.com/` | Save a full-page screenshot in `agent/output/screenshot.png` and open it |
 | `just test` | Run the local tests, optionally passing SwiftPM test arguments |
-| `just acid` | Render Acid1 and Acid2 offline and open a side-by-side comparison in Preview |
+| `just acid` | Run Acid1, Acid2 and Acid3 offline and open the visual comparison in Preview |
 | `just build` | Build `dist/Browser.app` |
 | `just clean` | Remove `.build/` and `dist/`, keeping `agent/output/` and the installed app |
 | `just install` or `just reinstall` | Build an optimized app and replace `~/Applications/Browser.app` |
@@ -135,7 +135,7 @@ Plans, research, standards snapshots, fixtures and the shell design are under [a
 
 **Web Platform Tests.** Run `swift test --filter WebPlatformTests` for the [pinned Web Platform Tests](agent/specs/wpt/PROVENANCE.md). The offline runner loads the original pages, executes upstream `testharness.js` in the Swift engine and compares reftests pixel for pixel. Set `BROWSER_WPT_FILTER` to part of a test path to narrow the run.
 
-**Acid.** The [Acid fixtures](agent/fixtures/acid) have two independent checks. The regular suite verifies the pinned files and guards against visual regressions. `BROWSER_STRICT_ACID=1 swift test --filter AcidTests` requires zero differing pixels for both pages. `just acid` writes the full-size renders, references, differences and a progress report to `agent/output/acid/`.
+**Acid.** The [Acid tests](agent/fixtures/acid) check pinned files and guard against visual regressions. Acid3 also runs the original script and checks all 100 results against the score on the page. `just acid` writes images, a comparison report and per-test outcomes in `agent/output/acid/acid3.json`. Strict mode (`BROWSER_STRICT_ACID=1 swift test --filter AcidTests`) requires exact pixels on all three pages and a clean 100/100 on Acid3.
 
 **Generated files and Test262.** Run `swift run SpecGen --check` to verify pinned inputs and generated Swift. Use `swift run SpecGen` to regenerate after an intentional standards refresh. Use `swift test --filter Test262ConformanceTests` for the [pinned JavaScript suite](agent/specs/ecma/test262/STATUS.md) or `swift test --skip Test262ConformanceTests` for a faster local loop.
 

@@ -16,7 +16,7 @@ public final class Page {
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
     let audio = DocumentAudio()
-    private var scripts: ScriptBridge?
+    private(set) var scripts: ScriptBridge?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
     let authorSheets: DocumentStyleSheets
@@ -270,16 +270,20 @@ public final class Page {
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
         authorSheets.begin(elements)
-        let scripting = scripting && elements.contains { $0.tag == "script" && $0.scriptKind != nil }
+        let scripting =
+            scripting
+            && elements.contains {
+                ($0.tag == "script" && $0.scriptKind != nil) || ($0.tag == "body" && $0["onload"] != nil)
+            }
         let sheets = Set(
             elements.compactMap { node in
                 DocumentStyleSheets.isStyleSheet(node) ? node["href"] : nil
             }
         )
-        let fetched = try await resources.fetch(sheets)
+        let fetched = try await resources.fetch(sheets).filter { Self.supportsStyleSheet($0.value) }
         await progress(.stylesLoaded)
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
-        var policy = ScriptPolicy(
+        let policy = ScriptPolicy(
             documentURL: url,
             headerValues: policyHeaders,
             embedderPolicy: embedderPolicy
@@ -301,7 +305,9 @@ public final class Page {
         scripts = bridge
         bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
         var deferred: [(DocumentScript, ScriptPolicy)] = []
-        for node in elements {
+        var original = elements.makeIterator()
+        var inserted: [Node] = []
+        while let node = inserted.popLast() ?? original.next() {
             try Task.checkCancellation()
             switch node.tag {
             case "style":
@@ -326,25 +332,33 @@ public final class Page {
                     )
                 }
                 authorSheets.activate(node, externalSheet: externalSheet)
-            case "meta" where node.parent?.tag == "head":
-                if node["http-equiv"]?.lowercased() == "content-security-policy",
-                    let content = node["content"]
-                {
-                    policy.enforce(meta: content)
-                    bridge?.policy = policy
-                }
+            case "meta":
+                bridge?.applyParserPolicy(node)
             case "script":
-                if let bridge, let script = DocumentScript(node) {
-                    if script.deferred {
-                        deferred.append((script, policy))
-                    } else {
-                        try await execute(
-                            script,
-                            using: bridge,
-                            policy: policy,
-                            resources: &resources
-                        )
-                    }
+                guard let bridge, let script = DocumentScript(node) else { break }
+                if script.deferred {
+                    deferred.append((script, bridge.policy))
+                } else {
+                    let pending = try await executeParserScript(
+                        script,
+                        at: node,
+                        using: bridge,
+                        resources: &resources
+                    )
+                    inserted.append(contentsOf: pending.reversed())
+                }
+            case "body":
+                guard let bridge, let handler = node["onload"] else { break }
+                guard bridge.policy.allowsInlineEventHandler else {
+                    record(.scriptPolicyRejected)
+                    break
+                }
+                do {
+                    try bridge.installBodyLoadHandler(handler)
+                } catch JSError.budgetExceeded {
+                    record(.scriptResourceLimit)
+                } catch {
+                    record(.scriptSyntaxFailure)
                 }
             default: break
             }
@@ -497,11 +511,68 @@ public final class Page {
         }
     }
 
+    private func executeParserScript(
+        _ script: DocumentScript,
+        at node: Node,
+        using bridge: ScriptBridge,
+        resources: inout Resources
+    ) async throws -> [Node] {
+        var pending: [Node] = []
+        var insertion: ParserInsertion?
+        if case .classic = script.kind, node["src"] == nil || node["async"] == nil {
+            insertion = ParserInsertion(after: node, in: document) { [weak self, weak bridge] element in
+                guard let self, let bridge else { return }
+                if element.tag == "script" {
+                    guard bridge.remainingWrittenScripts > 0 else {
+                        record(.scriptResourceLimit)
+                        return
+                    }
+                    bridge.remainingWrittenScripts -= 1
+                }
+                // A blocking resource must precede later written scripts.
+                if !pending.isEmpty || !processWritten(element, using: bridge) {
+                    pending.append(element)
+                }
+            }
+        }
+        try await execute(
+            script,
+            using: bridge,
+            policy: bridge.policy,
+            resources: &resources,
+            insertion: insertion
+        )
+        return pending
+    }
+
+    /// Inline classic scripts can reenter the active parser synchronously.
+    /// Leave resource loads and module preparation to the async document loop.
+    private func processWritten(_ node: Node, using bridge: ScriptBridge) -> Bool {
+        switch node.tag {
+        case "style":
+            authorSheets.activate(node)
+        case "meta":
+            bridge.applyParserPolicy(node)
+        case "script":
+            guard let script = DocumentScript(node) else { return true }
+            guard case .classic = script.kind, case .inline(let source) = script.source else { return false }
+            guard bridge.policy.allowsInlineScript else {
+                record(.scriptPolicyRejected)
+                return true
+            }
+            performScriptOperation { try bridge.evaluate(source) }
+        default:
+            return false
+        }
+        return true
+    }
+
     private func execute(
         _ script: DocumentScript,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
-        resources: inout Resources
+        resources: inout Resources,
+        insertion: ParserInsertion? = nil
     ) async throws {
         if case .module(let credentials) = script.kind {
             try await executeModule(
@@ -539,6 +610,11 @@ public final class Page {
             source = text
         }
         try await runTask(using: bridge, session: resources.session) {
+            bridge.parserInsertion = insertion
+            defer {
+                insertion?.write("", final: true)
+                bridge.parserInsertion = nil
+            }
             try bridge.evaluate(source)
         }
     }
@@ -629,6 +705,16 @@ public final class Page {
             bridge.cookies = nil
             bridge.writes.removeAll()
         }
+        performScriptOperation(operation)
+        bridge.checkpoint()
+        if bridge.needsLayout {
+            if authorSheets.current.exceededLimit { record(.resourceLoadFailure) }
+            interaction.reconcile()
+        }
+        return bridge.writes
+    }
+
+    private func performScriptOperation(_ operation: () throws -> Void) {
         do {
             try operation()
         } catch let diagnostic as JSSyntaxDiagnostic {
@@ -640,12 +726,6 @@ public final class Page {
         } catch {
             record(.scriptRuntimeFailure)
         }
-        bridge.checkpoint()
-        if bridge.needsLayout {
-            if authorSheets.current.exceededLimit { record(.resourceLoadFailure) }
-            interaction.reconcile()
-        }
-        return bridge.writes
     }
 
     private func record(_ diagnostic: PageDiagnostic) {
@@ -702,6 +782,16 @@ public final class Page {
             bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
         return bitmap.map { DecodedImage(bitmap: $0, naturalSize: CGSize(width: width, height: height)) }
+    }
+
+    private static func supportsStyleSheet(_ response: Response) -> Bool {
+        guard response.url.isWebAddress else {
+            // Local files have no media type metadata and use the stylesheet default.
+            return response.mimeType == "text/css" || (response.url.isFileURL && response.mimeType == nil)
+        }
+        if let type = response.mimeType { return type == "text/css" }
+        // The stylesheet default applies to absent or invalid metadata unless Fetch requires nosniff.
+        return !response.requiresNoSniff
     }
 
     /// External styles resolve relative references against the sheet's final response URL.

@@ -68,6 +68,40 @@ import Web
         #expect(page.title == "ok")
     }
 
+    @Test func classListMutationsValidateBeforeChangingOrderedTokens() async throws {
+        let page = Page(
+            html: #"""
+                <style>.wide { width: 42px }</style><div class="a b a"></div>
+                <script>
+                  const box = document.querySelector('div'), list = box.classList;
+                  const results = [list.length, String(list)];
+                  for (const invalid of ['', 'x\r\ny']) {
+                    try { list.remove('a', invalid); } catch (e) { results.push(e.name); }
+                  }
+                  results.push(list.value);
+                  list.add('b', 'c', 'd');
+                  results.push(list.replace('a', 'c'), list.value);
+                  list.remove('b', 'c');
+                  results.push(list.toggle('d', false), list.toggle('wide', undefined), list.toggle('wide', true));
+                  results.push(box.className);
+                  list.value = 'wide\u00a0box wide wide';
+                  results.push(list.length, list.contains('wide\u00a0box'));
+                  document.title = results.join('|');
+                </script>
+                """#,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "2|a b a|SyntaxError|InvalidCharacterError|a b a|true|c b d|false|true|true|wide|2|true"
+        )
+        let box = try #require(page.document.descendants.first { $0.tag == "div" })
+        let result = page.layout(viewport: CGSize(width: 100, height: 100))
+        #expect(result.frames[ObjectIdentifier(box)]?.width == 42)
+    }
+
     @Test func parentAppendAndLiveCollectionViewsFollowDocumentMutations() async throws {
         let page = Page(
             html: """
@@ -136,6 +170,47 @@ import Web
         #expect(
             page.title
                 == "rgb(1, 2, 3):rgb(0, 128, 0):rgb(0, 0, 255):calm:sharp:rgb(255, 0, 0):warm:rgb(255, 0, 0)"
+        )
+    }
+
+    @Test func computedStyleSerializesWhiteSpaceAndFloatAfterSiblingRemoval() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  section { white-space: pre; }
+                  .item { float: LEFT; float: unsupported; }
+                  .item:last-child { float: right; white-space: pre-line; }
+                </style>
+                <section><i id=first class=item></i><i id=last class=item></i></section>
+                <script>
+                  const first = document.getElementById('first');
+                  const last = document.getElementById('last');
+                  const resolved = getComputedStyle(first);
+                  const read = () => [resolved.whiteSpace, resolved.getPropertyValue('white-space'),
+                    resolved.cssFloat, resolved.getPropertyValue('float')].join('|');
+                  const before = read();
+                  last.remove();
+                  const after = read();
+                  first.style.whiteSpace = 'pre-wrap';
+                  first.style.whiteSpace = 'invalid';
+                  first.style.textWrapMode = 'nowrap';
+                  first.style.cssFloat = 'inline-end';
+                  first.style.cssFloat = 'invalid';
+                  const edited = read();
+                  first.removeAttribute('style');
+                  first.style.position = 'absolute';
+                  document.title = [before, after, edited, read()].join('/');
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title == "pre|pre|left|left/pre-line|pre-line|right|right/pre|pre|inline-end|inline-end/"
+                + "pre-line|pre-line|none|none"
         )
     }
 
@@ -527,6 +602,51 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func classicDataURLScriptsDecodeBeforeTheFollowingParserScript() async throws {
+        let page = Page(
+            html: """
+                <title>start</title>
+                <script src="data:text/javascript,document.title%20%2B%3D%20%27P%27%3B"></script>
+                <script src="data:text/javascript;charset=utf-8;base64,ZG9jdW1lbnQudGl0bGUgKz0gJ0InOw%3D%3D%0A"></script>
+                <script src="data:text/javascript;base64,ZG9jdW1lbnQudGl0bGUgKz0gJ1UnOw"></script>
+                <script>document.title += 'I';</script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "startPBUI")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func classicDataURLScriptsRequireAPermittedSchemeAndValidEncoding() async throws {
+        let allowed = Page(
+            html:
+                "<title>start</title><script src=\"data:text/javascript,document.title%3D%27ok%27%3B\"></script>",
+            url: origin
+        )
+        try await allowed.prepare(session: BrowserSession(), policyHeaders: ["script-src data:"])
+        #expect(allowed.title == "ok")
+        #expect(allowed.diagnostics.isEmpty)
+
+        let rejected = Page(
+            html:
+                "<title>start</title><script src=\"data:text/javascript,document.title%3D%27blocked%27%3B\"></script>",
+            url: origin
+        )
+        try await rejected.prepare(session: BrowserSession(), policyHeaders: ["script-src 'self'"])
+        #expect(rejected.title == "start")
+        #expect(rejected.diagnostics == [.scriptPolicyRejected])
+
+        let invalid = Page(
+            html:
+                "<title>start</title><script src=\"data:text/javascript;base64,Zg===\"></script><script>document.title += 'I';</script>",
+            url: origin
+        )
+        try await invalid.prepare(session: BrowserSession())
+        #expect(invalid.title == "startI")
+        #expect(invalid.diagnostics == [.resourceLoadFailure])
+    }
+
     @Test func diagnosticsUseRedactedCategoriesAndAllowLaterScripts() async throws {
         let page = Page(
             html: """
@@ -591,6 +711,73 @@ import Web
         #expect(page.title == "ready!!")
     }
 
+    @Test func bodyLoadHandlersUseWindowSemanticsAndKeepListenerOrder() async throws {
+        let session = BrowserSession()
+        let now = ContinuousClock.now
+        let page = Page(
+            html: """
+                <title>start</title>
+                <script>addEventListener('load', () => { document.title += 'A'; });</script>
+                <body onload="document.title += this === window && event.target === document ? 'B' : '!'; setTimeout(() => { document.title += 'T'; }, 0)">
+                <script>addEventListener('load', () => { document.title += 'L'; });</script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session, now: { now })
+        #expect(page.title == "startABL")
+        #expect(try await page.runDueTask(session: session)?.needsLayout == false)
+        #expect(page.title == "startABLT")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func windowLoadHandlersReplaceAndRemoveCallbacks() async throws {
+        let page = Page(
+            html: """
+                <title>start</title><script>
+                  window.onload = () => { document.title += 'old'; };
+                  window.onload = null;
+                  window.onload = function(event) {
+                    document.title += this === window && event.target === document ? 'W' : '!';
+                  };
+                  addEventListener('load', () => { document.title += 'L'; });
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "startWL")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func bodyLoadHandlersRespectScriptingAndPolicyFailures() async throws {
+        let markup = "<title>safe</title><body onload=\"document.title = 'loaded'\">"
+        let standalone = Page(html: markup, url: origin)
+        try await standalone.prepare(session: BrowserSession())
+        #expect(standalone.title == "loaded")
+        #expect(standalone.diagnostics.isEmpty)
+
+        let disabled = Page(html: markup, url: origin)
+        try await disabled.prepare(session: BrowserSession(), scripting: false)
+        #expect(disabled.title == "safe")
+        #expect(disabled.diagnostics.isEmpty)
+
+        let rejected = Page(html: markup, url: origin)
+        try await rejected.prepare(
+            session: BrowserSession(),
+            policyHeaders: ["script-src-attr 'none'"]
+        )
+        #expect(rejected.title == "safe")
+        #expect(rejected.diagnostics == [.scriptPolicyRejected])
+
+        let syntax = Page(html: "<body onload='const ='>", url: origin)
+        try await syntax.prepare(session: BrowserSession())
+        #expect(syntax.diagnostics == [.scriptSyntaxFailure])
+
+        let runtime = Page(html: "<body onload='throw new Error()'>", url: origin)
+        try await runtime.prepare(session: BrowserSession())
+        #expect(runtime.diagnostics == [.scriptRuntimeFailure])
+    }
+
     @Test func microtasksShareThePromiseQueueBeforeTheNextScriptAndLoad() async throws {
         let page = Page(
             html: """
@@ -613,6 +800,71 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "startABC-DEFG")
         #expect(page.diagnostics == [.scriptRuntimeFailure])
+    }
+
+    @Test func selfMessagesCloneDataAndRunAfterMicrotasks() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>initial</title><script>
+                  const value = { nested: { count: 1 } };
+                  value.self = value;
+                  let received = '';
+                  addEventListener('message', event => {
+                    received += [event.data !== value, event.data.self === event.data,
+                      event.data.nested.count, event.origin, event.source === window].join('|');
+                    document.title += received;
+                  });
+                  onmessage = event => { document.title += ':' + event.data.nested.count; };
+                  postMessage(value);
+                  value.nested.count = 2;
+                  Promise.resolve().then(() => { document.title = 'microtask:' + received; });
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: session)
+        #expect(page.title == "microtask:")
+        #expect(try await page.runDueTask(session: session) != nil)
+        #expect(page.title == "microtask:true|true|1|https://example.org|true:1")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func selfMessagesFilterOriginsRejectInvalidArgumentsAndStopAtClose() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>initial</title><script>
+                  let result = '';
+                  addEventListener('message', event => { document.title += event.data; });
+                  postMessage('blocked', 'https://elsewhere.example');
+                  postMessage('allowed', 'https://example.org');
+                  postMessage('slash', '/');
+                  postMessage('any', '*');
+                  try { postMessage('bad', 'invalid origin'); }
+                  catch (error) { result += error.name === 'SyntaxError' ? 'S' : 'x'; }
+                  try { postMessage(() => {}); }
+                  catch (error) { result += error.name === 'DataCloneError' ? 'D' : 'x'; }
+                  document.title = result;
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: session)
+        #expect(page.title == "SD")
+        #expect(try await page.runDueTask(session: session) != nil)
+        #expect(page.title == "SD")
+        #expect(try await page.runDueTask(session: session) != nil)
+        #expect(page.title == "SDallowed")
+        #expect(try await page.runDueTask(session: session) != nil)
+        #expect(page.title == "SDallowedslash")
+        #expect(try await page.runDueTask(session: session) != nil)
+        #expect(page.title == "SDallowedslashany")
+        page.close()
+        #expect(try await page.runDueTask(session: session) == nil)
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func timersShareIDsAndRespectDeadlinesCancellationAndDocumentLifetime() async throws {

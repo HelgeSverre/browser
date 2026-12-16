@@ -22,6 +22,26 @@ struct GridTests {
         #expect(result.frames[ObjectIdentifier(code)]?.height == 40)
     }
 
+    @Test("grid order controls automatic placement while retaining source nodes")
+    func ordersAutomaticItems() throws {
+        let document = HTMLParser.parse("<main><i id='later'></i><b id='earlier'></b></main>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                main { display: grid; grid-template-columns: 40px 40px }
+                #later { order: 2; height: 10px }
+                #earlier { order: 1; height: 10px }
+                """,
+            viewport: CGSize(width: 80, height: 40)
+        )
+        let later = try #require(document.descendants.first { $0["id"] == "later" })
+        let earlier = try #require(document.descendants.first { $0["id"] == "earlier" })
+
+        #expect(result.frames[ObjectIdentifier(earlier)]?.minX == 0)
+        #expect(result.frames[ObjectIdentifier(later)]?.minX == 40)
+    }
+
     @Test("fixed and flexible columns share the available inline space")
     func sizesFlexibleTracks() {
         let engine = makeEngine()

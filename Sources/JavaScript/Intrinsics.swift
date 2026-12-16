@@ -19,6 +19,25 @@ extension JSInterpreter {
         return function
     }
 
+    /// Creates a function whose body works with script values created at run time.
+    ///
+    /// A closure that captured those values would keep them alive where the cycle pass cannot
+    /// see. They belong in `captures` instead, and `body` should capture nothing from the realm.
+    func makeBuiltin<Captures: JSReferenceHolder>(
+        _ name: String,
+        _ length: Int,
+        capturing captures: Captures,
+        _ body: @escaping (Captures, JSInterpreter, [JSValue]) throws -> JSValue
+    ) -> JSObject {
+        let function = makeBuiltin(name, length) { [weak captures] interpreter, _, arguments, _ in
+            // The record is gone only once the function itself has been released.
+            guard let captures else { return .undefined }
+            return try body(captures, interpreter, arguments)
+        }
+        function.captures = captures
+        return function
+    }
+
     func method(_ object: JSObject, _ name: String, _ length: Int, _ body: @escaping JSBuiltinBody) {
         object.defineOwn(name, .hidden(.object(makeBuiltin(name, length, body))))
     }

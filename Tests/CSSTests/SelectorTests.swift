@@ -280,6 +280,21 @@ import Testing
         #expect(ElementSelector(validating: ".a\u{000B}.b") == nil)
         #expect(ElementSelector.serialized("item\0name") == "item\u{FFFD}name")
         #expect(ElementSelector.serialized("item\u{007F}") == nil)
+        #expect(ElementSelector(validating: "#item\\\r\n") == nil)
+        #expect(ElementSelector(#"#\0"#).matches(Node(tag: "p", attributes: ["id": "\u{FFFD}"])))
+    }
+
+    @Test func selectorBoundariesPreserveEscapedDelimiters() {
+        let target = Node(tag: "p", attributes: ["id": "item "])
+        let descendant = Node(tag: "span")
+        target.append(descendant)
+        #expect(ElementSelector(#"#item\ "#).matches(target))
+        #expect(!ElementSelector("#item ").matches(target))
+        #expect(ElementSelector(#"#item\  span"#).matches(descendant))
+        #expect(ElementSelector.serialized(#"#a\\   , #b\  , #c\,"#) == #"#a\\, #b\ , #c\,"#)
+        let sheet = StyleSheet(#"#item\  { color: purple; & > span { color: orange } }"#, viewportWidth: 320)
+        #expect(sheet.style(for: target)["color"] == "purple")
+        #expect(sheet.style(for: descendant)["color"] == "orange")
     }
 
     @Test func functionalListsMatchAndCarryAppropriateSpecificity() {

@@ -191,6 +191,9 @@ public final class JSObject: CustomStringConvertible {
     /// The `[[BooleanData]]`, `[[NumberData]]` or `[[StringData]]` of a wrapper object.
     var primitive: JSValue?
     var callable: JSCallable?
+    /// The script values a builtin function works with. Its closure reaches them through this
+    /// record, which the cycle pass can enumerate, and holds no strong reference of its own.
+    var captures: (any JSReferenceHolder)?
     /// The `[[HomeObject]]` of a method, where its `super` references start their lookup.
     var homeObject: JSObject?
     /// The function environment whose parameters a non-strict arguments object mirrors.
@@ -516,6 +519,7 @@ public final class JSObject: CustomStringConvertible {
         elements = []
         prototype = nil
         callable = nil
+        captures = nil
         homeObject = nil
         primitive = nil
         parameterScope = nil

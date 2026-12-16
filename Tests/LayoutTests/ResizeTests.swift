@@ -31,6 +31,57 @@ import Testing
         }
     }
 
+    @Test(arguments: [0.0, 18, 140])
+    func autoWidthAbsoluteTextUsesShrinkToFitAndAnchorsTheChosenInset(width: Double) throws {
+        let document = HTMLParser.parse(
+            """
+            <div id=container>
+                <span id=right>unbroken sample</span>
+                <span id=left>unbroken sample</span>
+                <span id=breakable>breakable sample text</span>
+                <span id=mixed>joined <b>inline</b> content</span>
+                <span id=padded></span>
+            </div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0; font:16px Times }
+                #container { position:relative; width:\(width)px; height:32px }
+                #right { position:absolute; right:0; white-space:pre }
+                #left { position:absolute; left:0; white-space:pre }
+                #breakable { position:absolute; right:0 }
+                #padded { position:absolute; right:0; padding-left:50% }
+                #mixed { position:absolute; right:0; white-space:pre }
+                """,
+            viewport: CGSize(width: 200, height: 80)
+        )
+        func frame(_ id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            return try #require(result.frames[ObjectIdentifier(node)])
+        }
+        let container = try frame("container")
+        let right = try frame("right")
+        let left = try frame("left")
+        let breakable = try frame("breakable")
+        let mixed = try frame("mixed")
+        let padded = try frame("padded")
+
+        #expect(Double(padded.width) == width / 2)
+        #expect(right.maxX == container.maxX)
+        #expect(left.minX == container.minX)
+        #expect(breakable.maxX == container.maxX)
+        #expect(mixed.maxX == container.maxX)
+        #expect(right.width > 0)
+        if width <= 18 {
+            #expect(right.width > width)
+            #expect(mixed.width > width)
+            #expect(right.minX < container.minX)
+            #expect(breakable.width < right.width)
+        }
+    }
+
     @Test func tallerCanvasPaintsBelowTheViewportWithoutChangingLayout() {
         let document = HTMLParser.parse(
             "<header></header><section></section><footer></footer><aside></aside>"

@@ -1,48 +1,64 @@
 # Browser contributor instructions
 
-## Required for every agent
+## Commands
 
-Keep the [Browser project board](https://github.com/users/HelgeSverre/projects/3) current throughout your work, including delegated tasks. Use the GitHub CLI in [HelgeSverre/browser](https://github.com/HelgeSverre/browser).
+- Fast loop: `swift test --skip Test262ConformanceTests`.
+- One suite: `swift test --filter <Suite>`. Suites are the folders in `Tests/`.
+- One JavaScript regression file: `swift run js --test path/to/test.js`.
+- Before handing off: `swift test` and `swift test --filter SourceIndependenceTests`.
+- After changing pinned or generator inputs: `swift run SpecGen --check`, then review the generated files.
+- Format only the files you touched: `swift-format format -i <file>`.
 
-1. Before editing, find or create an issue with an acceptance check, area label and milestone. Add it to the project. Check the Agent field and existing branches before claiming it. Avoid duplicate work.
-2. Set the issue to **In progress** and fill in **Agent** with a short role or branch name. Agree on file ownership with the integrator. Give independent work a separate issue or sub-issue.
-3. Update the issue when scope changes or a blocker appears. Record what remains and link any dependency. Move work to **Ready** when it can be picked up and release your claim. Keep future work in **Backlog**.
-4. Before handing off, link the commit or PR and record the tests run, outcomes and remaining gaps. Move work awaiting integration to **In review**. Close the issue and verify **Done** only after its acceptance checks pass on the default branch. A partial implementation stays open.
-5. Verify the board after each transition. If GitHub access fails, tell the integrator which update is pending and include it in the handoff. The integrator must reconcile all delegated work and verify the board before finishing.
+[README.md](README.md) lists the conformance harnesses and their environment variables.
+
+## Track work on the project board
+
+Every agent keeps the [Browser project board](https://github.com/users/HelgeSverre/projects/3) current, including for delegated tasks. Issues live in [HelgeSverre/browser](https://github.com/HelgeSverre/browser). Read [agent/board.md](agent/board.md) for the `gh` commands and field IDs before the first board update. Read [agent/README.md](agent/README.md) before changing pinned inputs, comparing captures or releasing.
+
+1. **Find the issue before editing.** Find or create one with an acceptance check, area label and milestone, and add it to the project. Independent work gets its own issue or sub-issue.
+2. **Claim it.** Check the Agent field and existing branches first, so no work is duplicated. Set **In progress** and fill in **Agent** with a short role or branch name. Agree on file ownership with the integrator.
+3. **Keep it current.** When scope changes or a blocker appears, record what remains and link the dependency.
+4. **Hand off.** Link the commit or PR and record the tests run, their outcomes and the remaining gaps. Move the issue to **In review**.
+5. **Close on evidence.** Close the issue and verify **Done** only after its acceptance checks pass on the default branch. A partial implementation stays open.
+6. **Verify each transition.** Read the board item back after every change. If GitHub access fails, tell the integrator which update is pending and include it in the handoff.
+
+| Status | Meaning |
+| --- | --- |
+| Backlog | Future work, or blocked work with a link to its blocker |
+| Ready | Can be picked up; Agent is empty |
+| In progress | Has an active owner and a concrete next action |
+| In review | Awaits review or integration |
+| Done | Closed, acceptance checks pass on the default branch |
 
 ### Keep active work moving
 
-At the start of a session, after a merge or agent handoff and before stopping, review **In progress** and **In review**. Finish or unblock existing work before opening more tasks in the same area. Check the actual branch, latest commit, CI and owner. A status alone is insufficient evidence of activity.
-
-- Keep **In progress** only for work with an active owner and a concrete next action. For an umbrella issue, link the sub-issue being worked on. Update the evidence and next step at meaningful checkpoints.
-- The integrator owns the review queue. Review handoffs, resolve conflicts, test the combined work and reconcile the issue with the default branch. If the checks fail, record the failure and follow through.
-- When stopping unfinished work, record what changed, how to reproduce the remaining gap, dependencies and the next action. Release an idle claim to **Ready**, or put blocked work in **Backlog** with a link to its blocker. Preserve another active contributor's claim. Never leave an issue assigned to an agent that has stopped.
-
-See the [board commands](agent/board.md) and [engineering notes](agent/README.md) before starting.
+- Review **In progress** and **In review** at the start of a session, after a merge or handoff, and before stopping. Judge activity by the branch, latest commit, CI and owner; a status alone is insufficient evidence.
+- Finish or unblock existing work before opening more tasks in the same area.
+- For an umbrella issue, link the sub-issue being worked on. Update the evidence and next step at meaningful checkpoints.
+- When stopping unfinished work, record what changed, how to reproduce the remaining gap, the dependencies and the next action. Then release the claim to **Ready**, or move blocked work to **Backlog**. An issue whose agent has stopped has no Agent value. Preserve another active contributor's claim.
+- The integrator owns the review queue: review handoffs, resolve conflicts, test the combined work and reconcile each issue with the default branch. Record a failed check and follow through. Reconcile all delegated work and verify the board before finishing.
+- After integration, verify the reviewed changes reached the default branch. Then remove the clean task worktree and its local and remote source branches. Preserve unmerged commits, active work and unrelated files.
 
 ## Keep the engine independent of test sites
 
-Every agent and reviewer must treat target sites, screenshots and conformance pages as test inputs only.
+Target sites, screenshots and conformance pages are test inputs only. This binds reviewers as well as authors.
 
-- Keep site names, domains and identifying examples out of production code, comments, identifiers, diagnostics, user-agent styles and launch defaults. Describe the web-platform behavior involved. Keep target metadata in comparison tools, issue reports and documentation.
-- Never commit captured sites or their assets, screenshots, archives or response data. Keep whole-page inputs in ignored `agent/output/sites/` or outside the checkout. Prefer one local MHTML file when the capture tool supports it. Never force-add ignored fixtures. A site milestone does not authorize checking in a copy of the site.
-- Prefer a tiny self-authored example inline in the owning test. If a separate input is necessary, keep it small, self-contained and in one file. Official standards and conformance corpora such as Acid and Test262 use their dedicated harnesses and provenance rules.
-- Never branch on a site's identity or fingerprint. This includes hosts, URL fragments, distinctive selectors, text, asset names, hashes, tree shapes and unique combinations of styles or viewport sizes. Do not introduce hardcoded offsets, colors, metrics, fallback fonts or exceptions to match a screenshot. Engine code must never read fixtures, captured geometry or reference pixels.
-- Run `swift test --filter SourceIndependenceTests` and the affected tests. Add distinctive markers to `agent/fixtures/site-markers.txt` when introducing a target. CI scans engine code and behavior tests, including comments. Review the diff for indirect special cases even when the scan passes.
+- **Describe web-platform behavior.** Site names, domains and identifying examples stay out of production code, comments, identifiers, diagnostics, user-agent styles and launch defaults. Target metadata belongs in comparison tools, issue reports and documentation.
+- **Never branch on a site's identity or fingerprint.** This includes hosts, URL fragments, distinctive selectors, text, asset names, hashes, tree shapes and unique combinations of styles or viewport sizes. It also excludes hardcoded offsets, colors, metrics, fallback fonts and exceptions that exist to match a screenshot. Engine code never reads fixtures, captured geometry or reference pixels.
+- **Never commit captured sites** or their assets, screenshots, archives or response data. Keep whole-page inputs in ignored `agent/output/sites/` or outside the checkout, as one local MHTML file when the capture tool supports it. Never force-add ignored fixtures. A site milestone does not authorize checking in a copy of the site.
+- **Introducing a target:** add its distinctive markers to `agent/fixtures/site-markers.txt`. CI scans engine code and behavior tests for them, including comments. Review the diff for indirect special cases even when the scan passes.
 
 ## Keep regression tests small and behavioral
 
-- Identify the broken web-platform rule and isolate it in the smallest unrelated example that reproduces the failure. Confirm it fails for the intended reason before the fix and passes afterward. Derive the expected result from a standard, a simple calculation or an independent implementation.
-- Search the owning layer's tests first. Extend an existing test, use a parameter for a distinct boundary, or consolidate overlapping cases. Add a test only when it can catch a distinct behavior regression. Avoid one test per issue, page, screenshot or implementation detail.
-- Use neutral markup, values, synthetic pixels and generic assets. Exercise a different input to confirm the rule generalizes. Keep copied page fragments, unique selectors, branding, production assets and page-specific geometry out of unit tests. Describe the behavior in the test name.
-- Keep whole-page comparisons and upstream conformance suites in their dedicated harnesses. Preserve reference inputs and provenance. Use the comparison to find problems and check overall progress. Do not freeze incidental counts of nodes, paint commands or internal steps.
+- **Isolate the rule.** Identify the broken web-platform rule and reproduce it in the smallest unrelated example. Confirm it fails for the intended reason before the fix and passes afterward. Derive the expected result from a standard, a simple calculation or an independent implementation.
+- **Extend before adding.** Search the owning layer's tests first. Extend an existing test, use a parameter for a distinct boundary, or consolidate overlapping cases. Add a test only when it catches a distinct behavior regression, not one per issue, page, screenshot or implementation detail.
+- **Use neutral inputs.** Write a tiny self-authored example inline in the owning test, with neutral markup, values, synthetic pixels and generic assets. A separate input file is small, self-contained and single. Copied page fragments, unique selectors, branding, production assets and page-specific geometry stay out of unit tests. Exercise a second input to confirm the rule generalizes, and name the test after the behavior.
+- **Keep harnesses separate.** Whole-page comparisons and upstream conformance suites such as Acid and Test262 run in their dedicated harnesses, with reference inputs and provenance preserved. Use them to find problems and check overall progress. Do not freeze incidental counts of nodes, paint commands or internal steps.
 
-## Working agreements
+## Conventions
 
-- Keep plans, research, standards snapshots, fixtures and decisions under `agent/`. Write transient output in `agent/output/`.
-- Preserve other contributors' edits. Coordinate shared files with the integrator, especially Package.swift and workflows.
-- After integration, verify the reviewed changes reached the default branch. Remove the clean task worktree and its local and remote source branches. Preserve unmerged commits, active work and unrelated files.
-- Use idiomatic Swift 6 and system frameworks. Keep the JavaScript engine independent of HTML, layout and rendering. Embed no third-party browser engines.
-- Refactor duplicated or needlessly complicated code in the area being changed. Share behavior at the layer that owns it, keep Swift interfaces idiomatic and avoid unrelated churn.
-- Run the affected suite and verify generated files after input changes.
-- Keep the root justfile limited to the user's build, launch, test, visual Acid comparison and installation commands. Do not add agent recipes.
+- Swift 6 and system frameworks only; embed no third-party browser engine. The JavaScript engine stays independent of HTML, layout and rendering.
+- Plans, research, standards snapshots, fixtures and decisions go under `agent/`; transient output goes in `agent/output/`.
+- Preserve other contributors' edits. Coordinate shared files with the integrator, especially `Package.swift` and workflows.
+- Refactor duplicated or needlessly complicated code in the area being changed, at the layer that owns the behavior. Leave unrelated code alone.
+- The root justfile holds only the user's build, launch, screenshot, test, visual Acid comparison, installation and release commands. Agent recipes go elsewhere.

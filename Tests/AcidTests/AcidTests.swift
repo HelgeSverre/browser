@@ -9,11 +9,12 @@ import Web
 
 @Suite("Historic Acid fixtures", .serialized)
 struct AcidTests {
-    private let fixtureRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+    static let fixtureRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         .appending(path: "agent/fixtures/acid")
 
     @Test("pinned sources retain their expected bytes")
     func provenance() throws {
+        _ = try Acid3Transport.files.get()
         for (path, expected) in [
             ("LICENSE.md", "5fac07febb0e2a97fb0d7b0def149ec08b642e1ba4b9c345283ab1cbd2af6570"),
             ("acid2/test.html", "d67fcd46f17158857f20e803edef646b0465ec3a5a6acd748cd1c174ed2ce860"),
@@ -22,21 +23,22 @@ struct AcidTests {
             ("acid1/test.xht", "88e240973c5233486ad90a187313bc2c45dc88662b1e41e434c636dad0511305"),
             ("acid1/reference.png", "0b7bfd24a4d382b9e07cfef8c00caad15e35a3f74438e80de78a7620c234aea0"),
         ] {
-            let data = try Data(contentsOf: fixtureRoot.appending(path: path))
+            let data = try Data(contentsOf: Self.fixtureRoot.appending(path: path))
             #expect(sha256(data) == expected)
         }
     }
 
-    @Test("Compare Acid1 and Acid2 with the historical reference images")
+    @Test("Render the historical pages and check scripted progress against the WPT reference")
     func rendering() async throws {
         let acid1 = try await compareAcid1()
         let acid2 = try await compareAcid2()
-        let results = [acid2, acid1]
+        let acid3 = try await compareAcid3()
+        let results = [acid3, acid2, acid1]
         let environment = ProcessInfo.processInfo.environment
         let strict = environment["BROWSER_STRICT_ACID"] == "1"
 
         if strict || environment["BROWSER_WRITE_ACID"] == "1" {
-            let directory = fixtureRoot.deletingLastPathComponent().deletingLastPathComponent()
+            let directory = Self.fixtureRoot.deletingLastPathComponent().deletingLastPathComponent()
                 .appending(path: "output/acid")
             try AcidReport.write(results, to: directory)
         }
@@ -45,17 +47,28 @@ struct AcidTests {
             if strict { #expect(result.difference.count == 0, "\(result.name) requires an exact RGBA match") }
         }
 
+        let progress = try #require(acid3.progress)
+        #expect(progress.state == .complete)
+        #expect(progress.outcomes.map(\.test) == Array(0..<100))
+        #expect(progress.score == progress.outcomes.count(where: \.passed))
+        if strict {
+            #expect(progress.score == 100)
+            #expect(progress.diagnostics.isEmpty)
+        }
+
         // Separate regression limits from the zero-pixel conformance check.
         #expect(acid1.difference.count < 25_000)
         #expect(acid2.difference.count <= 16)
+        #expect((progress.score ?? 0) >= 29)
+        #expect(acid3.difference.count < 120_000)
     }
 
     private func compareAcid1() async throws -> AcidComparison {
-        let page = try await Page.load(fixtureRoot.appending(path: "acid1/test.xht"), scripting: false)
+        let page = try await Page.load(Self.fixtureRoot.appending(path: "acid1/test.xht"), scripting: false)
         // WPT preserves an illustration of an old browser window. The content
         // viewport begins after its 6 pixel frame and 72 pixel toolbar.
         let viewport = CGRect(x: 6, y: 72, width: 525, height: 429)
-        let illustration = try PNG.read(fixtureRoot.appending(path: "acid1/reference.png"))
+        let illustration = try PNG.read(Self.fixtureRoot.appending(path: "acid1/reference.png"))
         let reference = try #require(illustration.cropping(to: viewport))
         let result = page.layout(viewport: viewport.size)
         let rendered = try SoftwareRenderer.render(result.displayList)
@@ -64,7 +77,7 @@ struct AcidTests {
     }
 
     private func compareAcid2() async throws -> AcidComparison {
-        let page = try await Page.load(fixtureRoot.appending(path: "acid2/test.html"), scripting: false)
+        let page = try await Page.load(Self.fixtureRoot.appending(path: "acid2/test.html"), scripting: false)
         let engine = page.makeLayout(viewport: CGSize(width: 800, height: 600))
         let offset = engine.scrollOffset(forFragment: "#top")
         #expect(offset > 0)
@@ -72,7 +85,7 @@ struct AcidTests {
         let rendered = try SoftwareRenderer.render(result.displayList)
         // Both CGImage and the document's viewport count rows from the top.
         let face = try #require(rendered.cropping(to: CGRect(x: 72, y: 108, width: 168, height: 168)))
-        let reference = try PNG.read(fixtureRoot.appending(path: "acid2/reference.png"))
+        let reference = try PNG.read(Self.fixtureRoot.appending(path: "acid2/reference.png"))
         #expect(page.diagnostics.isEmpty)
         let anchor = try #require(page.document.descendants.first { $0["id"] == "top" })
         #expect(result.frames[ObjectIdentifier(anchor)]?.minY == 0)
@@ -80,6 +93,6 @@ struct AcidTests {
     }
 }
 
-private func sha256(_ data: Data) -> String {
+func sha256(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }

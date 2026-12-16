@@ -2,6 +2,7 @@
 .swiftpm/
 .DS_Store
 dist/
+.claude/
 agent/output/
 # Website captures are local inputs. Only the conformance suite and comparison metadata belong here.
 /agent/fixtures/*

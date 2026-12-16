@@ -29,14 +29,7 @@ extension Engine {
         let definiteCross = isColumn ? true : height != nil
         let gap = flexGap(box, vertical: isColumn, basis: availableMain)
 
-        var items = box.flow
-            .enumerated()
-            .map { FlexItem(box: $0.element, sourceIndex: $0.offset) }
-            .sorted {
-                let left = flexNumber($0.box["order"], default: 0)
-                let right = flexNumber($1.box["order"], default: 0)
-                return left == right ? $0.sourceIndex < $1.sourceIndex : left < right
-            }
+        var items = box.flow.sorted { $0.order < $1.order }.map { FlexItem(box: $0) }
 
         for index in items.indices {
             prepare(items[index].box, width: width)
@@ -183,7 +176,6 @@ extension Engine {
 
     fileprivate struct FlexItem {
         let box: Box
-        let sourceIndex: Int
         var base = 0.0
         var hypothetical = 0.0
         var target = 0.0
@@ -292,7 +284,10 @@ extension Engine {
             layout(box, width: max(0, cross))
             return max(0, Double(box.frame.height))
         }
-        return max(0, intrinsic(box, width: availableMain))
+        // An intrinsic flex base can contain an unaligned font advance. Keep
+        // its used size on the layout grid without making the content width
+        // infinitesimally smaller than the measurement that established it.
+        return max(0, intrinsic(box, width: availableMain)).layoutUnit(.up, scale: scale)
     }
 
     /// Decomposes the common `flex` shorthand forms. The CSS cascade normally
