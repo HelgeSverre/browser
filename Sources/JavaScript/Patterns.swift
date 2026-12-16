@@ -80,7 +80,7 @@ extension JSInterpreter {
     }
 
     /// Runs `body` and closes the iterator if it throws something a script could catch.
-    private func closingOnThrow<T>(_ record: JSIteratorRecord, _ body: () throws -> T) throws -> T {
+    func closingOnThrow<T>(_ record: JSIteratorRecord, _ body: () throws -> T) throws -> T {
         do {
             return try body()
         } catch {
@@ -197,7 +197,7 @@ extension JSInterpreter {
     {
         guard case .assign = mode, case .target(let target) = pattern else { return nil }
         switch target {
-        case .identifier(let name): return .binding(name, lookup(name, in: scope))
+        case .identifier(let name): return .binding(name, try lookup(name, in: scope))
         case .member(let object, let key):
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
@@ -235,7 +235,7 @@ extension JSInterpreter {
         case nil:
             guard case .identifier(let name) = target else { return }
             switch mode {
-            case .assign, .variable: try writeBinding(name, value, in: lookup(name, in: scope))
+            case .assign, .variable: try writeBinding(name, value, in: try lookup(name, in: scope))
             case .lexical(let mutable):
                 scope.bindings[name] = JSScope.Binding(value: value, mutable: mutable, lexical: true)
             case .parameter: scope.bindings[name] = JSScope.Binding(value: value)

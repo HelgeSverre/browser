@@ -34,12 +34,6 @@ private final class JSObjectBox {
 extension JSInterpreter {
     // MARK: Abstract operations
 
-    private func setOrThrow(_ object: JSObject, _ key: String, _ value: JSValue) throws {
-        guard try set(object, key, value, receiver: .object(object)) else {
-            throw JSError.type("cannot assign to read-only property '\(key)'")
-        }
-    }
-
     static func compileRegExp(
         _ source: String, _ flagText: String, limits: JSExecutionLimits = JSExecutionLimits()
     ) throws -> JSRegExpProgram {

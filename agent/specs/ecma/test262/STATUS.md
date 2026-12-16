@@ -5,6 +5,54 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Group | Files | Pass | Skip | Fail |
 | --- | ---: | ---: | ---: | ---: |
+| `built-ins/Array` | 50 | 94 | 6 | 0 |
+| `built-ins/Array/Symbol.species` | 4 | 8 | 0 | 0 |
+| `built-ins/Array/from` | 47 | 84 | 4 | 2 |
+| `built-ins/Array/fromAsync` | 95 | 0 | 186 | 0 |
+| `built-ins/Array/isArray` | 29 | 54 | 4 | 0 |
+| `built-ins/Array/length` | 34 | 64 | 2 | 0 |
+| `built-ins/Array/of` | 16 | 28 | 4 | 0 |
+| `built-ins/Array/prototype` | 7 | 14 | 0 | 0 |
+| `built-ins/Array/prototype/Symbol.iterator` | 1 | 2 | 0 | 0 |
+| `built-ins/Array/prototype/Symbol.unscopables` | 5 | 10 | 0 | 0 |
+| `built-ins/Array/prototype/at` | 13 | 22 | 4 | 0 |
+| `built-ins/Array/prototype/concat` | 69 | 117 | 16 | 4 |
+| `built-ins/Array/prototype/copyWithin` | 39 | 72 | 6 | 0 |
+| `built-ins/Array/prototype/entries` | 12 | 18 | 6 | 0 |
+| `built-ins/Array/prototype/every` | 218 | 423 | 8 | 2 |
+| `built-ins/Array/prototype/fill` | 22 | 40 | 4 | 0 |
+| `built-ins/Array/prototype/filter` | 242 | 462 | 16 | 2 |
+| `built-ins/Array/prototype/find` | 23 | 36 | 8 | 0 |
+| `built-ins/Array/prototype/findIndex` | 23 | 36 | 8 | 0 |
+| `built-ins/Array/prototype/findLast` | 24 | 38 | 8 | 0 |
+| `built-ins/Array/prototype/findLastIndex` | 24 | 38 | 8 | 0 |
+| `built-ins/Array/prototype/flat` | 19 | 36 | 0 | 2 |
+| `built-ins/Array/prototype/flatMap` | 24 | 41 | 4 | 2 |
+| `built-ins/Array/prototype/forEach` | 190 | 366 | 8 | 2 |
+| `built-ins/Array/prototype/includes` | 30 | 52 | 8 | 0 |
+| `built-ins/Array/prototype/indexOf` | 201 | 391 | 10 | 0 |
+| `built-ins/Array/prototype/join` | 24 | 42 | 6 | 0 |
+| `built-ins/Array/prototype/keys` | 12 | 18 | 6 | 0 |
+| `built-ins/Array/prototype/lastIndexOf` | 198 | 385 | 8 | 2 |
+| `built-ins/Array/prototype/map` | 216 | 409 | 18 | 2 |
+| `built-ins/Array/prototype/pop` | 23 | 46 | 0 | 0 |
+| `built-ins/Array/prototype/push` | 25 | 50 | 0 | 0 |
+| `built-ins/Array/prototype/reduce` | 260 | 509 | 8 | 0 |
+| `built-ins/Array/prototype/reduceRight` | 260 | 509 | 8 | 0 |
+| `built-ins/Array/prototype/reverse` | 18 | 32 | 2 | 2 |
+| `built-ins/Array/prototype/shift` | 20 | 40 | 0 | 0 |
+| `built-ins/Array/prototype/slice` | 71 | 124 | 16 | 2 |
+| `built-ins/Array/prototype/some` | 219 | 424 | 8 | 2 |
+| `built-ins/Array/prototype/sort` | 55 | 99 | 10 | 0 |
+| `built-ins/Array/prototype/splice` | 81 | 148 | 12 | 2 |
+| `built-ins/Array/prototype/toLocaleString` | 12 | 16 | 6 | 0 |
+| `built-ins/Array/prototype/toReversed` | 17 | 34 | 0 | 0 |
+| `built-ins/Array/prototype/toSorted` | 21 | 40 | 0 | 2 |
+| `built-ins/Array/prototype/toSpliced` | 30 | 60 | 0 | 0 |
+| `built-ins/Array/prototype/toString` | 11 | 20 | 2 | 0 |
+| `built-ins/Array/prototype/unshift` | 22 | 44 | 0 | 0 |
+| `built-ins/Array/prototype/values` | 12 | 18 | 6 | 0 |
+| `built-ins/Array/prototype/with` | 21 | 42 | 0 | 0 |
 | `built-ins/ArrayIteratorPrototype/Symbol.toStringTag` | 3 | 6 | 0 | 0 |
 | `built-ins/ArrayIteratorPrototype/next` | 25 | 22 | 20 | 0 |
 | `built-ins/Boolean` | 25 | 48 | 2 | 0 |
@@ -88,12 +136,12 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Infinity` | 6 | 10 | 0 | 0 |
 | `built-ins/JSON` | 6 | 12 | 0 | 0 |
 | `built-ins/JSON/isRawJSON` | 6 | 0 | 12 | 0 |
-| `built-ins/JSON/parse` | 77 | 124 | 30 | 0 |
+| `built-ins/JSON/parse` | 77 | 126 | 28 | 0 |
 | `built-ins/JSON/rawJSON` | 10 | 0 | 20 | 0 |
-| `built-ins/JSON/stringify` | 67 | 98 | 36 | 0 |
+| `built-ins/JSON/stringify` | 67 | 100 | 34 | 0 |
 | `built-ins/Map` | 30 | 54 | 6 | 0 |
 | `built-ins/Map/Symbol.species` | 4 | 8 | 0 | 0 |
-| `built-ins/Map/groupBy` | 14 | 0 | 28 | 0 |
+| `built-ins/Map/groupBy` | 14 | 28 | 0 | 0 |
 | `built-ins/Map/prototype` | 4 | 8 | 0 | 0 |
 | `built-ins/Map/prototype/Symbol.iterator` | 1 | 2 | 0 | 0 |
 | `built-ins/Map/prototype/clear` | 11 | 22 | 0 | 0 |
@@ -188,6 +236,44 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Number/prototype/toPrecision` | 17 | 34 | 0 | 0 |
 | `built-ins/Number/prototype/toString` | 90 | 180 | 0 | 0 |
 | `built-ins/Number/prototype/valueOf` | 11 | 22 | 0 | 0 |
+| `built-ins/Object` | 61 | 118 | 4 | 0 |
+| `built-ins/Object/assign` | 38 | 68 | 8 | 0 |
+| `built-ins/Object/create` | 320 | 638 | 2 | 0 |
+| `built-ins/Object/defineProperties` | 632 | 1258 | 6 | 0 |
+| `built-ins/Object/defineProperty` | 1131 | 2242 | 8 | 0 |
+| `built-ins/Object/entries` | 21 | 40 | 2 | 0 |
+| `built-ins/Object/freeze` | 53 | 94 | 8 | 2 |
+| `built-ins/Object/fromEntries` | 25 | 50 | 0 | 0 |
+| `built-ins/Object/getOwnPropertyDescriptor` | 310 | 620 | 0 | 0 |
+| `built-ins/Object/getOwnPropertyDescriptors` | 18 | 30 | 6 | 0 |
+| `built-ins/Object/getOwnPropertyNames` | 45 | 82 | 8 | 0 |
+| `built-ins/Object/getOwnPropertySymbols` | 12 | 16 | 8 | 0 |
+| `built-ins/Object/getPrototypeOf` | 39 | 78 | 0 | 0 |
+| `built-ins/Object/groupBy` | 14 | 28 | 0 | 0 |
+| `built-ins/Object/hasOwn` | 62 | 124 | 0 | 0 |
+| `built-ins/Object/internals/DefineOwnProperty` | 6 | 12 | 0 | 0 |
+| `built-ins/Object/is` | 21 | 42 | 0 | 0 |
+| `built-ins/Object/isExtensible` | 38 | 76 | 0 | 0 |
+| `built-ins/Object/isFrozen` | 59 | 116 | 2 | 0 |
+| `built-ins/Object/isSealed` | 33 | 64 | 2 | 0 |
+| `built-ins/Object/keys` | 59 | 108 | 8 | 2 |
+| `built-ins/Object/preventExtensions` | 40 | 74 | 2 | 2 |
+| `built-ins/Object/prototype` | 15 | 30 | 0 | 0 |
+| `built-ins/Object/prototype/__defineGetter__` | 11 | 20 | 2 | 0 |
+| `built-ins/Object/prototype/__defineSetter__` | 11 | 20 | 2 | 0 |
+| `built-ins/Object/prototype/__lookupGetter__` | 16 | 24 | 8 | 0 |
+| `built-ins/Object/prototype/__lookupSetter__` | 16 | 24 | 8 | 0 |
+| `built-ins/Object/prototype/__proto__` | 15 | 24 | 4 | 2 |
+| `built-ins/Object/prototype/constructor` | 2 | 4 | 0 | 0 |
+| `built-ins/Object/prototype/hasOwnProperty` | 63 | 126 | 0 | 0 |
+| `built-ins/Object/prototype/isPrototypeOf` | 10 | 18 | 2 | 0 |
+| `built-ins/Object/prototype/propertyIsEnumerable` | 16 | 32 | 0 | 0 |
+| `built-ins/Object/prototype/toLocaleString` | 12 | 22 | 0 | 0 |
+| `built-ins/Object/prototype/toString` | 41 | 54 | 28 | 0 |
+| `built-ins/Object/prototype/valueOf` | 20 | 40 | 0 | 0 |
+| `built-ins/Object/seal` | 94 | 134 | 14 | 38 |
+| `built-ins/Object/setPrototypeOf` | 12 | 20 | 4 | 0 |
+| `built-ins/Object/values` | 20 | 36 | 2 | 2 |
 | `built-ins/Reflect` | 3 | 6 | 0 | 0 |
 | `built-ins/Reflect/apply` | 9 | 18 | 0 | 0 |
 | `built-ins/Reflect/construct` | 10 | 20 | 0 | 0 |
@@ -201,8 +287,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Reflect/isExtensible` | 8 | 14 | 2 | 0 |
 | `built-ins/Reflect/ownKeys` | 13 | 24 | 2 | 0 |
 | `built-ins/Reflect/preventExtensions` | 10 | 16 | 4 | 0 |
-| `built-ins/Reflect/set` | 18 | 2 | 34 | 0 |
-| `built-ins/Reflect/setPrototypeOf` | 14 | 2 | 26 | 0 |
+| `built-ins/Reflect/set` | 18 | 36 | 0 | 0 |
+| `built-ins/Reflect/setPrototypeOf` | 14 | 26 | 2 | 0 |
 | `built-ins/RegExp` | 488 | 968 | 2 | 6 |
 | `built-ins/RegExp/CharacterClassEscapes` | 12 | 12 | 0 | 12 |
 | `built-ins/RegExp/Symbol.species` | 4 | 8 | 0 | 0 |
@@ -281,7 +367,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/String/prototype/lastIndexOf` | 25 | 50 | 0 | 0 |
 | `built-ins/String/prototype/localeCompare` | 13 | 26 | 0 | 0 |
 | `built-ins/String/prototype/match` | 51 | 98 | 0 | 4 |
-| `built-ins/String/prototype/matchAll` | 25 | 40 | 2 | 8 |
+| `built-ins/String/prototype/matchAll` | 25 | 46 | 2 | 2 |
 | `built-ins/String/prototype/normalize` | 14 | 28 | 0 | 0 |
 | `built-ins/String/prototype/padEnd` | 13 | 26 | 0 | 0 |
 | `built-ins/String/prototype/padStart` | 13 | 26 | 0 | 0 |
@@ -328,7 +414,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Symbol/split` | 2 | 2 | 2 | 0 |
 | `built-ins/Symbol/toPrimitive` | 2 | 2 | 2 | 0 |
 | `built-ins/Symbol/toStringTag` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/unscopables` | 2 | 0 | 4 | 0 |
+| `built-ins/Symbol/unscopables` | 2 | 2 | 2 | 0 |
 | `built-ins/WeakMap` | 24 | 46 | 2 | 0 |
 | `built-ins/WeakMap/prototype` | 3 | 6 | 0 | 0 |
 | `built-ins/WeakMap/prototype/delete` | 22 | 44 | 0 | 0 |
@@ -382,7 +468,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/eval-code/indirect` | 61 | 112 | 8 | 0 |
 | `language/expressions/addition` | 48 | 83 | 12 | 0 |
 | `language/expressions/array` | 52 | 100 | 4 | 0 |
-| `language/expressions/arrow-function` | 60 | 101 | 4 | 2 |
+| `language/expressions/arrow-function` | 60 | 103 | 2 | 2 |
 | `language/expressions/arrow-function/arrow` | 7 | 10 | 0 | 0 |
 | `language/expressions/arrow-function/dstr` | 231 | 398 | 56 | 0 |
 | `language/expressions/arrow-function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
@@ -398,7 +484,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/bitwise-or` | 30 | 47 | 12 | 0 |
 | `language/expressions/bitwise-xor` | 30 | 47 | 12 | 0 |
 | `language/expressions/call` | 92 | 160 | 11 | 0 |
-| `language/expressions/class` | 261 | 418 | 57 | 26 |
+| `language/expressions/class` | 261 | 420 | 55 | 26 |
 | `language/expressions/class/accessor-name-inst` | 21 | 42 | 0 | 0 |
 | `language/expressions/class/accessor-name-static` | 21 | 42 | 0 | 0 |
 | `language/expressions/class/async-gen-method` | 98 | 0 | 194 | 0 |
@@ -453,7 +539,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/does-not-equals` | 38 | 59 | 16 | 0 |
 | `language/expressions/equals` | 47 | 77 | 16 | 0 |
 | `language/expressions/exponentiation` | 44 | 74 | 14 | 0 |
-| `language/expressions/function` | 74 | 102 | 4 | 2 |
+| `language/expressions/function` | 74 | 104 | 2 | 2 |
 | `language/expressions/function/dstr` | 186 | 316 | 56 | 0 |
 | `language/expressions/function/early-errors` | 4 | 8 | 0 | 0 |
 | `language/expressions/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
@@ -475,7 +561,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/multiplication` | 40 | 69 | 10 | 0 |
 | `language/expressions/new` | 59 | 112 | 6 | 0 |
 | `language/expressions/new.target` | 14 | 26 | 2 | 0 |
-| `language/expressions/object` | 306 | 533 | 29 | 12 |
+| `language/expressions/object` | 306 | 534 | 28 | 12 |
 | `language/expressions/object/dstr` | 561 | 316 | 806 | 0 |
 | `language/expressions/object/method-definition` | 299 | 124 | 435 | 10 |
 | `language/expressions/object/method-definition/forbidden-ext/b1` | 8 | 2 | 6 | 0 |
@@ -502,8 +588,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/void` | 9 | 18 | 0 | 0 |
 | `language/function-code` | 217 | 281 | 0 | 0 |
 | `language/future-reserved-words` | 55 | 85 | 0 | 0 |
-| `language/global-code` | 42 | 69 | 2 | 4 |
-| `language/identifier-resolution` | 14 | 20 | 2 | 0 |
+| `language/global-code` | 42 | 71 | 0 | 4 |
+| `language/identifier-resolution` | 14 | 22 | 0 | 0 |
 | `language/identifiers` | 268 | 535 | 0 | 0 |
 | `language/keywords` | 25 | 50 | 0 | 0 |
 | `language/line-terminators` | 41 | 82 | 0 | 0 |
@@ -605,12 +691,12 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/empty` | 2 | 4 | 0 | 0 |
 | `language/statements/expression` | 3 | 6 | 0 | 0 |
 | `language/statements/for` | 102 | 180 | 10 | 2 |
-| `language/statements/for-in` | 86 | 141 | 16 | 0 |
+| `language/statements/for-in` | 86 | 149 | 8 | 0 |
 | `language/statements/for-in/dstr` | 33 | 48 | 1 | 0 |
 | `language/statements/for-of` | 182 | 191 | 156 | 2 |
 | `language/statements/for-of/dstr` | 569 | 940 | 155 | 0 |
 | `language/statements/for/dstr` | 285 | 474 | 96 | 0 |
-| `language/statements/function` | 261 | 401 | 4 | 2 |
+| `language/statements/function` | 261 | 403 | 2 | 2 |
 | `language/statements/function/dstr` | 186 | 316 | 56 | 0 |
 | `language/statements/function/early-errors` | 4 | 8 | 0 | 0 |
 | `language/statements/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
@@ -629,7 +715,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/variable` | 81 | 113 | 2 | 0 |
 | `language/statements/variable/dstr` | 97 | 166 | 28 | 0 |
 | `language/statements/while` | 38 | 65 | 7 | 0 |
-| `language/statements/with` | 181 | 159 | 23 | 0 |
+| `language/statements/with` | 181 | 170 | 12 | 0 |
 | `language/types/boolean` | 5 | 10 | 0 | 0 |
 | `language/types/list` | 3 | 6 | 0 | 0 |
 | `language/types/null` | 4 | 8 | 0 | 0 |
@@ -639,47 +725,45 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 25726 | 33534 | 15183 | 704 |
+| **Total** | 32226 | 45925 | 15651 | 776 |
 
 ## Skipped
 
 | Reason | Scenarios |
 | --- | ---: |
-| feature: generators | 5682 |
-| flag: async | 4753 |
+| feature: generators | 5690 |
+| flag: async | 4929 |
 | feature: regexp-unicode-property-escapes | 1362 |
 | feature: async-iteration | 1278 |
 | feature: set-methods | 372 |
-| feature: async-functions | 339 |
-| feature: BigInt | 330 |
-| feature: cross-realm | 156 |
+| feature: BigInt | 348 |
+| feature: async-functions | 341 |
+| feature: Proxy | 260 |
+| feature: cross-realm | 190 |
+| feature: resizable-arraybuffer | 168 |
 | feature: upsert | 142 |
-| feature: TypedArray | 114 |
-| feature: Proxy | 110 |
+| feature: TypedArray | 136 |
 | feature: error-stack-accessor | 70 |
 | feature: decorators | 42 |
 | flag: module | 41 |
 | feature: RegExp.escape | 40 |
 | feature: json-parse-with-source | 40 |
-| feature: Reflect.set | 34 |
 | feature: tail-call-optimization | 33 |
-| feature: array-grouping | 28 |
-| feature: Reflect.setPrototypeOf | 24 |
-| feature: Symbol.unscopables | 24 |
 | feature: caller | 23 |
 | feature: Math.sumPrecise | 18 |
 | feature: String.prototype.isWellFormed | 16 |
 | feature: String.prototype.toWellFormed | 16 |
 | feature: Temporal | 16 |
 | feature: explicit-resource-management | 16 |
-| feature: resizable-arraybuffer | 16 |
-| feature: for-in-order | 12 |
+| feature: Array.fromAsync | 10 |
 | feature: Float16Array | 10 |
 | feature: for-of | 8 |
-| feature: AggregateError | 4 |
-| feature: SharedArrayBuffer | 4 |
-| feature: WeakRef | 4 |
-| feature: __proto__ | 2 |
+| feature: iterator-helpers | 8 |
+| feature: AggregateError | 6 |
+| feature: SharedArrayBuffer | 6 |
+| feature: WeakRef | 6 |
+| feature: Int32Array | 4 |
+| feature: FinalizationRegistry | 2 |
 | feature: nonextensible-applies-to-private | 2 |
 | feature: well-formed-json-stringify | 2 |
 
@@ -687,11 +771,11 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| unsupported-syntax | 464 |
-| limit | 96 |
+| unsupported-syntax | 472 |
+| limit | 110 |
+| exception: ReferenceError | 80 |
 | assertion | 48 |
-| syntax-error | 40 |
-| exception: ReferenceError | 24 |
+| syntax-error | 42 |
 | exception: SyntaxError | 20 |
-| exception: TypeError | 10 |
+| exception: TypeError | 2 |
 | missing-early-error | 2 |

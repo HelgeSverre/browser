@@ -1,9 +1,39 @@
 # Test262 scenarios that fail in this engine: path, mode, failure category.
 # Generated. Regenerate with TEST262_RECORD=1 swift test --filter Test262ConformanceTests
+built-ins/Array/from/items-is-arraybuffer.js	sloppy	exception: ReferenceError
+built-ins/Array/from/items-is-arraybuffer.js	strict	exception: ReferenceError
+built-ins/Array/prototype/concat/Array.prototype.concat_large-typed-array.js	sloppy	exception: ReferenceError
+built-ins/Array/prototype/concat/Array.prototype.concat_large-typed-array.js	strict	exception: ReferenceError
+built-ins/Array/prototype/concat/Array.prototype.concat_small-typed-array.js	sloppy	exception: ReferenceError
+built-ins/Array/prototype/concat/Array.prototype.concat_small-typed-array.js	strict	exception: ReferenceError
+built-ins/Array/prototype/every/15.4.4.16-7-c-ii-2.js	sloppy	limit
+built-ins/Array/prototype/every/15.4.4.16-7-c-ii-2.js	strict	limit
+built-ins/Array/prototype/filter/15.4.4.20-9-c-ii-1.js	sloppy	limit
+built-ins/Array/prototype/filter/15.4.4.20-9-c-ii-1.js	strict	limit
+built-ins/Array/prototype/flat/proxy-access-count.js	sloppy	exception: ReferenceError
+built-ins/Array/prototype/flat/proxy-access-count.js	strict	exception: ReferenceError
+built-ins/Array/prototype/flatMap/proxy-access-count.js	sloppy	exception: ReferenceError
+built-ins/Array/prototype/flatMap/proxy-access-count.js	strict	exception: ReferenceError
+built-ins/Array/prototype/forEach/15.4.4.18-7-c-ii-1.js	sloppy	limit
+built-ins/Array/prototype/forEach/15.4.4.18-7-c-ii-1.js	strict	limit
+built-ins/Array/prototype/lastIndexOf/15.4.4.15-9-1.js	sloppy	limit
+built-ins/Array/prototype/lastIndexOf/15.4.4.15-9-1.js	strict	limit
+built-ins/Array/prototype/map/15.4.4.19-8-c-ii-1.js	sloppy	limit
+built-ins/Array/prototype/map/15.4.4.19-8-c-ii-1.js	strict	limit
+built-ins/Array/prototype/reverse/length-exceeding-integer-limit-with-proxy.js	sloppy	exception: ReferenceError
+built-ins/Array/prototype/reverse/length-exceeding-integer-limit-with-proxy.js	strict	exception: ReferenceError
+built-ins/Array/prototype/slice/length-exceeding-integer-limit-proxied-array.js	sloppy	exception: ReferenceError
+built-ins/Array/prototype/slice/length-exceeding-integer-limit-proxied-array.js	strict	exception: ReferenceError
+built-ins/Array/prototype/some/15.4.4.17-7-c-ii-2.js	sloppy	limit
+built-ins/Array/prototype/some/15.4.4.17-7-c-ii-2.js	strict	limit
+built-ins/Array/prototype/splice/create-species-length-exceeding-integer-limit.js	sloppy	exception: ReferenceError
+built-ins/Array/prototype/splice/create-species-length-exceeding-integer-limit.js	strict	exception: ReferenceError
+built-ins/Array/prototype/toSorted/comparefn-not-a-function.js	sloppy	unsupported-syntax
+built-ins/Array/prototype/toSorted/comparefn-not-a-function.js	strict	unsupported-syntax
 built-ins/Error/cause_abrupt.js	sloppy	exception: ReferenceError
 built-ins/Error/cause_abrupt.js	strict	exception: ReferenceError
-built-ins/Function/prototype/toString/built-in-function-object.js	sloppy	exception: TypeError
-built-ins/Function/prototype/toString/built-in-function-object.js	strict	exception: TypeError
+built-ins/Function/prototype/toString/built-in-function-object.js	sloppy	limit
+built-ins/Function/prototype/toString/built-in-function-object.js	strict	limit
 built-ins/Function/prototype/toString/generator-function-declaration.js	sloppy	unsupported-syntax
 built-ins/Function/prototype/toString/generator-function-declaration.js	strict	unsupported-syntax
 built-ins/Function/prototype/toString/generator-function-expression.js	sloppy	unsupported-syntax
@@ -20,6 +50,54 @@ built-ins/Function/prototype/toString/private-static-method-class-expression.js	
 built-ins/Function/prototype/toString/private-static-method-class-expression.js	strict	assertion
 built-ins/Function/prototype/toString/private-static-method-class-statement.js	sloppy	assertion
 built-ins/Function/prototype/toString/private-static-method-class-statement.js	strict	assertion
+built-ins/Object/freeze/throws-when-false.js	sloppy	exception: ReferenceError
+built-ins/Object/freeze/throws-when-false.js	strict	exception: ReferenceError
+built-ins/Object/keys/proxy-keys.js	sloppy	exception: ReferenceError
+built-ins/Object/keys/proxy-keys.js	strict	exception: ReferenceError
+built-ins/Object/preventExtensions/throws-when-false.js	sloppy	exception: ReferenceError
+built-ins/Object/preventExtensions/throws-when-false.js	strict	exception: ReferenceError
+built-ins/Object/prototype/__proto__/set-cycle-shadowed.js	sloppy	exception: ReferenceError
+built-ins/Object/prototype/__proto__/set-cycle-shadowed.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-arraybuffer.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-arraybuffer.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-asyncarrowfunction.js	sloppy	syntax-error
+built-ins/Object/seal/seal-asyncarrowfunction.js	strict	syntax-error
+built-ins/Object/seal/seal-asyncfunction.js	sloppy	unsupported-syntax
+built-ins/Object/seal/seal-asyncfunction.js	strict	unsupported-syntax
+built-ins/Object/seal/seal-asyncgeneratorfunction.js	sloppy	unsupported-syntax
+built-ins/Object/seal/seal-asyncgeneratorfunction.js	strict	unsupported-syntax
+built-ins/Object/seal/seal-bigint64array.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-bigint64array.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-biguint64array.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-biguint64array.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-dataview.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-dataview.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-float32array.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-float32array.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-float64array.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-float64array.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-generatorfunction.js	sloppy	unsupported-syntax
+built-ins/Object/seal/seal-generatorfunction.js	strict	unsupported-syntax
+built-ins/Object/seal/seal-int16array.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-int16array.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-int32array.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-int32array.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-int8array.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-int8array.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-proxy.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-proxy.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-uint16array.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-uint16array.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-uint32array.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-uint32array.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-uint8array.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-uint8array.js	strict	exception: ReferenceError
+built-ins/Object/seal/seal-uint8clampedarray.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/seal-uint8clampedarray.js	strict	exception: ReferenceError
+built-ins/Object/seal/throws-when-false.js	sloppy	exception: ReferenceError
+built-ins/Object/seal/throws-when-false.js	strict	exception: ReferenceError
+built-ins/Object/values/order-after-define-property.js	sloppy	exception: ReferenceError
+built-ins/Object/values/order-after-define-property.js	strict	exception: ReferenceError
 built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js	sloppy	limit
 built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js	strict	limit
 built-ins/RegExp/CharacterClassEscapes/character-class-non-digit-class-escape-positive-cases.js	sloppy	limit
@@ -78,12 +156,6 @@ built-ins/String/prototype/match/regexp-prototype-match-v-u-flag.js	sloppy	unsup
 built-ins/String/prototype/match/regexp-prototype-match-v-u-flag.js	strict	unsupported-syntax
 built-ins/String/prototype/matchAll/cstm-matchall-on-bigint-primitive.js	sloppy	unsupported-syntax
 built-ins/String/prototype/matchAll/cstm-matchall-on-bigint-primitive.js	strict	unsupported-syntax
-built-ins/String/prototype/matchAll/cstm-matchall-on-boolean-primitive.js	sloppy	exception: TypeError
-built-ins/String/prototype/matchAll/cstm-matchall-on-boolean-primitive.js	strict	exception: TypeError
-built-ins/String/prototype/matchAll/cstm-matchall-on-number-primitive.js	sloppy	exception: TypeError
-built-ins/String/prototype/matchAll/cstm-matchall-on-number-primitive.js	strict	exception: TypeError
-built-ins/String/prototype/matchAll/cstm-matchall-on-string-primitive.js	sloppy	exception: TypeError
-built-ins/String/prototype/matchAll/cstm-matchall-on-string-primitive.js	strict	exception: TypeError
 built-ins/String/prototype/replace/cstm-replace-on-bigint-primitive.js	sloppy	unsupported-syntax
 built-ins/String/prototype/replace/cstm-replace-on-bigint-primitive.js	strict	unsupported-syntax
 built-ins/String/prototype/replace/regexp-prototype-replace-v-u-flag.js	sloppy	unsupported-syntax

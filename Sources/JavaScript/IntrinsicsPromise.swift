@@ -258,6 +258,7 @@ extension JSInterpreter {
             return .object(capability.promise)
         }
 
+        defineTag(promisePrototype, "Promise")
         method(promisePrototype, "then", 2) { interpreter, this, arguments, _ in
             let record = try interpreter.requirePromise(this, "Promise.prototype.then")
             return .object(try interpreter.performPromiseThen(
