@@ -1123,22 +1123,17 @@ final class JSParser {
                     }
                 }
                 if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator method") }
-                let keyToken = current
                 var kind = JSClassMember.Kind.method
-                if case .identifier(let word) = keyToken.kind, !keyToken.escaped,
-                    ["get", "set", "async"].contains(word)
+                let isAsync = try consumeAsyncMethodPrefix()
+                let keyToken = current
+                if !isAsync, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
+                    ["get", "set"].contains(word)
                 {
                     switch peek() {
                     case .punctuator("("), .punctuator("="), .punctuator(";"), .punctuator("}"): break
                     default:
-                        if word == "async" {
-                            guard tokens[index + 1].newlineBefore else {
-                                throw JSSyntaxFailure.unsupported("an async method")
-                            }
-                        } else {
-                            kind = word == "get" ? .getter : .setter
-                            advance()
-                        }
+                        kind = word == "get" ? .getter : .setter
+                        advance()
                     }
                 }
                 var key = JSPropertyNode.Key.fixed("")
@@ -1155,6 +1150,7 @@ final class JSParser {
                 }
 
                 guard isPunctuator("(") else {
+                    guard !isAsync else { throw JSSyntaxFailure("expected '(' after an async method name") }
                     guard kind == .method else {
                         throw JSSyntaxFailure("expected '(' after an accessor name")
                     }
@@ -1190,6 +1186,9 @@ final class JSParser {
                     guard kind == .method else {
                         throw JSSyntaxFailure("a class constructor cannot be an accessor")
                     }
+                    guard !isAsync else {
+                        throw JSSyntaxFailure("a class constructor cannot be an async method")
+                    }
                     guard constructor == nil else { throw JSSyntaxFailure("duplicate class constructor") }
                     constructor = try function(
                         name: name,
@@ -1201,7 +1200,7 @@ final class JSParser {
                 if privateName == nil, isStatic, fixedName == "prototype" {
                     throw JSSyntaxFailure("a class cannot have a static member named 'prototype'")
                 }
-                let node = try function(name: nil, isMethod: true)
+                let node = try function(name: nil, isMethod: true, isAsync: isAsync)
                 let count = node.formals?.count ?? node.parameters.count
                 if kind != .method {
                     guard count == (kind == .getter ? 0 : 1), node.formals?.contains(where: \.isRest) != true
@@ -1789,22 +1788,29 @@ final class JSParser {
                 continue
             }
             if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator method") }
-            let keyToken = current
             var kind = JSPropertyNode.Kind.value
-            if case .identifier(let word) = keyToken.kind, !keyToken.escaped,
-                ["get", "set", "async"].contains(word)
+            let isAsync = try consumeAsyncMethodPrefix()
+            let keyToken = current
+            if !isAsync, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
+                ["get", "set"].contains(word)
             {
                 switch peek() {
                 case .punctuator(":"), .punctuator("("), .punctuator(","), .punctuator("}"), .punctuator("="):
                     break
                 default:
-                    if word == "async" { throw JSSyntaxFailure.unsupported("an async method") }
                     kind = word == "get" ? .getter : .setter
                     advance()
                 }
             }
             let (key, fixedName) = try propertyKey()
-            if kind != .value {
+            if isAsync {
+                guard isPunctuator("(") else {
+                    throw JSSyntaxFailure("expected '(' after an async method name")
+                }
+                let node = try function(name: nil, isMethod: true, isAsync: true)
+                node.inferredName = fixedName
+                properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
+            } else if kind != .value {
                 let node = try function(name: nil, isMethod: true)
                 node.inferredName = fixedName.map { (kind == .getter ? "get " : "set ") + $0 }
                 let count = node.formals?.count ?? node.parameters.count
@@ -1847,6 +1853,24 @@ final class JSParser {
             if !isPunctuator("}") { try expect(",") }
         }
         return .object(properties)
+    }
+
+    /// Consumes the contextual `async` prefix of a method, leaving an ordinary property named `async` alone.
+    private func consumeAsyncMethodPrefix() throws -> Bool {
+        guard case .identifier("async") = current.kind, !current.escaped, !tokens[index + 1].newlineBefore
+        else {
+            return false
+        }
+        switch peek() {
+        case .punctuator(":"), .punctuator("("), .punctuator(","), .punctuator("}"), .punctuator("="),
+            .punctuator(";"):
+            return false
+        case .punctuator("*"):
+            throw JSSyntaxFailure.unsupported("an async generator method")
+        default:
+            advance()
+            return true
+        }
     }
 
     /// Parses a property key. The second result is the key when it is known before evaluation.
