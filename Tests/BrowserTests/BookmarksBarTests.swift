@@ -1276,16 +1276,17 @@ extension ViewportTests {
             ]
         }
         #expect(marks == [0: nil, 1: nil, 2: line, 3: nil])
-        // A page the shell draws has no bookmark, so the bar does not take its tab.
+        // A page the shell draws has no bookmark, so the bar does not take its tab. Released there
+        // the tab leaves for a window of its own, as it does below any other part of the window.
         marks = try drag(drawn.id) { start in
-            // Straight down from where it was pressed, so the strip has no other place for it.
             let below = CGPoint(x: bar.convert(start, from: strip).x, y: held.y)
             return [
                 try press(.leftMouseDragged, in: bar, at: below), try press(.leftMouseUp, in: bar, at: below),
             ]
         }
         #expect(marks == [0: nil, 1: nil, 2: nil])
-        #expect(store.value == added && window.strip.tabs.map(\.id) == order && moves == 0)
+        #expect(store.value == added && moves == 0)
+        #expect(window.strip.tabs.map(\.id) == [tab.id] && drawn.host !== window && drawn.host != nil)
     }
 
     private func temporaryFile(_ text: String) throws -> URL {
