@@ -127,10 +127,13 @@ extension DrawCommand {
         return result
     }
 
-    package func offset(_ point: CGPoint) -> DrawCommand {
+    package func offset(_ point: CGPoint, snappingFillYTo scale: Double? = nil) -> DrawCommand {
         func move(_ rect: CGRect) -> CGRect { rect.offsetBy(dx: point.x, dy: point.y) }
         switch self {
-        case .fill(let rect, let color, let radii): return .fill(move(rect), color, radii: radii)
+        case .fill(let rect, let color, let radii):
+            var target = move(rect)
+            if let scale { target.origin.y = target.origin.y.snapped(to: scale) }
+            return .fill(target, color, radii: radii)
         case .stroke(let rect, let color, let width, let radii):
             return .stroke(move(rect), color, width: width, radii: radii)
         case .clip(let rect, let radii): return .clip(move(rect), radii: radii)
@@ -150,7 +153,11 @@ extension DrawCommand {
                 spacing: spacing
             )
         case .group(let bounds, let effects, let commands):
-            return .group(bounds: move(bounds), effects: effects, commands: commands.map { $0.offset(point) })
+            return .group(
+                bounds: move(bounds),
+                effects: effects,
+                commands: commands.map { $0.offset(point, snappingFillYTo: scale) }
+            )
         case .restore: return .restore
         }
     }

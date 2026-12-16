@@ -309,7 +309,8 @@ extension Engine {
                     result.displayList.commands.append(contentsOf: commands)
                 } else {
                     for command in box.lines where shouldPaintLine(command) {
-                        result.displayList.commands.append(command.offset(origin))
+                        // Align decoration fills with the final glyph baseline, retaining fractional advances.
+                        result.displayList.commands.append(command.offset(origin, snappingFillYTo: scale))
                     }
                 }
                 if clipLabel { result.displayList.commands.append(.restore) }

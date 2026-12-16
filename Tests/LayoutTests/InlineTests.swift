@@ -328,10 +328,42 @@ struct InlineTests {
         )
     }
 
-    @Test func underlineFollowsTheTextBaseline() throws {
-        let line = render("linked", style: "text-decoration:underline")
+    @Test(arguments: [1.0, 1.5, 2.0])
+    func underlineFollowsTheTextBaseline(scale: Double) throws {
+        let line = render(
+            "linked",
+            style: "font-size:9px; padding-top:0.375px; padding-left:0.25px; text-decoration:underline",
+            scale: scale
+        )
         let baseline = try #require(line.runs.first?.origin.y)
-        #expect(line.fills.contains { $0.minY > baseline && $0.height > 0 })
+        let stroke = try #require(line.fills.first { $0.minY > baseline })
+        #expect(stroke.height * scale == 1)
+        #expect(stroke.minX == 0.25)
+        #expect(stroke.minY * scale == (baseline * scale).rounded() + 1)
+
+        let specified = render(
+            "<span style='text-decoration:underline; text-decoration-thickness:12.5%'>mark</span>",
+            style: "text-underline-offset:25%",
+            scale: scale
+        )
+        let origin = try #require(specified.runs.first?.origin)
+        let underline = try #require(specified.fills.first { $0.minY > origin.y })
+        #expect(underline.minY * scale == (origin.y * scale).rounded() + 4 * scale)
+        #expect(underline.height == 2)
+
+        let native = render(
+            "word",
+            style: """
+                font-size:35px; text-decoration:underline;
+                text-underline-position:from-font; text-decoration-thickness:from-font
+                """,
+            scale: scale
+        )
+        let run = try #require(native.runs.first)
+        let ink = try #require(native.fills.first { $0.minY > run.origin.y })
+        let offset = (-CTFontGetUnderlinePosition(run.font) * scale).rounded()
+        #expect(ink.minY * scale == (run.origin.y * scale).rounded() + offset)
+        #expect(ink.height * scale == max(1, (CTFontGetUnderlineThickness(run.font) * scale).rounded()))
     }
 
     @Test(arguments: [36, 64])
