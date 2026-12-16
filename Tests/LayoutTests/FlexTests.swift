@@ -107,6 +107,35 @@ struct FlexTests {
         #expect(third.minY - first.maxY == 10)
     }
 
+    @Test("wrapped intrinsic labels keep their single-line height")
+    func wrappedIntrinsicLabels() {
+        func render(width: Double) -> [CGRect] {
+            let label = """
+                display:inline-flex; align-items:center; padding:5px 10px; border:1px solid;
+                font:12px Menlo; letter-spacing:0.1px
+                """
+            let fixture = flexFixture(
+                container: "display:flex; flex-wrap:wrap; gap:8px; width:\(width)px",
+                items: Array(repeating: label, count: 7),
+                contents: ["four", "tri", "sevenxx", "eightxxx", "tencharsxx", "eightyyy", "two five"]
+            )
+            let result = LayoutEngine.render(
+                fixture.document,
+                css: fixture.css,
+                viewport: CGSize(width: 1_000, height: 200)
+            )
+            return fixture.items.map { frame(of: $0, in: result) }
+        }
+
+        let wrapped = render(width: 403.68)
+        let unwrapped = render(width: 800)
+        #expect(wrapped[6].width == 80.609375)
+        #expect(wrapped[5].height == wrapped[0].height)
+        #expect(wrapped[6].height == wrapped[0].height)
+        #expect(wrapped[5].minY > wrapped[0].minY)
+        #expect(unwrapped.allSatisfy { $0.minY == unwrapped[0].minY })
+    }
+
     @Test("justify-content distributes remaining space")
     func justifyContent() {
         let fixture = flexFixture(
