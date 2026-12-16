@@ -169,6 +169,7 @@ extension JSInterpreter {
         installJSON()
         installKeyedCollections()
         installDate()
+        installIntl()
         installURIFunctions()
         installPromise()
         installRegExp()
