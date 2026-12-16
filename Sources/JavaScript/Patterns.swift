@@ -119,9 +119,9 @@ extension JSInterpreter {
     {
         if JSInterpreter.isNullish(value) { return }
         let source = try toObject(value)
-        for key in source.allOwnKeys() where !excluded.contains(key) {
+        for key in try ownPropertyKeys(source) where !excluded.contains(key) {
             try step()
-            guard source.ownProperty(key)?.enumerable == true else { continue }
+            guard try getOwnProperty(source, key)?.enumerable == true else { continue }
             target.defineOwn(key, JSProperty(slot: .data(try get(source, key))))
         }
     }

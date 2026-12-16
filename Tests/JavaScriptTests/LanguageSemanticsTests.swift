@@ -351,12 +351,15 @@ struct LanguageSemanticsTests {
     func regularExpressionLimits() throws {
         #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
             try JSContext(limits: .init(maximumSteps: 64)).evaluate(
-                "/z/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")
+                "/z/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')"
+            )
         }
 
         let limited = JSContext(limits: .init(maximumSourceLength: 32))
         limited.setGlobal("pattern", value: .string(String(repeating: "a", count: 64)))
-        #expect(throws: JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")) {
+        #expect(
+            throws: JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")
+        ) {
             try limited.evaluate("new RegExp(pattern)")
         }
 
@@ -468,6 +471,38 @@ struct LanguageSemanticsTests {
                  Object.keys(Object.groupBy([1, 2, 3], function (n) { return n % 2 ? 'odd' : 'even'; })).join(),
                  Object.fromEntries([['a', 1]]).a].join('|')
                 """#) == "true|true|6,2,4|1|4|1122|xab1|11235|123312|319|2|0|odd,even|1")
+    }
+
+    @Test("a proxy routes object operations through its traps and keeps the target's invariants")
+    func proxyTraps() throws {
+        #expect(
+            try value(
+                #"""
+                var log = [];
+                var target = { kept: 1 };
+                Object.defineProperty(target, 'fixed', { value: 7 });
+                var proxy = new Proxy(target, {
+                    get: function (t, key, receiver) { log.push('get ' + String(key)); return key === 'fixed' ? 8 : t[key]; },
+                    has: function (t, key) { log.push('has ' + key); return key in t; },
+                    ownKeys: function () { return ['kept', 'fixed']; },
+                    deleteProperty: function (t, key) { log.push('delete ' + key); return delete t[key]; }
+                });
+                var child = Object.create(proxy);
+                var doubled = new Proxy(function (n) { return n; }, {
+                    apply: function (f, self, list) { return f(list[0]) * 2; },
+                    construct: function (f, list) { return { made: list[0] }; }
+                });
+                var revocable = Proxy.revocable({}, {});
+                revocable.revoke();
+                function thrown(body) { try { body(); return 'none'; } catch (error) { return error.name; } }
+                [child.kept, 'kept' in proxy, delete proxy.kept, Object.keys(proxy).join(), log.join(),
+                 thrown(function () { proxy.fixed; }), doubled(4), new doubled(5).made, typeof doubled,
+                 Array.isArray(new Proxy([], {})), thrown(function () { revocable.proxy.x; }),
+                 thrown(function () { Object.keys(new Proxy({ a: 1 }, { ownKeys: function () { return [1]; } })); })
+                ].join('|')
+                """#)
+                == "1|true|true||get kept,has kept,delete kept|TypeError|8|5|function|true|TypeError|TypeError"
+        )
     }
 
     @Test("Map, Set and their weak counterparts keep insertion order and SameValueZero keys")

@@ -122,6 +122,8 @@ enum JSCallable {
     case builtin(JSBuiltinBody, constructs: Bool)
     case user(JSFunctionNode, JSScope)
     case bound(target: JSObject, thisValue: JSValue, arguments: [JSValue])
+    /// A proxy whose target is callable. `constructs` records whether the target is a constructor.
+    case proxy(constructs: Bool)
 }
 
 /// A JavaScript object shared by object, array and function values.
@@ -180,6 +182,8 @@ public final class JSObject: CustomStringConvertible {
     var weakCollectionIsSet = false
     /// The internal slots of an ECMAScript Promise.
     var promise: JSPromise?
+    /// Set for a proxy exotic object, which stores no properties of its own.
+    var proxy: JSProxy?
 
     /// Creates a plain JavaScript object for values exposed by the host.
     public init() {
@@ -444,6 +448,7 @@ public final class JSObject: CustomStringConvertible {
         weakCollection = nil
         promise?.releaseReferences()
         promise = nil
+        proxy = nil
         mappedParameters = [:]
     }
 }

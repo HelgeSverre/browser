@@ -14,7 +14,7 @@ extension JSInterpreter {
     }
 
     func deleteOrThrow(_ object: JSObject, _ key: String) throws {
-        guard deleteProperty(object, key) else { throw JSError.type("cannot delete property '\(key)'") }
+        guard try deleteProperty(object, key) else { throw JSError.type("cannot delete property '\(key)'") }
     }
 
     func setLength(_ object: JSObject, _ length: Double) throws {
@@ -92,9 +92,8 @@ extension JSInterpreter {
             }
             return .object(result)
         }
-        method(array, "isArray", 1) { _, _, arguments, _ in
-            if case .object(let object) = arguments.at(0) { return .boolean(object.kind == .array) }
-            return .boolean(false)
+        method(array, "isArray", 1) { interpreter, _, arguments, _ in
+            .boolean(try interpreter.isArray(arguments.at(0)))
         }
         installArrayAdditions(array)
 
@@ -163,7 +162,7 @@ extension JSInterpreter {
             while index < end {
                 try interpreter.step()
                 let name = interpreter.arrayKey(index)
-                if interpreter.hasProperty(object, name) {
+                if try interpreter.hasProperty(object, name) {
                     try interpreter.createDataProperty(
                         result, interpreter.arrayKey(position), try interpreter.get(object, name))
                 }
@@ -193,7 +192,7 @@ extension JSInterpreter {
             while offset < deleteCount {
                 try interpreter.step()
                 let name = interpreter.arrayKey(start + offset)
-                if interpreter.hasProperty(object, name) {
+                if try interpreter.hasProperty(object, name) {
                     try interpreter.createDataProperty(
                         removed, interpreter.arrayKey(offset), try interpreter.get(object, name))
                 }
@@ -237,7 +236,7 @@ extension JSInterpreter {
                 while index < length {
                     try interpreter.step()
                     let name = interpreter.arrayKey(index)
-                    if interpreter.hasProperty(source, name) {
+                    if try interpreter.hasProperty(source, name) {
                         try interpreter.createDataProperty(
                             result, interpreter.arrayKey(position + index), try interpreter.get(source, name))
                     }
@@ -284,18 +283,18 @@ extension JSInterpreter {
                 try interpreter.step()
                 let lowerKey = interpreter.arrayKey(lower)
                 let upperKey = interpreter.arrayKey(length - lower - 1)
-                let hasLower = interpreter.hasProperty(object, lowerKey)
+                let hasLower = try interpreter.hasProperty(object, lowerKey)
                 let lowerValue = hasLower ? try interpreter.get(object, lowerKey) : .undefined
-                let hasUpper = interpreter.hasProperty(object, upperKey)
+                let hasUpper = try interpreter.hasProperty(object, upperKey)
                 let upperValue = hasUpper ? try interpreter.get(object, upperKey) : .undefined
                 if hasUpper {
                     try interpreter.setOrThrow(object, lowerKey, upperValue)
-                } else {
+                } else if hasLower {
                     try interpreter.deleteOrThrow(object, lowerKey)
                 }
                 if hasLower {
                     try interpreter.setOrThrow(object, upperKey, lowerValue)
-                } else {
+                } else if hasUpper {
                     try interpreter.deleteOrThrow(object, upperKey)
                 }
                 lower += 1
@@ -310,7 +309,7 @@ extension JSInterpreter {
             while index < length {
                 try interpreter.step()
                 let name = interpreter.arrayKey(index)
-                if interpreter.hasProperty(object, name),
+                if try interpreter.hasProperty(object, name),
                     JSInterpreter.isStrictlyEqual(try interpreter.get(object, name), arguments.at(0))
                 {
                     return .number(index)
@@ -331,7 +330,7 @@ extension JSInterpreter {
             while index >= 0 {
                 try interpreter.step()
                 let name = interpreter.arrayKey(index)
-                if interpreter.hasProperty(object, name),
+                if try interpreter.hasProperty(object, name),
                     JSInterpreter.isStrictlyEqual(try interpreter.get(object, name), arguments.at(0))
                 {
                     return .number(index)
@@ -371,7 +370,7 @@ extension JSInterpreter {
             while index < length {
                 try interpreter.step()
                 let name = interpreter.arrayKey(index)
-                if interpreter.hasProperty(object, name) {
+                if try interpreter.hasProperty(object, name) {
                     let value = try interpreter.get(object, name)
                     if case .undefined = value { undefinedCount += 1 } else { values.append(value) }
                 }
@@ -400,7 +399,7 @@ extension JSInterpreter {
             try step()
             let source = arrayKey(from + offset)
             let destination = arrayKey(to + offset)
-            if hasProperty(object, source) {
+            if try hasProperty(object, source) {
                 try setOrThrow(object, destination, try get(object, source))
             } else {
                 try deleteOrThrow(object, destination)
@@ -434,7 +433,7 @@ extension JSInterpreter {
                     try interpreter.step()
                     let key = interpreter.arrayKey(index)
                     defer { index += 1 }
-                    guard visitsHoles || interpreter.hasProperty(object, key) else { continue }
+                    guard try visitsHoles || interpreter.hasProperty(object, key) else { continue }
                     let value = try interpreter.get(object, key)
                     let result = try interpreter.call(
                         callback, this: arguments.at(1), [value, .number(index), .object(object)])
@@ -474,7 +473,7 @@ extension JSInterpreter {
                     let index = fromRight ? length - 1 - offset : offset
                     offset += 1
                     let key = interpreter.arrayKey(index)
-                    guard interpreter.hasProperty(object, key) else { continue }
+                    guard try interpreter.hasProperty(object, key) else { continue }
                     let value = try interpreter.get(object, key)
                     if let current = accumulator {
                         accumulator = try interpreter.call(

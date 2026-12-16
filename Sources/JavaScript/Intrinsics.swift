@@ -55,17 +55,17 @@ extension JSInterpreter {
     func toPropertyDescriptor(_ value: JSValue) throws -> JSPropertyDescriptor {
         let object = try requireObject(value, "a property descriptor")
         var descriptor = JSPropertyDescriptor()
-        if hasProperty(object, "enumerable") {
+        if try hasProperty(object, "enumerable") {
             descriptor.enumerable = JSInterpreter.toBoolean(try get(object, "enumerable"))
         }
-        if hasProperty(object, "configurable") {
+        if try hasProperty(object, "configurable") {
             descriptor.configurable = JSInterpreter.toBoolean(try get(object, "configurable"))
         }
-        if hasProperty(object, "value") { descriptor.value = try get(object, "value") }
-        if hasProperty(object, "writable") {
+        if try hasProperty(object, "value") { descriptor.value = try get(object, "value") }
+        if try hasProperty(object, "writable") {
             descriptor.writable = JSInterpreter.toBoolean(try get(object, "writable"))
         }
-        if hasProperty(object, "get") {
+        if try hasProperty(object, "get") {
             let getter = try get(object, "get")
             descriptor.hasGetter = true
             if case .undefined = getter {
@@ -73,7 +73,7 @@ extension JSInterpreter {
                 descriptor.getter = try requireObject(try requireCallable(getter, "a getter"), "a getter")
             }
         }
-        if hasProperty(object, "set") {
+        if try hasProperty(object, "set") {
             let setter = try get(object, "set")
             descriptor.hasSetter = true
             if case .undefined = setter {
@@ -162,6 +162,7 @@ extension JSInterpreter {
         installURIFunctions()
         installPromise()
         installRegExp()
+        installProxy()
         installGrouping()
     }
 
@@ -246,7 +247,7 @@ extension JSInterpreter {
 
         method(object, "getPrototypeOf", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
-            return interpreter.prototype(of: target).map(JSValue.object) ?? .null
+            return try interpreter.getPrototypeOf(target).map(JSValue.object) ?? .null
         }
         method(object, "setPrototypeOf", 2) { interpreter, _, arguments, _ in
             let value = arguments.at(0)
@@ -288,15 +289,19 @@ extension JSInterpreter {
         method(object, "getOwnPropertyDescriptor", 2) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
             let key = try interpreter.toPropertyKey(arguments.at(1))
-            return target.ownProperty(key).map(interpreter.fromPropertyDescriptor) ?? .undefined
+            return try interpreter.getOwnProperty(target, key).map(interpreter.fromPropertyDescriptor)
+                ?? .undefined
         }
         method(object, "getOwnPropertyNames", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
-            return .object(interpreter.makeArray(target.ownKeys().map(JSValue.string)))
+            return .object(interpreter.makeArray(try interpreter.ownStringKeys(target).map(JSValue.string)))
         }
         method(object, "getOwnPropertySymbols", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
-            return .object(interpreter.makeArray(target.ownSymbols().map(JSValue.symbol)))
+            let symbols = try interpreter.ownPropertyKeys(target).filter {
+                if case .symbol = $0 { true } else { false }
+            }
+            return .object(interpreter.makeArray(symbols.map(\.value)))
         }
         method(object, "keys", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
@@ -306,8 +311,11 @@ extension JSInterpreter {
         method(object, "values", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
             var values: [JSValue] = []
-            for key in target.ownKeys() where target.ownProperty(key)?.enumerable == true {
+            for key in try interpreter.ownStringKeys(target) {
                 try interpreter.step()
+                guard try interpreter.getOwnProperty(target, .string(key))?.enumerable == true else {
+                    continue
+                }
                 values.append(try interpreter.get(target, key))
             }
             return .object(interpreter.makeArray(values))
@@ -315,8 +323,11 @@ extension JSInterpreter {
         method(object, "entries", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
             var entries: [JSValue] = []
-            for key in target.ownKeys() where target.ownProperty(key)?.enumerable == true {
+            for key in try interpreter.ownStringKeys(target) {
                 try interpreter.step()
+                guard try interpreter.getOwnProperty(target, .string(key))?.enumerable == true else {
+                    continue
+                }
                 entries.append(
                     .object(interpreter.makeArray([.string(key), try interpreter.get(target, key)])))
             }
@@ -326,9 +337,9 @@ extension JSInterpreter {
             let target = try interpreter.toObject(arguments.at(0))
             for source in arguments.dropFirst() where !JSInterpreter.isNullish(source) {
                 let from = try interpreter.toObject(source)
-                for key in from.allOwnKeys() {
+                for key in try interpreter.ownPropertyKeys(from) {
                     try interpreter.step()
-                    guard from.ownProperty(key)?.enumerable == true else { continue }
+                    guard try interpreter.getOwnProperty(from, key)?.enumerable == true else { continue }
                     let value = try interpreter.get(from, key)
                     guard try interpreter.set(target, key, value, receiver: .object(target)) else {
                         throw JSError.type("cannot assign to read-only property '\(key)'")
@@ -340,9 +351,9 @@ extension JSInterpreter {
         method(object, "getOwnPropertyDescriptors", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
             let result = interpreter.makeObject()
-            for key in target.allOwnKeys() {
+            for key in try interpreter.ownPropertyKeys(target) {
                 try interpreter.step()
-                guard let property = target.ownProperty(key) else { continue }
+                guard let property = try interpreter.getOwnProperty(target, key) else { continue }
                 try interpreter.createDataProperty(result, key, interpreter.fromPropertyDescriptor(property))
             }
             return .object(result)
@@ -370,14 +381,21 @@ extension JSInterpreter {
         }
         method(object, "hasOwn", 2) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
-            return .boolean(target.ownProperty(try interpreter.toPropertyKey(arguments.at(1))) != nil)
+            let key = try interpreter.toPropertyKey(arguments.at(1))
+            return .boolean(try interpreter.getOwnProperty(target, key) != nil)
         }
-        method(object, "preventExtensions", 1) { _, _, arguments, _ in
-            if case .object(let target) = arguments.at(0) { target.extensible = false }
+        method(object, "preventExtensions", 1) { interpreter, _, arguments, _ in
+            if case .object(let target) = arguments.at(0) {
+                guard try interpreter.preventExtensions(target) else {
+                    throw JSError.type("cannot prevent extensions of this object")
+                }
+            }
             return arguments.at(0)
         }
-        method(object, "isExtensible", 1) { _, _, arguments, _ in
-            if case .object(let target) = arguments.at(0) { return .boolean(target.extensible) }
+        method(object, "isExtensible", 1) { interpreter, _, arguments, _ in
+            if case .object(let target) = arguments.at(0) {
+                return .boolean(try interpreter.isExtensible(target))
+            }
             return .boolean(false)
         }
         method(object, "freeze", 1) { interpreter, _, arguments, _ in
@@ -392,32 +410,34 @@ extension JSInterpreter {
             }
             return arguments.at(0)
         }
-        method(object, "isFrozen", 1) { _, _, arguments, _ in
+        method(object, "isFrozen", 1) { interpreter, _, arguments, _ in
             guard case .object(let target) = arguments.at(0) else { return .boolean(true) }
-            return .boolean(JSInterpreter.hasIntegrity(target, frozen: true))
+            return .boolean(try interpreter.hasIntegrity(target, frozen: true))
         }
-        method(object, "isSealed", 1) { _, _, arguments, _ in
+        method(object, "isSealed", 1) { interpreter, _, arguments, _ in
             guard case .object(let target) = arguments.at(0) else { return .boolean(true) }
-            return .boolean(JSInterpreter.hasIntegrity(target, frozen: false))
+            return .boolean(try interpreter.hasIntegrity(target, frozen: false))
         }
 
         method(objectPrototype, "hasOwnProperty", 1) { interpreter, this, arguments, _ in
             let key = try interpreter.toPropertyKey(arguments.at(0))
-            return .boolean(try interpreter.toObject(this).ownProperty(key) != nil)
+            return .boolean(try interpreter.getOwnProperty(try interpreter.toObject(this), key) != nil)
         }
         method(objectPrototype, "isPrototypeOf", 1) { interpreter, this, arguments, _ in
             guard case .object(let value) = arguments.at(0) else { return .boolean(false) }
             let target = try interpreter.toObject(this)
-            var current = interpreter.prototype(of: value)
+            var current = try interpreter.getPrototypeOf(value)
             while let candidate = current {
+                try interpreter.step()
                 if candidate === target { return .boolean(true) }
-                current = interpreter.prototype(of: candidate)
+                current = try interpreter.getPrototypeOf(candidate)
             }
             return .boolean(false)
         }
         method(objectPrototype, "propertyIsEnumerable", 1) { interpreter, this, arguments, _ in
             let key = try interpreter.toPropertyKey(arguments.at(0))
-            return .boolean(try interpreter.toObject(this).ownProperty(key)?.enumerable ?? false)
+            return .boolean(
+                try interpreter.getOwnProperty(try interpreter.toObject(this), key)?.enumerable ?? false)
         }
         // Annex B accessor helpers.
         for (name, isGetter) in [("__defineGetter__", true), ("__defineSetter__", false)] {
@@ -444,13 +464,13 @@ extension JSInterpreter {
                 let key = try interpreter.toPropertyKey(arguments.at(0))
                 while let object = current {
                     try interpreter.step()
-                    if let property = object.ownProperty(key) {
+                    if let property = try interpreter.getOwnProperty(object, key) {
                         guard case .accessor(let getter, let setter) = property.slot else {
                             return .undefined
                         }
                         return (isGetter ? getter : setter).map(JSValue.object) ?? .undefined
                     }
-                    current = interpreter.prototype(of: object)
+                    current = try interpreter.getPrototypeOf(object)
                 }
                 return .undefined
             }
@@ -465,7 +485,7 @@ extension JSInterpreter {
             try interpreter.call(try interpreter.getValue(this, "toString"), this: this, [])
         }
         let protoGetter = getter(objectPrototype, "__proto__") { interpreter, this, _, _ in
-            interpreter.prototype(of: try interpreter.toObject(this)).map(JSValue.object) ?? .null
+            try interpreter.getPrototypeOf(try interpreter.toObject(this)).map(JSValue.object) ?? .null
         }
         let protoSetter = makeBuiltin("set __proto__", 1) { interpreter, this, arguments, _ in
             if JSInterpreter.isNullish(this) {
@@ -496,12 +516,15 @@ extension JSInterpreter {
         default: throw JSError.type("an object prototype may only be an object or null")
         }
         guard case .object(let target) = value else { return true }
+        if let proxy = target.proxy { return try setPrototypeOf(proxy: proxy, to: replacement) }
         if self.prototype(of: target) === replacement { return true }
         // `Object.prototype` is an immutable prototype exotic object.
         guard target.extensible, target !== objectPrototype else { return false }
         var current = replacement
         while let candidate = current {
             if candidate === target { return false }
+            // The search for a cycle ends at a proxy, whose prototype is not a stored value.
+            if candidate.proxy != nil { break }
             current = self.prototype(of: candidate)
         }
         target.usesIntrinsicPrototype = false
@@ -511,9 +534,9 @@ extension JSInterpreter {
 
     func enumerableKeys(of object: JSObject) throws -> [String] {
         var keys: [String] = []
-        for key in object.ownKeys() {
+        for key in try ownStringKeys(object) {
             try step()
-            if object.ownProperty(key)?.enumerable == true { keys.append(key) }
+            if try getOwnProperty(object, .string(key))?.enumerable == true { keys.append(key) }
         }
         return keys
     }
@@ -521,9 +544,9 @@ extension JSInterpreter {
     func defineProperties(_ target: JSObject, _ properties: JSValue) throws {
         let source = try toObject(properties)
         var descriptors: [(JSPropertyKey, JSPropertyDescriptor)] = []
-        for key in source.allOwnKeys() {
+        for key in try ownPropertyKeys(source) {
             try step()
-            guard source.ownProperty(key)?.enumerable == true else { continue }
+            guard try getOwnProperty(source, key)?.enumerable == true else { continue }
             descriptors.append((key, try toPropertyDescriptor(try get(source, key))))
         }
         for (key, descriptor) in descriptors {
@@ -535,6 +558,23 @@ extension JSInterpreter {
 
     /// `SetIntegrityLevel`.
     func setIntegrity(of object: JSObject, frozen: Bool) throws {
+        if object.proxy != nil {
+            guard try preventExtensions(object) else {
+                throw JSError.type("cannot prevent extensions of this object")
+            }
+            for key in try ownPropertyKeys(object) {
+                try step()
+                var descriptor = JSPropertyDescriptor(configurable: false)
+                if frozen {
+                    guard let current = try getOwnProperty(object, key) else { continue }
+                    if !current.isAccessor { descriptor.writable = false }
+                }
+                guard try defineOwnProperty(object, key, descriptor) else {
+                    throw JSError.type("cannot redefine property '\(key)'")
+                }
+            }
+            return
+        }
         object.extensible = false
         object.sparsify(from: 0)
         if object.kind == .array, frozen { object.lengthWritable = false }
@@ -553,10 +593,11 @@ extension JSInterpreter {
         }
     }
 
-    static func hasIntegrity(_ object: JSObject, frozen: Bool) -> Bool {
-        if object.extensible { return false }
-        for key in object.allOwnKeys() {
-            guard let property = object.ownProperty(key) else { continue }
+    func hasIntegrity(_ object: JSObject, frozen: Bool) throws -> Bool {
+        if try isExtensible(object) { return false }
+        for key in try ownPropertyKeys(object) {
+            try step()
+            guard let property = try getOwnProperty(object, key) else { continue }
             if property.configurable { return false }
             if frozen, case .data = property.slot, property.writable { return false }
         }
@@ -570,7 +611,10 @@ extension JSInterpreter {
         default: break
         }
         let object = try toObject(value)
+        // The built-in tag is fixed before the tag property is read, which may revoke a proxy.
+        let isArray = try isArray(.object(object))
         if case .string(let tag) = try get(object, .symbol(symbols.toStringTag)) { return "[object \(tag)]" }
+        if isArray { return "[object Array]" }
         if object.callable != nil { return "[object Function]" }
         switch object.kind {
         case .array: return "[object Array]"
@@ -627,11 +671,12 @@ extension JSInterpreter {
             guard case .object(let target) = this, target.callable != nil else {
                 throw JSError.type("Function.prototype.bind requires a function")
             }
-            let bound = interpreter.makeObject(prototype: interpreter.prototype(of: target), kind: .function)
+            let bound = interpreter.makeObject(
+                prototype: try interpreter.getPrototypeOf(target), kind: .function)
             let boundArguments = Array(arguments.dropFirst())
             bound.callable = .bound(target: target, thisValue: arguments.at(0), arguments: boundArguments)
             var length = 0.0
-            if target.ownProperty("length") != nil,
+            if try interpreter.getOwnProperty(target, "length") != nil,
                 case .number(let targetLength) = try interpreter.get(target, "length")
             {
                 length = max(JSNumber.toIntegerOrInfinity(targetLength) - Double(boundArguments.count), 0)
@@ -689,7 +734,7 @@ extension JSInterpreter {
             } else {
                 error.defineOwn("message", .hidden(.string(try interpreter.toString(arguments.at(0)))))
             }
-            if case .object(let options) = arguments.at(1), interpreter.hasProperty(options, "cause") {
+            if case .object(let options) = arguments.at(1), try interpreter.hasProperty(options, "cause") {
                 error.defineOwn("cause", .hidden(try interpreter.get(options, "cause")))
             }
             return .object(error)

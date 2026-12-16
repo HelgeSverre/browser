@@ -190,7 +190,7 @@ extension JSInterpreter {
             var state = JSONSerialization()
             switch arguments.at(1) {
             case .object(let replacer) where replacer.callable != nil: state.replacer = .object(replacer)
-            case .object(let list) where list.kind == .array:
+            case .object(let list) where try interpreter.isArray(arguments.at(1)):
                 var keys: [String] = []
                 for index in 0..<Int(try interpreter.lengthOfArrayLike(list)) {
                     try interpreter.step()
@@ -235,12 +235,12 @@ extension JSInterpreter {
         let value = try get(holder, name)
         if case .object(let object) = value {
             let keys =
-                object.kind == .array
+                try isArray(value)
                 ? (0..<Int(try lengthOfArrayLike(object))).map(String.init) : try enumerableKeys(of: object)
             for key in keys {
                 let revived = try internalize(object, key, reviver: reviver, depth: depth + 1)
                 if case .undefined = revived {
-                    _ = deleteProperty(object, key)
+                    _ = try deleteProperty(object, key)
                 } else {
                     _ = try defineOwnProperty(object, key, .data(revived))
                 }
@@ -292,7 +292,7 @@ extension JSInterpreter {
                 state.indent = outer
             }
             var parts: [String] = []
-            let isArray = object.kind == .array
+            let isArray = try isArray(.object(object))
             if isArray {
                 for index in 0..<Int(try lengthOfArrayLike(object)) {
                     parts.append(try serialize(String(index), in: object, &state) ?? "null")
