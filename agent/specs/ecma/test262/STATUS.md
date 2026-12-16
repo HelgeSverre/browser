@@ -7,7 +7,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | --- | ---: | ---: | ---: | ---: |
 | `built-ins/Array` | 50 | 94 | 6 | 0 |
 | `built-ins/Array/Symbol.species` | 4 | 8 | 0 | 0 |
-| `built-ins/Array/from` | 47 | 84 | 4 | 2 |
+| `built-ins/Array/from` | 47 | 86 | 4 | 0 |
 | `built-ins/Array/fromAsync` | 95 | 0 | 186 | 0 |
 | `built-ins/Array/isArray` | 29 | 58 | 0 | 0 |
 | `built-ins/Array/length` | 34 | 64 | 2 | 0 |
@@ -271,7 +271,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Object/prototype/toLocaleString` | 12 | 22 | 0 | 0 |
 | `built-ins/Object/prototype/toString` | 41 | 60 | 20 | 2 |
 | `built-ins/Object/prototype/valueOf` | 20 | 40 | 0 | 0 |
-| `built-ins/Object/seal` | 94 | 148 | 8 | 30 |
+| `built-ins/Object/seal` | 94 | 154 | 8 | 24 |
 | `built-ins/Object/setPrototypeOf` | 12 | 22 | 2 | 0 |
 | `built-ins/Object/values` | 20 | 40 | 0 | 0 |
 | `built-ins/Proxy` | 28 | 52 | 4 | 0 |
@@ -494,7 +494,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/assignment` | 109 | 191 | 4 | 0 |
 | `language/expressions/assignment/destructuring` | 8 | 11 | 0 | 4 |
 | `language/expressions/assignment/dstr` | 368 | 581 | 59 | 0 |
-| `language/expressions/assignmenttargettype` | 324 | 615 | 12 | 6 |
+| `language/expressions/assignmenttargettype` | 324 | 617 | 12 | 4 |
 | `language/expressions/bitwise-and` | 30 | 47 | 12 | 0 |
 | `language/expressions/bitwise-not` | 16 | 28 | 4 | 0 |
 | `language/expressions/bitwise-or` | 30 | 47 | 12 | 0 |
@@ -604,7 +604,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/void` | 9 | 18 | 0 | 0 |
 | `language/function-code` | 217 | 281 | 0 | 0 |
 | `language/future-reserved-words` | 55 | 85 | 0 | 0 |
-| `language/global-code` | 42 | 71 | 0 | 4 |
+| `language/global-code` | 42 | 75 | 0 | 0 |
 | `language/identifier-resolution` | 14 | 22 | 0 | 0 |
 | `language/identifiers` | 268 | 535 | 0 | 0 |
 | `language/keywords` | 25 | 50 | 0 | 0 |
@@ -672,12 +672,12 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/statements/class/name-binding` | 6 | 12 | 0 | 0 |
 | `language/statements/class/strict-mode` | 2 | 4 | 0 | 0 |
-| `language/statements/class/subclass` | 39 | 68 | 5 | 4 |
+| `language/statements/class/subclass` | 39 | 70 | 5 | 2 |
 | `language/statements/class/subclass-builtins` | 36 | 40 | 32 | 0 |
 | `language/statements/class/subclass/builtin-objects/Array` | 5 | 10 | 0 | 0 |
-| `language/statements/class/subclass/builtin-objects/ArrayBuffer` | 2 | 0 | 0 | 4 |
+| `language/statements/class/subclass/builtin-objects/ArrayBuffer` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Boolean` | 2 | 4 | 0 | 0 |
-| `language/statements/class/subclass/builtin-objects/DataView` | 2 | 0 | 0 | 4 |
+| `language/statements/class/subclass/builtin-objects/DataView` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Date` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Error` | 3 | 6 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Function` | 4 | 8 | 0 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 47906 | 14367 | 687 |
+| **Total** | 32537 | 47930 | 14367 | 663 |
 
 ## Skipped
 
@@ -784,10 +784,10 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| unsupported-syntax | 442 |
+| unsupported-syntax | 436 |
 | limit | 110 |
 | assertion | 45 |
-| exception: ReferenceError | 42 |
+| exception: ReferenceError | 24 |
 | exception: SyntaxError | 20 |
 | syntax-error | 20 |
 | exception: TypeError | 4 |
