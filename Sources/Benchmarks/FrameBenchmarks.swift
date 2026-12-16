@@ -108,15 +108,10 @@ enum FrameBenchmarks {
             }
             let pageID = ObjectIdentifier(page.document)
             return Trial {
-                let targets = page.compositedFocusTargets(in: result)
-                let owners = Dictionary(
-                    uniqueKeysWithValues: targets.programmatic.compactMap { target in
-                        page.documentID(forFocusTarget: target.id).map { (target.id, $0) }
-                    }
-                )
-                return (targets, owners)
-            } check: { targets, owners in
-                targets.focus.map(\.id) == expected && targets.programmatic.map(\.id) == expected
+                page.compositedFocusTargets(in: result)
+            } check: { targets in
+                let owners = targets.documentOwners
+                return targets.focus.map(\.id) == expected && targets.programmatic.map(\.id) == expected
                     && owners.count == rows && expected.allSatisfy { owners[$0] == pageID }
             }
         }
