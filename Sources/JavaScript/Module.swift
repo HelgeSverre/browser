@@ -101,6 +101,14 @@ package final class JSModuleGraph {
         if record.state == .linking { return record }
         record.state = .linking
         record.identity = identity
+        var linked = false
+        defer {
+            if !linked {
+                record.scope = nil
+                record.identity = nil
+                record.state = .new
+            }
+        }
         let scope = context.interpreter.makeScope(parent: context.interpreter.globalScope)
         scope.isVarScope = true
         scope.thisValue = .undefined
@@ -128,6 +136,7 @@ package final class JSModuleGraph {
             }
         }
         record.state = .linked
+        linked = true
         return record
     }
 
