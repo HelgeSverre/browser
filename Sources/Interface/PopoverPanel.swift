@@ -70,6 +70,8 @@ public final class PopoverPanel: NSObject {
     private var themeObservation: ThemeObservation?
     private var clickMonitor: Any?
     private var closingEventNumber: Int?
+    /// The panels that are open, to find those opened from a panel that closes.
+    private static let open = NSHashTable<PopoverPanel>.weakObjects()
 
     public init(content: NSView, mode: Mode, kind: PanelSurface.Kind = .menu) {
         self.mode = mode
@@ -141,6 +143,7 @@ public final class PopoverPanel: NSObject {
         closingEventNumber = nil
         self.parent = parent
         self.anchor = anchor
+        Self.open.add(self)
         observe(parent: parent, anchor: anchor)
         if mode == .interactive { savedResponder = Self.restorableResponder(of: parent) }
         parent.addChildWindow(panel, ordered: .above)
@@ -186,6 +189,9 @@ public final class PopoverPanel: NSObject {
         clickMonitor = nil
         themeObservation?.cancel()
         themeObservation = nil
+        // A panel opened from this one, such as a menu of one of its rows, closes with it.
+        Self.open.remove(self)
+        for other in Self.open.allObjects where other.parent === panel { other.dismiss() }
         let parent = parent
         // When another window took key status, it keeps it.
         let wasKey = panel.isKeyWindow

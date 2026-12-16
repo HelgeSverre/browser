@@ -695,6 +695,8 @@ public final class ListPanel: InteractiveView {
 
         override func isAccessibilityElement() -> Bool { true }
         override func accessibilityRole() -> NSAccessibility.Role? { isMenuItem ? .menuItem : .button }
+        // The row is one element. A label's cell would otherwise be met below it as text of its own.
+        override func accessibilityChildren() -> [Any]? { [] }
         override func isAccessibilityEnabled() -> Bool { row.isEnabled }
         /// The highlighted row is the selected one; a check is the row's value.
         override func isAccessibilitySelected() -> Bool { isHighlighted }

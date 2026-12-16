@@ -77,7 +77,9 @@ enum MenuCommands {
                     menu.addItem(.separator())
                     continue
                 }
-                menu.addItem(withTitle: command.title, action: action, keyEquivalent: "")
+                // The keys are shown beside the title. Only the menu bar's items answer to them.
+                let item = menu.addItem(withTitle: command.title, action: action, keyEquivalent: command.key)
+                item.keyEquivalentModifierMask = command.modifiers
             }
         }
         return menu

@@ -78,10 +78,6 @@ final class ToolbarView: NSView {
     }
 
     private func showMenu() {
-        MenuCommands.actionsMenu().popUp(
-            positioning: nil,
-            at: NSPoint(x: 0, y: -Space.x4),
-            in: more
-        )
+        KitMenu.toggle(MenuCommands.actionsMenu(), named: .window, under: more)
     }
 }

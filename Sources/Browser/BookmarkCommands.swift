@@ -144,7 +144,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         bar.onImport = { [weak self] in self?.importBookmarks() }
         bar.onContextMenu = { [weak self] id, event in
             guard let self else { return }
-            NSMenu.popUpContextMenu(menu(for: id), with: event, for: bar)
+            KitMenu.popUpContextMenu(menu(for: id), named: .bookmark, with: event, for: bar)
         }
         bar.menuForRow = { [weak self] id in self?.menu(for: id) }
         bar.onOpenAll = { [weak self] folder in self?.openAll(in: folder) }
@@ -154,7 +154,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         panel.onDelete = { [weak self] id in self?.delete(id) }
         panel.onContextMenu = { [weak self] id, event in
             guard let self else { return }
-            NSMenu.popUpContextMenu(menu(for: id), with: event, for: panel)
+            KitMenu.popUpContextMenu(menu(for: id), named: .bookmark, with: event, for: panel)
         }
         let star = window.address.star
         star.target = window
