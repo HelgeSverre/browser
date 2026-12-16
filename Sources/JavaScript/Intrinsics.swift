@@ -159,6 +159,7 @@ extension JSInterpreter {
         installFunction()
         installErrors()
         installArray()
+        installArrayBuffer()
         installString()
         installGlobals()
         installNumberAndBoolean()
@@ -645,6 +646,7 @@ extension JSInterpreter {
         case .arguments: return "[object Arguments]"
         case .date: return "[object Date]"
         case .regExp: return "[object RegExp]"
+        case .arrayBuffer: return "[object ArrayBuffer]"
         case .function, .ordinary, .symbol, .promise: return "[object Object]"
         }
     }

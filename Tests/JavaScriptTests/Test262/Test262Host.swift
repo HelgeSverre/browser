@@ -25,9 +25,9 @@ final class Test262Completion {
 }
 
 extension JSInterpreter {
-    /// Defines the `$262` host object that INTERPRETING.md requires: `global`, `evalScript` and `gc`, and the global `print`.
-    /// `createRealm`, `detachArrayBuffer` and `agent` are absent because the engine has no second
-    /// realm, array buffers or agents.
+    /// Defines the `$262` host object that INTERPRETING.md requires: `global`, `evalScript`,
+    /// `detachArrayBuffer` and `gc`, and the global `print`. `createRealm` and `agent` remain
+    /// unavailable because the engine has no second-realm host interface or agents.
     func installTest262Host(completion: Test262Completion? = nil) {
         let host = makeObject()
         host.defineOwn("global", .hidden(.object(globalObject)))
@@ -44,6 +44,10 @@ extension JSInterpreter {
             return try interpreter.run(program)
         }
         method(host, "gc", 0) { _, _, _, _ in .undefined }
+        method(host, "detachArrayBuffer", 1) { interpreter, _, arguments, _ in
+            try interpreter.detachArrayBuffer(arguments.at(0))
+            return .undefined
+        }
         globalObject.defineOwn("$262", .hidden(.object(host)))
         // INTERPRETING.md also requires a global `print`; its output is not inspected.
         method(globalObject, "print", 1) { _, _, _, _ in .undefined }
