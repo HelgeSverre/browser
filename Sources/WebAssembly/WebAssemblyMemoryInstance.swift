@@ -1,10 +1,33 @@
 /// A 32-bit linear memory shared by reference across imports and exports.
 public final class WebAssemblyMemoryInstance {
     public static let pageSize = 65_536
+    private static let zeroBlock = [UInt8](repeating: 0, count: 4096)
     public let maximum: Int?
     public var pages: Int { bytes.count / Self.pageSize }
     private let capacity: Int
+    private let fuel: Int
     private var bytes: [UInt8] = []
+    private weak var currentView: FixedView?
+
+    /// A fixed view keeps the memory alive until successful growth revokes it.
+    /// The reverse reference is weak so dropping all views never pins the memory.
+    package final class FixedView {
+        fileprivate var memory: WebAssemblyMemoryInstance?
+        package var byteLength: Int? { memory?.bytes.count }
+
+        package func withBytes<Result>(_ access: (inout [UInt8]) throws -> Result) rethrows -> Result? {
+            guard let memory else { return nil }
+            return try access(&memory.bytes)
+        }
+    }
+
+    package func fixedView() -> FixedView {
+        if let currentView { return currentView }
+        let view = FixedView()
+        view.memory = self
+        currentView = view
+        return view
+    }
 
     public convenience init(
         minimum: Int,
@@ -22,6 +45,7 @@ public final class WebAssemblyMemoryInstance {
         budget: inout WebAssemblyExecutionBudget
     ) throws {
         self.maximum = maximum
+        fuel = limits.fuel
         capacity = min(limits.maximumMemoryPages, maximum ?? 65_536)
         guard minimum >= 0, (maximum ?? 0) <= 65_536, minimum <= capacity else {
             throw WebAssemblyLinkError.resourceLimit
@@ -43,17 +67,24 @@ public final class WebAssemblyMemoryInstance {
         try checkRange(start, count: count, size: bytes.count, trap: .memoryOutOfBounds)
     }
 
+    public func grow(_ delta: Int) throws -> Int32 {
+        var budget = WebAssemblyExecutionBudget(fuel: fuel) { Task.isCancelled }
+        return try grow(delta, limit: capacity, budget: &budget)
+    }
+
     func grow(_ delta: Int, limit: Int, budget: inout WebAssemblyExecutionBudget) throws -> Int32 {
         let oldSize = pages
-        guard delta >= 0, oldSize + delta <= min(limit, capacity) else { return -1 }
+        guard delta >= 0, delta <= min(limit, capacity) - oldSize else { return -1 }
         do {
-            try budget.transfer(delta * Self.pageSize, chunkSize: 4096) { range in
-                bytes.append(contentsOf: repeatElement(0, count: range.count))
+            try budget.transfer(delta * Self.pageSize, chunkSize: Self.zeroBlock.count) { range in
+                bytes.append(contentsOf: Self.zeroBlock.prefix(range.count))
             }
         } catch {
             bytes.removeLast(bytes.count - oldSize * Self.pageSize)
             throw error
         }
+        currentView?.memory = nil
+        currentView = nil
         return Int32(oldSize)
     }
 
