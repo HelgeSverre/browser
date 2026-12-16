@@ -72,6 +72,20 @@ struct InlineTests {
         #expect(abs(centered - alignedRight / 2) < 0.01)
     }
 
+    @Test func alignmentTrimsOnlyCollapsibleSpacesAtLineEnds() throws {
+        func positions(_ whiteSpace: String) -> [CGFloat] {
+            render(
+                "ab<br>ab  <br>ab  ",
+                style: "text-align:right; white-space:\(whiteSpace)"
+            ).runs.filter { $0.text == "ab" }.map(\.origin.x)
+        }
+        let collapsed = positions("normal")
+        let preserved = positions("pre")
+        try #require(collapsed.count == 3 && preserved.count == 3)
+        #expect(collapsed[0] == collapsed[1] && collapsed[1] == collapsed[2])
+        #expect(preserved[0] > preserved[1] && preserved[1] == preserved[2])
+    }
+
     @Test func shapedTextAdvancesByItsMeasuredWidth() throws {
         let line = render("<span>Wide</span><span>next</span>")
         let first = try #require(line.runs.first)
@@ -304,7 +318,7 @@ struct InlineTests {
             return previous.origin.y == last.origin.y
         }
 
-        let prose = "yellow crimson amber violet cobalt"
+        let prose = "yellow crimson amber violet cobalt\n    "
         #expect(try !lastWordsShareLine(prose, wrapping: "wrap"))
         #expect(try lastWordsShareLine(prose, wrapping: "pretty") == (width == 130))
         #expect(try !lastWordsShareLine("amber violet<br>cobalt", wrapping: "pretty"))

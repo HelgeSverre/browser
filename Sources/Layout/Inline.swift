@@ -390,7 +390,6 @@ private struct InlineLineAccumulator {
                 return
             }
             if item.canBreakBefore {
-                discardTrailingCollapsedSpace()
                 flush(.soft)
             } else if let boundary = items.lastIndex(where: \.canBreakBefore), boundary > 0 {
                 let boundaryItem = items[boundary]
@@ -423,6 +422,8 @@ private struct InlineLineAccumulator {
     enum LineBreak { case soft, forced, end }
 
     mutating func flush(_ reason: LineBreak) {
+        // CSS Text §4.1.2 removes collapsible line-end spaces before alignment.
+        discardTrailingCollapsedSpace()
         if reason == .soft && prefersEvenEnding {
             pending.append(InlineLine(items: items, width: used))
             items = []
