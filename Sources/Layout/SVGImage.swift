@@ -57,8 +57,8 @@ enum SVGImage {
             preserveAspectRatio: node["preserveaspectratio"],
             context: context
         )
-        let root = PaintStyle.root(currentColor: currentColor, style: [:])
-        render(node, in: context, style: root, sheet: sheet, depth: 0, isRoot: true)
+        let root = PaintStyle(currentColor: currentColor)
+        render(node, in: context, style: root, sheet: sheet, depth: 0)
         return context.makeImage()
     }
 
@@ -67,15 +67,15 @@ enum SVGImage {
         in context: CGContext,
         style parent: PaintStyle,
         sheet: StyleSheet,
-        depth: Int,
-        isRoot: Bool = false
+        depth: Int
     ) {
         guard depth < 48 else { return }
-        var properties = style(for: node, inherited: parent.inheritedProperties, sheet: sheet)
-        // The HTML box composites CSS opacity after SVG has been rasterized.
-        // Root presentation attributes remain in the SVG image because they
-        // have no counterpart in the HTML box style.
-        if isRoot, sheet.style(for: node)["opacity"] != nil { properties.removeValue(forKey: "opacity") }
+        let properties = style(
+            for: node,
+            inherited: parent.inheritedProperties,
+            sheet: sheet,
+            isRoot: depth == 0
+        )
         let style = parent.applying(properties)
         guard style.visible else { return }
         context.saveGState()
@@ -196,9 +196,12 @@ enum SVGImage {
         }
     }
 
-    private static func style(for node: Node, inherited: [String: String], sheet: StyleSheet) -> [String:
-        String]
-    {
+    private static func style(
+        for node: Node,
+        inherited: [String: String],
+        sheet: StyleSheet,
+        isRoot: Bool
+    ) -> [String: String] {
         var result = inherited
         // Presentation attributes participate below author declarations.
         for key in PaintStyle.presentationProperties {
@@ -206,6 +209,9 @@ enum SVGImage {
         }
         let author = sheet.style(for: node, inheriting: inherited)
         for (key, value) in author { result[key] = value }
+        // The outer box already composites root CSS opacity. A presentation
+        // attribute still applies here unless overridden by the cascade.
+        if isRoot, author["opacity"] != nil { result.removeValue(forKey: "opacity") }
         return result
     }
 
@@ -280,12 +286,8 @@ private struct PaintStyle {
         return properties.filter { inherited.contains($0.key) }
     }
 
-    static func root(currentColor: Color, style: [String: String]) -> PaintStyle {
-        PaintStyle(properties: [:], currentColor: currentColor).applying(style)
-    }
-
-    init(properties: [String: String], currentColor: Color) {
-        self.properties = properties
+    init(currentColor: Color) {
+        properties = [:]
         self.currentColor = currentColor
         fill = Color(0, 0, 0, 1)
         stroke = nil
