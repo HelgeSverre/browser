@@ -103,7 +103,8 @@ struct StartPageLayoutTests {
                     size: CGSize(width: width, height: height),
                     content: content
                 )
-                guard width >= StartPageLayout.minimumMotifWidth else {
+                // The chosen width: below 1080 points the motif is never drawn.
+                guard width >= 1080 else {
                     #expect(frames.motif == nil, "\(width)x\(height)")
                     continue
                 }
@@ -131,7 +132,7 @@ struct StartPageLayoutTests {
 
     @Test func aGridThatWouldComeNearTheColumnHidesTheMotif() {
         // At the chosen width the top-right grid just clears the search field.
-        let size = CGSize(width: StartPageLayout.minimumMotifWidth, height: 684)
+        let size = CGSize(width: 1080, height: 684)
         #expect(StartPageLayout.frames(size: size, content: content(favorites: 8)).motif != nil)
         // Many lines of chips bring the column's end down to the bottom-left grid.
         let crowded = content(favorites: 8, chips: Array(repeating: 260, count: 20))
