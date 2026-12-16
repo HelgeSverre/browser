@@ -183,12 +183,20 @@ private final class SoftwarePass {
             case .gradient(let gradient, let rect):
                 try paintGradient(gradient, rect: rect, in: context)
 
-            case .image(let image, let rect):
+            case .image(let image, let rect, let sampling):
                 let size = CGSize(width: rect.width * scale, height: rect.height * scale)
-                let sampled = try images.resource(for: image, size: size) { try $0?.makeImage() ?? image }
+                let plan = ImageSampling.plan(for: image, to: size, sampling: sampling)
+                let sampled = try images.resource(for: image, preparation: plan.preparation) {
+                    try $0?.makeImage() ?? image
+                }
                 // CGImage coordinates are y-up. Isolate their transform from browser coordinates.
                 withFlippedRect(rect, in: context) {
-                    context.interpolationQuality = .high
+                    context.interpolationQuality =
+                        switch plan.filter {
+                        case .automatic: .high
+                        case .nearest: .none
+                        case .linear: .low
+                        }
                     context.draw(sampled, in: CGRect(origin: .zero, size: rect.size))
                 }
 
@@ -628,6 +636,7 @@ enum RenderKind: Int32 {
     case tile = 5
     case maskTexture = 6
     case groupTexture = 7
+    case nearestImageTexture = 8
 }
 
 func makeTextLine(_ string: String, font: CTFont, color: Color, spacing: TextSpacing) -> CTLine {

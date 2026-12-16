@@ -435,8 +435,14 @@ final class DeveloperPanelController {
 
     private func rowsChanged() {
         view.console.reload()
+        refreshPrompt()
         let counts = ConsoleModel.counts(of: model.rows)
         (errors, warnings) = (counts.errors, counts.warnings)
+    }
+
+    /// A provisional load suspends the visible page without replacing its console.
+    func refreshPrompt() {
+        view.console.refreshPrompt(isLoading: window?.selectedTab?.load == .loading)
     }
 
     // MARK: Actions

@@ -16,6 +16,40 @@ private enum JSLoopStep {
     case exit(JSCompletion)
 }
 
+/// The right-hand side of a for-in/of loop sees uninitialized lexical names.
+/// Each iteration binds the same pattern in a fresh environment.
+struct JSIterationBinding {
+    private let target: JSPattern
+    private let mode: JSBindingMode
+    private let names: [String]
+
+    init(_ kind: JSVariableKind?, _ target: JSPattern) {
+        self.target = target
+        if kind == .let || kind == .const {
+            mode = .lexical(mutable: kind == .let)
+            names = target.boundNames
+        } else {
+            mode = kind == .var ? .variable : .assign
+            names = []
+        }
+    }
+
+    func makeScope(_ interpreter: JSInterpreter, in parent: JSScope) -> JSScope {
+        guard case .lexical = mode else { return parent }
+        let scope = interpreter.makeScope(parent: parent)
+        for name in names {
+            scope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false, lexical: true)
+        }
+        return scope
+    }
+
+    func bind(_ item: JSValue, using interpreter: JSInterpreter, in parent: JSScope) throws -> JSScope {
+        let scope = makeScope(interpreter, in: parent)
+        try interpreter.bind(target, to: item, mode: mode, in: scope)
+        return scope
+    }
+}
+
 extension JSInterpreter {
     // MARK: Statements
 
@@ -254,56 +288,19 @@ extension JSInterpreter {
         in scope: JSScope,
         labels: [String]
     ) throws -> JSCompletion {
-        let isLexical = kind == .let || kind == .const
-        let names = isLexical ? target.boundNames : []
-        var headScope = scope
-        if isLexical {
-            // The object expression sees the loop bindings in their temporal dead zone.
-            headScope = makeScope(parent: scope)
-            for name in names {
-                headScope.bindings[name] = JSScope.Binding(
-                    value: .undefined,
-                    initialized: false,
-                    lexical: true
-                )
-            }
-        }
-        let subject = try evaluate(objectExpression, in: headScope)
+        let binding = JSIterationBinding(kind, target)
+        let subject = try evaluate(objectExpression, in: binding.makeScope(self, in: scope))
         var value: JSValue = .undefined
 
-        /// Binds the loop variable for one iteration and runs the body.
-        func iteration(_ item: JSValue) throws -> JSLoopStep {
-            var bodyScope = scope
-            if isLexical {
-                bodyScope = makeScope(parent: scope)
-                for name in names {
-                    bodyScope.bindings[name] = JSScope.Binding(
-                        value: .undefined,
-                        initialized: false,
-                        lexical: true
-                    )
-                }
-                try bind(target, to: item, mode: .lexical(mutable: kind == .let), in: bodyScope)
-            } else {
-                try bind(target, to: item, mode: kind == .var ? .variable : .assign, in: scope)
-            }
-            return loopStep(try execute(body, in: bodyScope), labels, &value)
+        func iteration(_ item: JSValue) throws -> JSCompletion {
+            try execute(body, in: binding.bind(item, using: self, in: scope))
         }
 
         if isOf {
             let record = try getIterator(subject)
             while let item = try iteratorStep(record) {
-                let step: JSLoopStep
-                do {
-                    step = try iteration(item)
-                } catch {
-                    if catchValue(for: error) != nil { try iteratorClose(record, afterThrow: true) }
-                    throw error
-                }
-                if case .exit(let completion) = step {
-                    try iteratorClose(record)
-                    return completion
-                }
+                let result = Result { try iteration(item) }
+                if let exit = try forOfExit(result, record, labels, &value) { return exit }
             }
             return .normal(value)
         }
@@ -318,11 +315,31 @@ extension JSInterpreter {
                 guard let property = try getOwnProperty(holder, .string(key)),
                     visited.insert(key).inserted, property.enumerable
                 else { continue }
-                if case .exit(let completion) = try iteration(.string(key)) { return completion }
+                if case .exit(let exit) = loopStep(try iteration(.string(key)), labels, &value) {
+                    return exit
+                }
             }
             current = try getPrototypeOf(holder)
         }
         return .normal(value)
+    }
+
+    /// A normal completion or matching continue advances the iterator. All script
+    /// exits close it, with an original throw taking precedence over a close error.
+    func forOfExit(
+        _ result: Result<JSCompletion, Error>,
+        _ record: JSIteratorRecord,
+        _ labels: [String],
+        _ value: inout JSValue
+    ) throws -> JSCompletion? {
+        if case .failure(let abrupt as JSGeneratorReturn) = result {
+            try iteratorClose(record)
+            throw abrupt
+        }
+        let completion = try closingOnThrow(record) { try result.get() }
+        guard case .exit(let exit) = loopStep(completion, labels, &value) else { return nil }
+        try iteratorClose(record)
+        return exit
     }
 
     private func executeTry(

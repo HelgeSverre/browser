@@ -386,14 +386,15 @@ final class GPUCompositor {
                     clips: clips,
                     context: pass
                 )
-            case .image(let image, let rect):
+            case .image(let image, let rect, let sampling):
                 guard rect.width > 0, rect.height > 0 else { continue }
                 let bounds = pixelRect(rect, scale: scale)
-                let texture = try imageTexture(image, size: bounds.size)
+                let plan = ImageSampling.plan(for: image, to: bounds.size, sampling: sampling)
+                let texture = try imageTexture(image, preparation: plan.preparation)
                 try encodeItem(
                     bounds,
                     color: SIMD4(1, 1, 1, 1),
-                    kind: .imageTexture,
+                    kind: plan.filter == .nearest ? .nearestImageTexture : .imageTexture,
                     texture: texture,
                     clips: clips,
                     context: pass
@@ -593,8 +594,15 @@ final class GPUCompositor {
     }
 
     private func imageTexture(_ image: CGImage, size: CGSize) throws -> any MTLTexture {
-        try images.resource(for: image, size: size) { reduction in
-            try makeTexture(from: reduction ?? ImageSampling.raster(of: image))
+        let plan = ImageSampling.plan(for: image, to: size, sampling: .auto)
+        return try imageTexture(image, preparation: plan.preparation)
+    }
+
+    private func imageTexture(_ image: CGImage, preparation: ImageSampling.Preparation) throws
+        -> any MTLTexture
+    {
+        try images.resource(for: image, preparation: preparation) { prepared in
+            try makeTexture(from: prepared ?? ImageSampling.raster(of: image))
         }
     }
 

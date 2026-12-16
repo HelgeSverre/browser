@@ -548,6 +548,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         toolbar.back.isEnabled = shown?.canGoBack == true
         toolbar.forward.isEnabled = shown?.canGoForward == true
         bookmarks.refreshStar()
+        developer.refreshPrompt()
     }
 
     /// Opens a tab's menu under the tab, for assistive technology, which has no pointer.
