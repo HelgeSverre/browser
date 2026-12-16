@@ -188,10 +188,15 @@ struct Edges {
     var vertical: Double { top + bottom }
 }
 
+enum UsedUserSelect {
+    case none, text, all
+}
+
 final class Box {
     let node: Node
     let isGenerated: Bool
     let style: [String: String]
+    let usedUserSelect: UsedUserSelect
     var children: [Box] = []
     var display: String
     var font: CTFont { fontCascade.primary }
@@ -311,6 +316,16 @@ final class Box {
     ) {
         self.node = node
         self.isGenerated = isGenerated
+        if isGenerated {
+            usedUserSelect = .none
+        } else {
+            switch style["user-select"]?.lowercased() {
+            case "none": usedUserSelect = .none
+            case "all": usedUserSelect = .all
+            case "text": usedUserSelect = .text
+            default: usedUserSelect = parent?.usedUserSelect ?? .text
+            }
+        }
         aspectRatio = style["aspect-ratio"].flatMap(CSSAspectRatio.init) ?? .auto()
         viewport = engine.viewport
         display = style["display"] ?? "inline"

@@ -1,4 +1,5 @@
 import CoreText
+import DOM
 import Foundation
 import Graphics
 
@@ -14,7 +15,14 @@ public struct TextMatch: Sendable {
 struct TextSource {
     enum Separator { case none, space, block }
     let node: ObjectIdentifier
+    let owner: Node?
+    let command: DrawCommand
+    let bounds: CGRect
     let separator: Separator
+    let selectable: Bool
+    let isVisible: Bool
+    let cursor: String
+    let pointerEvents: String
 }
 
 final class RenderedText {
@@ -65,30 +73,21 @@ final class RenderedText {
             var clip = box["position"] == "fixed" ? CGRect(origin: .zero, size: viewport) : clip
             if box.clipsContents { clip = clip.intersection(frame.inset(by: box.border)) }
             let content = box.contentBox(in: frame)
-            if !box.textSources.isEmpty {
-                var iterator = box.textSources.makeIterator()
-                func collect(_ commands: [DrawCommand]) {
-                    for command in commands {
-                        switch command {
-                        case .group(_, _, let children): collect(children)
-                        case .text(let value, let font, _, let point, let spacing):
-                            guard let source = iterator.next() else { return }
-                            sources[source.node, default: []].append(
-                                Run(
-                                    text: value,
-                                    font: font,
-                                    spacing: spacing,
-                                    origin: CGPoint(x: content.minX + point.x, y: content.minY + point.y),
-                                    clip: clip,
-                                    fixed: fixed,
-                                    separator: source.separator
-                                )
-                            )
-                        default: break
-                        }
-                    }
+            for source in box.textSources where source.isVisible {
+                guard case .text(let value, let font, _, let point, let spacing) = source.command else {
+                    continue
                 }
-                collect(box.lines)
+                sources[source.node, default: []].append(
+                    Run(
+                        text: value,
+                        font: font,
+                        spacing: spacing,
+                        origin: CGPoint(x: content.minX + point.x, y: content.minY + point.y),
+                        clip: clip,
+                        fixed: fixed,
+                        separator: source.separator
+                    )
+                )
             }
             if let fragments = sources.removeValue(forKey: id) {
                 for run in fragments {
