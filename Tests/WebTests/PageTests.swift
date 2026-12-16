@@ -986,4 +986,103 @@ import Web
         #expect(first.href == "/path")
         #expect(first.rect.minY - second.rect.minY == 190)
     }
+
+    @Test func inlineFramesPaintIsolatedSrcdocAtTheirContentViewport() async throws {
+        let page = Page(
+            html: """
+                <style>body { margin:0 } div { background:#ff0000 }</style>
+                <div style="width:10px;height:10px"></div>
+                <iframe src="https://ignored.example/frame" srcdoc="<style>body{margin:0}div{width:50vw;height:100vh;background:#0000ff}</style><div></div>"></iframe>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let result = page.layout(viewport: CGSize(width: 200, height: 100))
+        let fills = result.displayList.commands.compactMap { command -> (CGRect, Color)? in
+            guard case .fill(let rect, let color, _) = command else { return nil }
+            return (rect, color)
+        }
+
+        #expect(page.inlineFrameCount == 1)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            fills.contains {
+                $0.0 == CGRect(x: 2, y: 12, width: 98, height: 150) && $0.1 == Color(0, 0, 1, 1)
+            }
+        )
+        #expect(
+            fills.contains { $0.0 == CGRect(x: 0, y: 0, width: 10, height: 10) && $0.1 == Color(1, 0, 0, 1) }
+        )
+        #expect(
+            result.displayList.commands.contains {
+                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 12, width: 196, height: 88) }
+                return false
+            }
+        )
+        let scrolled = page.layout(viewport: CGSize(width: 200, height: 100), scroll: 20)
+        #expect(
+            scrolled.displayList.commands.contains {
+                if case .fill(let rect, let color, _) = $0 {
+                    return rect == CGRect(x: 2, y: -8, width: 98, height: 150) && color == Color(0, 0, 1, 1)
+                }
+                return false
+            }
+        )
+        #expect(
+            scrolled.displayList.commands.contains {
+                if case .clip(let rect, _) = $0 { return rect == CGRect(x: 2, y: 0, width: 196, height: 100) }
+                return false
+            }
+        )
+    }
+
+    @Test func inlineFramesResizeNestAndReleaseReplacedDocuments() async throws {
+        let nested = "<style>body{margin:0}div{width:100%;height:20px;background:#0000ff}</style><div></div>"
+        let child =
+            "<style>body{margin:0}section{width:50vw;height:10px;background:#ff0000}iframe{display:block;width:40px;height:20px;border:0}</style><section></section><iframe srcdoc='\(nested)'></iframe>"
+        let page = Page(
+            html:
+                "<style>body{margin:0}iframe{display:block;width:50%;height:50px;border:0}</style><iframe srcdoc=\"\(child)\"></iframe>",
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let iframe = try #require(page.document.descendants.first { $0.tag == "iframe" })
+        func fill(_ color: Color, in result: LayoutResult) -> CGRect? {
+            result.displayList.commands.compactMap { command -> CGRect? in
+                guard case .fill(let rect, let candidate, _) = command, candidate == color else {
+                    return nil
+                }
+                return rect
+            }.last
+        }
+
+        let narrow = page.layout(viewport: CGSize(width: 200, height: 100))
+        let wide = page.layout(viewport: CGSize(width: 300, height: 100))
+        #expect(fill(Color(1, 0, 0, 1), in: narrow)?.size == CGSize(width: 50, height: 10))
+        #expect(fill(Color(1, 0, 0, 1), in: wide)?.size == CGSize(width: 75, height: 10))
+        #expect(fill(Color(0, 0, 1, 1), in: wide)?.size == CGSize(width: 40, height: 20))
+        iframe.attributes["srcdoc"] =
+            "<style>body{margin:0}div{width:100%;height:20px;background:#00ff00}</style><div></div>"
+        #expect(
+            page.layout(viewport: CGSize(width: 200, height: 100)).displayList.commands.contains { command in
+                if case .fill(_, let color, _) = command { return color == Color(0, 1, 0, 1) }
+                return false
+            }
+        )
+        #expect(iframe.parent?.remove(iframe) == true)
+        _ = page.layout(viewport: CGSize(width: 200, height: 100))
+        #expect(page.inlineFrameCount == 0)
+    }
+
+    @Test func inlineFrameDocumentCountIsBounded() {
+        let html = String(repeating: "<iframe srcdoc=''></iframe>", count: 33)
+        let page = Page(
+            html: "<style>body{margin:0}iframe{display:block;width:1px;height:1px;border:0}</style>\(html)",
+            url: origin
+        )
+
+        _ = page.layout(viewport: CGSize(width: 80, height: 80))
+
+        #expect(page.inlineFrameCount == 32)
+    }
 }

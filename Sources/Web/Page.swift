@@ -18,10 +18,12 @@ public final class Page {
     private var scripts: ScriptBridge?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
-    private let authorSheets: DocumentStyleSheets
+    let authorSheets: DocumentStyleSheets
     public var styles: String { authorSheets.current.text }
     private var parsedSheet: (source: String, sheet: StyleSheet)?
     package var viewportWidth: Double = 0
+    let inlineFrameContext: InlineFrameContext
+    var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
 
     private var styleSheet: StyleSheet {
         let source = styles
@@ -63,11 +65,27 @@ public final class Page {
         return diagnostics.map(\.summary).joined(separator: ", ")
     }
 
-    public init(
+    public convenience init(
         html: String,
         url: URL,
         scripting: Bool = true,
         navigationContext: NavigationContext = .sameSite
+    ) {
+        self.init(
+            html: html,
+            url: url,
+            scripting: scripting,
+            navigationContext: navigationContext,
+            inlineFrameContext: .root
+        )
+    }
+
+    init(
+        html: String,
+        url: URL,
+        scripting: Bool,
+        navigationContext: NavigationContext,
+        inlineFrameContext: InlineFrameContext
     ) {
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
         authorSheets = DocumentStyleSheets(document: document)
@@ -75,6 +93,7 @@ public final class Page {
         self.scriptingEnabled = scripting
         self.url = url
         self.navigationContext = navigationContext
+        self.inlineFrameContext = inlineFrameContext
         interaction.focus.isRendered = { [weak self] in self?.isRendered($0) == true }
     }
 
@@ -90,12 +109,13 @@ public final class Page {
         return style["display"] != "contents" && !["hidden", "collapse"].contains(style["visibility"])
     }
 
-    deinit { scripts?.close() }
+    deinit { close() }
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
         scripts?.close()
         scripts = nil
+        closeInlineFrames()
     }
 
     public func makeLayout(
@@ -103,6 +123,7 @@ public final class Page {
         scale: Double = 1,
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutEngine {
+        synchronizeInlineFrames()
         _ = viewportDidResize(to: viewport.width)
         return LayoutEngine(
             document,
@@ -111,7 +132,15 @@ public final class Page {
             images: images,
             fontSources: loadedFonts,
             scale: scale,
-            scrollbarStyle: scrollbarStyle
+            scrollbarStyle: scrollbarStyle,
+            embeddedContentProvider: { [weak self] id, size in
+                self?.embeddedDisplayList(
+                    for: id,
+                    viewport: size,
+                    scale: scale,
+                    scrollbarStyle: scrollbarStyle
+                )
+            }
         )
     }
 
