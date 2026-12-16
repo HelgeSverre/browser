@@ -668,24 +668,19 @@ public final class Page {
             guard scripts === bridge else { return nil }
             bridge.needsLayout = false
             bridge.titleChanged = false
-            let writes: [String]
-            if let prompt {
-                let deadline = ContinuousClock.now.advanced(by: .seconds(1))
-                let interrupted: @Sendable () -> Bool = { Task.isCancelled || .now >= deadline }
-                writes = bridge.context.withInterruptionCheck(interrupted) {
-                    performTask(using: bridge, cookies: cookies) {
-                        bridge.evaluatePrompt(prompt.source, in: prompt.console)
-                    }
-                }
-            } else {
-                writes = performTask(using: bridge, cookies: cookies) {
-                    if let input {
-                        outcome = try interaction.handle(input)
-                    } else if let arrival {
-                        try arrival.finishNavigation()
-                    } else {
-                        try bridge.runNextTask()
-                    }
+            let writes = performTask(
+                using: bridge,
+                cookies: cookies,
+                timeLimit: prompt == nil ? Self.taskTimeLimit : .seconds(1)
+            ) {
+                if let prompt {
+                    bridge.evaluatePrompt(prompt.source, in: prompt.console)
+                } else if let input {
+                    outcome = try interaction.handle(input)
+                } else if let arrival {
+                    try arrival.finishNavigation()
+                } else {
+                    try bridge.runNextTask()
                 }
             }
             focus = interaction.focus.takeChange()
@@ -967,9 +962,12 @@ public final class Page {
         bridge.workers?.startPending(session: session)
     }
 
+    private static let taskTimeLimit: Duration = .seconds(8)
+
     private func performTask(
         using bridge: ScriptBridge,
         cookies: CookieView,
+        timeLimit: Duration = Page.taskTimeLimit,
         _ operation: () throws -> Void
     ) -> [String] {
         bridge.cookies = cookies
@@ -977,8 +975,13 @@ public final class Page {
             bridge.cookies = nil
             bridge.writes.removeAll()
         }
-        performScriptOperation(operation)
-        bridge.checkpoint()
+        // Reentrant callbacks and the microtasks they queue share the same deadline.
+        let deadline = ContinuousClock.now.advanced(by: timeLimit)
+        let interrupted: @Sendable () -> Bool = { Task.isCancelled || .now >= deadline }
+        bridge.context.withInterruptionCheck(interrupted) {
+            performScriptOperation(operation)
+            bridge.checkpoint()
+        }
         if bridge.needsLayout {
             if authorSheets.current.exceededLimit { record(.resourceLoadFailure) }
             interaction.reconcile()
@@ -993,22 +996,36 @@ public final class Page {
             record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure, syntax: diagnostic)
         } catch JSError.syntax {
             record(.scriptSyntaxFailure)
-        } catch JSError.budgetExceeded {
-            record(.scriptResourceLimit)
         } catch {
             recordRuntimeFailure(error)
         }
     }
 
     private func recordRuntimeFailure(_ error: Error) {
+        if case JSError.budgetExceeded = error {
+            record(.scriptResourceLimit, details: scripts?.context.takeExceptionDetails())
+            return
+        }
         record(.scriptRuntimeFailure)
-        let failure = PageDiagnostic.RuntimeFailure(error)
-        console.record(failure, details: scripts?.context.takeExceptionDetails())
+        let failure: PageDiagnostic.RuntimeFailure
+        if let rejection = error as? PageConsole.Rejection {
+            failure = rejection.failure
+            console.record(rejection)
+        } else {
+            failure = PageDiagnostic.RuntimeFailure(error)
+            console.record(failure, details: scripts?.context.takeExceptionDetails())
+        }
         if !runtimeFailures.contains(failure) { runtimeFailures.append(failure) }
     }
 
-    private func record(_ diagnostic: PageDiagnostic, syntax: JSSyntaxDiagnostic? = nil) {
-        if diagnostic != .scriptRuntimeFailure { console.record(diagnostic, syntax: syntax) }
+    private func record(
+        _ diagnostic: PageDiagnostic,
+        syntax: JSSyntaxDiagnostic? = nil,
+        details: JSExceptionDetails? = nil
+    ) {
+        if diagnostic != .scriptRuntimeFailure {
+            console.record(diagnostic, syntax: syntax, details: details)
+        }
         // Retain the first occurrence of each category, in encounter order.
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }

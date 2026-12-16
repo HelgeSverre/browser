@@ -7,6 +7,43 @@ package enum JSPromiseRejectionEvent {
     case handled(JSObject)
 }
 
+/// Buffer potential rejections until a host drains its microtask queue.
+/// A weak identity lets the promise die even if the host still needs to
+/// report its rejection. The payload is chosen by the host.
+package struct JSPendingRejections<Payload> {
+    private struct Candidate {
+        weak var promise: JSObject?
+        let payload: Payload
+    }
+
+    private var candidates: [Candidate] = []
+    private let limit: Int
+    package private(set) var overflowed = false
+
+    package init(limit: Int) { self.limit = limit }
+
+    package mutating func track(_ event: JSPromiseRejectionEvent, snapshot: (JSValue) -> Payload) {
+        switch event {
+        case .rejected(let promise, let reason):
+            guard candidates.count < limit else {
+                overflowed = true
+                return
+            }
+            candidates.append(Candidate(promise: promise, payload: snapshot(reason)))
+        case .handled(let promise):
+            candidates.removeAll { $0.promise === promise }
+        }
+    }
+
+    package mutating func drain() -> [Payload] {
+        defer {
+            candidates.removeAll(keepingCapacity: true)
+            overflowed = false
+        }
+        return candidates.map(\.payload)
+    }
+}
+
 /// The internal slots and reactions retained by a Promise object.
 final class JSPromise {
     enum State: Equatable {

@@ -1085,6 +1085,71 @@ import Web
         )
     }
 
+    @Test func unhandledRejectionsAreReportedAfterTheMicrotaskQueueDrains() async throws {
+        let page = Page(
+            html: """
+                <title>safe</title><script>
+                  function trap() { document.title = 'read'; }
+                  Promise.reject('caught').catch(() => {});
+                  const pending = Promise.reject('handled later');
+                  for (let i = 0; i < 300; ++i) queueMicrotask(() => {});
+                  queueMicrotask(() => pending.catch(() => {}));
+                  Promise.reject(new Proxy({}, { get: trap, ownKeys: trap }));
+                  async function fail() {
+                    await 0;
+                    throw new TypeError('bad value');
+                  }
+                  fail();
+                  const hidden = new RangeError();
+                  Object.defineProperty(hidden, 'message', { get: trap });
+                  Promise.reject(hidden);
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "safe")
+        let entries = page.console.snapshot
+        #expect(entries.map(\.errorClass) == ["other exception", "RangeError", "TypeError"])
+        #expect(entries.map(\.position?.line) == [7, 15, 10])
+        #expect(entries.map(\.message) == ["Proxy", nil, "bad value"])
+        #expect(entries.first?.preview?.kind == .proxy)
+        #expect(entries.last?.frames.first?.functionName == "fail")
+        #expect(
+            entries.allSatisfy { $0.category == .js && $0.origin == .exception && $0.preview?.handle == nil }
+        )
+        #expect(
+            page.detailedDiagnosticSummary
+                == "Script runtime failure (other exception, RangeError, TypeError)"
+        )
+        let previous = page.console
+        try await page.prepare(session: BrowserSession())
+        #expect(previous.snapshot.isEmpty)
+        #expect(page.console.snapshot.map(\.errorClass) == entries.map(\.errorClass))
+    }
+
+    @Test func asyncExecutionLimitsAreReportedOnceOutsideThePromiseChain() async throws {
+        let page = Page(
+            html: """
+                <title>safe</title><script>
+                  async function run() {
+                    await 0;
+                    setTimeout(() => {}, 0, ...Array(257));
+                  }
+                  run().catch(() => document.title = 'caught');
+                </script>
+                <script>document.title += '!';</script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "safe!")
+        #expect(page.diagnostics == [.scriptResourceLimit])
+        let entries = page.console.snapshot
+        #expect(entries.map(\.text) == [PageDiagnostic.scriptResourceLimit.summary])
+        #expect(entries.first?.position?.line == 4)
+    }
+
     @Test func failedResourcesAreBoundedAndDoNotRevealTheirPaths() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

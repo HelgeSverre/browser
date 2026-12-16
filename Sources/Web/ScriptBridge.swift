@@ -9,13 +9,21 @@ extension JSExecutionLimits {
     /// A dense script can have many short tokens. With a 40-byte token and
     /// an 8-byte source offset, this allows 12 MiB of entries at full capacity.
     static let webContent = Self(maximumTokens: 256 * 1024)
+
+    /// A single task can update several image buffers. Each channel assignment
+    /// evaluates multiple expressions. The host also limits elapsed time across jobs.
+    static let document: Self = {
+        var limits = webContent
+        limits.maximumSteps = 16 * 1024 * 1024
+        return limits
+    }()
 }
 
 /// Installs the browser host objects in a fresh realm per document.
 final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
 
-    let context = JSContext(limits: .webContent, redactThrownValues: true)
+    let context = JSContext(limits: .document, redactThrownValues: true)
     let prompt = ConsolePrompt()
     lazy var modules = DocumentModuleLoader(context: context) { [weak self] in
         self?.policy.referrerPolicy ?? .noReferrer
@@ -32,6 +40,7 @@ final class ScriptBridge {
         case deferred(ContinuousClock.Instant)
     }
     private var continuation: JobContinuation?
+    private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: 256)
     var cachedNames: [String: [Node]]?
     var needsLayout = false {
         didSet {
@@ -55,6 +64,7 @@ final class ScriptBridge {
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     var datasets: [ObjectIdentifier: JSObject] = [:]
     let datasetPrototype: JSObject
+    lazy var collectionInterfaces = CollectionInterfaces(self)
     private lazy var nodeInterfaces = NodeInterfaces(self)
     lazy var canvases = CanvasBindings(self)
     let ruleInterfaces: RuleInterfaces
@@ -106,6 +116,12 @@ final class ScriptBridge {
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
         events.reportException = { [weak self] in self?.reportException($0) }
+        context.promiseRejectionTracker = { [weak self] event in
+            guard let self else { return }
+            rejections.track(event) { reason in
+                PageConsole.Rejection(reason, frames: context.rejectionFrames)
+            }
+        }
         context.installGlobalInterface("Window", inheriting: events.targetPrototype)
         let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
         document.documentWindow = windowTarget
@@ -115,6 +131,7 @@ final class ScriptBridge {
         window["document"] = .object(host)
         DOMException.install(in: context)
         Navigator.window.install(in: context)
+        URLBindings.install(in: context)
         _ = mutationObservers
         for name in ["window", "self", "frames", "parent", "top"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
@@ -233,6 +250,7 @@ final class ScriptBridge {
             let result = try context.performMicrotaskCheckpoint { reportException($0) }
             if result.pendingJobs == 0 {
                 continuation = nil
+                for rejection in rejections.drain() { reportException(rejection) }
             } else if continuation == nil {
                 continuation = .ready
             } else {
@@ -250,6 +268,8 @@ final class ScriptBridge {
         mediaEvents.removeAll()
         if document.documentWindow === windowTarget { document.documentWindow = nil }
         continuation = nil
+        context.promiseRejectionTracker = nil
+        _ = rejections.drain()
         timers.cancelAll()
         messages.cancelAll()
         fetches.cancelAll()

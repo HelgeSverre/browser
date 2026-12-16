@@ -298,17 +298,7 @@ final class JSInterpreter {
         sourceStack?.report(error)
         if let failure = error as? JSSyntaxFailure { return JSError.syntax(failure.message) }
         guard let thrown = error as? JSThrow else { return error }
-        if redactThrownValues {
-            // No conversion, reflection, or prototype lookup on an uncaught value.
-            guard case .object(let object) = thrown.value else { return JSError.host("") }
-            switch object.nativeError {
-            case .syntax: return JSError.syntax("")
-            case .reference: return JSError.reference("")
-            case .type: return JSError.type("")
-            case .range: return JSError.range("")
-            case .eval, .uri, .aggregate, nil: return JSError.host("")
-            }
-        }
+        if redactThrownValues { return thrown.value.redactedError }
         if case .object(let object) = thrown.value, object.kind == .error,
             case .string(let name)? = try? get(object, "name"),
             case .string(let message)? = try? get(object, "message")
@@ -425,6 +415,7 @@ final class JSInterpreter {
         var jobsRun = 0
         var uncaughtErrors: [JSError] = []
         while jobsRun < limits.maximumJobsPerCheckpoint, let job = dequeueJob() {
+            sourceStack?.unwinding = nil
             jobsRun += 1
             do {
                 try run(job)
@@ -1289,7 +1280,7 @@ final class JSInterpreter {
                 arguments,
                 newTarget: nil
             )
-            JSAsyncExecution(
+            try JSAsyncExecution(
                 interpreter: self,
                 statements: node.body,
                 scope: environments.body,
@@ -1297,7 +1288,7 @@ final class JSInterpreter {
                 strict: node.strict
             ).start()
         } catch {
-            let reason = catchValue(for: error) ?? .object(makeError("Error", String(describing: error)))
+            guard let reason = catchValue(for: error) else { throw error }
             try rejectPromise(capability.promise, reason: reason)
         }
         return capability.promise

@@ -88,7 +88,7 @@ final class ConsolePrompt {
     }
 
     func describe(_ value: JSValue, depth: Int = 0) -> Preview {
-        let (kind, text) = label(value)
+        let (kind, text) = Self.label(value)
         guard case .object(let object) = value, kind != .proxy else {
             return Preview(kind: kind, text: text, handle: nil, properties: [])
         }
@@ -100,7 +100,7 @@ final class ConsolePrompt {
         )
     }
 
-    private func label(_ value: JSValue) -> (Preview.Kind, String) {
+    static func label(_ value: JSValue) -> (Preview.Kind, String) {
         switch value.inspection {
         case .undefined: return (.undefined, "undefined")
         case .null: return (.null, "null")

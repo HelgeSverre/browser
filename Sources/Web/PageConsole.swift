@@ -173,7 +173,44 @@ package final class PageConsole: Sendable {
         append(.error, .diagnostic, text, category: .network, position: position, network: failure)
     }
 
-    func record(_ diagnostic: PageDiagnostic, syntax: JSSyntaxDiagnostic? = nil) {
+    /// Snapshot at rejection, before the reason can change. Never allocate
+    /// inspection handles for promises that may still acquire a handler.
+    struct Rejection: Error {
+        let failure: PageDiagnostic.RuntimeFailure
+        let frames: [Frame]
+        let preview: Preview
+        let message: String?
+
+        init(_ reason: JSValue, frames: [JSSourceFrame]) {
+            failure = PageDiagnostic.RuntimeFailure(reason.redactedError)
+            self.frames = frames.map(Frame.init)
+            let (kind, text) = ConsolePrompt.label(reason)
+            preview = Preview(kind: kind, text: text, handle: nil, properties: [])
+            if case .error(_, let message) = reason.inspection {
+                self.message = message.map { jsDisplayText($0) }
+            } else {
+                message = text
+            }
+        }
+    }
+
+    func record(_ rejection: Rejection) {
+        append(
+            .error,
+            .exception,
+            "Unhandled promise rejection: \(rejection.failure.rawValue)",
+            preview: rejection.preview,
+            frames: rejection.frames,
+            errorClass: rejection.failure.rawValue,
+            message: rejection.message
+        )
+    }
+
+    func record(
+        _ diagnostic: PageDiagnostic,
+        syntax: JSSyntaxDiagnostic? = nil,
+        details: JSExceptionDetails? = nil
+    ) {
         let network = diagnostic == .resourceLoadFailure || diagnostic == .navigationPolicyRejected
         append(
             .error,
@@ -181,6 +218,7 @@ package final class PageConsole: Sendable {
             diagnostic.summary,
             category: network ? .network : .js,
             position: syntax.map { Position(address: $0.sourceName, line: $0.line, column: $0.column) },
+            frames: details?.frames.map(Frame.init) ?? [],
             errorClass: diagnostic == .scriptSyntaxFailure ? "SyntaxError" : nil,
             message: syntax?.message
         )

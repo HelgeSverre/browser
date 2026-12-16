@@ -71,7 +71,35 @@ struct JavaScriptTests {
 
     @Test("step and recursion limits terminate untrusted programs")
     func budgets() throws {
+        let interrupted = JSContext()
+        let stop: @Sendable () -> Bool = { true }
+        let proceed: @Sendable () -> Bool = { false }
+        _ = interrupted.withInterruptionCheck(stop) {
+            interrupted.withInterruptionCheck(proceed) {
+                #expect(throws: JSError.budgetExceeded("execution interrupted")) {
+                    try interrupted.evaluate("let n = 0; while (++n < 500) {}")
+                }
+            }
+        }
+        #expect(try interrupted.evaluate("1 + 1").description == "2")
+
         let limited = JSContext(limits: .init(maximumSteps: 100, maximumCallDepth: 8))
+        let limit = JSError.budgetExceeded("maximumSteps reached")
+        #expect(throws: limit) {
+            try limited.evaluate("async function early() { while (true) {} } early()")
+        }
+        try limited.evaluate(
+            """
+            let caught = false;
+            async function later() { await 0; while (true) {} }
+            const result = later();
+            """
+        )
+        let jobs = try limited.performMicrotaskCheckpoint()
+        #expect(jobs.uncaughtErrors == [limit])
+        try limited.evaluate("result.catch(() => { caught = true; })")
+        try limited.performMicrotaskCheckpoint()
+        #expect(try limited.evaluate("caught").description == "false")
         #expect(throws: JSError.self) { try limited.evaluate("while (true) { }") }
         #expect(throws: JSError.self) {
             try limited.evaluate("function recurse() { return recurse(); } recurse()")
@@ -214,7 +242,13 @@ struct JavaScriptTests {
             "const detached = new ArrayBuffer(2); const detachedTyped = new Uint8Array(detached); const detachedData = new DataView(detached); detached"
         )
         try context.evaluate("const iterator = detachedTyped.values()")
-        try context.interpreter.detachArrayBuffer(backing)
+        context.setHostFunction("detach") { [unowned context] _ in
+            try context.detachArrayBuffer(backing)
+            return .number(0)
+        }
+        #expect(throws: JSError.self) {
+            try context.evaluate("detachedTyped.fill({ valueOf: detach }, 1, 0)")
+        }
         #expect(
             try context.evaluate("detachedTyped[0] === undefined && detachedTyped.length === 0").description
                 == "true"

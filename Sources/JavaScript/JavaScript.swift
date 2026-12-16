@@ -276,6 +276,17 @@ public final class JSContext {
         interpreter.interruptionRequested = check
     }
 
+    /// A nested host operation may shorten an outer budget, never extend it.
+    package func withInterruptionCheck<T>(
+        _ check: @escaping @Sendable () -> Bool,
+        operation: () -> T
+    ) -> T {
+        let previous = interpreter.interruptionRequested
+        interpreter.interruptionRequested = { check() || previous?() == true }
+        defer { interpreter.interruptionRequested = previous }
+        return operation()
+    }
+
     package func serializeStructuredClone(
         _ value: JSValue,
         limits: JSStructuredCloneLimits = .default
