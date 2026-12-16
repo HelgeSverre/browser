@@ -902,6 +902,9 @@ import Web
         #expect(startup.map(\.text) == ["ready 2", "ReferenceError", "continued", "Script syntax failure"])
         #expect(startup.map(\.origin) == [.console, .exception, .console, .diagnostic])
         #expect(startup.map(\.level) == [.info, .error, .log, .error])
+        #expect(startup.last?.position?.line == 8)
+        #expect(startup.last?.errorClass == "SyntaxError")
+        #expect(startup.first { $0.origin == .exception }?.message?.contains("missingCall") == true)
         console.clear()
         #expect(console.snapshot.isEmpty)
         _ = try await page.runDueTask(session: session)
@@ -918,6 +921,43 @@ import Web
         // A late reader receives one buffered signal, even after multiple changes.
         #expect(await second.next() != nil)
         #expect(await second.next() == nil)
+    }
+
+    @Test func consoleTracksNestedCallsAndStylesheetWarnings() async throws {
+        let page = Page(
+            html: """
+                <style>p { color: red; unknown-property: 1; }</style>
+                <script>
+                  function inner() {
+                    console.warn('check');
+                    console.trace('path');
+                    throw new TypeError('bad input');
+                  }
+                  function outer() { inner(); }
+                  outer();
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let entries = page.console.snapshot
+        let css = try #require(entries.first { $0.category == .css })
+        #expect(css.text == "Unsupported CSS property: unknown-property")
+        #expect(css.position == .init(address: origin.absoluteString, line: 1, column: 24))
+        let script = entries.filter { $0.category == .js }
+        #expect(script.map(\.text) == ["check", "path", "TypeError"])
+        #expect(script.map(\.position?.line) == [4, 5, 6])
+        #expect(script.first?.position?.column == 5)
+        let error = try #require(script.last)
+        #expect(error.errorClass == "TypeError")
+        #expect(error.message == "bad input")
+        #expect(error.frames.map(\.functionName) == ["inner", "outer", nil])
+        #expect(error.frames.map(\.position?.line) == [6, 8, 9])
+        #expect(script.first { $0.text == "path" }?.frames.first?.functionName == "inner")
+        #expect(entries.map(\.offset) == entries.map(\.offset).sorted())
+        #expect(page.detailedDiagnosticSummary?.contains("bad input") == false)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.console.snapshot.first { $0.category == .css }?.position == css.position)
     }
 
     @Test func consoleDoesNotInspectObjectsOrMixDocuments() async throws {
@@ -942,6 +982,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
         let entries = page.console.snapshot
         #expect(entries.map(\.level) == [.error, .debug, .error])
+        #expect(entries.last?.frames.first?.position?.line == 9)
         #expect(
             entries.map(\.text) == ["Assertion failed: failed 5", "[Object] [Object]", "null undefined true"]
         )
@@ -950,6 +991,11 @@ import Web
             html: """
                 <script>
                   for (let i = 0; i < 256; i++) console.log(i);
+                  function recurse(n) {
+                    if (n === 0) { console.trace(); return; }
+                    recurse(n - 1);
+                  }
+                  recurse(17);
                   console.log('a'.repeat(2047) + '🌿', 'tail');
                 </script>
                 """,
@@ -958,7 +1004,8 @@ import Web
         try await another.prepare(session: session)
         let recent = another.console.snapshot
         #expect(recent.count == 256)
-        #expect(recent.first?.text == "1")
+        #expect(recent.first?.text == "2")
+        #expect(recent.first { $0.text == "Trace" }?.frames.count == 16)
         #expect(recent.last?.text == String(repeating: "a", count: 2047))
         #expect(page.console.snapshot == entries)
     }
@@ -978,6 +1025,9 @@ import Web
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "finished")
+        let site = try #require(page.console.snapshot.first { $0.errorClass == "TypeError" }?.position)
+        #expect(site.resource == "path")
+        #expect(site.address == "https://example.org/path?token=value#private")
         #expect(page.diagnostics == [.scriptSyntaxFailure, .scriptRuntimeFailure, .resourceLoadFailure])
         #expect(
             page.diagnosticSummary == "Script syntax failure, Script runtime failure, Resource load failure"
@@ -1000,6 +1050,7 @@ import Web
                   Object.defineProperty(failure, 'message', { get: trap });
                   queueMicrotask(() => { throw failure; });
                   queueMicrotask(() => { throw { toString: trap }; });
+                  queueMicrotask(() => { throw new Proxy(new Error(), { get: trap, getOwnPropertyDescriptor: trap }); });
                   addEventListener('load', () => { throw Object.assign(new Error(), {name: 'TypeError'}); });
                   setTimeout(() => {
                     location.href = '/next';
@@ -1012,6 +1063,9 @@ import Web
         try await page.prepare(session: session)
         #expect(page.title == "safe")
         #expect(page.detailedDiagnosticSummary == "Script runtime failure (RangeError, other exception)")
+        let errors = page.console.snapshot.filter { $0.origin == .exception }
+        #expect(errors.map(\.position?.line) == [7, 8, 9, 10])
+        #expect(errors.allSatisfy { $0.message == nil })
         let update = try await page.runDueTask(session: session)
         #expect(update?.navigation == .navigate(URL(string: "https://example.org/next")!))
         #expect(

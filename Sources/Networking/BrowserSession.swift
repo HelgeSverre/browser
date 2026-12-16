@@ -166,7 +166,8 @@ public actor BrowserSession {
         requestPolicy: ResourceRequestPolicy? = nil,
         referrer: URL? = nil,
         referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin,
-        secureContext: URL? = nil
+        secureContext: URL? = nil,
+        inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
         try await request(
             url,
@@ -175,7 +176,8 @@ public actor BrowserSession {
             initialContext: .sameSite,
             kind: topLevel == nil ? .navigation : .subresource,
             requestPolicy: requestPolicy,
-            referrer: referrer.map { RequestReferrer($0, policy: referrerPolicy) }
+            referrer: referrer.map { RequestReferrer($0, policy: referrerPolicy) },
+            inspector: inspector
         )
     }
 
@@ -183,7 +185,8 @@ public actor BrowserSession {
     public func navigate(
         to url: URL,
         source: NavigationSource = .direct,
-        requestPolicy: ResourceRequestPolicy? = nil
+        requestPolicy: ResourceRequestPolicy? = nil,
+        inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
         let provenance: (site: URL?, context: CookieContext) =
             switch source {
@@ -197,7 +200,8 @@ public actor BrowserSession {
             secureContext: nil,
             initialContext: provenance.context,
             kind: .navigation,
-            requestPolicy: requestPolicy
+            requestPolicy: requestPolicy,
+            inspector: inspector
         )
     }
 
@@ -207,14 +211,16 @@ public actor BrowserSession {
         _ url: URL,
         from documentURL: URL,
         credentials: ScriptCredentials = .sameOrigin,
-        requestPolicy: ResourceRequestPolicy? = nil
+        requestPolicy: ResourceRequestPolicy? = nil,
+        inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
         try await fetchScriptResource(
             url,
             from: documentURL,
             credentials: credentials,
             referrer: nil,
-            requestPolicy: requestPolicy
+            requestPolicy: requestPolicy,
+            inspector: inspector
         )
     }
 
@@ -226,18 +232,30 @@ public actor BrowserSession {
         credentials: ScriptCredentials,
         referrer: RequestReferrer?,
         requestPolicy: ResourceRequestPolicy?,
-        opaqueImport: Bool = false
+        opaqueImport: Bool = false,
+        inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
-        try await request(
+        let script: ScriptRequest
+        do {
+            script = try ScriptRequest(
+                documentURL: owner,
+                credentials: opaqueImport ? .sameOrigin : credentials
+            )
+        } catch {
+            inspector?.begin(url).fail(error)
+            throw error
+        }
+        return try await request(
             url,
             site: owner,
             secureContext: owner,
             initialContext: .sameSite,
             kind: .subresource,
             requestPolicy: requestPolicy,
-            script: ScriptRequest(documentURL: owner, credentials: opaqueImport ? .sameOrigin : credentials),
+            script: script,
             referrer: referrer,
-            opaqueImport: opaqueImport
+            opaqueImport: opaqueImport,
+            inspector: inspector
         )
     }
 
@@ -250,7 +268,8 @@ public actor BrowserSession {
         requestPolicy: ResourceRequestPolicy?,
         script: ScriptRequest? = nil,
         referrer: RequestReferrer? = nil,
-        opaqueImport: Bool = false
+        opaqueImport: Bool = false,
+        inspector: NetworkLog.Source?
     ) async throws -> Response {
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
@@ -261,62 +280,76 @@ public actor BrowserSession {
         var script = script
         var referrer = referrer
         while true {
-            try Task.checkCancellation()
-            guard current.isHTTP else { throw BrowserSessionError.unsupportedScheme(current.scheme) }
-            try script?.prepare(for: current)
-            guard !requiresHTTPS || current.scheme?.lowercased() == "https" else {
-                throw BrowserSessionError.mixedContent
+            let hop = inspector?.begin(current)
+            var received: Response?
+            do {
+                try Task.checkCancellation()
+                guard current.isHTTP else { throw BrowserSessionError.unsupportedScheme(current.scheme) }
+                try script?.prepare(for: current)
+                guard !requiresHTTPS || current.scheme?.lowercased() == "https" else {
+                    throw BrowserSessionError.mixedContent
+                }
+                // Once a hop crosses sites, returning to the original site cannot
+                // restore stricter cookies for the remainder of this chain.
+                if cookieContext == .sameSite, cookieSite == nil || schemefulSite(current) != cookieSite {
+                    cookieContext = kind.crossSiteContext
+                }
+                guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
+                let sendsCredentials = script?.sendsCredentials ?? true
+                var request = URLRequest(url: current)
+                request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+                request.httpShouldHandleCookies = false
+                if !opaqueImport, let origin = script?.originHeader {
+                    request.setValue(origin, forHTTPHeaderField: "Origin")
+                }
+                if let header = referrer?.header(for: current) {
+                    request.setValue(header, forHTTPHeaderField: "Referer")
+                }
+                if sendsCredentials,
+                    let header = cookieStore.requestHeader(for: current, context: cookieContext)
+                {
+                    request.setValue(header, forHTTPHeaderField: "Cookie")
+                }
+                hop?.prepare(&request)
+                let collector = ResponseCollector(limit: Self.maximumResponseBytes, hop: hop)
+                let (data, http) = try await collector.load(session.dataTask(with: request))
+                try Task.checkCancellation()
+                var fields = responseHeaders(http)
+                let cookies = fields.removeValue(forKey: "set-cookie") ?? []
+                fields.removeValue(forKey: "set-cookie2")
+                var response = Response(
+                    data: data,
+                    url: current,
+                    status: http.statusCode,
+                    mimeType: nil,
+                    headers: fields,
+                    navigationContext: cookieContext.navigationContext
+                )
+                if hop?.isRecording == true { received = response }
+                guard requestPolicy?.allows(response) ?? true else {
+                    throw BrowserSessionError.policyRejected
+                }
+                if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
+                if let script, !opaqueImport {
+                    response.headers = try script.exposedHeaders(fields)
+                    response.isCORS = script.originHeader != nil
+                }
+                guard let redirected = redirectURL(from: http, relativeTo: current) else {
+                    response.redirected = redirects > 0
+                    response.crossedOrigin = crossedOrigin
+                    hop?.finish(received ?? response)
+                    return response
+                }
+                redirects += 1
+                if let policy = response.referrerPolicy { referrer?.policy = policy }
+                guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
+                crossedOrigin = crossedOrigin || HTTPOrigin(current) != HTTPOrigin(redirected)
+                hop?.finish(received ?? response)
+                current = redirected
+            } catch {
+                hop?.fail(error, response: received)
+                throw error
             }
-            // Once a hop crosses sites, returning to the original site cannot
-            // restore stricter cookies for the remainder of this chain.
-            if cookieContext == .sameSite, cookieSite == nil || schemefulSite(current) != cookieSite {
-                cookieContext = kind.crossSiteContext
-            }
-            guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
-            let sendsCredentials = script?.sendsCredentials ?? true
-            var request = URLRequest(url: current)
-            request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-            request.httpShouldHandleCookies = false
-            if !opaqueImport, let origin = script?.originHeader {
-                request.setValue(origin, forHTTPHeaderField: "Origin")
-            }
-            if let header = referrer?.header(for: current) {
-                request.setValue(header, forHTTPHeaderField: "Referer")
-            }
-            if sendsCredentials, let header = cookieStore.requestHeader(for: current, context: cookieContext)
-            {
-                request.setValue(header, forHTTPHeaderField: "Cookie")
-            }
-            let collector = ResponseCollector(limit: Self.maximumResponseBytes)
-            let (data, http) = try await collector.load(session.dataTask(with: request))
-            try Task.checkCancellation()
-            var fields = responseHeaders(http)
-            let cookies = fields.removeValue(forKey: "set-cookie") ?? []
-            fields.removeValue(forKey: "set-cookie2")
-            var response = Response(
-                data: data,
-                url: current,
-                status: http.statusCode,
-                mimeType: nil,
-                headers: fields,
-                navigationContext: cookieContext.navigationContext
-            )
-            guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
-            if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
-            if let script, !opaqueImport {
-                response.headers = try script.exposedHeaders(fields)
-                response.isCORS = script.originHeader != nil
-            }
-            guard let redirected = redirectURL(from: http, relativeTo: current) else {
-                response.redirected = redirects > 0
-                response.crossedOrigin = crossedOrigin
-                return response
-            }
-            redirects += 1
-            if let policy = response.referrerPolicy { referrer?.policy = policy }
-            guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
-            crossedOrigin = crossedOrigin || HTTPOrigin(current) != HTTPOrigin(redirected)
-            current = redirected
         }
     }
 

@@ -58,7 +58,8 @@ struct WorkerRequest: Sendable {
                 from: owner,
                 credentials: options.credentials,
                 referrer: RequestReferrer(owner, policy: policy.referrerPolicy),
-                requestPolicy: boundary
+                requestPolicy: boundary,
+                inspector: policy.network?.source(.script, from: owner, policy: "Worker policy")
             )
         }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
@@ -67,6 +68,7 @@ struct WorkerRequest: Sendable {
             headerValues: response.headerValues(for: "Content-Security-Policy"),
             embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
         )
+        policy.network = self.policy.network
         if let referrerPolicy = response.referrerPolicy { policy.referrerPolicy = referrerPolicy }
         return WorkerScript(
             identity: url.absoluteString,
@@ -253,7 +255,8 @@ struct WorkerScript: Sendable {
                 credentials: credentials ?? .sameOrigin,
                 referrer: RequestReferrer(parent, policy: referrerPolicy),
                 requestPolicy: policy.externalScriptRequestPolicy(for: kind),
-                opaqueImport: credentials == nil
+                opaqueImport: credentials == nil,
+                inspector: policy.network?.source(.script, from: parent, policy: "Script policy")
             )
         }
         guard (200..<300).contains(response.status),

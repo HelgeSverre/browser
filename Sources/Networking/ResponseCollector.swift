@@ -10,9 +10,11 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
     }
 
     private let limit: Int
+    private let hop: NetworkLog.Hop?
     private let transfer = Mutex(Transfer())
 
-    init(limit: Int) {
+    init(limit: Int, hop: NetworkLog.Hop? = nil) {
+        self.hop = hop
         self.limit = limit
     }
 
@@ -73,6 +75,14 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
             return false
         }
         if overflow { dataTask.cancel() }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didFinishCollecting metrics: URLSessionTaskMetrics
+    ) {
+        hop?.collect(metrics)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

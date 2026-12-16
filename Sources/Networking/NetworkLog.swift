@@ -1,0 +1,357 @@
+import Foundation
+import Synchronization
+
+/// A tab owns this opt-in inspector. No session, request or response object is
+/// retained here. A navigation token keeps late callbacks out of a new document.
+public final class NetworkLog: Sendable {
+    package enum Kind: String, CaseIterable, Sendable {
+        case document, styleSheet, script, image, font, fetch, other
+    }
+
+    package enum State: Equatable, Sendable {
+        case pending, finished
+        case failed(String)
+        case blocked(String)
+    }
+
+    package struct Timing: Equatable, Sendable {
+        package var queued, nameLookup, connect, secureHandshake, requestSent, waiting, download: Duration?
+        package var reusedConnection: Bool?
+    }
+
+    package struct Record: Identifiable, Equatable, Sendable {
+        package let id, navigationID: UInt64
+        package let address, method, initiator: String
+        package let line: Int?
+        package let kind: Kind
+        package let start: Duration
+        package fileprivate(set) var state: State = .pending
+        package fileprivate(set) var status: Int?
+        package fileprivate(set) var statusText, serverAddress, mediaType: String?
+        package fileprivate(set) var transferredSize = 0
+        package fileprivate(set) var decodedSize = 0
+        package fileprivate(set) var fromCache = false
+        package fileprivate(set) var requestHeaders: [String: [String]] = [:]
+        package fileprivate(set) var responseHeaders: [String: [String]] = [:]
+        package fileprivate(set) var duration: Duration?
+        package fileprivate(set) var timing = Timing()
+    }
+
+    package struct Body: Sendable {
+        package let data: Data
+        package let mediaType: String?
+        package let truncated: Bool
+    }
+
+    package struct Milestones: Sendable {
+        package fileprivate(set) var domContentLoaded, load: Duration?
+    }
+
+    private struct Storage {
+        var recording = false
+        var preserve = false
+        var bypass = false
+        var navigationID: UInt64 = 0
+        var nextID: UInt64 = 0
+        var records: [Record] = []
+        var bodies: [UInt64: Body] = [:]
+        var milestones = Milestones()
+        var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
+
+        mutating func clear() {
+            records.removeAll()
+            bodies.removeAll()
+            milestones = Milestones()
+        }
+    }
+
+    private let storage = Mutex(Storage())
+
+    package init() {}
+
+    deinit {
+        for listener in storage.withLock({ $0.listeners.values }) { listener.finish() }
+    }
+
+    package var isRecording: Bool {
+        get { storage.withLock { $0.recording } }
+        set { storage.withLock { $0.recording = newValue } }
+    }
+
+    package var preserveLog: Bool {
+        get { storage.withLock { $0.preserve } }
+        set { storage.withLock { $0.preserve = newValue } }
+    }
+
+    package var disableCache: Bool {
+        get { storage.withLock { $0.bypass } }
+        set { storage.withLock { $0.bypass = newValue } }
+    }
+
+    package var snapshot: [Record] { storage.withLock { $0.records } }
+    package var milestones: Milestones { storage.withLock { $0.milestones } }
+    package func body(for id: UInt64) -> Body? { storage.withLock { $0.bodies[id] } }
+
+    package func updates() -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        continuation.onTermination = { [weak self] _ in
+            self?.storage.withLock { $0.listeners[id] = nil }
+        }
+        storage.withLock { $0.listeners[id] = continuation }
+        continuation.yield()
+        return stream
+    }
+
+    private func update<T>(_ change: (inout Storage) -> T) -> T {
+        let (result, listeners) = storage.withLock { state in
+            (change(&state), state.listeners.values)
+        }
+        for listener in listeners { listener.yield() }
+        return result
+    }
+
+    package func clear() { update { $0.clear() } }
+
+    package struct Navigation: Sendable {
+        fileprivate let log: NetworkLog
+        fileprivate let id: UInt64
+        package let start: ContinuousClock.Instant
+
+        package func markDOMContentLoaded() { mark(\.domContentLoaded) }
+        package func markLoad() { mark(\.load) }
+
+        private func mark(_ key: WritableKeyPath<Milestones, Duration?>) {
+            log.update {
+                guard $0.navigationID == id, $0.recording else { return }
+                $0.milestones[keyPath: key] = start.duration(to: .now)
+            }
+        }
+    }
+
+    package func navigate() -> Navigation {
+        update {
+            $0.navigationID &+= 1
+            if $0.preserve { $0.milestones = Milestones() } else { $0.clear() }
+            return Navigation(log: self, id: $0.navigationID, start: .now)
+        }
+    }
+
+    /// Metadata common to every hop. A failure sink can supply the document
+    /// console even when the inspector is absent.
+    public struct Source: Sendable {
+        private let navigation: Navigation?
+        private let kind: Kind
+        private let initiator: URL?
+        private let line: Int?
+        private let failure: (@Sendable (String, Int?) -> Void)?
+        private let policy: String
+
+        package init(
+            _ navigation: Navigation?,
+            kind: Kind,
+            initiator: URL? = nil,
+            line: Int? = nil,
+            policy: String = "Resource policy",
+            failure: (@Sendable (String, Int?) -> Void)? = nil
+        ) {
+            self.navigation = navigation
+            self.kind = kind
+            self.initiator = initiator
+            self.line = line
+            self.policy = policy
+            self.failure = failure
+        }
+
+        package func begin(_ url: URL) -> Hop {
+            let capture: Capture? = navigation.flatMap { navigation in
+                guard navigation.log.isRecording else { return nil }
+                return navigation.log.update { storage -> Capture? in
+                    guard storage.recording, navigation.id == storage.navigationID else { return nil }
+                    let now = ContinuousClock.now
+                    let id = storage.nextID
+                    storage.nextID &+= 1
+                    if storage.records.count == 256 {
+                        storage.bodies[storage.records.removeFirst().id] = nil
+                    }
+                    storage.records.append(
+                        Record(
+                            id: id,
+                            navigationID: navigation.id,
+                            address: address(url),
+                            method: "GET",
+                            initiator: initiator.map(address) ?? "Address field",
+                            line: line,
+                            kind: kind,
+                            start: navigation.start.duration(to: now)
+                        )
+                    )
+                    return Capture(log: navigation.log, id: id, start: now, bypass: storage.bypass)
+                }
+            }
+            return Hop(url: url, capture: capture, failure: failure, policy: policy)
+        }
+    }
+
+    fileprivate struct Capture: Sendable {
+        let log: NetworkLog
+        let id: UInt64
+        let start: ContinuousClock.Instant
+        let bypass: Bool
+
+        func edit(_ change: (inout Record) -> Void) {
+            log.update { storage in
+                guard let index = storage.records.lastIndex(where: { $0.id == id }) else { return }
+                change(&storage.records[index])
+            }
+        }
+    }
+
+    package struct Hop: Sendable {
+        fileprivate let url: URL
+        fileprivate let capture: Capture?
+        fileprivate let failure: (@Sendable (String, Int?) -> Void)?
+        fileprivate let policy: String
+
+        var isRecording: Bool { capture != nil }
+
+        func prepare(_ request: inout URLRequest) {
+            guard let capture else { return }
+            if capture.bypass { request.cachePolicy = .reloadIgnoringLocalCacheData }
+            capture.edit {
+                $0.requestHeaders = headers(request.allHTTPHeaderFields?.mapValues { [$0] } ?? [:])
+            }
+        }
+
+        package func finish(_ response: Response) {
+            let failed = response.status >= 400
+            if failed { failure?(address(url), response.status) }
+            complete(failed ? .failed("HTTP error") : .finished, response: response)
+        }
+
+        package func fail(_ error: any Error, response: Response? = nil) {
+            let state: State =
+                switch error {
+                case BrowserSessionError.mixedContent: .blocked("Mixed content")
+                case BrowserSessionError.corsRejected: .blocked("CORS")
+                case BrowserSessionError.policyRejected where url.user != nil || url.password != nil:
+                    .blocked("URL credentials")
+                case BrowserSessionError.policyRejected: .blocked(policy)
+                case BrowserSessionError.unsupportedScheme: .blocked("Unsupported scheme")
+                case BrowserSessionError.tooManyRedirects: .failed("Too many redirects")
+                case BrowserSessionError.responseTooLarge: .failed("Response too large")
+                case is CancellationError, URLError.cancelled: .failed("Canceled")
+                case URLError.noPermissionsToReadFile: .blocked("File access")
+                case URLError.timedOut: .failed("Timeout")
+                case URLError.dataLengthExceedsMaximum: .failed("Resource limit")
+                default: .failed("Network error")
+                }
+            if state != .failed("Canceled") { failure?(address(url), response?.status) }
+            complete(state, response: response, allowBody: false)
+        }
+
+        private func complete(_ state: State, response: Response?, allowBody: Bool = true) {
+            guard let capture else { return }
+            capture.log.update { storage in
+                guard let index = storage.records.lastIndex(where: { $0.id == capture.id }) else { return }
+                var record = storage.records[index]
+                defer { storage.records[index] = record }
+                record.state = state
+                record.duration = capture.start.duration(to: .now)
+                guard let response else { return }
+                record.status = response.status
+                record.statusText =
+                    response.status == 200
+                    ? "OK" : HTTPURLResponse.localizedString(forStatusCode: response.status)
+                record.responseHeaders = headers(response.headers)
+                record.mediaType = response.mimeType.map { bounded($0, limit: 256) }
+                record.decodedSize = response.data.count
+                if !record.fromCache && record.transferredSize == 0 {
+                    record.transferredSize = response.data.count
+                }
+                guard allowBody else { return }
+                // Copy the prefix so a slice cannot pin a much larger backing buffer.
+                let data = response.data.withUnsafeBytes { Data($0.prefix(65_536)) }
+                storage.bodies[capture.id] = Body(
+                    data: data,
+                    mediaType: record.mediaType,
+                    truncated: data.count < response.data.count
+                )
+            }
+        }
+
+        func collect(_ metrics: URLSessionTaskMetrics) {
+            guard let capture, let transaction = metrics.transactionMetrics.last else { return }
+            capture.edit { record in
+                record.serverAddress = transaction.remoteAddress
+                record.fromCache = transaction.resourceFetchType == .localCache
+                if !record.fromCache {
+                    record.transferredSize = max(0, Int(transaction.countOfResponseBodyBytesReceived))
+                }
+                record.timing = Timing(transaction)
+            }
+        }
+    }
+}
+
+extension NetworkLog.Timing {
+    fileprivate init(_ metrics: URLSessionTaskTransactionMetrics) {
+        self.init()
+        func elapsed(_ start: Date?, _ end: Date?) -> Duration? {
+            guard let start, let end, start <= end else { return nil }
+            return .seconds(end.timeIntervalSince(start))
+        }
+        reusedConnection = metrics.isReusedConnection
+        queued = elapsed(
+            metrics.fetchStartDate,
+            metrics.domainLookupStartDate ?? metrics.connectStartDate ?? metrics.requestStartDate
+        )
+        nameLookup = elapsed(metrics.domainLookupStartDate, metrics.domainLookupEndDate)
+        connect = elapsed(
+            metrics.connectStartDate,
+            metrics.secureConnectionStartDate ?? metrics.connectEndDate
+        )
+        secureHandshake = elapsed(metrics.secureConnectionStartDate, metrics.secureConnectionEndDate)
+        requestSent = elapsed(metrics.requestStartDate, metrics.requestEndDate)
+        waiting = elapsed(metrics.requestEndDate, metrics.responseStartDate)
+        download = elapsed(metrics.responseStartDate, metrics.responseEndDate)
+    }
+}
+
+private func bounded(_ text: String, limit: Int) -> String {
+    String(decoding: text.utf8.prefix(limit), as: UTF8.self)
+}
+
+private func address(_ url: URL) -> String {
+    if url.scheme?.lowercased() == "data" { return "data:…" }
+    guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return "" }
+    components.user = nil
+    components.password = nil
+    return bounded(components.string ?? "", limit: 4096)
+}
+
+private func headers(_ fields: [String: [String]]) -> [String: [String]] {
+    var remaining = 8192
+    var result: [String: [String]] = [:]
+    for (name, values) in fields {
+        guard name.utf8.count <= remaining else { continue }
+        let key = name.lowercased()
+        for value in values {
+            let text: String
+            switch key {
+            case "cookie", "cookie2", "set-cookie", "set-cookie2", "authorization", "proxy-authorization",
+                "x-api-key":
+                text = "[redacted]"
+            case "referer", "location", "content-location":
+                text = URL(string: value).map(address) ?? "[redacted]"
+            default:
+                text = value
+            }
+            let size = key.utf8.count + text.utf8.count + 4
+            guard size <= remaining else { continue }
+            remaining -= size
+            result[key, default: []].append(text)
+        }
+    }
+    return result
+}

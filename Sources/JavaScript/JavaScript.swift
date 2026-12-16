@@ -163,8 +163,14 @@ public final class JSContext {
     }
 
     @discardableResult
-    package func evaluate(_ source: String, sourceName: String?) throws -> JSValue {
-        try perform { try interpreter.run(try interpreter.parse(source, sourceName: sourceName)) }
+    package func evaluate(_ source: String, sourceName: String?, sourceStart: JSSourcePosition? = nil) throws
+        -> JSValue
+    {
+        try perform {
+            try interpreter.run(
+                try interpreter.parse(source, sourceName: sourceName, sourceStart: sourceStart)
+            )
+        }
     }
 
     /// Evaluates a standalone module with bindings isolated from the global script environment.
@@ -186,7 +192,12 @@ public final class JSContext {
     }
 
     /// Parses module source without linking or evaluation. The host resolves `requestedSpecifiers`.
-    package func parseModule(_ source: String, sourceName: String, importMeta: JSObject) throws
+    package func parseModule(
+        _ source: String,
+        sourceName: String,
+        sourceStart: JSSourcePosition? = nil,
+        importMeta: JSObject
+    ) throws
         -> JSModuleRecord
     {
         try perform {
@@ -194,7 +205,12 @@ public final class JSContext {
                 throw JSError.type("import metadata belongs to a different context")
             }
             interpreter.realm.adopt(.object(importMeta))
-            let program = try interpreter.parse(source, sourceName: sourceName, goal: .module)
+            let program = try interpreter.parse(
+                source,
+                sourceName: sourceName,
+                sourceStart: sourceStart,
+                goal: .module
+            )
             return JSModuleRecord(
                 program: program,
                 requestedSpecifiers: program.moduleRequests,
@@ -379,9 +395,14 @@ public final class JSContext {
     /// Drains a bounded FIFO of Promise reactions and host microtasks.
     @discardableResult
     public func performMicrotaskCheckpoint() throws -> JSJobCheckpoint {
+        try performMicrotaskCheckpoint { _ in }
+    }
+
+    /// Consume the source details before another job can replace them.
+    package func performMicrotaskCheckpoint(onUncaught: (JSError) -> Void) throws -> JSJobCheckpoint {
         try requireLive()
         defer { settle() }
-        return interpreter.performMicrotaskCheckpoint()
+        return interpreter.performMicrotaskCheckpoint(onUncaught: onUncaught)
     }
 
     /// Creates a native Promise that a host operation may settle later.

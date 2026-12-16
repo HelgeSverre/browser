@@ -137,6 +137,7 @@ final class FrameNavigation {
                     policyHeaders: response.headerValues(for: "Content-Security-Policy"),
                     referrerHeaders: response.headerValues(for: "Referrer-Policy"),
                     embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
+                    network: DocumentNetwork(navigation: policy.network?.navigation),
                     now: now
                 )
                 prepared = Prepared(child, reservation: reservation)

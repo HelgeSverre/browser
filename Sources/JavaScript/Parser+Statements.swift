@@ -34,7 +34,14 @@ extension JSParser {
     }
 
     private func statement(_ position: Position) throws -> JSStatement {
-        try recursing { try unguardedStatement(position) }
+        let start = index
+        let result = try recursing { try unguardedStatement(position) }
+        guard let sourcePositions else { return result }
+        switch result {
+        case .throw, .expression, .return, .variable, .classDeclaration:
+            return .located(sourcePositions[start], result)
+        default: return result
+        }
     }
 
     private func unguardedStatement(_ position: Position) throws -> JSStatement {

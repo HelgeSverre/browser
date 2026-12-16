@@ -5,16 +5,20 @@ import Networking
 struct Resources: Sendable {
     let base: URL
     let session: BrowserSession
+    private let network: DocumentNetwork?
     private var remainingRequests = 96
     private var remainingBytes = 64 * 1024 * 1024
 
-    init(base: URL, session: BrowserSession) {
+    init(base: URL, session: BrowserSession, network: DocumentNetwork? = nil) {
+        self.network = network
         self.base = base
         self.session = session
     }
 
     /// Resolve and group aliases before charging the per-document request budget.
-    mutating func fetch(_ references: Set<String>) async throws -> [String: Response] {
+    mutating func fetch(_ references: Set<String>, kind: (String) -> NetworkLog.Kind = { _ in .other })
+        async throws -> [String: Response]
+    {
         try Task.checkCancellation()
         var pending: [URL: [String]] = [:]
         var urls: [URL] = []
@@ -35,7 +39,8 @@ struct Resources: Sendable {
             var available = maximumConcurrentRequests
             while true {
                 while available > 0, let url = next.next() {
-                    group.addTask { [self] in (url, try? await load(url)) }
+                    let inspector = network?.source(pending[url]?.first.map(kind) ?? .other, from: base)
+                    group.addTask { [self] in (url, try? await load(url, inspector: inspector)) }
                     available -= 1
                 }
                 guard let (url, response) = try await group.next() else { break }
@@ -66,6 +71,7 @@ struct Resources: Sendable {
             request.url,
             kind: .module(parent.credentials),
             policy: policy,
+            initiator: parent.base,
             referrer: RequestReferrer(parent.base, policy: parent.policy)
         )
     }
@@ -74,14 +80,28 @@ struct Resources: Sendable {
         _ url: URL,
         kind: ScriptKind,
         policy: ScriptPolicy,
+        initiator: URL? = nil,
         referrer: RequestReferrer? = nil
     ) async throws -> Response {
         let boundary = policy.externalScriptRequestPolicy(for: kind)
-        guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
+        let inspector = network?.source(.script, from: initiator ?? base, policy: "Script policy")
+        guard boundary.allows(url) else {
+            inspector?.begin(url).fail(BrowserSessionError.policyRejected)
+            throw BrowserSessionError.policyRejected
+        }
         let credentials: ScriptCredentials? = if case .module(let mode) = kind { mode } else { nil }
-        guard remainingRequests > 0, remainingBytes > 0 else { throw URLError(.dataLengthExceedsMaximum) }
+        guard remainingRequests > 0, remainingBytes > 0 else {
+            inspector?.begin(url).fail(URLError(.dataLengthExceedsMaximum))
+            throw URLError(.dataLengthExceedsMaximum)
+        }
         remainingRequests -= 1
-        let response = try await load(url, policy: boundary, credentials: credentials, referrer: referrer)
+        let response = try await load(
+            url,
+            inspector: inspector,
+            policy: boundary,
+            credentials: credentials,
+            referrer: referrer
+        )
         remainingBytes -= response.data.count
         guard remainingBytes >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
         return response
@@ -89,6 +109,7 @@ struct Resources: Sendable {
 
     private func load(
         _ url: URL,
+        inspector: NetworkLog.Source?,
         policy: ResourceRequestPolicy? = nil,
         credentials: ScriptCredentials? = nil,
         referrer: RequestReferrer? = nil
@@ -100,31 +121,43 @@ struct Resources: Sendable {
                 from: base,
                 credentials: credentials,
                 referrer: referrer,
-                requestPolicy: policy
+                requestPolicy: policy,
+                inspector: inspector
             )
+        } else if base.isFileURL || url.scheme?.lowercased() == "data" {
+            let hop = inspector?.begin(url)
+            do {
+                response = try localResponse(url, policy: policy)
+                hop?.finish(response)
+            } catch {
+                hop?.fail(error)
+                throw error
+            }
         } else {
-            response = try await request(url, policy: policy)
+            response = try await session.fetch(
+                url,
+                topLevel: base,
+                requestPolicy: policy,
+                inspector: inspector
+            )
         }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
         return response
     }
 
-    private func request(_ url: URL, policy: ResourceRequestPolicy?) async throws -> Response {
+    private func localResponse(_ url: URL, policy: ResourceRequestPolicy?) throws -> Response {
         if url.scheme?.lowercased() == "data" {
             let response = try dataResponse(url)
             guard policy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
             return response
         }
-        if base.isFileURL {
-            let root = base.deletingLastPathComponent().resolvingSymlinksInPath()
-            let file = url.standardizedFileURL.resolvingSymlinksInPath()
-            guard url.isFileURL, url.host == base.host, file.path.hasPrefix(root.path + "/"),
-                try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
-            else { throw URLError(.noPermissionsToReadFile) }
-            return Response(data: try Data(contentsOf: file), url: file, status: 200, mimeType: nil)
-        }
-        return try await session.fetch(url, topLevel: base, requestPolicy: policy)
+        let root = base.deletingLastPathComponent().resolvingSymlinksInPath()
+        let file = url.standardizedFileURL.resolvingSymlinksInPath()
+        guard url.isFileURL, url.host == base.host, file.path.hasPrefix(root.path + "/"),
+            try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+        else { throw URLError(.noPermissionsToReadFile) }
+        return Response(data: try Data(contentsOf: file), url: file, status: 200, mimeType: nil)
     }
 
     private func dataResponse(_ url: URL) throws -> Response {
