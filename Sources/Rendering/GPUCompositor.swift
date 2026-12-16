@@ -131,15 +131,15 @@ private struct EncodeContext {
     }
 }
 
-/// Tracks private opacity textures until the GPU has finished every encoder
+/// Tracks private group textures until the GPU has finished every encoder
 /// which samples them. This caps cumulative nested and in-flight allocations.
-private final class OpacityTextureBudget: Sendable {
+private final class GroupTextureBudget: Sendable {
     private let reserved = Mutex(0)
 
     func reserve(_ pixels: Int, for size: CGSize) throws {
         try reserved.withLock { total in
-            guard pixels <= RenderLimits.maximumOpacityPixels - total else {
-                throw RenderingError.opacityGroupLimitExceeded(size)
+            guard pixels <= RenderLimits.maximumGroupPixels - total else {
+                throw RenderingError.groupLimitExceeded(size)
             }
             total += pixels
         }
@@ -158,7 +158,7 @@ final class GPUCompositor {
     private let pipeline: any MTLRenderPipelineState
     private let pixelFormat: MTLPixelFormat
     private let transparentTexture: any MTLTexture
-    private let opacityTextureBudget = OpacityTextureBudget()
+    private let groupTextureBudget = GroupTextureBudget()
 
     init(
         device: any MTLDevice,
@@ -262,7 +262,7 @@ final class GPUCompositor {
         guard let buffer = commandQueue.makeCommandBuffer() else {
             throw RenderingError.commandBufferCreationFailed
         }
-        var opacityPixels = 0
+        var groupPixels = 0
         do {
             try encode(
                 list.commands,
@@ -270,16 +270,16 @@ final class GPUCompositor {
                 origin: .zero,
                 commandBuffer: buffer,
                 scale: scale,
-                opacityPixels: &opacityPixels
+                groupPixels: &groupPixels
             )
             try finish(buffer)
         } catch {
-            if opacityPixels > 0 { opacityTextureBudget.release(opacityPixels) }
+            if groupPixels > 0 { groupTextureBudget.release(groupPixels) }
             throw error
         }
-        if opacityPixels > 0 {
-            buffer.addCompletedHandler { [opacityTextureBudget, opacityPixels] _ in
-                opacityTextureBudget.release(opacityPixels)
+        if groupPixels > 0 {
+            buffer.addCompletedHandler { [groupTextureBudget, groupPixels] _ in
+                groupTextureBudget.release(groupPixels)
             }
         }
         buffer.commit()
@@ -292,7 +292,7 @@ final class GPUCompositor {
         origin: CGPoint,
         commandBuffer: any MTLCommandBuffer,
         scale: Double,
-        opacityPixels: inout Int
+        groupPixels: inout Int
     ) throws {
         func beginPass(_ action: MTLLoadAction) throws -> EncodeContext {
             let encoder = try makeEncoder(target: target, commandBuffer: commandBuffer, loadAction: action)
@@ -356,7 +356,7 @@ final class GPUCompositor {
                     pixelRect(rect, scale: scale),
                     color: geometry,
                     kind: .gradient,
-                    radius: Float(gradient.stops.count),
+                    parameterCount: gradient.stops.count,
                     lineWidth: gradient.repeating ? 1 : 0,
                     aspectRatio: Float(gradient.aspectRatio),
                     clips: clips,
@@ -434,8 +434,8 @@ final class GPUCompositor {
                     clips: clips,
                     context: pass
                 )
-            case .opacityGroup(let bounds, let value, let commands):
-                guard value > 0 else { continue }
+            case .group(let bounds, let effects, let commands):
+                guard effects.opacity > 0 else { continue }
                 // Keep ancestor clips for the final composite. Cropping the isolated
                 // surface to a fractional clip would apply its edge coverage before
                 // group opacity and change the resulting color.
@@ -446,21 +446,27 @@ final class GPUCompositor {
                 guard !groupBounds.isEmpty, !groupBounds.isNull else { continue }
                 pass.encoder.endEncoding()
                 encoding = false
-                let texture = try makeOpacityTexture(bounds: groupBounds, opacityPixels: &opacityPixels)
+                let texture = try makeGroupTexture(bounds: groupBounds, groupPixels: &groupPixels)
                 try encode(
                     commands,
                     into: texture,
                     origin: groupBounds.origin,
                     commandBuffer: commandBuffer,
                     scale: scale,
-                    opacityPixels: &opacityPixels
+                    groupPixels: &groupPixels
                 )
                 pass = try beginPass(.load)
                 encoding = true
+                if !effects.filters.isEmpty {
+                    effects.filters.withUnsafeBytes {
+                        pass.encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1)
+                    }
+                }
                 try encodeItem(
                     groupBounds,
-                    color: SIMD4(1, 1, 1, Float(min(1, value))),
-                    kind: .opacityTexture,
+                    color: SIMD4(1, 1, 1, Float(effects.opacity)),
+                    kind: .groupTexture,
+                    parameterCount: effects.filters.count,
                     texture: texture,
                     clips: clips,
                     context: pass
@@ -488,20 +494,20 @@ final class GPUCompositor {
         return encoder
     }
 
-    private func makeOpacityTexture(
+    private func makeGroupTexture(
         bounds: CGRect,
-        opacityPixels: inout Int
+        groupPixels: inout Int
     ) throws -> any MTLTexture {
         guard (1...RenderLimits.maximumDimension).contains(bounds.width),
             (1...RenderLimits.maximumDimension).contains(bounds.height)
         else {
-            throw RenderingError.opacityGroupLimitExceeded(bounds.size)
+            throw RenderingError.groupLimitExceeded(bounds.size)
         }
         let width = Int(bounds.width)
         let height = Int(bounds.height)
         let pixels = width * height
-        try opacityTextureBudget.reserve(pixels, for: bounds.size)
-        opacityPixels += pixels
+        try groupTextureBudget.reserve(pixels, for: bounds.size)
+        groupPixels += pixels
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: pixelFormat,
             width: width,
@@ -521,6 +527,7 @@ final class GPUCompositor {
         color: Color,
         kind: RenderKind,
         radius: Float = 0,
+        parameterCount: Int? = nil,
         lineWidth: Float = 0,
         aspectRatio: Float = 1,
         texture: (any MTLTexture)? = nil,
@@ -553,7 +560,12 @@ final class GPUCompositor {
             ),
             visible: visible,
             color: color,
-            style: SIMD4(radius, lineWidth, Float(kind.rawValue), aspectRatio),
+            style: SIMD4(
+                parameterCount.map { Float($0) } ?? radius,
+                lineWidth,
+                Float(kind.rawValue),
+                aspectRatio
+            ),
             canvas: context.canvas,
             clips: clips
         )

@@ -294,7 +294,7 @@ extension Array where Element == DrawCommand {
         for index in indices {
             switch self[last ? count - index - 1 : index] {
             case .text(_, _, _, let point, _): return point.y
-            case .opacityGroup(_, _, let children):
+            case .group(_, _, let children):
                 if let baseline = children.textBaseline(last: last) { return baseline }
             default: continue
             }

@@ -200,14 +200,14 @@ final class RendererTests: XCTestCase {
     }
 
     func testOpacityGroupsRespectNestedClipsAtBackingScales() throws {
-        let group = DrawCommand.opacityGroup(
+        let group = DrawCommand.group(
             bounds: CGRect(x: 1, y: 1, width: 2, height: 2),
-            value: 0.5,
+            effects: GroupEffects(opacity: 0.5),
             commands: [
                 .fill(CGRect(x: 1, y: 1, width: 2, height: 2), color(1, 0, 0), radius: 0),
-                .opacityGroup(
+                .group(
                     bounds: CGRect(x: 2, y: 2, width: 1, height: 1),
-                    value: 0.5,
+                    effects: GroupEffects(opacity: 0.5),
                     commands: [.fill(CGRect(x: 2, y: 2, width: 1, height: 1), color(0, 1, 0), radius: 0)]
                 ),
             ]
@@ -237,9 +237,9 @@ final class RendererTests: XCTestCase {
             size: CGSize(width: 4, height: 4),
             commands: [
                 .fill(CGRect(x: 0, y: 0, width: 4, height: 4), color(0, 0, 1), radius: 0),
-                .opacityGroup(
+                .group(
                     bounds: CGRect(x: origin, y: origin, width: 2, height: 2),
-                    value: 0.5,
+                    effects: GroupEffects(opacity: 0.5),
                     commands: [
                         .fill(CGRect(x: origin, y: origin, width: 2, height: 2), color(1, 0, 0), radius: 0)
                     ]
@@ -250,6 +250,32 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(software, x: 2, y: 2), [128, 0, 127, 255])
         if MTLCreateSystemDefaultDevice() != nil {
             XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list, scale: 1.5)), rgbaBytes(software))
+        }
+    }
+
+    func testColorFiltersProcessThePaintedGroupInOrderBeforeOpacity() throws {
+        let tile = try rgbaImage(width: 1, height: 1, pixels: [128, 0, 0, 128])
+        let list = LayoutEngine.render(
+            HTMLParser.parse("<div><img src='sample'></div>"),
+            css: """
+                body { margin:0; background:black }
+                div { margin-left:2px; width:4px; height:2px; background:#204080;
+                      filter:brightness(200%) invert(1); opacity:.5 }
+                img { display:block; width:2px; height:1px }
+                """,
+            viewport: CGSize(width: 8, height: 4),
+            images: ["sample": tile]
+        ).displayList
+
+        for scale in [1, 2] {
+            let software = try SoftwareRenderer.render(list, scale: Double(scale))
+            XCTAssertEqual(pixel(software, x: scale, y: 0), [0, 0, 0, 255])
+            XCTAssertEqual(pixel(software, x: 2 * scale, y: 0), [0, 96, 64, 255])
+            XCTAssertEqual(pixel(software, x: 2 * scale, y: scale), [96, 64, 0, 255])
+            if MTLCreateSystemDefaultDevice() != nil {
+                let metal = try MetalRenderer().render(list, scale: Double(scale))
+                XCTAssertEqual(rgbaBytes(metal), rgbaBytes(software))
+            }
         }
     }
 
@@ -274,13 +300,14 @@ final class RendererTests: XCTestCase {
         XCTAssertTrue(ink.allSatisfy { abs(2 * Int(translucent[$0]) - Int(solid[$0]) - 255) <= 2 })
     }
 
-    func testNestedInlineOpacityBlendsOverlappingLinesOnceAndKeepsLinks() throws {
+    func testInlineEffectsBlendWrappedLinesOnceAndKeepLinks() throws {
         let document = HTMLParser.parse("<a href='#next'><span>HH HH HH</span></a>")
-        func layout(_ alpha: Double) -> LayoutResult {
+        func layout(_ alpha: Double, filter: String = "none") -> LayoutResult {
             LayoutEngine.render(
                 document,
                 css: """
                     body { margin:0; background:white; font:20px/10px Helvetica }
+                    a { filter:\(filter) }
                     a, span { opacity:\(alpha); color:black; text-decoration:line-through; text-decoration-thickness:6px }
                     """,
                 viewport: CGSize(width: 40, height: 40)
@@ -289,14 +316,18 @@ final class RendererTests: XCTestCase {
         let faded = layout(0.5)
         XCTAssertGreaterThan(faded.links.count, 1)
         XCTAssertEqual(faded.links, layout(1).links)
-        func check(_ image: CGImage) {
-            let pixels = rgbaBytes(image)
-            let darkest = stride(from: 0, to: pixels.count, by: 4).map { pixels[$0] }.min()
-            XCTAssertEqual(darkest, 191)
-        }
-        check(try SoftwareRenderer.render(faded.displayList))
-        if MTLCreateSystemDefaultDevice() != nil {
-            check(try MetalRenderer().render(faded.displayList))
+        let inverted = layout(0.5, filter: "invert(1)")
+        XCTAssertEqual(inverted.links, faded.links)
+        for (result, expected) in [(faded, UInt8(191)), (inverted, 255)] {
+            func check(_ image: CGImage) {
+                let pixels = rgbaBytes(image)
+                let darkest = stride(from: 0, to: pixels.count, by: 4).map { pixels[$0] }.min()
+                XCTAssertEqual(darkest, expected)
+            }
+            check(try SoftwareRenderer.render(result.displayList))
+            if MTLCreateSystemDefaultDevice() != nil {
+                check(try MetalRenderer().render(result.displayList))
+            }
         }
     }
 
@@ -565,14 +596,14 @@ final class RendererTests: XCTestCase {
             size: pixelBounds.size,
             commands: [
                 .fill(pixelBounds, color(0.2, 0.4, 0.7), radius: 0),
-                .opacityGroup(
+                .group(
                     bounds: pixelBounds,
-                    value: 0.37,
+                    effects: GroupEffects(opacity: 0.37),
                     commands: [.fill(pixelBounds, color(0.8, 0.1, 0.3), radius: 0)]
                 ),
-                .opacityGroup(
+                .group(
                     bounds: pixelBounds,
-                    value: 0.61,
+                    effects: GroupEffects(opacity: 0.61),
                     commands: [.fill(pixelBounds, color(0.1, 0.9, 0.4), radius: 0)]
                 ),
             ]

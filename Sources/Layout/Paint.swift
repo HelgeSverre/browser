@@ -99,11 +99,8 @@ extension Engine {
             let start = commands.count
             // Transparent boxes retain their hit regions and focusability.
             defer {
-                let value = normalizedComponent(box["opacity"]) ?? 1
-                if value == 0 {
-                    commands.removeSubrange(start...)
-                } else if value < 1 {
-                    commands.groupOpacity(value, from: start, clippedTo: canvas)
+                if let effects = box.groupEffects {
+                    commands.isolate(effects, from: start, clippedTo: canvas)
                 }
             }
             let radius = min(
@@ -309,15 +306,29 @@ extension Box {
     }
 }
 
+extension Box {
+    var groupEffects: GroupEffects? {
+        let opacity = normalizedComponent(self["opacity"]) ?? 1
+        let filter = self["filter"]
+        let transforms = filter.isEmpty ? [] : colorFilters(filter) ?? []
+        guard opacity < 1 || !transforms.isEmpty else { return nil }
+        return GroupEffects(opacity: opacity, filters: transforms)
+    }
+}
+
 extension Array where Element == DrawCommand {
-    mutating func groupOpacity(_ value: Double, from start: Int, clippedTo clip: CGRect = .infinite) {
+    mutating func isolate(_ effects: GroupEffects, from start: Int, clippedTo clip: CGRect = .infinite) {
         guard start < count else { return }
+        guard effects.opacity > 0 else {
+            removeSubrange(start...)
+            return
+        }
         let contents = Array(self[start...])
         removeSubrange(start...)
         guard let bounds = DrawCommand.paintBounds(of: contents)?.intersection(clip),
             !bounds.isNull, !bounds.isEmpty
         else { return }
-        append(.opacityGroup(bounds: bounds, value: value, commands: contents))
+        append(.group(bounds: bounds, effects: effects, commands: contents))
     }
 
     /// A second clip along the same fractional boundary would square its coverage.
@@ -348,8 +359,8 @@ extension DrawCommand {
         case .gradient(let g, let r): return .gradient(g, move(r))
         case .text(let t, let f, let c, let o, let s):
             return .text(t, f, c, origin: CGPoint(x: o.x + p.x, y: o.y + p.y), spacing: s)
-        case .opacityGroup(let bounds, let value, let commands):
-            return .opacityGroup(bounds: move(bounds), value: value, commands: commands.map { $0.offset(p) })
+        case .group(let bounds, let effects, let commands):
+            return .group(bounds: move(bounds), effects: effects, commands: commands.map { $0.offset(p) })
         case .restore: return .restore
         }
     }

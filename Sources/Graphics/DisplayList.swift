@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreText
+import simd
 
 /// Snap pixel edges and baselines in backing coordinates. Half-pixel ties
 /// resolve toward increasing coordinates on both sides of the origin.
@@ -20,6 +21,21 @@ public struct DisplayList {
     }
 }
 
+/// Apply each premultiplied sRGB transform in order, then composite at the group opacity.
+public struct GroupEffects: Sendable {
+    public let opacity: Double
+    package let filters: [simd_float4x4]
+
+    public init(opacity: Double) {
+        self.init(opacity: opacity, filters: [])
+    }
+
+    package init(opacity: Double, filters: [simd_float4x4]) {
+        self.opacity = min(1, max(0, opacity))
+        self.filters = filters
+    }
+}
+
 /// CSS pixels from the top left. Text origins specify the baseline.
 public enum DrawCommand {
     case fill(CGRect, Color, radius: Double)
@@ -33,7 +49,7 @@ public enum DrawCommand {
     case restore
     /// Paint children into an isolated surface, then composite that surface once.
     /// Bounds are in CSS pixels and conservatively include every child’s ink.
-    case opacityGroup(bounds: CGRect, value: Double, commands: [DrawCommand])
+    case group(bounds: CGRect, effects: GroupEffects, commands: [DrawCommand])
 }
 
 extension DrawCommand {
@@ -51,7 +67,7 @@ extension DrawCommand {
             let attributed = attributedText(text, font: font, spacing: spacing)
             let line = CTLineCreateWithAttributedString(attributed)
             return textBounds(line, at: origin).insetBy(dx: -1, dy: -1)
-        case .opacityGroup(let bounds, _, _):
+        case .group(let bounds, _, _):
             return bounds
         case .clip, .restore:
             return nil

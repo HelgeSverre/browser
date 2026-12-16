@@ -52,7 +52,7 @@ struct OutlineTests {
         let link = try #require(result.links.first)
         let children = try #require(
             result.displayList.commands.compactMap { command -> [DrawCommand]? in
-                if case .opacityGroup(_, _, let children) = command { return children }
+                if case .group(_, _, let children) = command { return children }
                 return nil
             }.first
         )

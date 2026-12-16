@@ -20,7 +20,7 @@ public enum RenderingError: Error, LocalizedError, Sendable {
     case bufferCreationFailed
     case commandBufferCreationFailed
     case renderPassCreationFailed
-    case opacityGroupLimitExceeded(CGSize)
+    case groupLimitExceeded(CGSize)
     case commandFailed(String)
 
     public var errorDescription: String? {
@@ -39,8 +39,8 @@ public enum RenderingError: Error, LocalizedError, Sendable {
         case .bufferCreationFailed: "Unable to allocate a Metal readback buffer."
         case .commandBufferCreationFailed: "Unable to create a Metal command buffer."
         case .renderPassCreationFailed: "Unable to configure a Metal render pass."
-        case .opacityGroupLimitExceeded(let size):
-            "The visible opacity groups exceed the bounded transient texture budget. Got \(size)."
+        case .groupLimitExceeded(let size):
+            "The visible compositing groups exceed the surface budget. Got \(size)."
         case .commandFailed(let message): "Metal command execution failed. \(message)"
         }
     }
@@ -56,8 +56,26 @@ public enum SoftwareRenderer {
 
     static func rasterize(_ list: DisplayList, scale: Double) throws -> Raster {
         let (width, height) = try rasterDimensions(size: list.size, scale: scale)
-        let byteCount = try checkedByteCount(width: width, height: height)
-        var pixels = [UInt8](repeating: 0, count: byteCount)
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        return try SoftwarePass(scale: scale).rasterize(list.commands, in: bounds)
+    }
+}
+
+private final class SoftwarePass {
+    let scale: Double
+    private let images = ImageResourceCache<CGImage>()
+    private var remainingGroupPixels = RenderLimits.maximumGroupPixels
+
+    init(scale: Double) { self.scale = scale }
+
+    func rasterize(
+        _ commands: [DrawCommand],
+        in bounds: CGRect,
+        filters: [simd_float4x4] = []
+    ) throws -> Raster {
+        let width = Int(bounds.width)
+        let height = Int(bounds.height)
+        var pixels = Data(count: try checkedByteCount(width: width, height: height))
 
         try pixels.withUnsafeMutableBytes { bytes in
             guard
@@ -75,7 +93,7 @@ public enum SoftwareRenderer {
             }
 
             // Core Graphics bitmaps use a bottom-left origin. Browser geometry does not.
-            context.translateBy(x: 0, y: CGFloat(height))
+            context.translateBy(x: -bounds.minX, y: bounds.maxY)
             context.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
             context.setShouldAntialias(true)
             context.setAllowsAntialiasing(true)
@@ -83,19 +101,28 @@ public enum SoftwareRenderer {
             context.setShouldSubpixelQuantizeFonts(false)
             context.setShouldSmoothFonts(false)
             context.setAllowsFontSmoothing(false)
-            try paint(list.commands, in: context, scale: scale)
+            try paint(commands, in: context, inLayer: !filters.isEmpty)
+            if !filters.isEmpty {
+                context.flush()
+                apply(filters, to: bytes.bindMemory(to: SIMD4<UInt8>.self))
+            }
         }
 
-        return Raster(width: width, height: height, pixels: Data(pixels))
+        return Raster(width: width, height: height, pixels: pixels)
     }
 
-    private static func paint(
-        _ commands: [DrawCommand],
-        in context: CGContext,
-        scale: Double,
-        images: ImageResourceCache<CGImage> = .init(),
-        inLayer: Bool = false
-    ) throws {
+    private func apply(_ filters: [simd_float4x4], to pixels: UnsafeMutableBufferPointer<SIMD4<UInt8>>) {
+        for index in pixels.indices where pixels[index].w != 0 {
+            var color = SIMD4<Float>(pixels[index]) / 255
+            for transform in filters {
+                let result = transform * color
+                color = simd_clamp(result, .zero, SIMD4(repeating: result.w))
+            }
+            pixels[index] = SIMD4<UInt8>((color * 255).rounded(.toNearestOrAwayFromZero))
+        }
+    }
+
+    private func paint(_ commands: [DrawCommand], in context: CGContext, inLayer: Bool) throws {
         var complexClips: [Bool] = []
         defer {
             for _ in complexClips { context.restoreGState() }
@@ -188,22 +215,35 @@ public enum SoftwareRenderer {
             case .restore:
                 if complexClips.popLast() != nil { context.restoreGState() }
 
-            case .opacityGroup(let bounds, let value, let commands):
-                guard value > 0, !bounds.isEmpty, !bounds.isNull else { continue }
-                context.saveGState()
-                // Core Graphics applies the alpha when the transparency layer is
-                // merged back, not while its children overlap inside the layer.
-                // An integral device-space allocation clip avoids multiplying
-                // fractional ink coverage before the group is composited.
-                let allocation = pixelRect(bounds, scale: scale).integral
-                context.clip(to: pixelRect(allocation, scale: 1 / scale))
-                context.setAlpha(CGFloat(value))
-                context.beginTransparencyLayer(auxiliaryInfo: nil)
-                defer {
-                    context.endTransparencyLayer()
-                    context.restoreGState()
+            case .group(let bounds, let effects, let commands):
+                let visible = bounds.intersection(context.boundingBoxOfClipPath)
+                guard effects.opacity > 0, !visible.isEmpty, !visible.isNull else { continue }
+                // The outer clip applies fractional coverage once, at composite time.
+                let allocation = pixelRect(visible, scale: scale).integral
+                let area = allocation.width * allocation.height
+                guard area <= CGFloat(remainingGroupPixels) else {
+                    throw RenderingError.groupLimitExceeded(allocation.size)
                 }
-                try paint(commands, in: context, scale: scale, images: images, inLayer: true)
+                remainingGroupPixels -= Int(area)
+                context.saveGState()
+                defer {
+                    context.restoreGState()
+                    remainingGroupPixels += Int(area)
+                }
+                let rect = pixelRect(allocation, scale: 1 / scale)
+                context.setAlpha(effects.opacity)
+                if effects.filters.isEmpty {
+                    context.clip(to: rect)
+                    context.beginTransparencyLayer(auxiliaryInfo: nil)
+                    defer { context.endTransparencyLayer() }
+                    try paint(commands, in: context, inLayer: true)
+                } else {
+                    let image = try rasterize(commands, in: allocation, filters: effects.filters).makeImage()
+                    withFlippedRect(rect, in: context) {
+                        context.interpolationQuality = .none
+                        context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+                    }
+                }
             }
         }
     }
@@ -410,7 +450,7 @@ public final class MetalRenderer {
         }
 
         float4 itemColor(VertexOutput input, constant DrawUniforms& uniforms,
-                         constant float4* stops, texture2d<float> source) {
+                         constant float4* parameters, texture2d<float> source) {
             constexpr int kindFill = \(RenderKind.fill.rawValue);
             constexpr int kindStroke = \(RenderKind.stroke.rawValue);
             constexpr int kindImageTexture = \(RenderKind.imageTexture.rawValue);
@@ -438,12 +478,19 @@ public final class MetalRenderer {
             constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
             constexpr sampler nearestSampler(coord::normalized, address::clamp_to_edge, filter::nearest);
             if (kind == kindGradient || kind == kindTile) {
-                float4 pattern = kind == kindTile ? uniforms.color : stops[0];
+                float4 pattern = kind == kindTile ? uniforms.color : parameters[0];
                 float2 local = point - uniforms.rect.xy;
-                return patternColor(local, pattern, uniforms, stops, source) * coverage;
+                return patternColor(local, pattern, uniforms, parameters, source) * coverage;
             }
             float4 sampled = kind == kindImageTexture ? source.sample(linearSampler, input.local) : source.sample(nearestSampler, input.local);
-            if (kind == \(RenderKind.opacityTexture.rawValue)) {
+            if (kind == \(RenderKind.groupTexture.rawValue)) {
+                // Columns are uploaded in the same order as Swift's simd_float4x4.
+                for (int i = 0; i < int(uniforms.style.x); ++i) {
+                    constant float4* columns = parameters + 4 * i;
+                    float4x4 transform(columns[0], columns[1], columns[2], columns[3]);
+                    float4 result = transform * sampled;
+                    sampled = clamp(result, 0.0, result.a);
+                }
                 // Transparency layers are first quantized to 8-bit premultiplied
                 // channels before they are merged with their destination.
                 float alpha = round(sampled.a * uniforms.color.a * 255.0) / 255.0;
@@ -461,17 +508,17 @@ public final class MetalRenderer {
             float4 destination [[color(0)]],
           #endif
             constant DrawUniforms& uniforms [[buffer(0)]],
-            constant float4* stops [[buffer(1)]],
+            constant float4* parameters [[buffer(1)]],
             texture2d<float> source [[texture(0)]]
         ) {
-            float4 src = itemColor(input, uniforms, stops, source);
+            float4 src = itemColor(input, uniforms, parameters, source);
           #if PROGRAMMABLE_BLENDING
             if (int(uniforms.style.z) == \(RenderKind.maskTexture.rawValue)) {
                 uint4 fg = uint4(round(src * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));
                 return float4(fg + ((bg * (256u - fg.a)) >> 8u)) / 255.0;
             }
-            if (int(uniforms.style.z) == \(RenderKind.opacityTexture.rawValue)) {
+            if (int(uniforms.style.z) == \(RenderKind.groupTexture.rawValue)) {
                 uint4 fg = uint4(round(src * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));
                 return float4(fg + ((bg * (255u - fg.a) + 127u) / 255u)) / 255.0;
@@ -489,8 +536,8 @@ public final class MetalRenderer {
 public enum RenderLimits {
     public static let maximumDimension = 16_384.0
     public static let maximumPixels = 67_108_864
-    /// All in-flight opacity surfaces on the same compositor share this cap.
-    public static let maximumOpacityPixels = 16_777_216
+    /// All in-flight group surfaces on the same compositor share this cap.
+    public static let maximumGroupPixels = 16_777_216
     static let bytesPerPixel = 4
     static let bitsPerComponent = 8
     static let bitsPerPixel = 32
@@ -509,7 +556,7 @@ enum RenderKind: Int32 {
     case gradient = 4
     case tile = 5
     case maskTexture = 6
-    case opacityTexture = 7
+    case groupTexture = 7
 }
 
 struct Raster {

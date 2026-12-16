@@ -204,7 +204,7 @@ private enum InlinePiece {
 private final class InlineContext {
     struct Group {
         let box: Box
-        let opacity: Double
+        let effects: GroupEffects
     }
 
     let box: Box
@@ -215,8 +215,8 @@ private final class InlineContext {
         self.box = box
         self.parent = parent
         var groups = parent?.groups ?? []
-        if let value = normalizedComponent(box["opacity"]), value < 1 {
-            groups.append(Group(box: box, opacity: value))
+        if let effects = box.groupEffects {
+            groups.append(Group(box: box, effects: effects))
         }
         self.groups = groups
     }
@@ -406,7 +406,7 @@ private struct InlineLineAccumulator {
         }
         while openGroups.count > shared {
             let (group, start) = openGroups.removeLast()
-            container.lines.groupOpacity(group.opacity, from: start)
+            container.lines.isolate(group.effects, from: start)
         }
         for group in groups.dropFirst(shared) {
             openGroups.append((group, container.lines.count))
