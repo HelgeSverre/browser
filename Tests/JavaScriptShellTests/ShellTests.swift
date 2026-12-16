@@ -44,13 +44,53 @@ struct ShellTests {
     func errors() {
         let shell = Session()
         #expect(shell.run("-c", "-e", "throw new Error('not executed')") == 0)
-        #expect(shell.run("-c", "-e", "const =") == 1)
+        #expect(shell.run("-c", "-e", "// first\r\n'😀'; const =") == 1)
         #expect(shell.run("-p", "missing") == 1)
         #expect(shell.run("-e", "print(1)", "-p", "2") == 2)
         #expect(shell.output.isEmpty)
-        #expect(shell.errors.contains("SyntaxError"))
+        #expect(shell.errors.contains("<eval>:2:13: SyntaxError:"))
         #expect(shell.errors.contains("ReferenceError"))
         #expect(shell.errors.contains("Usage"))
+    }
+
+    @Test(
+        "Inline diagnostics locate invalid tokens, deferred errors, literals and end of input",
+        arguments: [
+            ("\u{2028}\u{2029}\r\n  @", "4:3"),
+            ("let result =\n", "2:1"),
+            ("({ x = 1 });\n", "1:6"),
+            ("const a = /(/;", "1:11"),
+            ("const a = `${1 + }`;", "1:11"),
+            (#"const a = '\xqq';"#, "1:14"),
+        ]
+    )
+    func inlineLocations(_ source: String, _ location: String) {
+        let shell = Session()
+        #expect(shell.run("-e", source) == 1)
+        #expect(shell.errors.hasPrefix("<eval>:\(location): SyntaxError:"))
+        #expect(!shell.errors.contains("source offset"))
+    }
+
+    @Test("Runtime exceptions do not inherit the outer source position")
+    func runtimeErrors() {
+        let shell = Session()
+        #expect(shell.run("-e", "throw new SyntaxError('runtime')") == 1)
+        #expect(shell.errors == "js: SyntaxError: runtime\n")
+    }
+
+    @Test("Scripts and test setup report a single file location")
+    func fileLocations() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".js")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "// first\nconst n = ;".write(to: file, atomically: true, encoding: .utf8)
+        let shell = Session()
+        let location = "\(file.path):2:11: SyntaxError:"
+        #expect(shell.run(file.path) == 1)
+        #expect(shell.errors.hasPrefix(location))
+        shell.errors = ""
+        #expect(shell.run("--test", file.path) == 1)
+        #expect(shell.errors.hasPrefix("FAIL \(location)"))
+        #expect(shell.output == "0 passed, 1 failed\n")
     }
 
     @Test("Unhandled rejections surface only after the complete job queue drains")

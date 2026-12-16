@@ -197,20 +197,29 @@ final class JSInterpreter {
 
     func parse(
         _ source: String,
+        sourceName: String? = nil,
         strict: Bool = false,
         context: JSParser.EvalContext = JSParser.EvalContext()
     ) throws -> JSProgramNode {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
-        let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex()
-        return try JSParser(
-            tokens: tokens,
-            maximumTokens: limits.maximumTokens,
-            strict: strict,
-            context: context
-        )
-        .parseProgram()
+        let locations = sourceName.map(JSParseLocations.init)
+        do {
+            let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex(
+                recording: locations
+            )
+            return try JSParser(
+                tokens: tokens,
+                maximumTokens: limits.maximumTokens,
+                strict: strict,
+                context: context
+            )
+            .parseProgram()
+        } catch let failure as JSSyntaxFailure {
+            guard let locations else { throw failure }
+            throw locations.diagnostic(failure, source: source)
+        }
     }
 
     /// Runs a script in the global scope. Uncaught exceptions surface as `JSThrow` or `JSError`.

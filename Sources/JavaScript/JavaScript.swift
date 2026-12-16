@@ -152,12 +152,17 @@ public final class JSContext {
     /// Evaluates a script using the context's persistent global scope.
     @discardableResult
     public func evaluate(_ source: String) throws -> JSValue {
-        try perform { try interpreter.run(try interpreter.parse(source)) }
+        try evaluate(source, sourceName: nil)
+    }
+
+    @discardableResult
+    package func evaluate(_ source: String, sourceName: String?) throws -> JSValue {
+        try perform { try interpreter.run(try interpreter.parse(source, sourceName: sourceName)) }
     }
 
     /// Parse without instantiating declarations or executing any statements.
-    package func checkSyntax(_ source: String) throws {
-        _ = try perform { try interpreter.parse(source) }
+    package func checkSyntax(_ source: String, sourceName: String? = nil) throws {
+        _ = try perform { try interpreter.parse(source, sourceName: sourceName) }
     }
 
     /// A nil result requests more source. A completed program can return JavaScript undefined.

@@ -53,9 +53,9 @@ struct Shell {
                 if let source {
                     let text = try source.read()
                     if mode == .check {
-                        try context.checkSyntax(text)
+                        try context.checkSyntax(text, sourceName: source.name)
                     } else {
-                        let value = try context.evaluate(text)
+                        let value = try context.evaluate(text, sourceName: source.name)
                         if mode == .print { write(value.inspectedDescription + "\n") }
                         try session.drainJobs()
                     }
@@ -63,6 +63,9 @@ struct Shell {
                 if repl { try readEvaluatePrint(in: session) }
             }
             return 0
+        } catch let diagnostic as JSSyntaxDiagnostic {
+            diagnose("\(diagnostic)\n")
+            return 1
         } catch {
             let label: String
             if case .script(.file(let filename), _, _, _) = invocation {
@@ -150,6 +153,7 @@ struct Shell {
             do {
                 let results = try JavaScriptTestRunner.run(
                     String(contentsOf: file, encoding: .utf8),
+                    sourceName: label,
                     filter: filter
                 )
                 guard !results.isEmpty else { continue }
@@ -163,6 +167,9 @@ struct Shell {
                         write("  PASS \(result.name)\n")
                     }
                 }
+            } catch let diagnostic as JSSyntaxDiagnostic {
+                failed += 1
+                diagnose("FAIL \(diagnostic)\n")
             } catch {
                 failed += 1
                 diagnose("FAIL \(label)\n  \(error)\n")
@@ -175,6 +182,14 @@ struct Shell {
 }
 
 extension Invocation.Source {
+    fileprivate var name: String {
+        switch self {
+        case .inline: "<eval>"
+        case .file(let path): path
+        case .standardInput: "<stdin>"
+        }
+    }
+
     fileprivate func read() throws -> String {
         let input: FileHandle
         switch self {

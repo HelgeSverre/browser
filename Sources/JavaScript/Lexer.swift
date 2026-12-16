@@ -5,12 +5,22 @@ import Foundation
 /// `unsupported` marks syntax that ECMAScript defines and this engine does not implement yet. Conformance
 /// tooling uses it to keep a rejected-but-valid program apart from a program the specification rejects.
 struct JSSyntaxFailure: Error, Equatable {
-    let message: String
+    let reason: String
+    let scalarOffset: Int?
     let unsupported: Bool
     var atEndOfInput: Bool
+    /// A parser position takes precedence over offsets local to a nested literal.
+    var tokenIndex: Int?
 
-    init(_ message: String, unsupported: Bool = false, atEndOfInput: Bool = false) {
-        self.message = message
+    var message: String {
+        guard let scalarOffset else { return reason }
+        return "\(reason) at source offset \(scalarOffset)"
+    }
+
+    init(_ reason: String, at scalarOffset: Int? = nil, unsupported: Bool = false, atEndOfInput: Bool = false)
+    {
+        self.reason = reason
+        self.scalarOffset = scalarOffset
         self.unsupported = unsupported
         self.atEndOfInput = atEndOfInput
     }
@@ -72,7 +82,7 @@ final class JSLexer {
         self.maximumTokens = maximumTokens
     }
 
-    func lex() throws -> [JSToken] {
+    func lex(recording locations: JSParseLocations? = nil) throws -> [JSToken] {
         var result: [JSToken] = []
         if matches("#!") {
             // A hashbang comment is only recognised at the start of the source.
@@ -80,6 +90,7 @@ final class JSLexer {
         }
         while true {
             try skipTrivia()
+            locations?.tokenStarts.append(index)
             var token = try nextToken(previous: result.last?.kind)
             token.newlineBefore = sawNewline
             sawNewline = false
@@ -179,7 +190,7 @@ final class JSLexer {
         if scalar == "#" {
             index += 1
             guard index < scalars.count, scalars[index] == "\\" || JSLexer.isIdentifierStart(scalars[index])
-            else { throw JSSyntaxFailure("unexpected character '#' at source offset \(index - 1)") }
+            else { throw JSSyntaxFailure("unexpected character '#'", at: index - 1) }
             let name = try readIdentifier()
             switch name.kind {
             case .identifier(let text), .keyword(let text): return JSToken(kind: .privateName(text))
@@ -197,7 +208,7 @@ final class JSLexer {
             text.append(contentsOf: candidate)
             return JSToken(kind: .punctuator(String(text)))
         }
-        throw JSSyntaxFailure("unexpected character '\(scalar)' at source offset \(index)")
+        throw JSSyntaxFailure("unexpected character '\(scalar)'", at: index)
     }
 
     private static func regularExpressionMayFollow(_ previous: JSToken.Kind?) -> Bool {
@@ -297,12 +308,12 @@ final class JSLexer {
 
     private func readHexDigits(_ count: Int) throws -> UInt32 {
         guard index + count <= scalars.count else {
-            throw JSSyntaxFailure("invalid escape at source offset \(index)")
+            throw JSSyntaxFailure("invalid escape", at: index)
         }
         var value: UInt32 = 0
         for offset in 0..<count {
             guard let digit = JSLexer.digitValue(scalars[index + offset]), digit < 16 else {
-                throw JSSyntaxFailure("invalid escape at source offset \(index)")
+                throw JSSyntaxFailure("invalid escape", at: index)
             }
             value = value * 16 + UInt32(digit)
         }

@@ -40,7 +40,9 @@ package enum JavaScriptTestRunner {
         return files.sorted { $0.path < $1.path }
     }
 
-    package static func run(_ source: String, filter: String? = nil) throws -> [Outcome] {
+    package static func run(_ source: String, sourceName: String = "<test>", filter: String? = nil) throws
+        -> [Outcome]
+    {
         let session = ScriptSession()
         let context = session.context
         var cases: [TestCase] = []
@@ -55,7 +57,7 @@ package enum JavaScriptTestRunner {
             return .undefined
         }
         try context.evaluate(harness.get())
-        try context.evaluate(source)
+        try context.evaluate(source, sourceName: sourceName)
         registering = false
         try session.drainJobs()
         guard !cases.isEmpty else { throw JSError.host("script registered no tests") }
