@@ -47,6 +47,9 @@ actor Content {
     private var textSelection = ViewportSelection()
     private var pendingFragment: String?
     private var renderer: MetalRenderer?
+    /// Whether a task of the document is running, and who waits for it to end.
+    private var runsTask = false
+    private var taskWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(session: BrowserSession = BrowserSession()) {
         self.session = session
@@ -97,10 +100,62 @@ actor Content {
         page?.observeTasks(wake) ?? (nil, false)
     }
 
+    /// The console of the document shown. Another document has another one.
+    var console: PageConsole? { page?.console }
+
+    /// Wait for a turn at the document. Its own tasks and code from the console run one at a
+    /// time, since each reads what changed from state the other would reset while it is suspended.
+    private func beginTask() async {
+        guard runsTask else {
+            runsTask = true
+            return
+        }
+        await withCheckedContinuation { taskWaiters.append($0) }
+    }
+
+    private func endTask() {
+        if taskWaiters.isEmpty { runsTask = false } else { taskWaiters.removeFirst().resume() }
+    }
+
+    /// Drop the layout a task made stale, and note a change that only the layout can see.
+    private func invalidateLayout(for update: inout Page.TaskUpdate) {
+        if update.needsLayout {
+            layout = nil
+        } else if let layout, layout.updateUserActions(update.userActions) {
+            update.needsLayout = true
+        }
+    }
+
+    /// Run code from the console in the document `console` belongs to. Nil when that document
+    /// is no longer the one shown.
+    func evaluateConsole(_ source: String, in console: PageConsole) async throws -> Page.TaskUpdate? {
+        await beginTask()
+        defer { endTask() }
+        try Task.checkCancellation()
+        guard let current = page,
+            var update = try await current.evaluateConsole(source, in: console, session: session),
+            page === current
+        else { return nil }
+        invalidateLayout(for: &update)
+        return update
+    }
+
+    /// One level of the properties of a value the console showed. Nil for a value of a document
+    /// that is gone.
+    func expandConsole(_ handle: PageConsole.Handle) -> [PageConsole.Property]? {
+        page?.expandConsole(handle)
+    }
+
+    func completeConsole(_ expression: String, in console: PageConsole) -> [String] {
+        page?.completeConsole(expression, in: console) ?? []
+    }
+
     func nextTask(
         input: DocumentInput? = nil,
         selection: ViewportSelection.Pointer? = nil
     ) async throws -> Page.TaskUpdate? {
+        await beginTask()
+        defer { endTask() }
         try Task.checkCancellation()
         guard let current = page else { return nil }
         var input = input
@@ -122,11 +177,7 @@ actor Content {
             page === current
         else { return nil }
         try Task.checkCancellation()
-        if update.needsLayout {
-            layout = nil
-        } else if let layout, layout.updateUserActions(update.userActions) {
-            update.needsLayout = true
-        }
+        invalidateLayout(for: &update)
         if let selectionChange {
             textSelection.apply(selectionChange, canceled: update.canceled)
             // The viewport invalidates the rendered frame for style and selection changes.
@@ -254,6 +305,8 @@ final class Viewport: NSView, NSMenuItemValidation {
     private(set) var pageTasks: Task<Void, Never>?
     private var wake: AsyncStream<Void>.Continuation?
     private var inputPaused = false
+    /// Counts the times the document's tasks were held, so that work begun before one can tell.
+    private var pauses = 0
     private var inputs: [ViewportInput] = []
     private var applyingKeyDefault = false
     private var revision: UInt64 = 0
@@ -348,6 +401,7 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     func pausePageTasks() {
         inputPaused = true
+        pauses += 1
         inputs.removeAll()
         wake?.finish()
         wake = nil
@@ -386,15 +440,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                     let update = try await content.nextTask(input: input, selection: selection)
                     guard !Task.isCancelled else { return }
                     guard let update else { continue }
-                    if let change = update.focus, !inputs.contains(where: \.changesFocus) {
-                        applyFocus(change, documentID: input?.documentID)
-                        if !update.needsLayout, let frame = frameData { updateFocusOverlay(in: frame) }
-                    }
-                    if update.needsLayout {
-                        revision &+= 1
-                        requestFrame()
-                    }
-                    onDocumentUpdate(update)
+                    apply(update, documentID: input?.documentID)
                     guard !Task.isCancelled, update.navigation == nil else { continue }
                     if let link = update.link {
                         followLink(link.href, target: link.target, disposition: event?.disposition)
@@ -409,6 +455,37 @@ final class Viewport: NSView, NSMenuItemValidation {
             } catch {
                 if !Task.isCancelled { self?.onError(error) }
             }
+        }
+    }
+
+    /// Show what a task of the document changed, and tell the tab.
+    private func apply(_ update: Page.TaskUpdate, documentID: ObjectIdentifier? = nil) {
+        if let change = update.focus, !inputs.contains(where: \.changesFocus) {
+            applyFocus(change, documentID: documentID)
+            if !update.needsLayout, let frame = frameData { updateFocusOverlay(in: frame) }
+        }
+        if update.needsLayout {
+            revision &+= 1
+            requestFrame()
+        }
+        onDocumentUpdate(update)
+    }
+
+    /// Run code from the console in the document `console` belongs to. What it changes is shown
+    /// and reported as after any task of the document, and the timers and requests it started are
+    /// waited for. Nothing runs while a navigation holds the document's tasks, and what comes back
+    /// after one began is dropped, as it is for a task. Cancelling the task that waits stops the run.
+    func evaluate(_ source: String, in console: PageConsole) async {
+        guard hasPage, !inputPaused else { return }
+        let pauses = pauses
+        do {
+            let update = try await content.evaluateConsole(source, in: console)
+            guard let update, !Task.isCancelled, pauses == self.pauses else { return }
+            apply(update)
+            wake?.yield()
+            resumePageTasks()
+        } catch {
+            if !Task.isCancelled { onError(error) }
         }
     }
 
