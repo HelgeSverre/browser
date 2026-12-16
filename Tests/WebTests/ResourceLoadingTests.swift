@@ -6,6 +6,24 @@ import Web
 
 @Suite("Subresource loading", .serialized)
 struct ResourceLoadingTests {
+    @Test("Only icon relations load, and an unusable icon leaves the page usable")
+    func iconRequests() async throws {
+        ResourceSelectionProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceSelectionProtocol.self]
+        let page = Page(
+            html: """
+                <link rel="shortcut ICON" href="mark.png">
+                <link rel="iconic" href="other.png">
+                <link rel="icon" href=" ">
+                """,
+            url: URL(string: "https://resources.example.test/")!
+        )
+        try await page.prepare(session: BrowserSession(configuration: configuration))
+        #expect(ResourceSelectionProtocol.requested.withLock { $0 } == ["mark.png"])
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test("Module entries share a document map across aliases, redirects, and cycles")
     func moduleGraphLoadsEachRequestOnce() async throws {
         ModuleLoadingProtocol.reset()

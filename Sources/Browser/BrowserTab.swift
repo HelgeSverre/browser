@@ -41,6 +41,8 @@ final class BrowserTab: Hashable {
     private var history = NavigationHistory()
     private(set) var loading: Task<Void, Never>?
     private(set) var diagnostics: String?
+    private(set) var icon: NSImage?
+    private(set) var progress = Page.LoadProgress.requesting
     var current: URL? { history.current?.url }
     var canGoBack: Bool { history.previous != nil }
     var canGoForward: Bool { history.next != nil }
@@ -205,6 +207,7 @@ final class BrowserTab: Hashable {
         // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
         viewport.stop()
         diagnostics = nil
+        icon = nil
         self.page = page
         history.commit(page.url, replacing: entry)
         host?.tab(self, changed: .history)
@@ -226,6 +229,12 @@ final class BrowserTab: Hashable {
         InternalPage(url: url) == .start ? "" : url.absoluteString
     }
 
+    private func updateProgress(_ stage: Page.LoadProgress) {
+        guard !Task.isCancelled, stage != progress else { return }
+        progress = stage
+        host?.tab(self, changed: .load)
+    }
+
     private func navigate(
         _ url: URL,
         action: NavigationAction = .direct,
@@ -240,16 +249,24 @@ final class BrowserTab: Hashable {
         viewport.pausePageTasks()
         // An internal page stays in front, with the keyboard, until the document has loaded.
         if page == nil { request(.page) }
+        progress = .requesting
         load = .loading
         title = "Loading…"
         addressText = url.absoluteString
         let width = viewport.cssSize.width
         loading = Task { [weak self, content = viewport.content] in
             do {
-                let page = try await content.navigate(to: url, action: action, viewportWidth: width)
+                let page = try await content.navigate(
+                    to: url,
+                    action: action,
+                    viewportWidth: width
+                ) { [weak self] stage in
+                    await self?.updateProgress(stage)
+                }
                 guard let self, !Task.isCancelled else { return }
                 history.commit(page.url, replacing: entry)
                 diagnostics = page.diagnostics
+                icon = page.icon.map { NSImage(cgImage: $0, size: .zero) }
                 if self.page != nil {
                     self.page = nil
                     request(.page)

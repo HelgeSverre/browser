@@ -26,8 +26,9 @@ enum BookmarkLook {
         event?.modifierFlags.contains(.command) == true
     }
 
-    static func leading(of bookmark: Bookmark) -> Leading {
+    static func leading(of bookmark: Bookmark, image: NSImage? = nil) -> Leading {
         guard let url = bookmark.url else { return .icon(.folder) }
+        if let image { return .image(image) }
         return .letter(title(of: bookmark), hue(for: url))
     }
 }
@@ -95,10 +96,10 @@ final class BookmarkBarItem: NSView {
         addSubview(button)
     }
 
-    convenience init(_ bookmark: Bookmark) {
+    convenience init(_ bookmark: Bookmark, image: NSImage? = nil) {
         self.init(
             title: BookmarkLook.title(of: bookmark),
-            leading: BookmarkLook.leading(of: bookmark),
+            leading: BookmarkLook.leading(of: bookmark, image: image),
             kind: bookmark.url.map(Kind.link) ?? .folder
         )
     }
@@ -338,9 +339,12 @@ final class BookmarksBar: NSView {
     let folders: BookmarkFolderMenu
     private let rule = Separator()
 
-    init(bookmarks store: Store<BookmarkTree>) {
+    private let icons: PageIcons
+
+    init(bookmarks store: Store<BookmarkTree>, icons: PageIcons = PageIcons()) {
         self.store = store
-        folders = BookmarkFolderMenu(bookmarks: store)
+        self.icons = icons
+        folders = BookmarkFolderMenu(bookmarks: store, icons: icons)
         super.init(frame: .zero)
         rule.isHidden = true
         for view in [rule, empty, overflow, other] { addSubview(view) }
@@ -385,13 +389,22 @@ final class BookmarksBar: NSView {
 
     // MARK: Content
 
+    func refreshIcons() {
+        for (bookmark, view) in items {
+            view.button.leading = BookmarkLook.leading(
+                of: bookmark,
+                image: bookmark.url.flatMap { icons[$0] }
+            )
+        }
+    }
+
     private func reload() {
         // A list shows what its folder held when it opened.
         folders.close()
         for item in items { item.view.removeFromSuperview() }
         let tree = store.value
         items = tree.children(of: tree.bar).map { bookmark in
-            let view = BookmarkBarItem(bookmark)
+            let view = BookmarkBarItem(bookmark, image: bookmark.url.flatMap { icons[$0] })
             view.onPress = { [weak self, weak view] in
                 guard let self, let view else { return }
                 press(bookmark, view)
@@ -582,8 +595,11 @@ final class BookmarkFolderMenu {
     private(set) var levels: [Level] = []
     private var alignsToBottom = false
 
-    init(bookmarks store: Store<BookmarkTree>) {
+    private let icons: PageIcons
+
+    init(bookmarks store: Store<BookmarkTree>, icons: PageIcons = PageIcons()) {
         self.store = store
+        self.icons = icons
     }
 
     var isOpen: Bool { !levels.isEmpty }
@@ -604,7 +620,7 @@ final class BookmarkFolderMenu {
             guard let folder = tree.node(id), folder.isFolder else { return }
             level = makeLevel(folder: folder, tree: tree)
         case .items(let ids):
-            let rows = Self.rows(for: ids.compactMap(tree.node))
+            let rows = rows(for: ids.compactMap(tree.node))
             let list = ListPanel(rows, label: "More bookmarks", highlight: .hover, semantics: .menu)
             level = makeLevel(folder: nil, list: list)
         }
@@ -631,13 +647,13 @@ final class BookmarkFolderMenu {
 
     // MARK: Lists
 
-    private static func rows(for bookmarks: [Bookmark]) -> [ListItem] {
+    private func rows(for bookmarks: [Bookmark]) -> [ListItem] {
         bookmarks.enumerated().map { index, bookmark in
             .row(
                 ListRow(
                     id: bookmark.id,
                     title: BookmarkLook.title(of: bookmark),
-                    leading: BookmarkLook.leading(of: bookmark),
+                    leading: BookmarkLook.leading(of: bookmark, image: bookmark.url.flatMap { icons[$0] }),
                     showsDisclosure: bookmark.isFolder,
                     identifier: "bookmark-row-\(index + 1)"
                 )
@@ -647,7 +663,7 @@ final class BookmarkFolderMenu {
 
     private func makeLevel(folder: Bookmark, tree: BookmarkTree) -> Level {
         let children = tree.children(of: folder.id)
-        var rows = Self.rows(for: children)
+        var rows = rows(for: children)
         if rows.isEmpty {
             rows.append(.row(ListRow(id: Self.emptyRow, title: "Empty", isEnabled: false)))
         }

@@ -6,6 +6,7 @@ import Profile
 @MainActor
 final class Browser: NSObject, NSApplicationDelegate {
     private let session: BrowserSession
+    let icons = PageIcons()
     /// The user's settings, bookmarks and favorites. It is in memory unless `main()` chose a directory.
     let profile: UserProfile
     private(set) var windows: [BrowserWindow] = []

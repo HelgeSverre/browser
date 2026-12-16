@@ -19,6 +19,7 @@ final class AddressSuggestions {
     }
 
     var sources: () -> Sources = { Sources() }
+    var icons: PageIcons?
     /// A row was chosen with Return or the pointer. The panel has closed by then.
     var onActivate: (Suggestion) -> Void = { _ in }
     /// The panel opened or closed, or the highlight moved.
@@ -87,7 +88,7 @@ final class AddressSuggestions {
                 ListRow(
                     id: index,
                     title: suggestion.title,
-                    leading: .icon(suggestion.kind.icon),
+                    leading: leading(for: suggestion),
                     detail: suggestion.detail,
                     trailing: suggestion.kind.label,
                     identifier: "suggestion-\(index + 1)"
@@ -101,6 +102,17 @@ final class AddressSuggestions {
         let wasOpen = isOpen
         panel.show(relativeTo: anchor, gap: Space.x8, width: anchor.bounds.width)
         if isOpen != wasOpen { onChange() }
+    }
+
+    private func leading(for suggestion: Suggestion) -> Leading {
+        if suggestion.kind == .search { return .icon(.search) }
+        let url: URL? =
+            switch suggestion.target {
+            case .url(let url): url
+            case .tab(let id): tabAddresses[id]
+            }
+        if let url, let image = icons?[url] { return .image(image) }
+        return .letter(suggestion.title, url.map(BookmarkLook.hue) ?? TabStripView.hue(for: suggestion.title))
     }
 
     func close() {
@@ -139,16 +151,6 @@ final class AddressSuggestions {
 }
 
 extension Suggestion.Kind {
-    fileprivate var icon: Icon {
-        switch self {
-        case .openTab: .tabs
-        case .bookmark: .bookmark
-        case .history: .history
-        case .typedAddress: .forward
-        case .search: .search
-        }
-    }
-
     /// The kind as read by assistive technology.
     fileprivate var name: String {
         switch self {
@@ -168,6 +170,7 @@ extension BrowserWindow {
     /// Feed the address field from the tabs of `windows`, bookmarks and history,
     /// and open the one the user chooses.
     func connectSuggestions(among windows: @escaping @MainActor () -> [BrowserWindow], profile: UserProfile) {
+        address.suggestions.icons = icons
         address.suggestions.sources = { [weak self] in
             guard let self else { return AddressSuggestions.Sources() }
             // This window's tabs come first, each window's in strip order.

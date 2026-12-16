@@ -14,7 +14,9 @@ struct Resources: Sendable {
     }
 
     /// Resolve and group aliases before charging the per-document request budget.
-    mutating func fetch(_ references: Set<String>) async throws -> [String: Response] {
+    mutating func fetch(_ references: Set<String>, policy: ResourceRequestPolicy? = nil) async throws
+        -> [String: Response]
+    {
         try Task.checkCancellation()
         var pending: [URL: [String]] = [:]
         var urls: [URL] = []
@@ -35,7 +37,7 @@ struct Resources: Sendable {
             var available = maximumConcurrentRequests
             while true {
                 while available > 0, let url = next.next() {
-                    group.addTask { [self] in (url, try? await load(url)) }
+                    group.addTask { [self] in (url, try? await load(url, policy: policy)) }
                     available -= 1
                 }
                 guard let (url, response) = try await group.next() else { break }

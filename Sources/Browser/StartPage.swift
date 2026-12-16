@@ -489,6 +489,10 @@ final class StartPage: NSView {
         needsLayout = true
     }
 
+    func refreshIcons() {
+        for tile in tiles { tile.icon = host?.icons[tile.favorite.url] }
+    }
+
     private func show(_ favorites: [Favorite]) {
         guard favorites != self.favorites else { return }
         self.favorites = favorites
@@ -500,6 +504,7 @@ final class StartPage: NSView {
             return tile
         }
         favoritesRow.items = tiles
+        refreshIcons()
         needsLayout = true
     }
 
@@ -777,6 +782,14 @@ final class FavoriteTile: StartControl {
     let hue: Hue
     var onRemove: () -> Void = {}
     private let square = NSView()
+    private let picture = NSImageView()
+    var icon: NSImage? {
+        didSet {
+            picture.image = icon
+            picture.isHidden = icon == nil
+            square.isHidden = icon != nil
+        }
+    }
     private let letter = Label()
     private let label = Label(style: StartPageStyle.tileText)
 
@@ -792,6 +805,9 @@ final class FavoriteTile: StartControl {
         label.text = title
         for text in [letter, label] { text.setAccessibilityElement(false) }
         square.addSubview(letter)
+        picture.imageScaling = .scaleProportionallyUpOrDown
+        picture.setAccessibilityElement(false)
+        addSubview(picture)
         addSubview(square)
         addSubview(label)
         help = "\(title)\n\(favorite.url.absoluteString)"
@@ -807,6 +823,7 @@ final class FavoriteTile: StartControl {
             width: side,
             height: side
         )
+        picture.frame = square.frame
         let size = letter.fittingSize
         letter.frame = NSRect(
             x: ((side - size.width) / 2).rounded(),

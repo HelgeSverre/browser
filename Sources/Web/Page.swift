@@ -51,6 +51,7 @@ public final class Page {
         return inherited
     }
     public private(set) var images: [String: DecodedImage] = [:]
+    public private(set) var icon: CGImage?
     private var loadedFonts: [LoadedFont] = []
     public var fonts: [String: [Data]] {
         Dictionary(grouping: loadedFonts, by: \.family).mapValues { $0.map(\.data) }
@@ -158,28 +159,42 @@ public final class Page {
         return layout.paint(scroll: offset)
     }
 
+    /// Milestones of the current document, including its blocking resources.
+    /// A script navigation starts a new document and resets the count.
+    public enum LoadProgress: Int, Sendable {
+        case requesting, parsed, stylesLoaded, domReady, complete
+
+        public var fraction: Double { Double(rawValue) / Double(Self.complete.rawValue) }
+    }
+
+    public typealias ProgressHandler = @Sendable (LoadProgress) async -> Void
+
     public static func load(
         _ url: URL,
         source: NavigationSource = .direct,
         session: BrowserSession = BrowserSession(),
         scripting: Bool = true,
-        viewportWidth: Double = 0
+        viewportWidth: Double = 0,
+        progress: @escaping ProgressHandler = { _ in }
     ) async throws -> sending Page {
         var target = url
         var navigationSource = source
         let maximumScriptNavigations = 8
         for _ in 0...maximumScriptNavigations {
             try Task.checkCancellation()
+            await progress(.requesting)
             let page = try await loadDocument(
                 target,
                 source: navigationSource,
                 session: session,
                 scripting: scripting,
-                viewportWidth: viewportWidth
+                viewportWidth: viewportWidth,
+                progress: progress
             )
             try Task.checkCancellation()
             switch page.navigation {
             case .none:
+                await progress(.complete)
                 return page
             case .reload:
                 target = page.url
@@ -188,6 +203,7 @@ public final class Page {
                 if next.fragment != nil, next.hasSameDocumentURL(as: page.url) {
                     page.url = next
                     page.navigation = nil
+                    await progress(.complete)
                     return page
                 }
                 target = next
@@ -202,7 +218,8 @@ public final class Page {
         source: NavigationSource,
         session: BrowserSession,
         scripting: Bool,
-        viewportWidth: Double
+        viewportWidth: Double,
+        progress: @escaping ProgressHandler
     ) async throws -> sending Page {
         let response: Response
         if url.isFileURL {
@@ -219,11 +236,13 @@ public final class Page {
             navigationContext: response.navigationContext
         )
         page.viewportWidth = viewportWidth
+        await progress(.parsed)
         try await page.prepare(
             session: session,
             scripting: scripting,
             policyHeaders: response.headerValues(for: "Content-Security-Policy"),
-            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
+            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
+            progress: progress
         )
         return page
     }
@@ -233,6 +252,7 @@ public final class Page {
         scripting: Bool = true,
         policyHeaders: [String] = [],
         embedderPolicy: String? = nil,
+        progress: ProgressHandler = { _ in },
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
@@ -246,6 +266,7 @@ public final class Page {
             }
         )
         let fetched = try await resources.fetch(sheets)
+        await progress(.stylesLoaded)
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(
             documentURL: url,
@@ -334,6 +355,7 @@ public final class Page {
         try await runTask(using: bridge, session: session) {
             try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
         }
+        await progress(.domReady)
         try await loadAssets(using: &resources)
         try await runTask(using: bridge, session: session) {
             bridge?.readyState = .complete
@@ -341,6 +363,7 @@ public final class Page {
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
         }
         navigation = bridge?.location.takeRequest()
+        icon = try await loadIcon(using: &resources, policy: policy)
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
     }
 
@@ -615,7 +638,38 @@ public final class Page {
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }
 
-    private static func decode(_ data: Data) -> DecodedImage? {
+    private func loadIcon(using resources: inout Resources, policy: ScriptPolicy) async throws -> CGImage? {
+        // Equally suitable icons are tried in reverse tree order. Keep these optional
+        // requests inside the document's budget and out of page layout and diagnostics.
+        let boundary = policy.iconRequestPolicy
+        var tried = Set<URL>()
+        for link in document.descendants.reversed() where link.tag == "link" {
+            guard let rel = link["rel"] else { continue }
+            let tokens = rel.lowercased().split { " \t\n\r\u{c}".contains($0) }
+            guard tokens.contains("icon"),
+                let href = link["href"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !href.isEmpty, let target = URL(string: href, relativeTo: url)?.absoluteURL,
+                boundary.allows(target),
+                link["media"].map({ MediaQuery($0).matches(viewportWidth: viewportWidth) }) ?? true,
+                tried.insert(target).inserted
+            else { continue }
+            let files: [String: Response]
+            do {
+                files = try await resources.fetch([href], policy: boundary)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return nil
+            }
+            if let file = files[href], let image = Self.decode(file.data, maximumSide: 128) {
+                return image.bitmap
+            }
+            if tried.count == 4 { break }
+        }
+        return nil
+    }
+
+    private static func decode(_ data: Data, maximumSide: Int = 2048) -> DecodedImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = metadata[kCGImagePropertyPixelWidth] as? Int,
@@ -623,7 +677,6 @@ public final class Page {
             width > 0, height > 0, width <= 67_108_864 / height
         else { return nil }
         let bitmap: CGImage?
-        let maximumSide = 2048
         if max(width, height) > maximumSide {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
