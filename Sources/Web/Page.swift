@@ -270,13 +270,17 @@ public final class Page {
         viewportWidth: Double = 0,
         downloadFolder: URL? = nil,
         networkLog: NetworkLog? = nil,
+        isolation: isolated (any Actor)? = #isolation,
         progress: @escaping ProgressHandler = { _ in }
     ) async throws -> sending Page {
         var target = url
         var navigationSource = source
+        var attempt: NetworkLog.Navigation?
+        defer { attempt?.abort() }
         let maximumScriptNavigations = 8
         for _ in 0...maximumScriptNavigations {
             try Task.checkCancellation()
+            attempt = try networkLog?.beginNavigation(replacing: attempt)
             await progress(.requesting)
             let page = try await loadDocument(
                 target,
@@ -286,26 +290,31 @@ public final class Page {
                 viewportWidth: viewportWidth,
                 downloadFolder: downloadFolder,
                 progress: progress,
-                navigation: networkLog?.navigate()
+                navigation: attempt
             )
             try Task.checkCancellation()
             switch page.navigation {
-            case .none:
-                await progress(.complete)
-                return page
+            case .none: break
             case .reload:
                 target = page.url
                 navigationSource = .scriptReload
+                continue
             case .navigate(let next, _):
-                if next.fragment != nil, next.hasSameDocumentURL(as: page.url) {
-                    page.url = next
-                    page.navigation = nil
-                    await progress(.complete)
-                    return page
+                guard next.fragment != nil, next.hasSameDocumentURL(as: page.url) else {
+                    target = next
+                    navigationSource = .initiatedBy(page.url)
+                    continue
                 }
-                target = next
-                navigationSource = .initiatedBy(page.url)
+                page.url = next
+                page.navigation = nil
             }
+            await progress(.complete)
+            // Commit on the caller's executor after the final suspension, so
+            // a cancelled load cannot retire the page the caller still owns.
+            try Task.checkCancellation()
+            try attempt?.commit()
+            attempt = nil
+            return page
         }
         throw BrowserSessionError.tooManyRedirects
     }

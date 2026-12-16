@@ -15,8 +15,11 @@ extension ViewportTests {
         let tab = browser.openTab()
         defer { tab.close() }
         let document = URL(string: "https://example.test/start")!
+        let log = tab.viewport.networkLog
+        log.isRecording = true
         tab.open(document)
         await tab.loading?.value
+        let original = try #require(log.snapshot.first?.navigationID)
         tab.open(URL(string: "/bytes-data", relativeTo: document)!.absoluteURL, from: document)
         await tab.loading?.value
         #expect(tab.load == .idle)
@@ -30,6 +33,12 @@ extension ViewportTests {
             return
         }
         #expect(try Data(contentsOf: url) == Data([0, 1, 127, 255]))
+        let console = try #require(await tab.viewport.content.console)
+        _ = try await tab.viewport.content.evaluateConsole("fetch('/next')", in: console)
+        tab.viewport.resumePageTasks()
+        await tab.viewport.pageTasks?.value
+        #expect(log.snapshot.last?.kind == .fetch)
+        #expect(log.snapshot.last?.navigationID == original)
         let window = try #require(tab.host as? BrowserWindow)
         window.showDownloads(nil)
         let group = window.downloadsPanel.panel.surface

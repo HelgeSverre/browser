@@ -117,9 +117,9 @@ actor Content {
             viewportWidth: viewportWidth,
             downloadFolder: downloadFolder,
             networkLog: networkLog,
+            isolation: self,
             progress: progress
         )
-        try Task.checkCancellation()
         page?.close()
         page = loaded
         layout = nil
