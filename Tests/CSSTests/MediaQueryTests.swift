@@ -45,13 +45,40 @@ struct MediaQueryTests {
         }
     }
 
-    @Test("unknown and malformed conditions do not match")
-    func invalidConditions() {
+    @Test("unknown conditions retain their result through boolean combinations")
+    func unknownConditions() {
         #expect(!MediaQuery("(width 500px)").matches(viewportWidth: 800))
         #expect(!MediaQuery("(height >= 1px)").matches(viewportWidth: 800))
         #expect(!MediaQuery("(width >= 1qu)").matches(viewportWidth: 800))
-        #expect(!MediaQuery("(width >= 1px) or (width <= 1000px)").matches(viewportWidth: 800))
+        #expect(MediaQuery("(width 500px) or (min-width: 0)").matches(viewportWidth: 800))
         #expect(!MediaQuery("not (height >= 1px)").matches(viewportWidth: 800))
+    }
+
+    @Test("conditions only mix and and or through nested parentheses")
+    func conditionOperators() {
+        #expect(!MediaQuery("(min-width: 0) and (hover) or (pointer: coarse)").matches(viewportWidth: 800))
+        #expect(MediaQuery("((min-width: 0) and (hover)) or (pointer: coarse)").matches(viewportWidth: 800))
+        #expect(!MediaQuery("not ((min-width: 0) or (pointer: coarse))").matches(viewportWidth: 800))
+    }
+
+    @Test("a true branch applies an at-rule with an unknown sibling")
+    func unknownBranchCanBeEliminatedByOr() {
+        let node = Node(tag: "div", attributes: ["class": "tile"])
+        let sheet = StyleSheet(
+            ".tile { color: red } @media (width 500px) or (min-width: 0) { .tile { color: green } }",
+            viewportWidth: 320
+        )
+
+        #expect(sheet.style(for: sheet.match(node), inheriting: [:])["color"] == "green")
+    }
+
+    @Test("deeply nested conditions stop before exhausting the parser stack")
+    func nestingLimit() {
+        let shallow = String(repeating: "(", count: 8) + "min-width: 0" + String(repeating: ")", count: 8)
+        let deep = String(repeating: "(", count: 80) + "min-width: 0" + String(repeating: ")", count: 80)
+
+        #expect(MediaQuery(shallow).matches(viewportWidth: 320))
+        #expect(!MediaQuery(deep).matches(viewportWidth: 320))
     }
 
     @Test("stylesheet resize reuses parsed conditions and recalculates matching rules")
