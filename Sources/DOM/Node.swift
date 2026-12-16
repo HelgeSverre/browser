@@ -72,6 +72,14 @@ public final class Node: DOMEventTarget {
     /// Web-facing insertion checks happen before detaching the node. The HTML
     /// parser separately applies its tree-building and depth recovery rules.
     package func appendChild(_ child: Node) -> Bool {
+        guard canAppendChild(child) else { return false }
+        return append(child)
+    }
+
+    /// Validates a web-facing child insertion without changing either tree.
+    /// ParentNode methods use this to reject all invalid arguments before the
+    /// first child is moved or a text node is inserted.
+    package func canAppendChild(_ child: Node) -> Bool {
         guard child.tag != "#document" else { return false }
         if tag == "#document" {
             guard child.tag != "#text",
@@ -84,9 +92,10 @@ public final class Node: DOMEventTarget {
         var parent: Node? = self
         while let node = parent {
             remaining -= 1
+            if node === child { return false }
             parent = node.parent
         }
-        return child.fits(depth: remaining) && append(child)
+        return child.fits(depth: remaining)
     }
 
     private func fits(depth: Int) -> Bool {
@@ -180,7 +189,7 @@ public final class Node: DOMEventTarget {
                 data = newValue
                 return
             }
-            children.forEach { $0.parent = nil }
+            for child in children { child.parent = nil }
             children.removeAll(keepingCapacity: true)
             if !newValue.isEmpty {
                 append(Node(tag: "#text", data: newValue))
