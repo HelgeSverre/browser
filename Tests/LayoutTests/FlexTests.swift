@@ -145,6 +145,75 @@ struct FlexTests {
         #expect(second.minY == first.maxY)
     }
 
+    @Test("an auto-height column uses its items' natural main sizes")
+    func autoHeightColumn() {
+        let document = Node(tag: "#document")
+        let body = Node(tag: "body")
+        let flex = Node(tag: "div", attributes: ["id": "flex"])
+        let first = Node(tag: "div", attributes: ["id": "first"])
+        let second = Node(tag: "div", attributes: ["id": "second"])
+        let following = Node(tag: "div", attributes: ["id": "following"])
+        document.append(body)
+        body.append(flex)
+        flex.append(first)
+        flex.append(second)
+        body.append(following)
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                #flex { display:flex; flex-direction:column; width:120px; row-gap:8px }
+                #first { height:20px }
+                #second { height:18px; flex-basis:50% }
+                #following { height:10px }
+                """,
+            viewport: CGSize(width: 500, height: 300)
+        )
+        let firstFrame = frame(of: first, in: result)
+        let secondFrame = frame(of: second, in: result)
+        let flexFrame = frame(of: flex, in: result)
+        let followingFrame = frame(of: following, in: result)
+        #expect(firstFrame.height == 20)
+        #expect(secondFrame.height == 18)
+        #expect(secondFrame.minY - firstFrame.maxY == 8)
+        #expect(flexFrame.height == 46)
+        #expect(followingFrame.minY == flexFrame.maxY)
+    }
+
+    @Test("nested auto-height columns preserve wrapped text and later flow")
+    func nestedAutoHeightColumns() {
+        let document = Node(tag: "#document")
+        let body = Node(tag: "body")
+        let outer = Node(tag: "div", attributes: ["id": "outer"])
+        let nested = Node(tag: "div", attributes: ["id": "nested"])
+        let text = Node(tag: "#text", data: "several ordinary words wrap here")
+        let tail = Node(tag: "div", attributes: ["id": "tail"])
+        let following = Node(tag: "div", attributes: ["id": "following"])
+        document.append(body)
+        body.append(outer)
+        outer.append(nested)
+        nested.append(text)
+        outer.append(tail)
+        body.append(following)
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                #outer { display:flex; flex-direction:column; width:70px; row-gap:7px }
+                #nested { display:flex; flex-direction:column; flex-basis:50%; font-size:16px }
+                #tail { height:9px }
+                #following { height:10px }
+                """,
+            viewport: CGSize(width: 500, height: 300)
+        )
+        let nestedFrame = frame(of: nested, in: result)
+        let tailFrame = frame(of: tail, in: result)
+        let outerFrame = frame(of: outer, in: result)
+        let followingFrame = frame(of: following, in: result)
+        #expect(nestedFrame.height > 16)
+        #expect(tailFrame.minY - nestedFrame.maxY == 7)
+        #expect(outerFrame.height == nestedFrame.height + tailFrame.height + 7)
+        #expect(followingFrame.minY == outerFrame.maxY)
+    }
+
     @Test("align-items center aligns cross-axis boxes")
     func alignItems() {
         let fixture = flexFixture(

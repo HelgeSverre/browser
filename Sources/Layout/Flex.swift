@@ -11,6 +11,7 @@ extension Engine {
         let direction = normalizedFlexDirection(box["flex-direction"])
         let isColumn = direction == "column" || direction == "column-reverse"
         let isReverse = direction == "row-reverse" || direction == "column-reverse"
+        let mainIsDefinite = !isColumn || height != nil
         let availableMain = max(0, isColumn ? (height ?? 0) : width)
         let availableCross = max(0, isColumn ? width : (height ?? 0))
         let definiteCross = isColumn ? true : height != nil
@@ -71,6 +72,7 @@ extension Engine {
                 basis: items[index].box["flex-basis"].isEmpty
                     ? shorthand.basis : items[index].box["flex-basis"],
                 isColumn: isColumn,
+                mainIsDefinite: mainIsDefinite,
                 availableMain: availableMain,
                 cross: availableCross
             )
@@ -86,10 +88,16 @@ extension Engine {
         }
 
         let wrap = box["flex-wrap"].lowercased()
-        let shouldWrap = wrap == "wrap" || wrap == "wrap-reverse"
+        let shouldWrap = mainIsDefinite && (wrap == "wrap" || wrap == "wrap-reverse")
         var lines = makeFlexLines(items, availableMain: availableMain, gap: gap, shouldWrap: shouldWrap)
         for lineIndex in lines.indices {
-            resolveFlexibleLengths(&lines[lineIndex], availableMain: availableMain, gap: gap)
+            if mainIsDefinite {
+                resolveFlexibleLengths(&lines[lineIndex], availableMain: availableMain, gap: gap)
+            } else {
+                for itemIndex in lines[lineIndex].items.indices {
+                    lines[lineIndex].items[itemIndex].target = lines[lineIndex].items[itemIndex].hypothetical
+                }
+            }
             layoutFlexItems(
                 &lines[lineIndex],
                 in: box,
@@ -98,6 +106,8 @@ extension Engine {
                 containerHeight: height
             )
         }
+
+        let usedMain = mainIsDefinite ? availableMain : totalFlexMain(lines, gap: gap)
 
         let crossGap = flexGap(box, vertical: !isColumn, basis: availableCross)
         let naturalCross = trackTotal(lines.map(\.cross), gap: crossGap)
@@ -116,7 +126,7 @@ extension Engine {
                 box: box,
                 isColumn: isColumn,
                 reverse: isReverse,
-                availableMain: availableMain,
+                availableMain: usedMain,
                 lineCrossStart: lines[lineIndex].crossStart,
                 lineCrossSize: lines[lineIndex].cross,
                 gap: gap
@@ -128,7 +138,7 @@ extension Engine {
             isColumn: isColumn
         )
 
-        return isColumn ? max(0, height ?? totalFlexMain(lines, gap: gap)) : usedCross
+        return isColumn ? max(0, height ?? usedMain) : usedCross
     }
     static func distributeContent(
         _ rawAlignment: String,
@@ -243,15 +253,24 @@ extension Engine {
         _ box: Box,
         basis rawBasis: String,
         isColumn: Bool,
+        mainIsDefinite: Bool,
         availableMain: Double,
         cross: Double
     ) -> Double {
         let basis = rawBasis.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !basis.isEmpty, basis != "auto", basis != "content" {
+        if !basis.isEmpty, basis != "auto", basis != "content",
+            mainIsDefinite || !basis.contains("%")
+        {
             if let resolved = box.length(basis, availableMain) { return max(0, resolved) }
         }
         let mainName = isColumn ? "height" : "width"
-        if let explicit = box.value(mainName, availableMain) { return max(0, explicit) }
+        if let explicit = box.dimension(
+            mainName,
+            availableMain,
+            percentagesAreAuto: !mainIsDefinite
+        ) {
+            return max(0, explicit)
+        }
         // `intrinsic` returns the border-box width. This is a useful and stable
         // approximation for automatic bases until independent intrinsic sizing
         // becomes available for the block axis.
