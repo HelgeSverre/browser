@@ -24,7 +24,7 @@ extension Board {
                 chip: "JS",
                 runs: [LogRun("Uncaught RangeError, lines closed")],
                 trailing: "app.js:57",
-                lines: [[LogRun("at start "), LogRun("(app.js:57:3)", .tertiary)]]
+                lines: [LogLine([LogRun("at start "), LogRun("(app.js:57:3)", .tertiary)])]
             ),
             LogEntry(
                 id: 5,
@@ -33,8 +33,8 @@ extension Board {
                 runs: [LogRun("Uncaught TypeError, lines open")],
                 trailing: "app.js:42",
                 lines: [
-                    [LogRun("at formatPrice "), LogRun("(app.js:42:18)", .tertiary)],
-                    [LogRun("at render "), LogRun("(app.js:77:5)", .tertiary)],
+                    LogLine([LogRun("at formatPrice "), LogRun("(app.js:42:18)", .tertiary)]),
+                    LogLine([LogRun("at render "), LogRun("(app.js:77:5)", .tertiary)]),
                 ]
             ),
             LogEntry(

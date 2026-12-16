@@ -246,7 +246,7 @@ struct LogComponentTests {
     @Test func aRowGrowsByWholeLinesForWrappedTextAndForTheLinesUnderIt() throws {
         let row = LogListStyle.rowHeight
         let long = String(repeating: "wrapping words ", count: 12)
-        let stack = [[LogRun("at first")], [LogRun("at second")]]
+        let stack = [LogLine([LogRun("at first")]), LogLine([LogRun("at second")])]
         let list = list(
             [
                 LogEntry(id: 1, runs: [LogRun("short")]),
@@ -282,6 +282,41 @@ struct LogComponentTests {
         #expect(list.isExpanded(1))
     }
 
+    @Test func anOwnerDecidesTheDisclosureOfARowAndHearsPressesOnItsLines() throws {
+        let row = LogListStyle.rowHeight
+        let closed = LogEntry(id: 1, kind: .result, runs: [LogRun("Cart")], disclosure: .closed)
+        let list = list([closed], height: 300)
+        var presses: [String] = []
+        list.onToggle = { entry, line in presses.append("\(entry.base) \(line.map { "\($0.base)" } ?? "-")") }
+        var element = try #require(list.accessibilityChildren()?.first as? NSView)
+        #expect(!element.isAccessibilityExpanded())
+        #expect(element.accessibilityCustomActions() == nil)
+        #expect(element.accessibilityPerformPress())
+        #expect(presses == ["1 -"])
+        // The list does not open such a row by itself.
+        list.setExpanded(true, for: 1)
+        #expect(try #require(list.frame(ofEntry: 1)).height == row)
+
+        var open = closed
+        open.disclosure = .open
+        open.lines = [
+            LogLine([LogRun("total: 148.5")]),
+            LogLine([LogRun("▸ items: Array(2)")], id: "items", name: "items"),
+            LogLine([LogRun("0: 1")], depth: 1),
+        ]
+        list.entries = [open]
+        element = try #require(list.accessibilityChildren()?.first as? NSView)
+        #expect(element.isAccessibilityExpanded())
+        #expect(try #require(list.frame(ofEntry: 1)).height == row + 3 * CodeText.lineHeight)
+        #expect(element.accessibilityValue() as? String == "Cart\ntotal: 148.5\n▸ items: Array(2)\n0: 1")
+        // Only a line with an id can be pressed, by the action named after it.
+        let actions = try #require(element.accessibilityCustomActions())
+        #expect(actions.map(\.name) == ["Toggle items"])
+        #expect(actions[0].handler?() == true)
+        #expect(element.accessibilityPerformPress())
+        #expect(presses == ["1 -", "1 items", "1 -"])
+    }
+
     @Test func theListIsAListOfTextRowsThatReadKindSourceAndText() throws {
         let list = list(
             [
@@ -293,7 +328,7 @@ struct LogComponentTests {
                     chip: "Network",
                     runs: [LogRun("GET "), LogRun("example.org/items", .primary), LogRun(" failed")],
                     count: 4,
-                    lines: [[LogRun("at load "), LogRun("(a.js:9:2)", .tertiary)]]
+                    lines: [LogLine([LogRun("at load "), LogRun("(a.js:9:2)", .tertiary)])]
                 ),
                 LogEntry(id: 3, identifier: "row.3", kind: .plain, kindName: "Debug", runs: [LogRun("x")]),
             ]
@@ -472,6 +507,92 @@ struct LogComponentTests {
         #expect(send(up))
         #expect(field.text == "items.length")
         #expect(!send(#selector(NSResponder.cancelOperation(_:))))
+    }
+
+    @Test(
+        arguments: [
+            ("document.qu", 11, "querySelector", "document.querySelector", 22),
+            ("document.", 9, "body", "document.body", 13),
+            ("ite", 3, "items", "items", 5),
+            ("a + $va - 1", 7, "$value", "a + $value - 1", 10),
+            ("x", 40, "xs", "xs", 2),
+            ("f(", 2, "arg", "f(arg", 5),
+        ]
+    )
+    func aCompletionReplacesTheWordBeforeTheCaret(
+        text: String,
+        caret: Int,
+        name: String,
+        completed: String,
+        end: Int
+    ) {
+        let result = PromptField.completing(text, caret: caret, with: name)
+        #expect(result.text == completed)
+        #expect(result.caret == end)
+    }
+
+    @Test func thePromptOffersCompletionsAboveItAndTabTakesOne() throws {
+        _ = NSApplication.shared
+        let field = PromptField(placeholder: "Run", label: "Run code")
+        field.automationIdentifier = "prompt"
+        var queries: [String] = []
+        var submitted: [String] = []
+        field.onCompletionQuery = { queries.append($0) }
+        field.onSubmit = { submitted.append($0) }
+        field.shiftIsDown = { false }
+        let editor = try editing(field)
+        func send(_ selector: Selector) -> Bool {
+            field.control(field.editor, textView: editor, doCommandBy: selector)
+        }
+        let up = #selector(NSResponder.moveUp(_:))
+        let down = #selector(NSResponder.moveDown(_:))
+        let tab = #selector(NSResponder.insertTab(_:))
+        let escape = #selector(NSResponder.cancelOperation(_:))
+
+        // Without a list Tab and Escape are left to the window.
+        #expect(!send(tab) && !send(escape))
+        type("document.qu", into: field, editor)
+        #expect(queries == ["document.qu"])
+        field.showCompletions(["querySelector", "querySelectorAll", "queryCommandEnabled"])
+        #expect(field.completions.count == 3 && field.highlightedCompletion == 0)
+        #expect(field.completionList.accessibilityLabel() == "Completions")
+        #expect(field.completionList.accessibilityIdentifier() == "prompt.completions")
+        let rows = try #require(field.completionList.accessibilityChildren() as? [NSView])
+        #expect(
+            rows.map { $0.accessibilityLabel() } == [
+                "querySelector", "querySelectorAll", "queryCommandEnabled",
+            ]
+        )
+        #expect(rows.map { $0.accessibilityIdentifier() }.first == "prompt.completion.0")
+        // The arrows move through the list, round its ends, in place of the history.
+        #expect(send(up))
+        #expect(field.highlightedCompletion == 2)
+        #expect(send(down) && send(down))
+        #expect(field.highlightedCompletion == 1)
+        #expect(field.text == "document.qu")
+        #expect(send(tab))
+        #expect(field.text == "document.querySelectorAll")
+        #expect(editor.selectedRange().location == 25)
+        #expect(field.completions.isEmpty)
+
+        // Escape closes the list and keeps the text; typing on closes it and asks again.
+        field.showCompletions(["a"])
+        #expect(send(escape))
+        #expect(field.completions.isEmpty && field.text == "document.querySelectorAll")
+        field.showCompletions(["a"])
+        type("document.querySelectorAll(", into: field, editor)
+        #expect(field.completions.isEmpty)
+        #expect(queries.last == "document.querySelectorAll(")
+        // Return submits what is typed and closes the list.
+        field.showCompletions(["a"])
+        #expect(send(#selector(NSResponder.insertNewline(_:))))
+        #expect(submitted == ["document.querySelectorAll("] && field.completions.isEmpty)
+        // No names, and a field that cannot run anything, show no list.
+        field.showCompletions([])
+        #expect(field.completions.isEmpty)
+        field.disabledReason = "Not available"
+        field.showCompletions(["a"])
+        #expect(field.completions.isEmpty)
     }
 
     @Test func aPromptThatCannotRunAnythingIsDisabledAndSaysWhy() throws {

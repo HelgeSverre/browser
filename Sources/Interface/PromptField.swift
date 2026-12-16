@@ -90,6 +90,10 @@ public enum PromptFieldStyle {
     public static var hintFont: NSFont { NSFont.systemFont(ofSize: 11) }
     /// The most lines the field grows to before its text scrolls.
     public static let maximumLines = 6
+    public static let completionWidth: CGFloat = 260
+    public static let completionGap = Space.x4
+    /// The most completions offered at once.
+    public static let maximumCompletions = 8
 
     /// The glow of the focused field: the accent at the alpha the design gives a selection.
     public static func selection(_ theme: Theme) -> RGBA {
@@ -117,6 +121,10 @@ public enum PromptFieldStyle {
 /// Return submits, Shift-Return starts a new line, and the vertical arrows step through what was
 /// submitted before. A field that cannot run anything is disabled and says why in place of its
 /// placeholder.
+///
+/// An owner that can complete what is being typed sets `onCompletionQuery` and answers with
+/// `showCompletions`. The names show in a list above the field: the vertical arrows then move
+/// through them, Tab takes the highlighted one and Escape closes the list.
 public final class PromptField: KitView, NSTextFieldDelegate {
     public var text: String {
         get { editor.stringValue }
@@ -175,6 +183,20 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     /// Called when the text needs another height.
     public var onHeightChange: (() -> Void)?
 
+    /// Called after each edit with the text before the caret.
+    public var onCompletionQuery: ((String) -> Void)?
+    /// The names offered for the word before the caret. Empty while no list shows.
+    public private(set) var completions: [String] = []
+    public private(set) var highlightedCompletion = 0
+    /// The list the completions show in.
+    public let completionList = ListPanel(label: "Completions", highlight: .accent)
+    private lazy var completionPanel: PopoverPanel = {
+        let panel = PopoverPanel(content: completionList, mode: .passive)
+        panel.label = "Completions"
+        panel.onDismiss = { [weak self] in self?.completions = [] }
+        return panel
+    }()
+
     /// The system field that holds the text and takes keyboard focus.
     public let editor: NSTextField
 
@@ -213,7 +235,9 @@ public final class PromptField: KitView, NSTextFieldDelegate {
         hintLabel.fontOverride = PromptFieldStyle.hintFont
         hintLabel.text = hint
         hintLabel.takesPointer = false
+        // The hint is decoration: neither the label nor its cell is met by assistive technology.
         hintLabel.setAccessibilityElement(false)
+        hintLabel.cell?.setAccessibilityElement(false)
         chrome.setAccessibilityElement(false)
         for view in [glow, chrome, mark, field, hintLabel] as [NSView] { addSubview(view) }
         setAccessibilityElement(false)
@@ -333,6 +357,79 @@ public final class PromptField: KitView, NSTextFieldDelegate {
 
     public override func accessibilityIdentifier() -> String { editor.accessibilityIdentifier() }
 
+    // MARK: Completion
+
+    /// The text with the word that ends at `caret` replaced by `name`, and where the caret then is.
+    /// A word is letters, digits, `_` and `$`; after a dot it is empty and the name is put in.
+    public static func completing(_ text: String, caret: Int, with name: String) -> (text: String, caret: Int)
+    {
+        let content = text as NSString
+        let end = min(max(0, caret), content.length)
+        var start = end
+        let word = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_$"))
+        while start > 0, let scalar = Unicode.Scalar(content.character(at: start - 1)), word.contains(scalar)
+        {
+            start -= 1
+        }
+        let result = content.replacingCharacters(
+            in: NSRange(location: start, length: end - start),
+            with: name
+        )
+        return (result, start + (name as NSString).length)
+    }
+
+    /// Offer names for the word before the caret, in a list above the field. None closes the list.
+    public func showCompletions(_ names: [String]) {
+        guard isEnabled, window != nil, !names.isEmpty else { return hideCompletions() }
+        completions = Array(names.prefix(PromptFieldStyle.maximumCompletions))
+        highlightedCompletion = 0
+        let owner = automationIdentifier
+        completionList.automationIdentifier = owner.map { "\($0).completions" }
+        completionList.items = completions.enumerated().map { index, name in
+            .row(ListRow(id: index, title: name, identifier: owner.map { "\($0).completion.\(index)" }))
+        }
+        completionList.highlightedID = 0
+        completionList.onActivate = { [weak self] id in
+            guard let self, let index = id.base as? Int else { return }
+            highlightedCompletion = index
+            acceptCompletion()
+        }
+        completionPanel.show(
+            relativeTo: self,
+            rect: NSRect(x: textX, y: 0, width: 1, height: bounds.height),
+            edge: .above,
+            gap: PromptFieldStyle.completionGap,
+            width: PromptFieldStyle.completionWidth
+        )
+    }
+
+    public func hideCompletions() {
+        completions = []
+        if completionPanel.isShown { completionPanel.dismiss() }
+    }
+
+    private func moveCompletion(by delta: Int) {
+        guard !completions.isEmpty else { return }
+        highlightedCompletion = (highlightedCompletion + delta + completions.count) % completions.count
+        completionList.highlightedID = highlightedCompletion
+    }
+
+    /// Put the highlighted name in place of the word before the caret. False when no list shows.
+    @discardableResult public func acceptCompletion() -> Bool {
+        guard completions.indices.contains(highlightedCompletion) else { return false }
+        let name = completions[highlightedCompletion]
+        let textView = editor.currentEditor() as? NSTextView
+        let caret = textView?.selectedRange().location ?? (editor.stringValue as NSString).length
+        let completed = Self.completing(editor.stringValue, caret: caret, with: name)
+        hideCompletions()
+        text = completed.text
+        if let textView {
+            if textView.string != completed.text { textView.string = completed.text }
+            textView.setSelectedRange(NSRange(location: completed.caret, length: 0))
+        }
+        return true
+    }
+
     // A press beside the text is kept here and gives the field the keyboard.
     public override func mouseDown(with event: NSEvent) { focus() }
 
@@ -347,13 +444,24 @@ public final class PromptField: KitView, NSTextFieldDelegate {
         onHeightChange?()
     }
 
-    public func controlTextDidChange(_ notification: Notification) { textDidChange() }
+    public func controlTextDidChange(_ notification: Notification) {
+        textDidChange()
+        hideCompletions()
+        guard let onCompletionQuery else { return }
+        let content = editor.stringValue as NSString
+        let caret = (editor.currentEditor() as? NSTextView)?.selectedRange().location ?? content.length
+        onCompletionQuery(content.substring(to: min(caret, content.length)))
+    }
 
-    public func controlTextDidEndEditing(_ notification: Notification) { isFocused = false }
+    public func controlTextDidEndEditing(_ notification: Notification) {
+        isFocused = false
+        hideCompletions()
+    }
 
     /// Submits the text as Return does. Blank text is left alone.
     public func submit() {
         let entered = editor.stringValue
+        hideCompletions()
         guard isEnabled, !entered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         history.record(entered)
         text = ""
@@ -370,6 +478,24 @@ public final class PromptField: KitView, NSTextFieldDelegate {
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         let content = textView.string as NSString
         let caret = textView.selectedRange().location
+        if !completions.isEmpty {
+            // While the list shows, the arrows, Tab and Escape belong to it.
+            switch selector {
+            case #selector(NSResponder.moveUp(_:)):
+                moveCompletion(by: -1)
+                return true
+            case #selector(NSResponder.moveDown(_:)):
+                moveCompletion(by: 1)
+                return true
+            case #selector(NSResponder.insertTab(_:)):
+                return acceptCompletion()
+            case #selector(NSResponder.cancelOperation(_:)):
+                hideCompletions()
+                return true
+            default:
+                break
+            }
+        }
         switch selector {
         case #selector(NSResponder.insertNewline(_:)):
             if shiftIsDown() {

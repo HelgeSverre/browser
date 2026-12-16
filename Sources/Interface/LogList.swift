@@ -17,6 +17,31 @@ public struct LogRun: Hashable, Sendable {
     }
 }
 
+/// A line under a message: a frame of a stack, or a property of a value.
+public struct LogLine: Hashable {
+    public var runs: [LogRun]
+    /// How many steps the line is set in beyond the first, as for a property of a property.
+    public var depth: Int
+    /// Set for a line that can be pressed, which the list then reports with this.
+    public var id: AnyHashable?
+    /// What the line is called in the action assistive technology is offered for pressing it.
+    public var name: String?
+
+    public init(_ runs: [LogRun], depth: Int = 0, id: AnyHashable? = nil, name: String? = nil) {
+        self.runs = runs
+        self.depth = depth
+        self.id = id
+        self.name = name
+    }
+
+    public var text: String { runs.map(\.text).joined() }
+}
+
+/// Whether the lines under a message show.
+public enum LogDisclosure: Sendable, CaseIterable {
+    case closed, open
+}
+
 /// One row of a `LogList`.
 public struct LogEntry: Hashable {
     public enum Kind: Sendable, CaseIterable {
@@ -53,7 +78,11 @@ public struct LogEntry: Hashable {
     /// The place in the source, drawn at the trailing edge.
     public var trailing: String?
     /// Lines under the text, such as a stack, that the row shows while it is open.
-    public var lines: [[LogRun]]
+    public var lines: [LogLine]
+    /// Nil leaves opening and closing to the list, which shows `lines` while the row is open. When
+    /// set, the owner decides: the row shows this mark and whatever lines it is given, and a press
+    /// is reported through `LogList.onToggle`.
+    public var disclosure: LogDisclosure?
 
     public init(
         id: AnyHashable,
@@ -64,7 +93,8 @@ public struct LogEntry: Hashable {
         runs: [LogRun],
         count: Int = 1,
         trailing: String? = nil,
-        lines: [[LogRun]] = []
+        lines: [LogLine] = [],
+        disclosure: LogDisclosure? = nil
     ) {
         self.id = id
         self.identifier = identifier
@@ -75,6 +105,7 @@ public struct LogEntry: Hashable {
         self.count = count
         self.trailing = trailing
         self.lines = lines
+        self.disclosure = disclosure
     }
 
     public var text: String { runs.map(\.text).joined() }
@@ -220,6 +251,10 @@ public final class LogList: KitView {
         ListScrolling.maximumOffset(content: contentHeight, viewport: bounds.height)
     }
 
+    /// Called for a press on a row whose owner decides its disclosure, with nil, and for a press on
+    /// a line that has an id, with that id.
+    public var onToggle: ((AnyHashable, AnyHashable?) -> Void)?
+
     private var rows: [Row] = []
     private var collapsed: Set<AnyHashable> = []
     private var offset: CGFloat = 0
@@ -282,8 +317,11 @@ public final class LogList: KitView {
     /// Whether a row with lines under it shows them. Rows start open.
     public func isExpanded(_ id: AnyHashable) -> Bool { !collapsed.contains(id) }
 
+    /// Opens or closes a row whose disclosure the list keeps. Other rows are left alone.
     public func setExpanded(_ expanded: Bool, for id: AnyHashable) {
-        guard let row = rows.first(where: { $0.entry.id == id }), !row.entry.lines.isEmpty else { return }
+        guard let row = rows.first(where: { $0.entry.id == id }), !row.entry.lines.isEmpty,
+            row.entry.disclosure == nil
+        else { return }
         if expanded { collapsed.remove(id) } else { collapsed.insert(id) }
         row.isOpen = expanded
         needsLayout = true
@@ -412,9 +450,21 @@ public final class LogList: KitView {
 
     public override func mouseUp(with event: NSEvent) {
         defer { pressedID = nil }
-        guard let id = row(at: convert(event.locationInWindow, from: nil))?.entry.id, id == pressedID
-        else { return }
-        setExpanded(!isExpanded(id), for: id)
+        let point = convert(event.locationInWindow, from: nil)
+        guard let row = row(at: point), row.entry.id == pressedID else { return }
+        press(row, line: row.line(at: convert(point, to: row)))
+    }
+
+    /// A press on a row, or on one of the lines under it.
+    fileprivate func press(_ row: Row, line: LogLine? = nil) {
+        let id = row.entry.id
+        if let lineID = line?.id {
+            onToggle?(id, lineID)
+        } else if row.entry.disclosure != nil {
+            onToggle?(id, nil)
+        } else {
+            setExpanded(!isExpanded(id), for: id)
+        }
     }
 
     // MARK: Look
@@ -487,7 +537,18 @@ public final class LogList: KitView {
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-        private var showsLines: Bool { isOpen && !entry.lines.isEmpty }
+        private var showsLines: Bool { !entry.lines.isEmpty && (entry.disclosure != nil || isOpen) }
+
+        /// The mark before the text: the owner's, or the list's own for a row with lines.
+        private var mark: LogDisclosure? {
+            entry.disclosure ?? (entry.lines.isEmpty ? nil : isOpen ? .open : .closed)
+        }
+
+        /// The line under the message at a point in the row.
+        func line(at point: NSPoint) -> LogLine? {
+            guard showsLines, let frames = measured?.geometry.lines else { return nil }
+            return zip(entry.lines, frames).first { $0.1.minY <= point.y && point.y < $0.1.maxY }?.0
+        }
 
         private func configure() {
             chip.text = entry.chip ?? ""
@@ -527,15 +588,15 @@ public final class LogList: KitView {
                 return result
             }
             var first = entry.runs
-            if !entry.lines.isEmpty {
-                first.insert(
-                    LogRun(isOpen ? LogListStyle.openMark : LogListStyle.closedMark, .tertiary),
-                    at: 0
-                )
+            if let mark {
+                let glyph = mark == .open ? LogListStyle.openMark : LogListStyle.closedMark
+                first.insert(LogRun(glyph, .tertiary), at: 0)
             }
             text.attributedStringValue = string(first)
             if showsLines {
-                for (line, runs) in zip(lines, entry.lines) { line.attributedStringValue = string(runs) }
+                for (label, line) in zip(lines, entry.lines) {
+                    label.attributedStringValue = string(line.runs)
+                }
             }
         }
 
@@ -595,10 +656,10 @@ public final class LogList: KitView {
                 height: style.tagHeight
             )
             var y = top + textHeight
-            let lineX = contentX + style.lineIndent
-            let lineWidth = max(0, contentEnd - lineX)
-            let lineFrames = lines.map { line in
-                let height = line.height(forTextWidth: lineWidth)
+            let lineFrames = zip(lines, entry.lines).map { label, line in
+                let lineX = contentX + style.lineIndent * CGFloat(line.depth + 1)
+                let lineWidth = max(0, contentEnd - lineX)
+                let height = label.height(forTextWidth: lineWidth)
                 defer { y += height }
                 return NSRect(
                     x: lineX - Label.inset,
@@ -658,16 +719,29 @@ public final class LogList: KitView {
 
         /// The text, with the lines under it whether or not they show.
         override func accessibilityValue() -> Any? {
-            ([entry.text] + entry.lines.map { $0.map(\.text).joined() }).joined(separator: "\n")
+            ([entry.text] + entry.lines.map(\.text)).joined(separator: "\n")
         }
 
-        override func isAccessibilityExpanded() -> Bool { showsLines }
+        override func isAccessibilityExpanded() -> Bool { mark == .open }
 
         /// Opens or closes the lines under the message.
         override func accessibilityPerformPress() -> Bool {
-            guard !entry.lines.isEmpty, let list = superview as? LogList else { return false }
-            list.setExpanded(!isOpen, for: entry.id)
+            guard mark != nil, let list = superview as? LogList else { return false }
+            list.press(self)
             return true
+        }
+
+        /// One action for each line under the message that can itself be pressed.
+        override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+            guard showsLines else { return nil }
+            let actions = entry.lines.filter { $0.id != nil }.map { line in
+                NSAccessibilityCustomAction(name: "Toggle \(line.name ?? line.text)") { [weak self] in
+                    guard let self, let list = superview as? LogList else { return false }
+                    list.press(self, line: line)
+                    return true
+                }
+            }
+            return actions.isEmpty ? nil : actions
         }
     }
 
