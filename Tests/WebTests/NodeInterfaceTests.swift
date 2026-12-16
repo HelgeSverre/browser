@@ -207,4 +207,56 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "ok")
     }
+
+    @Test func metaStringsReflectLiveAttributesAndQueueMutations() async throws {
+        let page = Page(
+            html: """
+                <meta name="sample" content="first"><script>
+                  const item = document.querySelector("meta");
+                  const other = document.createElement("META");
+                  const initial = item.name === "sample" && item.content === "first" && other.content === "";
+                  item.setAttribute("content", "next");
+                  const changed = item.content === "next";
+                  item.removeAttribute("content");
+                  const observer = new MutationObserver(() => {});
+                  observer.observe(other, {attributes: true});
+                  other.httpEquiv = "sample";
+                  other.content = {toString() { return "converted" }};
+                  other.media = null;
+                  if (initial && changed && item.content === "" && other.getAttribute("http-equiv") === "sample" &&
+                      other.getAttribute("content") === "converted" && other.getAttribute("media") === "null")
+                    document.title = observer.takeRecords().map(r => r.attributeName).join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "http-equiv,content,media")
+    }
+
+    @Test func metaAccessorsRequireGenuineMetaElements() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const proto = HTMLMetaElement.prototype;
+                  const descriptor = Object.getOwnPropertyDescriptor(proto, "content");
+                  const meta = document.createElement("meta"), other = document.createElement("p");
+                  const checks = [
+                    () => descriptor.get.call(Object.create(proto)),
+                    () => descriptor.set.call(other, "value"),
+                    () => { meta.content = Symbol(); }
+                  ];
+                  if (meta instanceof HTMLMetaElement && Object.getPrototypeOf(proto) === HTMLElement.prototype &&
+                      !("content" in other) && checks.every(check => {
+                        try { check() } catch (error) { return error instanceof TypeError; }
+                      }) && !meta.hasAttribute("content")) document.title = Object.prototype.toString.call(meta);
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "[object HTMLMetaElement]")
+    }
 }
