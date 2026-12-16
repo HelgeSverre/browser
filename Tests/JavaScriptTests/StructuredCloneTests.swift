@@ -13,7 +13,7 @@ struct StructuredCloneTests {
             const bytes = new Uint8Array([9, 8, 7, 6]);
             const tail = bytes.subarray(1, 3);
             const data = new DataView(bytes.buffer, 2, 2);
-            [tail, data, bytes.buffer, tail, bytes]
+            [tail, data, bytes.buffer, tail, bytes, new Int32Array(bytes.buffer), new Uint8ClampedArray(bytes.buffer)]
             """
         )
         let clone = try sender.serializeStructuredClone(source)
@@ -22,10 +22,12 @@ struct StructuredCloneTests {
         #expect(
             try receiver.evaluate(
                 """
-                const [tail, data, buffer, again, bytes] = copy;
+                const [tail, data, buffer, again, bytes, words, clamped] = copy;
                 const initial = data.getUint8(0);
                 tail[1] = 42;
                 tail instanceof Uint8Array && data instanceof DataView && buffer instanceof ArrayBuffer &&
+                    words instanceof Int32Array && words.length === 1 && words.buffer === buffer &&
+                    clamped instanceof Uint8ClampedArray && clamped[2] === 42 &&
                     tail === again && tail !== bytes && tail.buffer === buffer && data.buffer === buffer &&
                     bytes.buffer === buffer && tail.byteOffset === 1 && tail.length === 2 &&
                     data.byteOffset === 2 && data.byteLength === 2 && initial === 7 &&
@@ -150,7 +152,8 @@ struct StructuredCloneTests {
     func rejectsMalformedViewReferences() throws {
         let context = JSContext()
         for node in [
-            JSStructuredCloneNode.view(.uint8Array, buffer: 1, byteOffset: 0, byteLength: 0),
+            JSStructuredCloneNode.view(.typedArray(.uint8), buffer: 1, byteOffset: 0, byteLength: 0),
+            .view(.typedArray(.uint32), buffer: 0, byteOffset: 0, byteLength: 1),
             .view(.dataView, buffer: 0, byteOffset: 1, byteLength: Int.max),
         ] {
             let clone = JSStructuredClone(root: .reference(1), nodes: [.arrayBuffer([1]), node])

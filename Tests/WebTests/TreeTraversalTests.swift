@@ -50,6 +50,58 @@ import Web
         )
     }
 
+    @Test func replacingChildrenMovesNodesAndGroupsTheDestinationMutation() async throws {
+        try await check(
+            "<i></i><div>old<b></b></div>",
+            """
+            const item = root.firstChild, target = root.lastChild;
+            const old = target.firstChild, oldElement = target.lastChild, list = target.childNodes;
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, { childList: true, subtree: true });
+            const result = target.replaceChildren(item, null, { toString() { return 'a'; } }, item, '');
+            check(result === undefined && list.length === 4 && list[0].data === 'null' &&
+              list[1].data === 'a' && list[2] === item && list[3].data === '', "conversion and order");
+            const records = observer.takeRecords(), change = records[1];
+            check(records.length === 2 && records[0].target === root && records[0].removedNodes[0] === item &&
+              change.target === target && change.addedNodes.length === 4 && change.addedNodes[2] === item &&
+              change.removedNodes.length === 2 && change.removedNodes[0] === old && change.removedNodes[1] === oldElement &&
+              change.previousSibling === null && change.nextSibling === null, "move and replacement");
+            target.replaceChildren(item);
+            const reuse = observer.takeRecords();
+            check(reuse.length === 1 && reuse[0].removedNodes[2] === item && reuse[0].addedNodes[0] === item &&
+              item.parentNode === target && list.length === 1, "single existing child");
+            target.replaceChildren();
+            target.replaceChildren();
+            check(observer.takeRecords().length === 1 && item.parentNode === null && !list.length, "clear");
+            """
+        )
+    }
+
+    @Test func replacingChildrenValidatesConversionHierarchyAndDocumentRoots() async throws {
+        try await check(
+            "old",
+            """
+            const html = document.documentElement, text = root.firstChild, next = document.createElement('main');
+            function rejects(name, action) {
+              try { action(); } catch (error) { return error.name === name; }
+              return false;
+            }
+            check(text.replaceChildren === undefined &&
+              rejects('TypeError', () => Element.prototype.replaceChildren.call(text)), "receiver");
+            check(rejects('TypeError', () => root.replaceChildren(text, Symbol())) &&
+              rejects('HierarchyRequestError', () => root.replaceChildren(html)) &&
+              root.firstChild === text, "unchanged after conversion or cycle error");
+            check(rejects('HierarchyRequestError', () => document.replaceChildren('text')) &&
+              rejects('HierarchyRequestError', () => document.replaceChildren(next, document.createElement('p'))) &&
+              document.documentElement === html, "invalid document children");
+            document.replaceChildren(next);
+            const replaced = document.documentElement === next && html.parentNode === null;
+            document.replaceChildren(html);
+            check(replaced && next.parentNode === null, "replace document element");
+            """
+        )
+    }
+
     @Test func walkerSkipsWrappersAndPrunesRejectedSubtreesInBothDirections() async throws {
         try await check(
             "<i><b></b></i><s><u></u></s><em></em>",

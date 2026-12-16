@@ -87,8 +87,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private let pages = PageContainer()
     /// The address of the link under the pointer, laid over the page area.
     let linkStatus = LinkStatus()
-    /// The developer panel, its console and the toolbar button that opens it.
-    private(set) lazy var developer = DeveloperPanelController(window: self, button: toolbar.developer)
+    /// The developer panel and its console.
+    private(set) lazy var developer = DeveloperPanelController(window: self)
     /// How the user learns that the selected tab refused an address.
     var onRejectedInput: () -> Void = { NSSound.beep() }
     /// How groups are drawn and where a tab opened from a grouped tab goes.
@@ -570,7 +570,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         case .focus: applyFocus(of: tab)
         case .history, .load: refreshControls()
         case .console: developer.follow(tab)
-        case .page: break
+        case .page, .network: developer.followNetwork(of: tab)
         }
     }
 

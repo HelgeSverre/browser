@@ -13,16 +13,6 @@ extension JSContext {
         }
     }
 
-    package func withInterruptionCheck<T>(
-        _ check: @escaping @Sendable () -> Bool,
-        operation: () -> T
-    ) -> T {
-        let previous = interpreter.interruptionRequested
-        interpreter.interruptionRequested = { check() || previous?() == true }
-        defer { interpreter.interruptionRequested = previous }
-        return operation()
-    }
-
     /// Resolve only dotted paths through stored data. Never parse or execute
     /// partial source, and stop at shadowing accessors and proxy boundaries.
     package func completions(for expression: String) -> [String] {
@@ -62,6 +52,18 @@ extension JSContext {
 }
 
 extension JSValue {
+    /// A trusted class without coercion, reflection or prototype lookup.
+    package var redactedError: JSError {
+        guard case .object(let object) = self else { return .host("") }
+        switch object.nativeError {
+        case .syntax: return .syntax("")
+        case .reference: return .reference("")
+        case .type: return .type("")
+        case .range: return .range("")
+        case .eval, .uri, .aggregate, nil: return .host("")
+        }
+    }
+
     package enum Inspection {
         case undefined, null
         case boolean(Bool)
@@ -126,7 +128,7 @@ extension JSObject {
         case .promise: return .object("Promise")
         case .regExp: return .object("RegExp")
         case .arrayBuffer: return .object("ArrayBuffer")
-        case .typedArray: return .object("Uint8Array")
+        case .typedArray: return .object(typedArray?.elementKind.rawValue ?? "TypedArray")
         case .dataView: return .object("DataView")
         }
     }

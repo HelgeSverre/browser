@@ -11,6 +11,7 @@ struct FrameRequest: Sendable, Equatable {
     let scale: Double
     var scroll: Double
     var revision: UInt64 = 0
+    var selectionPalette: SelectionPalette = .fallback
 }
 
 struct Frame: Sendable {
@@ -41,6 +42,8 @@ enum NavigationAction: Sendable, Equatable {
 /// Keep the mutable DOM, layout tree and device queue off the window's event loop.
 actor Content {
     private let session: BrowserSession
+    /// The tab's request log, handed to every document it loads. It records nothing until asked.
+    private let networkLog: NetworkLog
     private var page: Page?
     private var layout: LayoutEngine?
     private var paintedLayout: LayoutEngine?
@@ -51,8 +54,9 @@ actor Content {
     private var runsTask = false
     private var taskWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init(session: BrowserSession = BrowserSession()) {
+    init(session: BrowserSession = BrowserSession(), networkLog: NetworkLog = NetworkLog()) {
         self.session = session
+        self.networkLog = networkLog
     }
 
     func navigate(to url: URL, action: NavigationAction = .direct, viewportWidth: Double = 0) async throws
@@ -74,7 +78,13 @@ actor Content {
             case .initiatedBy(let document): .initiatedBy(document)
             case .userReload: .userReload(page?.navigationContext ?? .sameSite)
             }
-        let loaded = try await Page.load(url, source: source, session: session, viewportWidth: viewportWidth)
+        let loaded = try await Page.load(
+            url,
+            source: source,
+            session: session,
+            viewportWidth: viewportWidth,
+            networkLog: networkLog
+        )
         try Task.checkCancellation()
         page?.close()
         page = loaded
@@ -222,7 +232,11 @@ actor Content {
         let desired = pendingFragment.map { layout.scrollOffset(forFragment: $0) } ?? request.scroll
         let offset = range.clamped(desired)
         pendingFragment = nil
-        let result = layout.paint(scroll: offset)
+        let result = layout.paint(
+            scroll: offset,
+            selection: textSelection.range,
+            palette: request.selectionPalette
+        )
         let focusTargets = page.compositedFocusTargets(in: result)
         let focusDocuments = Dictionary(
             uniqueKeysWithValues: focusTargets.programmatic.compactMap { target in
@@ -269,6 +283,8 @@ final class Viewport: NSView, NSMenuItemValidation {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     let content: Content
+    /// The requests of the documents this viewport loads. It stays off until the Network tool asks.
+    let networkLog = NetworkLog()
     let surface = CALayer()
     let focusOverlay = CAShapeLayer()
     let scroller = ViewportScroller()
@@ -312,6 +328,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var revision: UInt64 = 0
     private var pending: FrameRequest?
     private var active: FrameRequest?
+    private var selectionPalette: SelectionPalette?
     private var scroll = 0.0
     private(set) var focusedTargetID: ObjectIdentifier?
     private var focusedDocumentID: ObjectIdentifier?
@@ -329,7 +346,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var hasPage = false
 
     init(frame: NSRect = .zero, session: BrowserSession = BrowserSession()) {
-        content = Content(session: session)
+        content = Content(session: session, networkLog: networkLog)
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
@@ -525,6 +542,12 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        requestFrame()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        selectionPalette = nil
         requestFrame()
     }
 
@@ -876,11 +899,14 @@ final class Viewport: NSView, NSMenuItemValidation {
     private func requestFrame() {
         let size = bounds.size
         guard hasPage, size.width > 0, size.height > 0 else { return }
+        let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
+        selectionPalette = palette
         let request = FrameRequest(
             size: size,
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
-            revision: revision
+            revision: revision,
+            selectionPalette: palette
         )
         if let active {
             pending = active == request ? nil : request

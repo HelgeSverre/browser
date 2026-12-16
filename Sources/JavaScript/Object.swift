@@ -170,11 +170,32 @@ public final class JSObject: CustomStringConvertible {
     /// Internal data for a native wrapper, independent of its mutable JavaScript prototype.
     package var hostState: AnyObject?
 
-    private struct HostProperties {
+    private final class HostProperties {
         let keys: () -> [String]
         let value: (String) -> JSValue?
         let writable: Bool
+        let operations: NamedOperations?
+
+        init(
+            keys: @escaping () -> [String],
+            value: @escaping (String) -> JSValue?,
+            writable: Bool,
+            operations: NamedOperations? = nil
+        ) {
+            self.keys = keys
+            self.value = value
+            self.writable = writable
+            self.operations = operations
+        }
     }
+
+    struct NamedOperations {
+        let set: (String, JSValue) throws -> Void
+        let remove: (String) -> Void
+    }
+
+    var namedOperations: NamedOperations? { hostProperties?.operations }
+
     /// Objects created by the host inherit from the intrinsic prototype of the context that reads them.
     var usesIntrinsicPrototype = false
     var extensible = true
@@ -277,6 +298,22 @@ public final class JSObject: CustomStringConvertible {
         hostProperties = HostProperties(keys: keys, value: value, writable: writable)
     }
 
+    /// String keys are managed by the host, including assignments to new names.
+    /// Symbols retain ordinary property semantics.
+    package func defineNamedProperties(
+        keys: @escaping () -> [String],
+        value: @escaping (String) -> JSValue?,
+        set: @escaping (String, JSValue) throws -> Void,
+        remove: @escaping (String) -> Void
+    ) {
+        hostProperties = HostProperties(
+            keys: keys,
+            value: value,
+            writable: true,
+            operations: NamedOperations(set: set, remove: remove)
+        )
+    }
+
     /// Defines a synchronously evaluated host property. The getter and setter
     /// execute on the same thread as JavaScript evaluation.
     public func defineAccessor(
@@ -356,9 +393,9 @@ public final class JSObject: CustomStringConvertible {
         let number = JSNumber.parse(key)
         guard JSNumber.string(from: number) == key else { return nil }
         guard number.isFinite, number >= 0, number.rounded(.towardZero) == number,
-            number <= Double(Int.max)
+            let index = Int(exactly: number)
         else { return .invalid }
-        return .index(Int(number))
+        return .index(index)
     }
 
     func ownProperty(_ key: String) -> JSProperty? {
@@ -390,7 +427,7 @@ public final class JSObject: CustomStringConvertible {
             guard case .index(let index)? = JSObject.integerIndexedKey(key), let view = typedArray,
                 !view.isDetached, index < view.length, let value = try? view.element(at: index)
             else { break }
-            return JSProperty(slot: .data(.number(value)), configurable: false)
+            return JSProperty(slot: .data(.number(value)))
         default: break
         }
         if let stored = storage[key] { return stored }
@@ -399,7 +436,8 @@ public final class JSObject: CustomStringConvertible {
         return JSProperty(
             slot: .data(value),
             writable: hostProperties.writable,
-            enumerable: !hostProperties.writable && Self.arrayIndex(key) != nil
+            enumerable: hostProperties.operations != nil
+                || (!hostProperties.writable && Self.arrayIndex(key) != nil)
         )
     }
 

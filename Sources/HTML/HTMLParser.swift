@@ -14,7 +14,7 @@ public enum HTMLParser {
 }
 
 enum Token {
-    case startTag(name: String, attributes: [String: String], selfClosing: Bool, start: (Int, Int)?)
+    case startTag(name: String, attributes: AttributeList, selfClosing: Bool, start: (Int, Int)?)
     case endTag(name: String)
     case text(String)
     case comment(String)
@@ -234,7 +234,7 @@ struct Tokenizer {
     private mutating func consumeStartTag(into tokens: inout [Token]) {
         position += 1
         let name = consumeName().lowercased()
-        var attributes: [String: String] = [:]
+        var attributes = AttributeList()
         var selfClosing = false
         incomplete = true
 
@@ -258,7 +258,7 @@ struct Tokenizer {
             }
 
             guard position < input.count else { break }
-            let attributeName = consumeAttributeName().lowercased()
+            let attributeName = consumeAttributeName().asciiLowercased
             guard !attributeName.isEmpty else {
                 position += 1
                 continue
@@ -608,11 +608,11 @@ final class Builder {
 
     private var current: Node { stack.last ?? document }
 
-    private func start(_ name: String, _ attributes: [String: String], _ selfClosing: Bool) {
+    private func start(_ name: String, _ attributes: AttributeList, _ selfClosing: Bool) {
         if name == "html" {
             if let html {
                 guard !stack.contains(where: { $0.tag == "template" }) else { return }
-                html.attributes.merge(attributes) { existing, _ in existing }
+                html.attributeList.mergeMissing(attributes)
             } else {
                 let node = Node(tag: name, attributes: attributes)
                 document.append(node)
@@ -636,9 +636,9 @@ final class Builder {
         if name == "body" {
             guard !stack.contains(where: { $0.tag == "template" }) else { return }
             if let body {
-                body.attributes.merge(attributes) { existing, _ in existing }
+                body.attributeList.mergeMissing(attributes)
             } else {
-                ensureBody().attributes.merge(attributes) { _, inserted in inserted }
+                ensureBody().attributeList = attributes
             }
             return
         }
@@ -811,7 +811,7 @@ final class Builder {
         if let block = afterFormatting.first(where: { blockElements.contains($0.tag) || $0.tag == "button" })
         {
             move(block, after: formatting, in: parent)
-            let clone = Node(tag: formatting.tag, attributes: formatting.attributes)
+            let clone = Node(tag: formatting.tag, attributes: formatting.attributeList)
             let previousChildren = block.children
             block.children.removeAll(keepingCapacity: true)
             block.append(clone)
@@ -825,7 +825,7 @@ final class Builder {
         var insertionParent = parent
         var rebuiltStack: [Node] = []
         for node in afterFormatting where formattingElements.contains(node.tag) {
-            let clone = Node(tag: node.tag, attributes: node.attributes)
+            let clone = Node(tag: node.tag, attributes: node.attributeList)
             insertionParent.append(clone)
             insertionParent = clone
             rebuiltStack.append(clone)
@@ -909,7 +909,7 @@ final class Builder {
         parent.children.insert(node, at: insertionIndex)
     }
 
-    private func makeElement(_ tag: String, attributes: [String: String]) -> Node {
+    private func makeElement(_ tag: String, attributes: AttributeList) -> Node {
         Node(tag: tag, namespace: namespaceForStartTag(tag), attributes: attributes)
     }
 

@@ -44,16 +44,10 @@ built-ins/Object/seal/seal-float64array.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-float64array.js	strict	exception: ReferenceError
 built-ins/Object/seal/seal-int16array.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-int16array.js	strict	exception: ReferenceError
-built-ins/Object/seal/seal-int32array.js	sloppy	exception: ReferenceError
-built-ins/Object/seal/seal-int32array.js	strict	exception: ReferenceError
 built-ins/Object/seal/seal-int8array.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-int8array.js	strict	exception: ReferenceError
 built-ins/Object/seal/seal-uint16array.js	sloppy	exception: ReferenceError
 built-ins/Object/seal/seal-uint16array.js	strict	exception: ReferenceError
-built-ins/Object/seal/seal-uint32array.js	sloppy	exception: ReferenceError
-built-ins/Object/seal/seal-uint32array.js	strict	exception: ReferenceError
-built-ins/Object/seal/seal-uint8clampedarray.js	sloppy	exception: ReferenceError
-built-ins/Object/seal/seal-uint8clampedarray.js	strict	exception: ReferenceError
 built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js	sloppy	limit
 built-ins/RegExp/CharacterClassEscapes/character-class-digit-class-escape-negative-cases.js	strict	limit
 built-ins/RegExp/CharacterClassEscapes/character-class-non-digit-class-escape-positive-cases.js	sloppy	limit

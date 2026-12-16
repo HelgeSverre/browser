@@ -1,43 +1,24 @@
-import CSS
 import CoreGraphics
 import Foundation
-
-/// HTML's dimension microsyntax consumes an initial unsigned decimal. A
-/// percent sign immediately after that number changes its unit.
-enum DimensionHint {
-    case length(Double)
-    case percentage(Double)
-
-    init?(html text: String) {
-        guard let match = text.prefixMatch(of: /[\x09\x0A\x0C\x0D\x20]*([0-9]+(?:\.[0-9]*)?)(%?)/),
-            let value = Double(match.1), value.isFinite
-        else { return nil }
-        self = match.2.isEmpty ? .length(value) : .percentage(value)
-    }
-
-    func resolved(against basis: Double, percentagesAreAuto: Bool = false) -> Double? {
-        let result: Double
-        switch self {
-        case .length(let value): result = value
-        case .percentage(let percent):
-            guard !percentagesAreAuto else { return nil }
-            result = basis * percent / 100
-        }
-        return min(33_554_431, result).layoutUnit()
-    }
-}
 
 /// Resolves the CSS `<length-percentage>` values used during layout.
 ///
 /// The parser deliberately produces `nil` for a value whose type cannot be
 /// used as a length. This keeps invalid declarations out of the layout code.
-struct CSSLength {
-    let fontSize: Double
-    let viewport: CGSize
-    var rootFontSize: Double = 16
-    var zeroAdvance: Double? = nil
+package struct CSSLength {
+    private let fontSize: Double
+    private let viewport: CGSize
+    private let rootFontSize: Double
+    private let zeroAdvance: Double?
 
-    enum Value: Equatable {
+    package init(fontSize: Double, viewport: CGSize, rootFontSize: Double = 16, zeroAdvance: Double? = nil) {
+        self.fontSize = fontSize
+        self.viewport = viewport
+        self.rootFontSize = rootFontSize
+        self.zeroAdvance = zeroAdvance
+    }
+
+    package enum Value: Equatable {
         case number(Double)
         case length(Double)
 
@@ -48,7 +29,7 @@ struct CSSLength {
         }
     }
 
-    func resolve(_ value: String, basis: Double) -> Double? {
+    package func resolve(_ value: String, basis: Double) -> Double? {
         switch evaluate(value, basis: basis) {
         case .length(let length): return min(33_554_431, max(-33_554_431, length))
         case .number(0): return 0
@@ -57,7 +38,7 @@ struct CSSLength {
     }
 
     /// Preserve a number-valued calculation for properties such as line-height.
-    func evaluate(_ value: String, basis: Double) -> Value? {
+    package func evaluate(_ value: String, basis: Double) -> Value? {
         guard !value.isEmpty, value.utf8.count <= 65_536 else { return nil }
         var parser = LengthExpressionParser(
             value,

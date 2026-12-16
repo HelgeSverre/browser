@@ -64,8 +64,6 @@ public struct PillOptionAppearance: Hashable, Sendable {
 }
 
 public enum PillBarStyle {
-    public static let height = Height.barItem
-    public static let radius = Radius.item
     /// Space between a title and its count.
     public static let countGap: CGFloat = 5
     public static var countFont: NSFont { NSFont.systemFont(ofSize: 11, weight: .semibold) }
@@ -116,10 +114,26 @@ public final class PillBar: KitView {
         case tool
         /// The choices of a filter, closer together.
         case filter
+        /// The tabs of a pane inside a tool.
+        case detail
+        /// A switch between two ways of showing the same thing, in a line of small text.
+        case mini
 
-        public var padding: CGFloat { self == .tool ? Space.x10 : Space.x8 }
+        public var padding: CGFloat { self == .tool || self == .detail ? Space.x10 : Space.x8 }
         public var gap: CGFloat { self == .tool ? Space.x4 : Space.x2 }
-        public var text: TextStyle { self == .tool ? .compact : .label }
+        public var height: CGFloat { self == .mini ? 19 : Height.barItem }
+        public var radius: CGFloat { self == .mini ? Radius.mini : Radius.item }
+
+        public var text: TextStyle {
+            switch self {
+            case .tool: .compact
+            case .filter, .detail: .label
+            case .mini: .caption
+            }
+        }
+
+        /// Whether the pills are tabs, each showing a view of its own, and not choices of a filter.
+        public var isTabs: Bool { self == .tool || self == .detail }
     }
 
     public var options: [PillOption] {
@@ -186,7 +200,7 @@ public final class PillBar: KitView {
         let widths = pills.reduce(0) { $0 + $1.intrinsicContentSize.width }
         return NSSize(
             width: widths + CGFloat(max(0, pills.count - 1)) * size.gap,
-            height: PillBarStyle.height
+            height: size.height
         )
     }
 
@@ -197,9 +211,9 @@ public final class PillBar: KitView {
             let width = pill.intrinsicContentSize.width
             pill.frame = NSRect(
                 x: x,
-                y: ((bounds.height - PillBarStyle.height) / 2).rounded(),
+                y: ((bounds.height - size.height) / 2).rounded(),
                 width: width,
-                height: PillBarStyle.height
+                height: size.height
             )
             x += width + size.gap
         }
@@ -207,7 +221,7 @@ public final class PillBar: KitView {
 
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? {
-        size == .tool ? .tabGroup : .radioGroup
+        size.isTabs ? .tabGroup : .radioGroup
     }
     public override func accessibilityLabel() -> String? { label }
 
@@ -276,7 +290,7 @@ public final class PillButton: KitControl {
     public override var intrinsicContentSize: NSSize {
         var width = title.textWidth + 2 * size.padding
         if !count.isHidden { width += PillBarStyle.countGap + count.textWidth }
-        return NSSize(width: width, height: PillBarStyle.height)
+        return NSSize(width: width, height: size.height)
     }
 
     public override func layout() {
@@ -293,13 +307,13 @@ public final class PillButton: KitControl {
 
     public func apply(_ appearance: PillOptionAppearance) {
         layer?.backgroundColor = appearance.fill.cgColor
-        layer?.cornerRadius = PillBarStyle.radius
+        layer?.cornerRadius = size.radius
         layer?.borderWidth = appearance.outline == nil ? 0 : 1
         layer?.borderColor = appearance.outline?.cgColor
         title.ink = appearance.ink
         count.ink = appearance.count
         alphaValue = appearance.opacity
-        setGlow(appearance.glow, cornerRadius: PillBarStyle.radius)
+        setGlow(appearance.glow, cornerRadius: size.radius)
     }
 
     public override func accessibilityRole() -> NSAccessibility.Role? { .radioButton }

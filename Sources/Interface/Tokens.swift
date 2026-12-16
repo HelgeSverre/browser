@@ -374,13 +374,16 @@ public enum CodeText {
     public static var font: NSFont { NSFont.monospacedSystemFont(ofSize: size, weight: .regular) }
 
     /// How far a line's text is raised so that it sits in the middle of the line.
-    public static var baselineOffset: CGFloat {
+    public static var baselineOffset: CGFloat { baselineOffset(of: font) }
+
+    static func baselineOffset(of font: NSFont) -> CGFloat {
         let natural = font.ascender - font.descender + font.leading
         return ((lineHeight - natural) / 2).rounded(.down)
     }
 
     /// The attributes of code in a colour, wrapped at words and inside a word too long for a line.
-    public static func attributes(ink: RGBA) -> [NSAttributedString.Key: Any] {
+    /// Another face of the same line height can replace the code face, as for a value in a list.
+    public static func attributes(ink: RGBA, font: NSFont = CodeText.font) -> [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = lineHeight
         paragraph.maximumLineHeight = lineHeight
@@ -389,7 +392,7 @@ public enum CodeText {
             .font: font,
             .foregroundColor: ink.nsColor,
             .paragraphStyle: paragraph,
-            .baselineOffset: baselineOffset,
+            .baselineOffset: baselineOffset(of: font),
         ]
     }
 }

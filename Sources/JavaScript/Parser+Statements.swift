@@ -38,7 +38,7 @@ extension JSParser {
         let result = try recursing { try unguardedStatement(position) }
         guard let sourcePositions else { return result }
         switch result {
-        case .throw, .expression, .return, .variable, .classDeclaration:
+        case .throw, .expression, .return, .variable, .classDeclaration, .while, .doWhile, .for, .forIn:
             return .located(sourcePositions[start], result)
         default: return result
         }

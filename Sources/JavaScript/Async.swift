@@ -13,12 +13,26 @@ final class JSAsyncExecution {
     private let asyncOwner: JSInterpreter?
     private let statements: [JSStatement]
     private let scope: JSScope
-    private let capability: JSPromiseCapability?
+
+    /// Nested blocks can resume the same async call. A host failure must
+    /// escape the current entry point, never become a catchable rejection.
+    private final class AsyncCall {
+        let promise: JSObject
+        let functionName: String?
+        var completed = false
+        var failure: Error?
+
+        init(_ promise: JSObject, functionName: String?) {
+            self.promise = promise
+            self.functionName = functionName
+        }
+    }
+
+    private let call: AsyncCall?
     private let strict: Bool
     private weak var generator: JSGeneratorExecution?
     private let parent: JSAsyncExecution?
     private var index = 0
-    private var completed = false
 
     init(
         interpreter: JSInterpreter,
@@ -33,7 +47,11 @@ final class JSAsyncExecution {
         self.asyncOwner = generator == nil ? interpreter : nil
         self.statements = statements
         self.scope = scope
-        self.capability = capability
+        self.call =
+            parent?.call
+            ?? capability.map {
+                AsyncCall($0.promise, functionName: interpreter.sourceStack?.current.functionName)
+            }
         self.strict = strict
         self.generator = generator
         self.parent = generator == nil ? nil : parent
@@ -49,18 +67,34 @@ final class JSAsyncExecution {
         }
     }
 
-    func start() { run(finish) }
+    func start() throws {
+        run(finish)
+        if let failure = call?.failure { throw failure }
+    }
 
     func startGenerator(_ completion: @escaping (Result<JSCompletion, Error>) -> Void) { run(completion) }
 
     private func finish(_ result: Result<JSCompletion, Error>) {
-        guard !completed else { return }
-        guard let capability else { return }
-        switch result {
-        case .success(.returned(let value)): settle(capability, .success(value))
-        case .success(.normal): settle(capability, .success(.undefined))
-        case .success: settle(capability, .failure(JSError.syntax("abrupt async control flow")))
-        case .failure(let error): settle(capability, .failure(error))
+        guard let call, !call.completed else { return }
+        call.completed = true
+        do {
+            let value: JSValue
+            switch try result.get() {
+            case .returned(let result): value = result
+            case .normal: value = .undefined
+            default: throw JSError.syntax("abrupt async control flow")
+            }
+            try interpreter.resolvePromise(call.promise, with: value)
+        } catch {
+            guard let reason = interpreter.catchValue(for: error) else {
+                call.failure = error
+                return
+            }
+            do {
+                try interpreter.rejectPromise(call.promise, reason: reason)
+            } catch {
+                call.failure = error
+            }
         }
     }
 
@@ -486,7 +520,6 @@ final class JSAsyncExecution {
                     interpreter: interpreter,
                     statements: [],
                     scope: currentScope,
-                    capability: capability,
                     strict: strict,
                     generator: generator,
                     parent: self
@@ -557,7 +590,6 @@ final class JSAsyncExecution {
             interpreter: interpreter,
             statements: statements,
             scope: scope,
-            capability: capability,
             strict: strict,
             generator: generator,
             parent: self
@@ -1263,17 +1295,22 @@ final class JSAsyncExecution {
     }
 
     private func awaitValue(_ value: JSValue, completion: @escaping (Result<JSValue, Error>) -> Void) {
+        func resume(_ result: Result<JSValue, Error>) throws -> JSValue {
+            guard let call, !call.completed else { return .undefined }
+            interpreter.sourceStack?.push(call.functionName)
+            defer { interpreter.sourceStack?.pop() }
+            completion(result)
+            if let failure = call.failure { throw failure }
+            return .undefined
+        }
+
         do {
             let promise = try interpreter.promiseResolve(value)
-            let fulfill = interpreter.makeBuiltin("", 1) { [self] _, _, arguments, _ in
-                guard !completed else { return .undefined }
-                completion(.success(arguments.at(0)))
-                return .undefined
+            let fulfill = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
+                try resume(.success(arguments.at(0)))
             }
-            let reject = interpreter.makeBuiltin("", 1) { [self] _, _, arguments, _ in
-                guard !completed else { return .undefined }
-                completion(.failure(JSThrow(value: arguments.at(0))))
-                return .undefined
+            let reject = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
+                try resume(.failure(JSThrow(value: arguments.at(0))))
             }
             _ = try interpreter.performPromiseThen(
                 promise,
@@ -1281,32 +1318,6 @@ final class JSAsyncExecution {
                 onRejected: .object(reject)
             )
         } catch { completion(.failure(error)) }
-    }
-
-    private func settle(_ capability: JSPromiseCapability, _ result: Result<JSValue, Error>) {
-        guard !completed else { return }
-        completed = true
-        switch result {
-        case .success(let value):
-            do {
-                try interpreter.resolvePromise(capability.promise, with: value)
-            } catch {
-                rejectTerminal(capability, error)
-            }
-        case .failure(let error): rejectTerminal(capability, error)
-        }
-    }
-
-    private func rejectTerminal(_ capability: JSPromiseCapability, _ error: Error) {
-        let reason =
-            interpreter.catchValue(for: error)
-            ?? .object(interpreter.makeError("Error", String(describing: error)))
-        do {
-            try interpreter.rejectPromise(capability.promise, reason: reason)
-        } catch {
-            // A Promise that already settled before a reaction enqueue failed cannot change state.
-            // Its queued reactions are still observed by the host checkpoint.
-        }
     }
 
     private static func containsAwait(_ statement: JSStatement) -> Bool {
