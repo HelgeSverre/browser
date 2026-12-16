@@ -1,6 +1,7 @@
-import CSS
 import DOM
 import Testing
+
+@testable import CSS
 
 @Suite("CSS cascade")
 struct StyleSheetTests {
@@ -457,7 +458,9 @@ struct StyleSheetTests {
             .sample {
               --word: north; --number: 12; --unit: px; --symbol: /;
               --combined: var(--word)var(--number); --dimension: var(--number)var(--unit);
-              --comment: var(--symbol)*; --string: 'north'var(--word);
+              --comment: var(--symbol)*; --string: 'north'var(--word); --hash: #;
+              --hash-number: var(--hash)var(--number); --hash-percent: var(--hash)12%;
+              --arrow-left: -; --arrow-right: >; --arrow: var(--arrow-left)var(--arrow-right);
             }
             """,
             viewportWidth: 320
@@ -468,6 +471,28 @@ struct StyleSheetTests {
         #expect(style["--dimension"] == "12/**/px")
         #expect(style["--comment"] == "//**/*")
         #expect(style["--string"] == "'north'north")
+        #expect(style["--hash-number"] == "#/**/12")
+        #expect(style["--hash-percent"] == "#/**/12%")
+        #expect(style["--arrow"] == "-/**/>")
+    }
+
+    @Test("custom-property substitution ignores var-like text in comments and strings")
+    func customPropertySubstitutionKeepsLexicalContexts() {
+        var resolver = CustomPropertyResolver(
+            values: [
+                "--value": "b",
+                "--leading-comment": "a/* interior */var(--value)",
+                "--trailing-comment": "var(--trailing-value)b",
+                "--trailing-value": "a/* interior */",
+                "--quoted": "'var(--value)'",
+                "--commented": "/* var(--value) */ z",
+            ]
+        )
+
+        #expect(resolver.resolve("--leading-comment") == "a/**/b")
+        #expect(resolver.resolve("--trailing-comment") == "a/**/b")
+        #expect(resolver.resolve("--quoted") == "'var(--value)'")
+        #expect(resolver.resolve("--commented") == "/* var(--value) */ z")
     }
 }
 
