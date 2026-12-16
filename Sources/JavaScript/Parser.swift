@@ -41,6 +41,9 @@ final class JSParser {
         var declarations = JSDeclarations()
         var lexicalNames: Set<String> = []
         var functionNames: Set<String> = []
+        /// Async function declarations are lexical declarations even in sloppy blocks.
+        /// Ordinary functions can use the Annex B block-declaration extension instead.
+        var asyncFunctionNames: Set<String> = []
         /// `var` names declared in this block or in a block nested inside it.
         var varNames: Set<String> = []
 
@@ -352,11 +355,13 @@ final class JSParser {
         } else {
             if block.lexicalNames.contains(name) || block.varNames.contains(name)
                 || block.catchParameters.contains(name)
-                || (state.strict && block.functionNames.contains(name))
+                || ((state.strict || node.isAsync || block.asyncFunctionNames.contains(name))
+                    && block.functionNames.contains(name))
             {
                 throw JSSyntaxFailure("'\(name)' has already been declared")
             }
             block.functionNames.insert(name)
+            if node.isAsync { block.asyncFunctionNames.insert(name) }
             // Annex B.3.3 only applies to ordinary block-level function declarations.
             let conflicts = state.blocks.dropLast().contains {
                 $0.lexicalNames.contains(name) || $0.catchParameters.contains(name)
@@ -714,6 +719,9 @@ final class JSParser {
     }
 
     private func functionDeclaration(_ position: Position, isAsync: Bool = false) throws -> JSStatement {
+        guard !isAsync || position == .list else {
+            throw JSSyntaxFailure("an async function declaration must be in a statement list")
+        }
         advance()
         if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator function") }
         guard case .identifier(let name) = current.kind else {
