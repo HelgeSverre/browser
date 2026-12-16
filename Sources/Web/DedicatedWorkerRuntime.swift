@@ -37,13 +37,12 @@ package struct DedicatedWorkerLimits: Sendable, Equatable {
 
 /// A bounded, isolated JavaScript realm with a dedicated host execution path.
 ///
-/// This is the execution and lifetime boundary for dedicated workers. It does
-/// not expose browser globals, resource loading, or message serialization.
+/// The realm and its module map stay on one serial queue.
 package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private enum Lifecycle { case active, closing, terminated }
 
     private enum WorkKind {
-        case source(String)
+        case evaluate(@Sendable (JSContext) throws -> JSValue)
         case message(JSStructuredClone)
     }
 
@@ -73,11 +72,13 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             self.emit = emit
         }
 
-        func execute(_ source: String, stopped: @escaping @Sendable () -> Bool) -> DedicatedWorkerTaskResult {
+        func execute(_ evaluate: (JSContext) throws -> JSValue, stopped: @escaping @Sendable () -> Bool)
+            -> DedicatedWorkerTaskResult
+        {
             guard !closeRequested else { return .terminated }
             let context = context ?? makeContext(stopped: stopped)
             do {
-                let value = try context.evaluate(source)
+                let value = try evaluate(context)
                 return try finish(value.description, in: context, stopped: stopped)
             } catch let error as JSError {
                 return .failure(error)
@@ -180,8 +181,18 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
     /// Schedules a task without moving JavaScript objects across realms.
     package func run(_ source: String) async -> DedicatedWorkerTaskResult {
+        await evaluate { try $0.evaluate(source) }
+    }
+
+    func run(_ script: WorkerScript) async -> DedicatedWorkerTaskResult {
+        await evaluate { try script.execute(in: $0) }
+    }
+
+    private func evaluate(_ operation: @escaping @Sendable (JSContext) throws -> JSValue) async
+        -> DedicatedWorkerTaskResult
+    {
         await withCheckedContinuation { continuation in
-            let work = Work(kind: .source(source)) { result in
+            let work = Work(kind: .evaluate(operation)) { result in
                 continuation.resume(returning: result)
             }
             let disposition = state.withLock { state -> Submission in
@@ -255,8 +266,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             case .work(let work):
                 let result: DedicatedWorkerTaskResult
                 switch work.kind {
-                case .source(let source):
-                    result = realm.execute(source) { [weak self] in
+                case .evaluate(let operation):
+                    result = realm.execute(operation) { [weak self] in
                         self?.state.withLock { $0.lifecycle != .active } ?? true
                     }
                 case .message(let clone):

@@ -1033,7 +1033,7 @@ final class JSInterpreter {
         }
     }
 
-    private func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
+    func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
         do {
             return realm.adopt(try body(arguments))
         } catch let exception as JSHostException {
