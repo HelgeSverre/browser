@@ -56,14 +56,12 @@ actor Content {
     struct Navigation: Sendable {
         let url: URL
         let title: String
-        let diagnostics: String?
         let icon: CGImage?
         let audio: AudioUpdates
 
         init(_ page: Page) {
             url = page.url
             title = page.title
-            diagnostics = page.diagnosticSummary
             icon = page.icon
             audio = AudioUpdates(page: page)
         }

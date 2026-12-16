@@ -480,9 +480,6 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         toolbar.back.isEnabled = shown?.canGoBack == true
         toolbar.forward.isEnabled = shown?.canGoForward == true
         bookmarks.refreshStar()
-        #if DEBUG
-            address.toolTip = shown?.diagnostics
-        #endif
     }
 
     /// The menu for a right click on a tab, or on empty strip when `id` is nil.

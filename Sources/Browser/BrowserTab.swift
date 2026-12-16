@@ -41,7 +41,6 @@ final class BrowserTab: Hashable {
     private let downloads: DownloadList
     private var history = NavigationHistory()
     private(set) var loading: Task<Void, Never>?
-    private(set) var diagnostics: String?
     private(set) var icon: NSImage?
     private(set) var progress = Page.LoadProgress.requesting
     private var audioTask: Task<Void, Never>?
@@ -239,7 +238,6 @@ final class BrowserTab: Hashable {
         // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
         observeAudio(nil)
         viewport.stop()
-        diagnostics = nil
         icon = nil
         self.page = page
         history.commit(page.url, replacing: entry)
@@ -301,7 +299,6 @@ final class BrowserTab: Hashable {
                 }
                 guard let self, !Task.isCancelled else { return }
                 history.commit(page.url, replacing: entry)
-                diagnostics = page.diagnostics
                 icon = page.icon.map { NSImage(cgImage: $0, size: .zero) }
                 observeAudio(page.audio)
                 if self.page != nil {
