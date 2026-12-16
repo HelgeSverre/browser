@@ -221,6 +221,27 @@ struct JavaScriptTests {
         #expect(throws: JSError.self) { try context.evaluate("detachedData.getUint8(0)") }
     }
 
+    @Test("host buffer-source bridges preserve view ranges and reject detached storage")
+    func hostBufferSources() throws {
+        let context = JSContext()
+        let view = try context.evaluate("const bytes = new Uint8Array([0, 65, 66, 0]); bytes.subarray(1, 3)")
+
+        #expect(try context.bufferSourceBytes(view, operation: "test") == [65, 66])
+        #expect(try context.uint8ArrayByteLength(view, operation: "test") == 2)
+        try context.replaceUint8ArrayBytes([67], in: view, at: 1, operation: "test")
+        #expect(try context.bufferSourceBytes(view, operation: "test") == [65, 67])
+        #expect(throws: JSError.self) {
+            try context.replaceUint8ArrayBytes([68], in: view, at: 2, operation: "test")
+        }
+
+        let backing = try context.evaluate("bytes.buffer")
+        try context.interpreter.detachArrayBuffer(backing)
+        #expect(throws: JSError.self) { try context.bufferSourceBytes(view, operation: "test") }
+        #expect(throws: JSError.self) {
+            try context.replaceUint8ArrayBytes([65], in: view, at: 0, operation: "test")
+        }
+    }
+
     @Test("parser accepts ordinary nested expressions within its safety limit")
     func practicalParserNesting() throws {
         let context = JSContext()

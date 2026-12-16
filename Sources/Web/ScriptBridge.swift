@@ -59,8 +59,10 @@ final class ScriptBridge {
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     let ruleInterfaces: RuleInterfaces
+    let textEncoding: TextEncodingInstaller
     var styleSheetObjects:
         [ObjectIdentifier: (source: String, href: String?, originClean: Bool, object: JSObject)] = [:]
+
     let location: DocumentLocation
     let focus: DocumentFocus
     var viewportWidth: Double
@@ -93,6 +95,7 @@ final class ScriptBridge {
         self.computedStyle = computedStyle
         location = DocumentLocation(url: url)
         ruleInterfaces = RuleInterfaces(context)
+        textEncoding = TextEncodingInstaller(context: context)
         let host = JSObject()
         document.documentWindow = windowTarget
         objects[ObjectIdentifier(document)] = host
