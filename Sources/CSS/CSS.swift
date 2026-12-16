@@ -5,6 +5,8 @@ import Foundation
 /// Values are preserved as CSS text because parsing every CSS value belongs to the layout and paint layers.
 public struct StyleSheet: Sendable {
     private let rulesByKey: [String: [SelectorRule]]
+    package private(set) var userActions: UserActionState = []
+    private var generatedElements = Set<String>()
     private var viewportWidth: Double
 
     /// Media queries remain attached to the parsed rules and are evaluated when
@@ -29,7 +31,8 @@ public struct StyleSheet: Sendable {
 
     public init(_ css: String, viewportWidth: Double) {
         self.viewportWidth = viewportWidth
-        self.rulesByKey = Self.index(CSSParser(css, viewportWidth: viewportWidth).parse())
+        let rules = CSSParser(css, viewportWidth: viewportWidth).parse()
+        rulesByKey = Self.index(rules, actions: &userActions, generated: &generatedElements)
     }
 
     /// Builds a sheet with an explicit user-agent origin. User-agent normal rules
@@ -39,7 +42,7 @@ public struct StyleSheet: Sendable {
         self.viewportWidth = viewportWidth
         let ua = CSSParser(userAgentCSS, viewportWidth: viewportWidth).parse(origin: .userAgent)
         let author = CSSParser(css, viewportWidth: viewportWidth).parse(origin: .author)
-        self.rulesByKey = Self.index(ua + author)
+        rulesByKey = Self.index(ua + author, actions: &userActions, generated: &generatedElements)
     }
 
     /// Returns computed textual values. Custom properties are included so a caller can inherit them.
@@ -52,13 +55,17 @@ public struct StyleSheet: Sendable {
     public struct MatchedRules: Sendable {
         fileprivate let rules: [SelectorRule]
         fileprivate let inline: [Declaration]
+        package var isEmpty: Bool { rules.isEmpty && inline.isEmpty }
     }
 
     /// Matches ordinary element rules or the generated pseudo-element attached
     /// to this element. Generated boxes are layout artifacts, so selectors
     /// continue to match the originating DOM node.
     public func match(_ node: Node, pseudoElement: String? = nil) -> MatchedRules {
-        MatchedRules(
+        if let pseudoElement, node.tag.hasPrefix("#") || !generatedElements.contains(pseudoElement) {
+            return MatchedRules(rules: [], inline: [])
+        }
+        return MatchedRules(
             rules: matchingRules(for: node).filter {
                 $0.selector.pseudoElement == pseudoElement && $0.selector.matchesOriginating(node)
             },
@@ -144,11 +151,15 @@ public struct StyleSheet: Sendable {
         return result
     }
 
-    private static func index(_ parsed: [Rule]) -> [String: [SelectorRule]] {
+    private static func index(
+        _ parsed: [Rule], actions: inout UserActionState, generated: inout Set<String>
+    ) -> [String: [SelectorRule]] {
         var index: [String: [SelectorRule]] = [:]
         var sourceOrder = 0
         for rule in parsed {
             for selector in rule.selectors {
+                actions.formUnion(selector.userActions)
+                if let pseudo = selector.pseudoElement { generated.insert(pseudo) }
                 sourceOrder += 1
                 index[selector.indexKey, default: []].append(
                     SelectorRule(
@@ -171,7 +182,7 @@ public struct StyleSheet: Sendable {
 }
 
 private let inheritedProperties: Set<String> = [
-    "color", "cursor", "direction", "font-family", "font-size", "font-style", "font-variant",
+    "color", "cursor", "pointer-events", "direction", "font-family", "font-size", "font-style", "font-variant",
     "font-weight", "font-stretch", "letter-spacing", "line-height", "text-align", "text-indent",
     "text-transform", "visibility", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
     "word-spacing", "word-break", "overflow-wrap",

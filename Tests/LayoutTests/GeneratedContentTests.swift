@@ -7,6 +7,21 @@ import Testing
 
 @Suite("Generated content")
 struct GeneratedContentTests {
+    @Test func universalGeneratedContentIsLimitedToElements() throws {
+        let document = HTMLParser.parse("<body><main>sample</main></body>")
+        let result = LayoutEngine.render(
+            document,
+            css: "*::before { content:'+'; display:block; height:5px } body { margin:0 }",
+            viewport: CGSize(width: 120, height: 90))
+        let root = try #require(document.children.first { $0.tag == "html" })
+        #expect(result.frames[ObjectIdentifier(root)]?.minY == 0)
+        let markers = result.displayList.commands.filter {
+            if case .text("+", _, _, _, _) = $0 { return true }
+            return false
+        }
+        #expect(markers.count == document.descendants.filter { ["html", "body", "main"].contains($0.tag) }.count)
+    }
+
     @Test func pseudoElementsCascadeInOrderAndUseOriginAttributes() throws {
         let document = HTMLParser.parse("<main><a href='/next' data-label='tip'>body</a></main>")
         let result = LayoutEngine.render(

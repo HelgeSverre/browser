@@ -35,6 +35,7 @@ struct Selector: Sendable {
     let specificity: Int
     let indexKey: String
     let pseudoElement: String?
+    let userActions: UserActionState
 
     init(_ source: String) { self.init(source, depth: 0) }
 
@@ -55,6 +56,7 @@ struct Selector: Sendable {
         let parts = parser.parse()
         components = parts
         pseudoElement = parser.pseudoElement
+        userActions = parser.userActions
         indexKey = parts.last?.key ?? "*"
         specificity = parts.reduce(0) { $0 + $1.specificity }
     }
@@ -132,6 +134,7 @@ private struct Compound: Sendable {
 }
 
 private enum Condition: Sendable {
+    case action(UserActionState)
     case attribute(String, String, String, insensitive: Bool)
     case alternatives([Selector], negated: Bool)
     case nth(Int, Int, reversed: Bool, sameType: Bool)
@@ -140,6 +143,8 @@ private enum Condition: Sendable {
 
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
         switch self {
+        case .action(let state):
+            return node.userActionState.contains(state)
         case let .attribute(name, operation, expected, insensitive):
             guard let raw = node[name] else { return false }
             let actual = insensitive ? raw.lowercased() : raw
@@ -197,6 +202,7 @@ private struct SelectorParser {
     let depth: Int
     var index = 0
     var pseudoElement: String?
+    var userActions: UserActionState = []
     var next: Character? { index < input.count ? input[index] : nil }
 
     mutating func parse() -> [Compound] {
@@ -213,6 +219,7 @@ private struct SelectorParser {
                 part.specificity += 1
             }
             while let char = next, ".#[:".contains(char) {
+                guard pseudoElement == nil else { return [] }
                 index += 1
                 switch char {
                 case ".":
@@ -231,8 +238,7 @@ private struct SelectorParser {
                     let pseudoElement = take(":")
                     guard let name = identifier()?.lowercased() else { return [] }
                     if pseudoElement || ["before", "after", "first-line", "first-letter"].contains(name) {
-                        guard depth == 0, self.pseudoElement == nil,
-                              pseudoElements.contains(name), next != "("
+                        guard depth == 0, pseudoElements.contains(name), next != "("
                         else { return [] }
                         self.pseudoElement = name
                         part.specificity += 1
@@ -242,6 +248,7 @@ private struct SelectorParser {
                             let list = Selector.list(
                                 argument, forgiving: name != "not", depth: depth + 1)
                             guard name != "not" || !list.isEmpty else { return [] }
+                            for selector in list { userActions.formUnion(selector.userActions) }
                             part.conditions.append(.alternatives(list, negated: name == "not"))
                             if name != "where" { part.specificity += list.map(\.specificity).max() ?? 0 }
                         } else if ["has", "lang", "dir", "state", "nth-col", "nth-last-col"].contains(name) {
@@ -254,11 +261,17 @@ private struct SelectorParser {
                             part.specificity += 100
                         }
                     } else {
-                        guard pseudoClasses.contains(name) else { return [] }
                         switch name {
                         case "first-child", "last-child", "first-of-type", "last-of-type":
                             part.conditions.append(.nth(0, 1, reversed: name.hasPrefix("last"), sameType: name.hasSuffix("type")))
-                        default: part.conditions.append(.pseudo(name))
+                        default:
+                            if let action = userActionClasses[name] {
+                                part.conditions.append(.action(action))
+                                userActions.formUnion(action)
+                            } else {
+                                guard pseudoClasses.contains(name) else { return [] }
+                                part.conditions.append(.pseudo(name))
+                            }
                         }
                         part.specificity += 100
                     }
@@ -387,10 +400,15 @@ private struct SelectorParser {
     }
 }
 
+private let userActionClasses: [String: UserActionState] = [
+    "hover": .hover, "active": .active, "focus": .focus,
+    "focus-within": .focusWithin, "focus-visible": .focusVisible,
+]
+
 private let pseudoClasses: Set<String> = [
-    "active", "any-link", "autofill", "blank", "buffering", "checked", "default", "defined",
-    "disabled", "empty", "enabled", "first-child", "first-of-type", "focus", "focus-visible",
-    "focus-within", "fullscreen", "hover", "in-range", "indeterminate", "invalid", "last-child",
+    "any-link", "autofill", "blank", "buffering", "checked", "default", "defined",
+    "disabled", "empty", "enabled", "first-child", "first-of-type",
+    "fullscreen", "in-range", "indeterminate", "invalid", "last-child",
     "last-of-type", "link", "local-link", "modal", "muted", "only-child", "only-of-type", "open",
     "optional", "out-of-range", "paused", "picture-in-picture", "placeholder-shown", "playing",
     "popover-open", "read-only", "read-write", "required", "root", "scope", "seeking", "stalled",

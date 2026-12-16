@@ -317,6 +317,7 @@ final class Engine {
 
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
         let rules = sheet.match(node, pseudoElement: pseudoElement)
+        guard !rules.isEmpty else { return nil }
         let style = sheet.style(for: rules, inheriting: parent.style)
         guard let content = GeneratedContent.text(from: style["content"], attributes: node.attributes) else {
             return nil

@@ -23,6 +23,21 @@ import Testing
         #expect(!ElementSelector(":not(span, p)").matches(target))
     }
 
+    @Test func userActionsMatchOnTheAppropriateElement() {
+        let group = Node(tag: "section")
+        let button = Node(tag: "button")
+        group.append(button)
+        let selector = ElementSelector("section:focus-within:hover > :is(:active, :focus-visible):focus")
+        #expect(!selector.matches(button))
+        group.userActionState = [.focusWithin, .hover]
+        button.userActionState = [.focus, .active]
+        #expect(selector.matches(button))
+        #expect(!ElementSelector(":focus-visible").matches(button))
+        button.userActionState = [.focus, .focusVisible]
+        #expect(selector.matches(button))
+        #expect(!ElementSelector(":focus").matches(group))
+    }
+
     @Test func chainedDescendantAfterChild() {
         let a = Node(tag: "article")
         let b = Node(tag: "div")
@@ -71,5 +86,6 @@ import Testing
         #expect(sheet.style(for: sheet.match(node, pseudoElement: "before"), inheriting: [:])["color"] == "red")
         #expect(sheet.style(for: sheet.match(node, pseudoElement: "after"), inheriting: [:])["color"] == "blue")
         #expect(!ElementSelector("a::before").matches(node))
+        #expect(ElementSelector(validating: "a::before.extra") == nil)
     }
 }
