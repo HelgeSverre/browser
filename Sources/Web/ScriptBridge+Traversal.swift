@@ -3,34 +3,35 @@ import JavaScript
 
 extension ScriptBridge {
     func installNodeTraversal(on object: JSObject, node: Node) {
-        let children = makeCollection(named: false) { [weak node] in node?.children ?? [] }
-        object.defineAccessor("childNodes", getter: { children })
-        object.defineAccessor(
-            "firstChild",
-            getter: { [weak self, weak node] in
-                self?.wrap(node?.children.first) ?? .null
+        func relation(_ name: String, _ path: KeyPath<Node, Node?>) {
+            object.defineAccessor(name) { [weak self, weak node] in
+                self?.wrap(node?[keyPath: path]) ?? .null
             }
-        )
-        object.defineAccessor(
-            "lastChild",
-            getter: { [weak self, weak node] in
-                self?.wrap(node?.children.last) ?? .null
-            }
-        )
-        object.defineAccessor(
-            "previousSibling",
-            getter: { [weak self, weak node] in
-                self?.wrap(node?.previousSibling) ?? .null
-            }
-        )
-        object.defineAccessor(
-            "nextSibling",
-            getter: { [weak self, weak node] in
-                self?.wrap(node?.nextSibling) ?? .null
-            }
-        )
+        }
+
+        let childNodes = makeCollection(named: false) { [weak node] in node?.children ?? [] }
+        object.defineAccessor("childNodes", getter: { childNodes })
+        relation("firstChild", \.children.first)
+        relation("lastChild", \.children.last)
+        relation("previousSibling", \.previousSibling)
+        relation("nextSibling", \.nextSibling)
         object.defineHostFunction("hasChildNodes") { [weak node] _ in
             .boolean(!(node?.children.isEmpty ?? true))
+        }
+
+        if node.isElement || node.tag == "#document" {
+            let children = makeCollection { [weak node] in node?.elementChildren ?? [] }
+            object.defineAccessor("children", getter: { children })
+            relation("firstElementChild", \.firstElementChild)
+            relation("lastElementChild", \.lastElementChild)
+            object.defineAccessor("childElementCount") { [weak node] in
+                .number(Double(node?.childElementCount ?? 0))
+            }
+        }
+        let isCharacterData = node.tag == "#text" || node.tag == "#comment"
+        if node.isElement || isCharacterData {
+            relation("previousElementSibling", \.previousElementSibling)
+            relation("nextElementSibling", \.nextElementSibling)
         }
 
         let type = node.nodeType
@@ -45,7 +46,7 @@ extension ScriptBridge {
             }
         )
 
-        guard node.tag == "#text" || node.tag == "#comment" else {
+        guard isCharacterData else {
             object.defineAccessor("nodeValue", getter: { .null })
             return
         }
