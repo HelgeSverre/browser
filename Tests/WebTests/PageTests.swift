@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import Graphics
 import Layout
@@ -76,10 +77,44 @@ import Web
         #expect(page.diagnosticSummary == PageDiagnostic.resourceLoadFailure.summary)
     }
 
+    @Test func elementListenersSurviveLoadingAndDetachOnClose() async throws {
+        let page = Page(html: """
+            <title>ready</title><button id=action></button><script>
+              const target = document.getElementById('action');
+              function removed() { document.title = 'error'; }
+              target.addEventListener('click', removed);
+              target.removeEventListener('click', removed, {passive: true});
+              target.addEventListener('click', function(event) {
+                if (this === target) event.preventDefault();
+                throw new Error('during listener');
+              }, {once: true});
+              document.addEventListener('click', function(event) {
+                event.preventDefault();
+                if (event.target === target) document.title += '!';
+              }, {passive: true});
+            </script>
+            """, url: origin)
+        try await page.prepare(session: BrowserSession())
+        let target = try #require(page.document.descendants.first { $0["id"] == "action" })
+        func click() throws -> Bool {
+            try target.dispatchEvent(DOMEvent(type: "click", bubbles: true, cancelable: true))
+        }
+        #expect(try !click())
+        #expect(page.diagnostics == [.scriptRuntimeFailure])
+        #expect(try click())
+        #expect(page.title == "ready!!")
+        page.close()
+        #expect(try click())
+        #expect(page.title == "ready!!")
+    }
+
     @Test func disabledScripts() async throws {
         let page = Page(html: "<title>safe</title><script>document.title='changed'</script>", url: origin)
+        var loaded = false
+        page.document.addEventListener("DOMContentLoaded") { _ in loaded = true }
         try await page.prepare(session: BrowserSession(), scripting: false)
         #expect(page.title == "safe")
+        #expect(loaded)
     }
 
     @Test func metaPolicyAppliesToSubsequentScripts() async throws {

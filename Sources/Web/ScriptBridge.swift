@@ -6,17 +6,35 @@ import Networking
 
 /// Installs the browser host objects in a fresh realm per document.
 final class ScriptBridge {
-    private let context = JSContext()
+    enum ReadyState: String { case loading, interactive, complete }
+
+    let context = JSContext()
+    let document: Node
+    let windowTarget = DOMEventTarget()
+    private let window = JSObject()
+    var readyState: ReadyState = .loading
+    var listeners: [Listener: (target: DOMEventTarget, token: DOMEventListenerToken)] = [:]
+    var reportException: () -> Void = {}
+    let eventObjects = NSMapTable<DOMEvent, JSObject>(
+        keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .weakMemory)
     private var objects: [ObjectIdentifier: JSObject] = [:]
     let location: DocumentLocation
     var cookies: CookieView?
     var writes: [String] = []
 
     init(document: Node, url: URL) {
+        self.document = document
         location = DocumentLocation(url: url)
         let host = JSObject()
+        document.documentWindow = windowTarget
+        objects[ObjectIdentifier(document)] = host
+        objects[ObjectIdentifier(windowTarget)] = window
         context.setGlobal("document", value: .object(host))
-        location.install(in: context, document: host)
+        location.install(in: context, document: host, window: window)
+        installListeners(on: host, target: document)
+        installListeners(on: window, target: windowTarget)
+        host.defineAccessor("defaultView", getter: { [weak window] in window.map(JSValue.object) ?? .null })
+        host.defineAccessor("readyState", getter: { [weak self] in .string(self?.readyState.rawValue ?? "") })
         host.defineAccessor(
             "title", getter: { .string(document.documentTitle ?? "") },
             setter: { document.setDocumentTitle($0.description) })
@@ -40,11 +58,25 @@ final class ScriptBridge {
 
     func evaluate(_ source: String) throws { try context.evaluate(source) }
 
-    private func wrap(_ node: Node) -> JSValue {
-        let id = ObjectIdentifier(node)
+    func close() {
+        for (listener, registration) in listeners {
+            registration.target.removeEventListener(listener.type, token: registration.token)
+        }
+        listeners.removeAll()
+        if document.documentWindow === windowTarget { document.documentWindow = nil }
+        context.invalidate()
+        eventObjects.removeAllObjects()
+        objects.removeAll()
+    }
+
+    func wrap(_ target: DOMEventTarget?) -> JSValue {
+        guard let target else { return .null }
+        let id = ObjectIdentifier(target)
         if let cached = objects[id] { return .object(cached) }
+        guard let node = target as? Node else { return .null }
         let object = JSObject()
         objects[id] = object
+        installListeners(on: object, target: node)
         object.defineAccessor(
             "textContent", getter: { .string(node.textContent) },
             setter: { node.textContent = $0.description })

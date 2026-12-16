@@ -1,6 +1,12 @@
 # Script callback boundary for DOM events
 
-The proposed host interface connects DOM dispatch to a single document realm. See #73 and #8.
+Issues #77 and #91 connect native dispatch to one script realm per document.
+The [HTML end-of-parsing steps](https://html.spec.whatwg.org/multipage/parsing.html#the-end)
+inform the transition to interactive, deferred classic scripts and DOMContentLoaded.
+Asset loading precedes the transition to complete and window load. The window
+is a separate event target. Load reports the document as its target while
+running listeners at the window. Native document events still fire when
+scripting is disabled, and script-free pages allocate no interpreter.
 
 ## Evidence
 
@@ -17,7 +23,7 @@ checkpoint from entering itself. See [the HTML event loop](https://html.spec.wha
 Promise jobs are still #31, so the initial callback boundary must not invent a
 separate queue or drain work after every listener.
 
-## Proposed JavaScript API
+## JavaScript API
 
 Add an opaque, non-Sendable `JSCallback` in the JavaScript module. It represents
 one callable object in one `JSContext`. It compares and hashes by the callable
@@ -61,13 +67,11 @@ context cannot evaluate or invoke again.
 
 ## Web binding and lifetime
 
-`Page` must retain one `ScriptBridge` for the document lifetime. At present
-`Page.prepare` creates a bridge as a local value, so all state would disappear
-after parsing. `Content.navigate` should close the previous page only after a
-replacement page has loaded successfully, then replace it. A failed navigation
-must leave the old document and its listeners usable.
+`Page` retains one `ScriptBridge` while its document is active. `Content.navigate`
+closes the previous page only after a replacement loads successfully. A failed
+navigation leaves the old listeners usable.
 
-`ScriptBridge` should install `addEventListener` and `removeEventListener` on
+`ScriptBridge` installs `addEventListener` and `removeEventListener` on
 wrapped event targets. It stores DOM listener tokens in a map keyed by node
 identity, event type, capture flag, and `JSCallback`. This matches removal by the
 same JavaScript callback without using source text or string evaluation.
@@ -97,16 +101,9 @@ because that cycle can prevent it from running.
 
 ## Sequencing and branch compatibility
 
-The public callback API should land after the interpreter refactor in #45 and
-#63. The current interpreter's evaluator calls member functions without a
-receiver and does not implement `this`. The Test262 branch has an internal
-`call(_:this:_:)` path and `evaluateCallee` preserves a member receiver, so it
-is the correct base for `JSContext.invoke`.
-
-Implement the JavaScript API first with JavaScript-only tests. Then add the
-ScriptBridge binding and Page ownership. Finally, have #32 introduce a document
-task boundary and run the #31 job checkpoint once after a complete DOM dispatch.
-Do not run jobs between capture and bubble listeners.
+The call boundary builds on the interpreter in #45 and #63. Issue #32
+will run the #31 job checkpoint as part of the document task boundary.
+The DOM module has no JavaScript dependency.
 
 ## Small regression set
 

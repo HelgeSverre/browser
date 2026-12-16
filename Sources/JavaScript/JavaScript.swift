@@ -13,6 +13,8 @@ public enum JSValue: CustomStringConvertible {
     case object(JSObject)
     case symbol(JSSymbol)
 
+    package var isTruthy: Bool { JSInterpreter.toBoolean(self) }
+
     public var description: String {
         switch self {
         case .undefined: return "undefined"

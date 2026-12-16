@@ -138,6 +138,39 @@ struct NavigationSessionTests {
         #expect(page.url.absoluteString == "https://destination.example.test/next#new")
     }
 
+    @Test func lifecycleEventsShareARealmAndKeepTheWindowLoadTarget() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let origin = URL(string: "https://origin.example.test/")!
+        let page = Page(html: """
+            <title></title><script defer src="/allowed.js"></script>
+            <script>
+              document.title = 'inline';
+              let trace = document.readyState;
+              let saved;
+              function ready(event) {
+                saved = event;
+                if (this === document && event.target === document)
+                  trace += '/' + document.readyState + '/' + document.title;
+              }
+              document.addEventListener('DOMContentLoaded', ready);
+              document.addEventListener('DOMContentLoaded', ready);
+              window.addEventListener('DOMContentLoaded', function(event) {
+                if (event === saved && event.currentTarget === window) trace += '/bubble';
+              });
+              addEventListener('load', function(event) {
+                if (this === window && event.target === document && saved.currentTarget === null) {
+                  document.title = trace + '/' + document.readyState;
+                  document.cookie = 'loaded=yes';
+                }
+              });
+            </script>
+            """, url: origin)
+        try await page.prepare(session: session)
+        #expect(page.title == "loading/interactive/external/bubble/complete")
+        #expect(await session.documentCookie(for: origin) == "loaded=yes")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     private func configuration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [NavigationProtocol.self]
