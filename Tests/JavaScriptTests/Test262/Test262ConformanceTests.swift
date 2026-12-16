@@ -198,7 +198,10 @@ struct Test262ConformanceTests {
         #expect(
             outcome("Promise.resolve(3).then(value => { assert.sameValue(value, 3); $DONE(); });") == .pass
         )
-        #expect(category(outcome("$DONE(new TypeError('rejected'))")) == "async-failure")
+        #expect(
+            category(outcome("Promise.reject(new TypeError('rejected')).then($DONE, $DONE);"))
+                == "async-failure"
+        )
         #expect(category(outcome("$DONE(); $DONE();")) == "async-duplicate-completion")
         #expect(category(outcome("Promise.resolve();")) == "async-incomplete")
         let repeating = "function again() { Promise.resolve().then(again); } again();"
