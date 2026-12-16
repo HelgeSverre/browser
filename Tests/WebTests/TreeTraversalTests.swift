@@ -10,6 +10,10 @@ import Web
                 <section>\(markup)</section><script>
                   const root = document.querySelector('section');
                   function check(ok, message) { if (!ok) throw new Error(message); }
+                  function rejects(name, action) {
+                    try { action(); } catch (error) { return error.name === name; }
+                    return false;
+                  }
                   try {
                     \(script)
                     document.title = "passed";
@@ -50,6 +54,52 @@ import Web
         )
     }
 
+    @Test func insertBeforeMovesNodesAndRepairsTraversal() async throws {
+        try await check(
+            "<i></i>text<b></b>",
+            """
+            const a = root.firstChild, text = a.nextSibling, b = root.lastChild;
+            const insert = Node.prototype.insertBefore;
+            check(insert.length === 2 && root.insertBefore === insert, "prototype");
+            const it = document.createNodeIterator(root);
+            it.nextNode();
+            check(it.nextNode() === a && insert.call(root, a, b) === a, "return node");
+            check(it.referenceNode === root && it.nextNode() === text && it.nextNode() === a, "iterator");
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, { childList: true });
+            root.insertBefore(a, a);
+            const records = observer.takeRecords();
+            check(records.length === 2 && records[0].removedNodes[0] === a && records[1].addedNodes[0] === a &&
+              records[1].previousSibling === text && records[1].nextSibling === b, "self reference");
+            check(root.insertBefore(b, text) === b && root.firstChild === b, "move to front");
+            check(root.insertBefore(b, undefined) === b && root.lastChild === b &&
+              root.insertBefore(text, null) === text && root.lastChild === text, "append");
+            """
+        )
+    }
+
+    @Test func insertBeforeRejectsInvalidArgumentsWithoutMovingNodes() async throws {
+        try await check(
+            "<i>old</i>",
+            """
+            const item = root.firstChild, text = item.firstChild, outside = document.createElement("aside");
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, { childList: true, subtree: true });
+            check(rejects("TypeError", () => root.insertBefore(item)) &&
+              rejects("TypeError", () => root.insertBefore({}, null)) &&
+              rejects("TypeError", () => root.insertBefore(item, {})) &&
+              rejects("TypeError", () => root.insertBefore.call({}, item, null)), "arguments");
+            check(rejects("HierarchyRequestError", () => text.insertBefore(item, outside)) &&
+              rejects("HierarchyRequestError", () => item.insertBefore(root, outside)) &&
+              rejects("NotFoundError", () => document.insertBefore(text, outside)) &&
+              rejects("HierarchyRequestError", () => document.insertBefore(text, null)), "precedence");
+            check(rejects("NotFoundError", () => root.insertBefore(item, text)) &&
+              rejects("NotFoundError", () => root.insertBefore(item, outside)), "wrong parent");
+            check(root.firstChild === item && item.firstChild === text && !observer.takeRecords().length, "unchanged");
+            """
+        )
+    }
+
     @Test func replacingChildrenMovesNodesAndGroupsTheDestinationMutation() async throws {
         try await check(
             "<i></i><div>old<b></b></div>",
@@ -82,10 +132,6 @@ import Web
             "old",
             """
             const html = document.documentElement, text = root.firstChild, next = document.createElement('main');
-            function rejects(name, action) {
-              try { action(); } catch (error) { return error.name === name; }
-              return false;
-            }
             check(text.replaceChildren === undefined &&
               rejects('TypeError', () => Element.prototype.replaceChildren.call(text)), "receiver");
             check(rejects('TypeError', () => root.replaceChildren(text, Symbol())) &&
