@@ -682,18 +682,25 @@ extension JSInterpreter {
         nativeErrorPrototypes["AggregateError"] = aggregatePrototype
         let aggregate = constructor("AggregateError", 2, prototype: aggregatePrototype) {
             interpreter, _, arguments, newTarget in
+            let message: String?
+            if case .undefined = arguments.at(1) {
+                message = nil
+            } else {
+                message = try interpreter.toString(arguments.at(1))
+            }
+            let cause: JSValue?
+            if case .object(let options) = arguments.at(2), interpreter.hasProperty(options, "cause") {
+                cause = try interpreter.get(options, "cause")
+            } else {
+                cause = nil
+            }
             let record = try interpreter.getIterator(arguments.at(0))
             var errors: [JSValue] = []
             while let value = try interpreter.iteratorStep(record) { errors.append(value) }
             let error = interpreter.makeObject(
                 prototype: try interpreter.prototype(forNew: newTarget, default: aggregatePrototype), kind: .error)
-            if case .undefined = arguments.at(1) {
-            } else {
-                error.defineOwn("message", .hidden(.string(try interpreter.toString(arguments.at(1)))))
-            }
-            if case .object(let options) = arguments.at(2), interpreter.hasProperty(options, "cause") {
-                error.defineOwn("cause", .hidden(try interpreter.get(options, "cause")))
-            }
+            if let message { error.defineOwn("message", .hidden(.string(message))) }
+            if let cause { error.defineOwn("cause", .hidden(cause)) }
             error.defineOwn("errors", .hidden(.object(interpreter.makeArray(errors))))
             return .object(error)
         }

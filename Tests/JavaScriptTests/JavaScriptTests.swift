@@ -347,6 +347,86 @@ struct JavaScriptTests {
             "got \(trace)")
     }
 
+    @Test("Promise combinators use their receiver's resolving hooks once")
+    func promiseCombinatorReceiverHooks() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            var trace = [];
+            function Receiver(executor) {
+                executor(
+                    value => trace.push('fulfilled:' + value),
+                    reason => trace.push('rejected:' + reason));
+            }
+            Object.defineProperty(Receiver, 'resolve', {
+                get: function() {
+                    trace.push('get-resolve');
+                    return function(value) { trace.push('resolve:' + value); throw 'resolver'; };
+                }
+            });
+            var iterable = { [Symbol.iterator]() { trace.push('iterate'); return {
+                sent: false,
+                next() { if (this.sent) return { done: true }; this.sent = true; return { value: 1, done: false }; },
+                return() { trace.push('close'); return {}; }
+            }; } };
+            Promise.all.call(Receiver, iterable);
+            try { Promise.all.call({}, []); } catch (error) { trace.push('invalid:' + error.name); }
+            trace.join('|');
+            """)
+
+        #expect(result.description == "get-resolve|iterate|resolve:1|close|rejected:resolver|invalid:TypeError")
+    }
+
+    @Test("race and any preserve native resolving function settlement")
+    func promiseCombinatorAdoption() throws {
+        let context = JSContext()
+        _ = try context.evaluate(
+            """
+            var trace = [];
+            var nested = { then(resolve) { resolve('adopted'); } };
+            var source = { then(resolve, reject) { resolve(nested); reject('late'); } };
+            Promise.race([source]).then(value => trace.push('race:' + value));
+            Promise.any([source, Promise.reject('other')]).then(value => trace.push('any:' + value));
+            """)
+
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("trace.join('|')").description == "race:adopted|any:adopted")
+    }
+
+    @Test("AggregateError reads message and options before its iterable")
+    func aggregateErrorEvaluationOrder() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            var order = [];
+            var message = { toString() { order.push('message'); return 'problem'; } };
+            var options = {};
+            Object.defineProperty(options, 'cause', { get: function() { order.push('cause'); return 'root'; } });
+            var errors = { [Symbol.iterator]() { order.push('errors'); return [1][Symbol.iterator](); } };
+            var error = new AggregateError(errors, message, options);
+            order.join('|') + ':' + error.message + ':' + error.cause + ':' + error.errors[0];
+            """)
+
+        #expect(result.description == "message|cause|errors:problem:root:1")
+    }
+
+    @Test("Promise combinators bound unending synchronous iterators")
+    func promiseCombinatorIteratorBounds() throws {
+        let context = JSContext(limits: .init(maximumSteps: 64, maximumQueuedJobs: 2))
+        #expect(throws: JSError.budgetExceeded("maximumQueuedJobs reached")) {
+            try context.evaluate(
+                """
+                var closed = 0;
+                var unending = { [Symbol.iterator]() { return {
+                    next() { return { value: new Promise(function() {}), done: false }; },
+                    return() { closed++; return {}; }
+                }; } };
+                Promise.race(unending);
+                """)
+        }
+        #expect(try context.evaluate("closed").description == "1")
+    }
+
     @Test("host promise settlement waits for a checkpoint and only settles once")
     func hostPromiseSettlement() throws {
         let context = JSContext()

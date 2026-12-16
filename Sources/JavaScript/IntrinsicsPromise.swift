@@ -75,6 +75,10 @@ private final class JSPromiseCombinatorState {
     }
 }
 
+private final class JSPromiseCombinatorElement {
+    var wasCalled = false
+}
+
 enum JSJob {
     case callback(JSObject, JSValue, [JSValue])
     case promiseReaction(JSPromiseReaction, JSValue)
@@ -112,6 +116,34 @@ extension JSInterpreter {
         let promise = makePromise(prototype: prototype)
         let resolvers = makePromiseResolvers(for: promise)
         return JSPromiseCapability(promise: promise, resolve: resolvers.resolve, reject: resolvers.reject)
+    }
+
+    /// `NewPromiseCapability` for a constructor selected by a static Promise method.
+    func newPromiseCapability(_ constructor: JSValue) throws -> JSPromiseCapability {
+        guard case .object(let object) = constructor, JSInterpreter.isConstructor(object) else {
+            throw JSError.type("Promise constructor is not a constructor")
+        }
+        var resolve: JSObject?
+        var reject: JSObject?
+        let executor = makeBuiltin("", 2) { _, _, arguments, _ in
+            guard resolve == nil, reject == nil else {
+                throw JSError.type("Promise capability executor called more than once")
+            }
+            guard case .object(let resolved) = arguments.at(0), resolved.callable != nil,
+                case .object(let rejected) = arguments.at(1), rejected.callable != nil
+            else {
+                throw JSError.type("Promise capability executor requires callable resolving functions")
+            }
+            resolve = resolved
+            reject = rejected
+            return .undefined
+        }
+        guard case .object(let promise) = try construct(object, [.object(executor)]),
+            let resolve, let reject
+        else {
+            throw JSError.type("Promise constructor did not provide resolving functions")
+        }
+        return JSPromiseCapability(promise: promise, resolve: resolve, reject: reject)
     }
 
     private func makePromiseResolvers(for promise: JSObject) -> JSPromiseResolvers {
@@ -240,31 +272,40 @@ extension JSInterpreter {
         }
     }
 
+    private func callResolver(_ resolver: JSObject, with value: JSValue) throws {
+        _ = try call(.object(resolver), this: .undefined, [value])
+    }
+
     private func settleCombinator(_ state: JSPromiseCombinatorState) throws {
-        try fulfillPromise(state.capability.promise, value: .object(makeArray(state.values)))
+        try callResolver(state.capability.resolve, with: .object(makeArray(state.values)))
     }
 
     private func combinatorHandler(
-        _ kind: JSPromiseCombinator, state: JSPromiseCombinatorState, index: Int, fulfilled: Bool
+        _ kind: JSPromiseCombinator, state: JSPromiseCombinatorState, element: JSPromiseCombinatorElement,
+        index: Int, fulfilled: Bool
     ) -> JSObject {
         makeBuiltin("", 1) { interpreter, _, arguments, _ in
             let value = arguments.at(0)
             switch kind {
             case .race:
                 if fulfilled {
-                    try interpreter.resolvePromise(state.capability.promise, with: value)
+                    try interpreter.callResolver(state.capability.resolve, with: value)
                 } else {
-                    try interpreter.rejectPromise(state.capability.promise, reason: value)
+                    try interpreter.callResolver(state.capability.reject, with: value)
                 }
             case .all:
                 guard fulfilled else {
-                    try interpreter.rejectPromise(state.capability.promise, reason: value)
+                    try interpreter.callResolver(state.capability.reject, with: value)
                     return .undefined
                 }
+                guard !element.wasCalled else { return .undefined }
+                element.wasCalled = true
                 state.values[index] = value
                 state.remaining -= 1
                 if state.remaining == 0 { try interpreter.settleCombinator(state) }
             case .allSettled:
+                guard !element.wasCalled else { return .undefined }
+                element.wasCalled = true
                 let result = interpreter.makeObject()
                 try interpreter.createDataProperty(
                     result, "status", .string(fulfilled ? "fulfilled" : "rejected"))
@@ -274,29 +315,37 @@ extension JSInterpreter {
                 if state.remaining == 0 { try interpreter.settleCombinator(state) }
             case .any:
                 if fulfilled {
-                    try interpreter.resolvePromise(state.capability.promise, with: value)
+                    try interpreter.callResolver(state.capability.resolve, with: value)
                     return .undefined
                 }
+                guard !element.wasCalled else { return .undefined }
+                element.wasCalled = true
                 state.values[index] = value
                 state.remaining -= 1
                 if state.remaining == 0 {
-                    try interpreter.rejectPromise(
-                        state.capability.promise,
-                        reason: .object(interpreter.makeAggregateError(state.values)))
+                    try interpreter.callResolver(
+                        state.capability.reject, with: .object(interpreter.makeAggregateError(state.values)))
                 }
             }
             return .undefined
         }
     }
 
-    private func performPromiseCombinator(_ kind: JSPromiseCombinator, input: JSValue) throws -> JSObject {
-        let capability = newPromiseCapability()
+    private func performPromiseCombinator(
+        _ kind: JSPromiseCombinator, constructor: JSValue, input: JSValue
+    ) throws -> JSObject {
+        let capability = try newPromiseCapability(constructor)
         let state = JSPromiseCombinatorState(capability: capability)
         do {
+            let resolve = try requireCallable(try getValue(constructor, "resolve"), "Promise.resolve")
             let iterator = try getIterator(input)
             var index = 0
             while let value = try iteratorStep(iterator) {
                 try closingOnThrow(iterator) {
+                    guard index < limits.maximumQueuedJobs else {
+                        try? iteratorClose(iterator, afterThrow: true)
+                        throw JSError.budgetExceeded("maximumQueuedJobs reached")
+                    }
                     switch kind {
                     case .all, .allSettled, .any:
                         state.values.append(.undefined)
@@ -304,10 +353,12 @@ extension JSInterpreter {
                     case .race:
                         break
                     }
-                    let promise = try promiseResolve(value)
-                    let fulfill = combinatorHandler(kind, state: state, index: index, fulfilled: true)
-                    let reject = combinatorHandler(kind, state: state, index: index, fulfilled: false)
-                    _ = try performPromiseThen(promise, onFulfilled: .object(fulfill), onRejected: .object(reject))
+                    let nextPromise = try call(resolve, this: constructor, [value])
+                    let element = JSPromiseCombinatorElement()
+                    let fulfill = combinatorHandler(kind, state: state, element: element, index: index, fulfilled: true)
+                    let reject = combinatorHandler(kind, state: state, element: element, index: index, fulfilled: false)
+                    let then = try getValue(nextPromise, "then")
+                    _ = try call(then, this: nextPromise, [.object(fulfill), .object(reject)])
                     index += 1
                 }
             }
@@ -318,14 +369,14 @@ extension JSInterpreter {
             case .any:
                 state.remaining -= 1
                 if state.remaining == 0 {
-                    try rejectPromise(capability.promise, reason: .object(makeAggregateError(state.values)))
+                    try callResolver(capability.reject, with: .object(makeAggregateError(state.values)))
                 }
             case .race:
                 break
             }
         } catch {
             guard let reason = catchValue(for: error) else { throw error }
-            try rejectPromise(capability.promise, reason: reason)
+            try callResolver(capability.reject, with: reason)
         }
         return capability.promise
     }
@@ -364,17 +415,17 @@ extension JSInterpreter {
             try interpreter.rejectPromise(capability.promise, reason: arguments.at(0))
             return .object(capability.promise)
         }
-        method(promise, "all", 1) { interpreter, _, arguments, _ in
-            .object(try interpreter.performPromiseCombinator(.all, input: arguments.at(0)))
+        method(promise, "all", 1) { interpreter, this, arguments, _ in
+            .object(try interpreter.performPromiseCombinator(.all, constructor: this, input: arguments.at(0)))
         }
-        method(promise, "allSettled", 1) { interpreter, _, arguments, _ in
-            .object(try interpreter.performPromiseCombinator(.allSettled, input: arguments.at(0)))
+        method(promise, "allSettled", 1) { interpreter, this, arguments, _ in
+            .object(try interpreter.performPromiseCombinator(.allSettled, constructor: this, input: arguments.at(0)))
         }
-        method(promise, "race", 1) { interpreter, _, arguments, _ in
-            .object(try interpreter.performPromiseCombinator(.race, input: arguments.at(0)))
+        method(promise, "race", 1) { interpreter, this, arguments, _ in
+            .object(try interpreter.performPromiseCombinator(.race, constructor: this, input: arguments.at(0)))
         }
-        method(promise, "any", 1) { interpreter, _, arguments, _ in
-            .object(try interpreter.performPromiseCombinator(.any, input: arguments.at(0)))
+        method(promise, "any", 1) { interpreter, this, arguments, _ in
+            .object(try interpreter.performPromiseCombinator(.any, constructor: this, input: arguments.at(0)))
         }
 
         defineTag(promisePrototype, "Promise")
