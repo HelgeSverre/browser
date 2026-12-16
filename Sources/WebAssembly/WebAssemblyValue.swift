@@ -33,8 +33,8 @@ public final class WebAssemblyGlobalInstance {
         var value: WebAssemblyValue
 
         init(value: WebAssemblyValue, owner: WebAssemblyInstance?) {
-            self.owner = owner
-            self.value = owner.map { value.forStorage(in: $0) } ?? value
+            if case .function = value { self.owner = owner }
+            self.value = value.forStorage(in: owner)
         }
     }
 
@@ -65,7 +65,7 @@ public final class WebAssemblyGlobalInstance {
 
     public func set(_ value: WebAssemblyValue) throws {
         guard type.isMutable, value.type == type.value else { throw WebAssemblyTrap.typeMismatch }
-        cell.value = cell.owner.map { value.forStorage(in: $0) } ?? value
+        cell.value = value.forStorage(in: cell.owner)
     }
 }
 
@@ -145,6 +145,7 @@ extension WebAssemblyValue {
         return self
     }
 }
+
 extension Array where Element == WebAssemblyValue {
     mutating func popI32() throws -> Int32 {
         guard case .i32(let value) = popLast() else { throw WebAssemblyTrap.typeMismatch }

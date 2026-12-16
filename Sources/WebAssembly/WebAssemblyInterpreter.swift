@@ -103,7 +103,7 @@ struct WebAssemblyInterpreter {
         let base = stack.count - function.type.parameters.count
         switch function.body {
         case .host:
-            try budget.consume()
+            try budget.consume(1 + function.type.parameters.count / 256 + function.type.results.count / 256)
             let arguments = Array(stack[base...])
             stack.removeLast(arguments.count)
             let results = try function.call(arguments)

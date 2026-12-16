@@ -104,6 +104,20 @@ struct WebAssemblyExecutionTests {
         #expect(try instance.call("f", arguments: [.i32(0)]) == [.i32(7)])
     }
 
+    @Test("the implicit else arm keeps block parameters and a taken unreachable traps")
+    func implicitElse() throws {
+        let binary = try function(
+            signature: [0x60, 1, 0x7f, 1, 0x7f],
+            body: [
+                1, 1, 0x7f, 0x41, 5, 0x22, 1, 0x20, 0, 0x04, 0, 0, 0x0b,
+                0x41, 6, 0x20, 1, 0x1b, 0x0b,
+            ]
+        )
+        let instance = try WebAssemblyInstance(module: binary)
+        #expect(throws: WebAssemblyTrap.unreachable) { try instance.call("f", arguments: [.i32(-1)]) }
+        #expect(try instance.call("f", arguments: [.i32(0)]) == [.i32(5)])
+    }
+
     @Test("recursion, operand growth and endless loops exhaust independent budgets")
     func executionLimits() throws {
         let recursive = try function(body: [0, 0x10, 0, 0x0b])
@@ -124,6 +138,74 @@ struct WebAssemblyExecutionTests {
             }
         )
         #expect(throws: WebAssemblyTrap.cancelled) { try cancellable.call("f") }
+    }
+
+    @Test("a global keeps an exported function callable until its last owner releases it")
+    func referenceLifetime() throws {
+        let binary = try module([
+            (1, [1, 0x60, 0, 1, 0x7f]),
+            (3, [1, 0]),
+            (6, [1, 0x70, 1, 0xd2, 0, 0x0b]),
+            (7, [1, 1, 103, 3, 0]),
+            (10, code([[0, 0x23, 0, 0xd1, 0x0b]])),
+        ])
+        weak var observed: WebAssemblyInstance?
+        func getGlobal() throws -> WebAssemblyGlobalInstance {
+            let instance = try WebAssemblyInstance(module: binary)
+            observed = instance
+            guard case .global(let global) = instance.export("g") else {
+                throw WebAssemblyTrap.typeMismatch
+            }
+            return global
+        }
+        func checkReference() throws {
+            let global = try getGlobal()
+            guard case .function(let function?) = global.value else {
+                Issue.record("Missing function in exported global")
+                return
+            }
+            #expect(try function.call() == [.i32(0)])
+            try global.set(.function(nil))
+            #expect(try function.call() == [.i32(1)])
+            try global.set(.function(function))
+        }
+        try checkReference()
+        #expect(observed == nil)
+    }
+
+    @Test("guest imports switch to the callee's globals while sharing the caller's call limit")
+    func guestImports() throws {
+        let reader = try module([
+            (1, [1, 0x60, 0, 1, 0x7f]),
+            (2, [1, 1, 101, 1, 103, 3, 0x7f, 1]),
+            (3, [1, 0]),
+            (7, [1, 1, 102, 0, 0]),
+            (10, code([[0, 0x23, 0, 0x0b]])),
+        ])
+        let shared = WebAssemblyGlobalInstance(.i32(9), mutable: true)
+        let provider = try WebAssemblyInstance(module: reader, imports: { _ in .global(shared) })
+        let caller = try module([
+            (1, [1, 0x60, 0, 1, 0x7f]),
+            (2, [1, 1, 101, 1, 102, 0, 0]),
+            (3, [1, 0]),
+            (7, [1, 1, 102, 0, 1]),
+            (10, code([[0, 0x10, 0, 0x0b]])),
+        ])
+        func consumer(depth: Int) throws -> WebAssemblyInstance {
+            try WebAssemblyInstance(
+                module: caller,
+                limits: .init(maximumCallDepth: depth),
+                imports: { provider.export($0.name) }
+            )
+        }
+        let instance = try consumer(depth: 2)
+        #expect(try instance.call("f") == [.i32(9)])
+        try shared.set(.i32(-2))
+        #expect(try instance.call("f") == [.i32(-2)])
+        #expect(throws: WebAssemblyTrap.callDepthExceeded) { try consumer(depth: 1).call("f") }
+        #expect(throws: WebAssemblyLinkError.incompatibleImport(module: "e", name: "g")) {
+            try WebAssemblyInstance(module: reader, imports: { _ in .global(.init(.i32(0))) })
+        }
     }
 
     private func function(signature: [UInt8] = [0x60, 0, 0], body: [UInt8]) throws
