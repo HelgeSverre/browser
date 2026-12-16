@@ -15,6 +15,7 @@ final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
 
     let context = JSContext(limits: .webContent, redactThrownValues: true)
+    let prompt = ConsolePrompt()
     lazy var modules = DocumentModuleLoader(context: context) { [weak self] in
         self?.policy.referrerPolicy ?? .noReferrer
     }

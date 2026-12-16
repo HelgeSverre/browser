@@ -809,6 +809,7 @@ extension JSInterpreter {
             )
             if let message { error.defineOwn("message", .hidden(.string(message))) }
             if let cause { error.defineOwn("cause", .hidden(cause)) }
+            error.nativeError = .aggregate
             error.defineOwn("errors", .hidden(.object(interpreter.makeArray(errors))))
             return .object(error)
         }

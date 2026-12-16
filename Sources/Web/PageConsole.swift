@@ -5,13 +5,14 @@ import Synchronization
 /// A document's local console. No entry or subscription retains its script realm.
 package final class PageConsole: Sendable {
     package enum Level: String, CaseIterable, Sendable { case log, info, debug, warn, error }
-    package enum Origin: Sendable { case console, exception, diagnostic }
+    package enum Origin: Sendable { case console, exception, diagnostic, input, result }
 
     package struct Entry: Identifiable, Equatable, Sendable {
         package let id: UInt64
         package let level: Level
         package let origin: Origin
         package let text: String
+        package let preview: Preview?
     }
 
     private struct State {
@@ -65,10 +66,12 @@ package final class PageConsole: Sendable {
         for listener in listeners { listener.yield() }
     }
 
-    private func append(_ level: Level, _ origin: Origin, _ text: String) {
+    func append(_ level: Level, _ origin: Origin, _ text: String, preview: Preview? = nil) {
         update { state in
             if state.entries.count == 256 { state.entries.removeFirst() }
-            state.entries.append(Entry(id: state.nextID, level: level, origin: origin, text: text))
+            state.entries.append(
+                Entry(id: state.nextID, level: level, origin: origin, text: text, preview: preview)
+            )
             state.nextID &+= 1
         }
     }
