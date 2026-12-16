@@ -171,7 +171,7 @@ extension JSInterpreter {
             switch kind {
             case .var:
                 guard let initializer = declarator.initializer else { continue }
-                let holder = lookup(declarator.name, in: scope)
+                let holder = try lookup(declarator.name, in: scope)
                 let value = try evaluate(initializer, in: scope)
                 try writeBinding(declarator.name, value, in: holder)
             case .let, .const:
@@ -551,7 +551,7 @@ extension JSInterpreter {
             return (try getValue(base, try toPropertyKey(try evaluate(key, in: scope))), base)
         case .identifier(let name):
             try step()
-            guard let holder = lookup(name, in: scope) else {
+            guard let holder = try lookup(name, in: scope) else {
                 throw JSError.reference("'\(name)' is not defined")
             }
             let value = try readBinding(name, in: holder)
@@ -646,7 +646,7 @@ extension JSInterpreter {
     {
         switch operation {
         case "typeof":
-            if case .identifier(let name) = operand, lookup(name, in: scope) == nil {
+            if case .identifier(let name) = operand, try lookup(name, in: scope) == nil {
                 return .string("undefined")
             }
             return .string(JSInterpreter.typeName(of: try evaluate(operand, in: scope)))
@@ -678,7 +678,7 @@ extension JSInterpreter {
             _ = try evaluate(key, in: scope)
             throw JSError.reference("a 'super' property cannot be deleted")
         case .identifier(let name):
-            guard let holder = lookup(name, in: scope) else { return true }
+            guard let holder = try lookup(name, in: scope) else { return true }
             guard let object = holder.object else {
                 guard holder.bindings[name]?.deletable == true else { return false }
                 holder.bindings[name] = nil
@@ -716,7 +716,7 @@ extension JSInterpreter {
     ) throws -> JSValue {
         switch target {
         case .identifier(let name):
-            let holder = lookup(name, in: scope)
+            let holder = try lookup(name, in: scope)
             if operation == "=" {
                 let value = try evaluate(expression, in: scope)
                 try writeBinding(name, value, in: holder)
@@ -779,7 +779,7 @@ extension JSInterpreter {
     ) throws -> JSValue {
         switch target {
         case .identifier(let name):
-            guard let holder = lookup(name, in: scope) else {
+            guard let holder = try lookup(name, in: scope) else {
                 throw JSError.reference("'\(name)' is not defined")
             }
             let existing = try toNumber(try readBinding(name, in: holder))

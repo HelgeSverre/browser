@@ -162,6 +162,7 @@ extension JSInterpreter {
         installURIFunctions()
         installPromise()
         installRegExp()
+        installGrouping()
     }
 
     private func installGlobals() {
@@ -304,13 +305,20 @@ extension JSInterpreter {
         }
         method(object, "values", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
-            let values = try interpreter.enumerableKeys(of: target).map { try interpreter.get(target, $0) }
+            var values: [JSValue] = []
+            for key in target.ownKeys() where target.ownProperty(key)?.enumerable == true {
+                try interpreter.step()
+                values.append(try interpreter.get(target, key))
+            }
             return .object(interpreter.makeArray(values))
         }
         method(object, "entries", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
-            let entries = try interpreter.enumerableKeys(of: target).map { key in
-                JSValue.object(interpreter.makeArray([.string(key), try interpreter.get(target, key)]))
+            var entries: [JSValue] = []
+            for key in target.ownKeys() where target.ownProperty(key)?.enumerable == true {
+                try interpreter.step()
+                entries.append(
+                    .object(interpreter.makeArray([.string(key), try interpreter.get(target, key)])))
             }
             return .object(interpreter.makeArray(entries))
         }
@@ -321,10 +329,41 @@ extension JSInterpreter {
                 for key in from.allOwnKeys() {
                     try interpreter.step()
                     guard from.ownProperty(key)?.enumerable == true else { continue }
-                    try interpreter.put(.object(target), key, try interpreter.get(from, key))
+                    let value = try interpreter.get(from, key)
+                    guard try interpreter.set(target, key, value, receiver: .object(target)) else {
+                        throw JSError.type("cannot assign to read-only property '\(key)'")
+                    }
                 }
             }
             return .object(target)
+        }
+        method(object, "getOwnPropertyDescriptors", 1) { interpreter, _, arguments, _ in
+            let target = try interpreter.toObject(arguments.at(0))
+            let result = interpreter.makeObject()
+            for key in target.allOwnKeys() {
+                try interpreter.step()
+                guard let property = target.ownProperty(key) else { continue }
+                try interpreter.createDataProperty(result, key, interpreter.fromPropertyDescriptor(property))
+            }
+            return .object(result)
+        }
+        method(object, "fromEntries", 1) { interpreter, _, arguments, _ in
+            if JSInterpreter.isNullish(arguments.at(0)) {
+                throw JSError.type("Object.fromEntries requires an iterable")
+            }
+            let result = interpreter.makeObject()
+            let record = try interpreter.getIterator(arguments.at(0))
+            while let entry = try interpreter.iteratorStep(record) {
+                try interpreter.closingOnThrow(record) {
+                    guard case .object(let pair) = entry else {
+                        throw JSError.type("an entry must be an object")
+                    }
+                    let key = try interpreter.get(pair, "0")
+                    let value = try interpreter.get(pair, "1")
+                    try interpreter.createDataProperty(result, try interpreter.toPropertyKey(key), value)
+                }
+            }
+            return .object(result)
         }
         method(object, "is", 2) { _, _, arguments, _ in
             .boolean(JSInterpreter.sameValue(arguments.at(0), arguments.at(1)))
@@ -458,7 +497,8 @@ extension JSInterpreter {
         }
         guard case .object(let target) = value else { return true }
         if self.prototype(of: target) === replacement { return true }
-        guard target.extensible else { return false }
+        // `Object.prototype` is an immutable prototype exotic object.
+        guard target.extensible, target !== objectPrototype else { return false }
         var current = replacement
         while let candidate = current {
             if candidate === target { return false }
@@ -534,7 +574,6 @@ extension JSInterpreter {
         if object.callable != nil { return "[object Function]" }
         switch object.kind {
         case .array: return "[object Array]"
-        case .promise: return "[object Promise]"
         case .error: return "[object Error]"
         case .boolean: return "[object Boolean]"
         case .number: return "[object Number]"
@@ -542,7 +581,7 @@ extension JSInterpreter {
         case .arguments: return "[object Arguments]"
         case .date: return "[object Date]"
         case .regExp: return "[object RegExp]"
-        case .function, .ordinary, .symbol: return "[object Object]"
+        case .function, .ordinary, .symbol, .promise: return "[object Object]"
         }
     }
 

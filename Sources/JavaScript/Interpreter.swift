@@ -569,8 +569,9 @@ final class JSInterpreter {
     private func defineArrayLength(_ array: JSObject, _ descriptor: JSPropertyDescriptor) throws -> Bool {
         var newLength = array.arrayLength
         if let value = descriptor.value {
+            // The value is converted twice, as `ArraySetLength` specifies.
+            let length = try toUint32(value)
             let number = try toNumber(value)
-            let length = JSNumber.toUint32(number)
             guard Double(length) == number else { throw JSError.range("invalid array length") }
             newLength = Int(length)
         }
@@ -1204,17 +1205,25 @@ final class JSInterpreter {
     // MARK: Identifier resolution
 
     /// Finds the scope that binds `name`, or nil when the reference is unresolvable.
-    func lookup(_ name: String, in scope: JSScope) -> JSScope? {
+    func lookup(_ name: String, in scope: JSScope) throws -> JSScope? {
         var current: JSScope? = scope
         while let candidate = current {
             if let object = candidate.object {
-                if hasProperty(object, name) { return candidate }
+                if hasProperty(object, name), try !isUnscopable(name, in: candidate, object) { return candidate }
             } else if candidate.bindings[name] != nil {
                 return candidate
             }
             current = candidate.parent
         }
         return nil
+    }
+
+    /// Whether the `Symbol.unscopables` object of a `with` target hides `name`.
+    private func isUnscopable(_ name: String, in scope: JSScope, _ object: JSObject) throws -> Bool {
+        guard scope.isWith, case .object(let blocked) = try get(object, .symbol(symbols.unscopables)) else {
+            return false
+        }
+        return JSInterpreter.toBoolean(try get(blocked, name))
     }
 
     func readBinding(_ name: String, in holder: JSScope) throws -> JSValue {
@@ -1227,7 +1236,7 @@ final class JSInterpreter {
     }
 
     func readIdentifier(_ name: String, in scope: JSScope) throws -> JSValue {
-        guard let holder = lookup(name, in: scope) else {
+        guard let holder = try lookup(name, in: scope) else {
             throw JSError.reference("'\(name)' is not defined")
         }
         return try readBinding(name, in: holder)

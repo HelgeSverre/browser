@@ -448,6 +448,28 @@ struct LanguageSemanticsTests {
             try value("var o = {}; o.o = o; try { JSON.stringify(o); } catch (e) { e.name; }") == "TypeError")
     }
 
+    @Test("array methods build their result through the species constructor and the iteration protocol")
+    func arrayConstructionAndSpecies() throws {
+        #expect(
+            try value(
+                #"""
+                class Stack extends Array {}
+                var stack = Stack.from(new Set([3, 1, 2]), function (n) { return n * 2; });
+                var plain = function () {};
+                plain.prototype = Array.prototype;
+                var spread = { length: 2, 0: 'a', 1: 'b' };
+                spread[Symbol.isConcatSpreadable] = true;
+                var source = [3, 1, 2];
+                [stack instanceof Stack, stack.map(String) instanceof Stack, stack.join(), Stack.of(7).length,
+                 [1, [2, [3, [4]]]].flat(2).length, [1, 2].flatMap(function (n) { return [n, n]; }).join(''),
+                 ['x'].concat(spread, [1]).join(''), [1, 2, 3, 4, 5].copyWithin(1, 0, 3).join(''),
+                 source.toSorted().join('') + source.join(''), source.with(-1, 9).join(''),
+                 [1, 2, 3].findLast(function (n) { return n < 3; }), new Array(3).fill(0).at(-1),
+                 Object.keys(Object.groupBy([1, 2, 3], function (n) { return n % 2 ? 'odd' : 'even'; })).join(),
+                 Object.fromEntries([['a', 1]]).a].join('|')
+                """#) == "true|true|6,2,4|1|4|1122|xab1|11235|123312|319|2|0|odd,even|1")
+    }
+
     @Test("Map, Set and their weak counterparts keep insertion order and SameValueZero keys")
     func keyedCollections() throws {
         #expect(
