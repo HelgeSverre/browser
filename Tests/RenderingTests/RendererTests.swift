@@ -10,6 +10,80 @@ import XCTest
 @testable import Rendering
 
 final class RendererTests: XCTestCase {
+    func testRangeControlPaintsNormalizedValuesWithinItsContentBox() throws {
+        let cases: [(attributes: String, fraction: Double)] = [
+            ("", 0.5),
+            ("min=0 max=100 step=20 value=50", 0.6),
+            ("min=0 max=9 step=4 value=40", 8.0 / 9),
+            ("min=-10 max=50 value=-100", 0),
+            ("min=10 max=5 value=12", 0),
+            ("step=any value=37.5", 0.375),
+            ("value=25 step=30", 0.25),
+            ("min=0 max=3 value=1.5 step=0", 2.0 / 3),
+            ("min=0 max=0.5 value=0.15 step=0.1", 0.4),
+            ("min=0.1 max=0.3 value=0.3 step=0.1", 1),
+            ("min=0 max=5.e1 value=25", 0.5),
+            ("step=ANY value='+25'", 0.5),
+            ("min=-1e308 max=1e308 value=0 step=any", 0.5),
+        ]
+        let metal = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        for sample in cases {
+            let layout = LayoutEngine.render(
+                HTMLParser.parse("<input type=range \(sample.attributes)>"),
+                css: """
+                    body { margin: 0 }
+                    input { margin: 0; width: 116px; height: 24px; vertical-align: top; accent-color: red }
+                    """,
+                viewport: CGSize(width: 130, height: 36)
+            )
+            let x = Int((8 + 100 * sample.fraction).rounded())
+            let image = try SoftwareRenderer.render(layout.displayList)
+            XCTAssertEqual(pixel(image, x: x, y: 7), [255, 0, 0, 255], sample.attributes)
+            XCTAssertEqual(pixel(image, x: 126, y: 7), [255, 255, 255, 255], sample.attributes)
+            if let metal {
+                let gpu = try metal.render(layout.displayList)
+                let trackX = x > 58 ? 4 : 111
+                for (column, row) in [(x, 7), (trackX, 12), (126, 7)] {
+                    XCTAssertEqual(
+                        pixel(gpu, x: column, y: row),
+                        pixel(image, x: column, y: row),
+                        sample.attributes
+                    )
+                }
+            }
+        }
+    }
+
+    func testRangeControlMirrorsItsTrackAndSuppressesNativePaintWhenRequested() throws {
+        let document = HTMLParser.parse(
+            """
+            <div dir=RTL><input class=slider type=RANGE value=25></div>
+            <input class=slider type=range value=25 disabled>
+            <input class=slider type=range style='appearance:auto; -webkit-appearance:none; background:yellow'>
+            <input class=slider type=text>
+            <input class=slider type=range style='accent-color:auto'>
+            """
+        )
+        let layout = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0; accent-color: red }
+                .slider { display: block; margin: 0; width: 116px; height: 24px }
+                """,
+            viewport: CGSize(width: 130, height: 124)
+        )
+        let image = try SoftwareRenderer.render(layout.displayList)
+        XCTAssertEqual(pixel(image, x: 83, y: 7), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 33, y: 7), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(image, x: 98, y: 12), [255, 0, 0, 255])
+        XCTAssertNotEqual(pixel(image, x: 33, y: 31), [255, 0, 0, 255])
+        XCTAssertNotEqual(pixel(image, x: 33, y: 31), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(image, x: 83, y: 31), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(image, x: 58, y: 60), [255, 255, 0, 255])
+        XCTAssertEqual(pixel(image, x: 58, y: 84), [239, 239, 239, 255])
+        XCTAssertEqual(pixel(image, x: 58, y: 103), [0, 117, 255, 255])
+    }
+
     func testSelectionPaintsOnlyTheSelectedPartOfAnExistingRun() throws {
         let viewport = CGSize(width: 125, height: 60)
         let palette = SelectionPalette(foreground: SIMD4(1, 0, 0, 1), background: SIMD4(0, 0, 1, 1))
@@ -144,6 +218,37 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 10, y: 10), [255, 255, 255, 255])
         XCTAssertEqual(pixel(image, x: 30, y: 10), [255, 0, 0, 255])
         XCTAssertEqual(pixel(image, x: 50, y: 10), [0, 255, 0, 255])
+    }
+
+    func testInsetClipsPositionedDescendantsAndRestoresTheSibling() throws {
+        let list = LayoutEngine.render(
+            HTMLParser.parse("<section><div></div></section><aside></aside><footer></footer>"),
+            css: """
+                body { margin:0 }
+                section {
+                    position:relative; left:4px; width:20px; height:16px; padding:2px; border:2px solid red;
+                    background:blue; clip-path:content-box inset(0 25% 0 -2px);
+                }
+                section div { position:absolute; left:-7px; top:6px; width:35px; height:8px; background:lime }
+                aside { position:absolute; left:34px; top:0; width:20px; height:16px;
+                        background:blue; clip-path:inset(0 80% 0 70%) }
+                footer { position:absolute; left:56px; top:0; width:5px; height:16px; background:red }
+                """,
+            viewport: CGSize(width: 64, height: 26)
+        ).displayList
+        let image = try SoftwareRenderer.render(list)
+        let white: [UInt8] = [255, 255, 255, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let lime: [UInt8] = [0, 255, 0, 255]
+        let red: [UInt8] = [255, 0, 0, 255]
+        XCTAssertEqual(
+            [5, 6, 9, 22, 23, 38, 58].map { pixel(image, x: $0, y: 12) },
+            [white, lime, lime, lime, white, white, red]
+        )
+        XCTAssertEqual(pixel(image, x: 9, y: 5), blue)
+        XCTAssertEqual(pixel(image, x: 9, y: 2), white)
+        try requireMetal()
+        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
     }
 
     func testTiledImagesRetainPhaseAndPixelOrder() throws {

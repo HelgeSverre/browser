@@ -528,7 +528,8 @@ package struct UserActionMatcher {
 }
 
 private let inheritedProperties: Set<String> = [
-    "color", "cursor", "pointer-events", "direction", "font-family", "font-size", "font-style",
+    "accent-color", "color", "cursor", "pointer-events", "direction", "font-family", "font-size",
+    "font-style",
     "font-variant",
     "font-weight", "font-stretch", "letter-spacing", "line-height", "text-align", "text-indent",
     "text-transform", "visibility", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
@@ -1080,6 +1081,8 @@ private struct CSSParser {
             }
         }
         switch name {
+        case "-webkit-appearance":
+            return [declaration("appearance", value)]
         case "user-select", "-webkit-user-select":
             let keyword = value.lowercased()
             guard
@@ -1452,7 +1455,7 @@ func isLengthOrPercentage(_ token: String, allowNegative: Bool = true) -> Bool {
 }
 
 /// Clockwise from the top edge for sides or the top-left for corners.
-private func expandedQuad(_ values: [String]) -> [String] {
+func expandedQuad(_ values: [String]) -> [String] {
     let first = values[0]
     let second = values.count > 1 ? values[1] : first
     return [first, second, values.count > 2 ? values[2] : first, values.count > 3 ? values[3] : second]
