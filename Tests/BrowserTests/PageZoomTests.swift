@@ -17,7 +17,23 @@ extension ViewportTests {
         let zoomOut = try #require(menu.item(withTitle: "Zoom Out"))
         let reset = try #require(menu.item(withTitle: "Actual Size"))
         #expect([zoomIn, zoomOut, reset].map(\.keyEquivalent) == ["+", "-", "0"])
+        let alternate = try #require(menu.items.first { $0.action == zoomIn.action && $0.isHidden })
+        #expect(alternate.keyEquivalent == "=" && alternate.allowsKeyEquivalentWhenHidden)
         #expect(!window.validateMenuItem(zoomIn))
+
+        let titles = ["Zoom In", "Zoom Out", "Actual Size"]
+        func zoomActions(in elements: [MenuElement]) -> [MenuItem] {
+            var actions: [MenuItem] = []
+            for case .item(let item) in elements {
+                if titles.contains(item.title) { actions.append(item) }
+                if let submenu = item.submenu { actions += zoomActions(in: submenu) }
+            }
+            return actions
+        }
+        #expect(window.toolbar.more.accessibilityPerformPress())
+        let native = try #require(KitMenu.shown)
+        #expect(zoomActions(in: native.elements).isEmpty)
+        native.dismiss()
 
         func openDocument(_ tab: BrowserTab) async {
             tab.addressText = "https://example.test/control"
@@ -35,6 +51,10 @@ extension ViewportTests {
         #expect(first.viewport.zoom.percent == 110)
         #expect(window.toolbar.more.accessibilityPerformPress())
         let popup = try #require(KitMenu.shown)
+        let actions = zoomActions(in: popup.elements)
+        #expect(actions.map(\.title) == titles)
+        #expect(actions.map(\.shortcut) == ["⌘+", "⌘-", "⌘0"])
+        #expect(actions.map(\.isEnabled) == [true, true, true])
         let root = try #require(popup.levels.first)
         let list = try #require(children(of: root.panel.surface).first)
         func zoomItem() throws -> NSAccessibilityProtocol {
@@ -62,12 +82,14 @@ extension ViewportTests {
         let end = NSPoint(x: slider.bounds.maxX - 1, y: slider.bounds.midY)
         submenu.panel.window.sendEvent(try press(.leftMouseDown, in: slider, at: start))
         #expect(first.viewport.zoom.percent == 50)
+        #expect(zoomActions(in: popup.elements).map(\.isEnabled) == [true, false, true])
         submenu.panel.window.sendEvent(try press(.leftMouseDragged, in: slider, at: end))
         submenu.panel.window.sendEvent(try press(.leftMouseUp, in: slider, at: end))
         #expect(first.viewport.zoom.percent == 300)
+        #expect(zoomActions(in: popup.elements).map(\.isEnabled) == [false, true, true])
         #expect(!window.validateMenuItem(zoomIn))
         let commands = try #require(children(of: submenu.panel.surface).last)
-        #expect(children(of: commands).map { seen($0).label } == ["Zoom In", "Zoom Out", "Actual Size"])
+        #expect(children(of: commands).map { seen($0).label } == titles)
         func choose(_ title: String) throws -> Bool {
             let command = try #require(
                 children(of: commands).first { seen($0).label == title } as? NSAccessibilityProtocol
