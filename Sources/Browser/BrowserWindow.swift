@@ -260,7 +260,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         ] {
             button.target = self
         }
-        address.onChange = { [weak self] text in self?.shown?.addressText = text }
+        address.onFocus = { [weak self] in self?.shown?.recordAddressInteraction() }
+        address.onChange = { [weak self] text in
+            guard let tab = self?.shown else { return }
+            tab.recordAddressInteraction()
+            tab.addressText = text
+        }
         address.onCommit = { [weak self] in
             guard let self, let shown else { return }
             // A value set without typing, as assistive technology does, reports no change.
@@ -343,13 +348,19 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     func openTab(
         beside source: BrowserTab? = nil,
         selected: Bool = true,
-        showing page: InternalPage? = .start
+        showing page: InternalPage? = .start,
+        placement: NewTabPlacement? = nil
     ) -> BrowserTab {
         let tab = BrowserTab(session: session, profile: profile, downloads: downloads)
         if let page { tab.show(page) }
         install(tab)
         update {
-            $0.insert(tab.id, after: source?.id, select: selected, placement: tabStripPreferences.placement)
+            $0.insert(
+                tab.id,
+                after: source?.id,
+                select: selected,
+                placement: placement ?? tabStripPreferences.placement
+            )
         }
         return tab
     }
@@ -684,7 +695,11 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if let id = strip.selected { moveTab(id, by: offset) }
     }
 
-    @objc func newTab(_ sender: Any?) { openTab(beside: shown) }
+    @objc func newTab(_ sender: Any?) {
+        let source = (sender as? NSMenuItem)?.representedObject as? BrowserTab ?? shown
+        if let source, tabs[source.id] !== source { return }
+        openTab(beside: source)
+    }
 
     /// Select this window's settings tab, opening one when it has none.
     func showSettings(section: InternalPage.SettingsSection? = nil) {
@@ -709,7 +724,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if tabs.count > 1, let shown { browser?.moveToNewWindow(shown) }
     }
     @objc func openLocation(_ sender: Any?) {
-        shown?.focus = .address
+        shown?.recordAddressInteraction()
         address.selectAll()
     }
     @objc private func closeTabFromMenu(_ item: NSMenuItem) {

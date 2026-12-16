@@ -12,7 +12,7 @@ public enum StoreFailure: Sendable, Equatable {
     case newerVersion
     /// The last write failed. Memory keeps the change, and the next change or flush writes again.
     case write
-    /// Another process is using the profile. The store is read-only.
+    /// Exclusive access to the file or profile is unavailable. The store is read-only.
     case locked
 }
 
