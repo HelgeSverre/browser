@@ -28,6 +28,7 @@ extension JSParser {
             node.name = name
             node.isMethod = isMethod
             node.isAsync = isAsync
+            node.dynamicImportReferrer = sourceReferrer
             try expect("(")
             try formalParameters(of: node)
             inner.parameters = Set(node.parameters)
@@ -289,6 +290,7 @@ extension JSParser {
             let node = JSFunctionNode()
             node.isMethod = true
             node.forbidsArguments = true
+            node.dynamicImportReferrer = sourceReferrer
             node.body = try body()
             try finishDeclarations(of: node, state: inner, top: top)
             return node
@@ -302,6 +304,7 @@ extension JSParser {
         node.name = name
         node.isMethod = true
         node.strict = true
+        node.dynamicImportReferrer = sourceReferrer
         return node
     }
 
@@ -363,6 +366,7 @@ extension JSParser {
             }
             let node = JSFunctionNode()
             node.isArrow = true
+            node.dynamicImportReferrer = sourceReferrer
             let isAsync: Bool =
                 switch head {
                 case .asyncIdentifier, .asyncList: true

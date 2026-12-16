@@ -1,5 +1,19 @@
 import Foundation
 
+/// The active script or module supplied to the host for a dynamic import request.
+package enum JSDynamicImportReferrer: Equatable {
+    case script(String?)
+    case module(String?)
+}
+
+/// An engine-only request issued by an `import()` expression.
+package struct JSDynamicImportRequest {
+    package let specifier: String
+    package let referrer: JSDynamicImportReferrer
+}
+
+package typealias JSDynamicImportHandler = (JSDynamicImportRequest) throws -> JSValue
+
 enum JSImportName: Equatable {
     case named(String)
     case namespace

@@ -58,6 +58,10 @@ extension JSParser {
         case .keyword("class"):
             guard position == .list else { throw JSSyntaxFailure("a declaration cannot be a statement body") }
             return try classDeclaration()
+        case .keyword("import") where peek() == .punctuator("("):
+            let value = try expression()
+            try consumeSemicolon()
+            return .expression(value)
         case .keyword("import") where goal == .module && peek() == .punctuator("."):
             let value = try expression()
             try consumeSemicolon()

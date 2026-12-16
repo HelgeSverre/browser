@@ -234,6 +234,77 @@ struct LanguageSemanticsTests {
         #expect(throws: (any Error).self) { try ambiguousGraph.evaluate("entry") }
     }
 
+    @Test("Dynamic imports return promises and report their active referrer")
+    func dynamicImports() throws {
+        let noHost = JSContext()
+        #expect(
+            try noHost.evaluate(
+                "function later() { return import('deferred'); } 1",
+                sourceName: "deferred.js"
+            ).description == "1"
+        )
+        try noHost.evaluate(
+            "var missing; import('absent').catch(error => missing = error instanceof TypeError)"
+        )
+        _ = try noHost.performMicrotaskCheckpoint()
+        #expect(try noHost.evaluate("missing").description == "true")
+
+        let context = JSContext()
+        var requests: [JSDynamicImportRequest] = []
+        context.setDynamicImportHandler { request in
+            requests.append(request)
+            return .string(request.specifier)
+        }
+        try context.evaluate(
+            "var converted; import({ toString() { throw 7; } }).catch(reason => converted = reason)",
+            sourceName: "script.js"
+        )
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("converted").description == "7")
+
+        try context.evaluate(
+            "var unsupported; import('with-options', {}).catch(error => unsupported = error instanceof TypeError)",
+            sourceName: "script.js"
+        )
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("unsupported").description == "true")
+
+        try context.evaluate(
+            "var resolved; import('script-value').then(value => resolved = value)",
+            sourceName: "script.js"
+        )
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("resolved").description == "script-value")
+
+        try context.evaluate(
+            "function retained() { return import('retained-value'); }",
+            sourceName: "first.js"
+        )
+        _ = try context.evaluate("0", sourceName: "later.js")
+        _ = try context.evaluate("retained()")
+
+        try context.evaluate(
+            "var asynchronous; async function load() { asynchronous = await import(await Promise.resolve('async-value')); } load()",
+            sourceName: "async.js"
+        )
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("asynchronous").description == "async-value")
+
+        _ = try context.evaluateModule(
+            "import('module-value')",
+            sourceName: "module.js",
+            importMeta: JSObject()
+        )
+        #expect(
+            requests.map(\.referrer) == [
+                .script("script.js"),
+                .script("first.js"),
+                .script("async.js"),
+                .module("module.js"),
+            ]
+        )
+    }
+
     @Test("Sloppy block functions retain the Annex B declaration extension")
     func sloppyBlockFunctionsRemainValid() throws {
         try JSContext().checkSyntax("{ function value() {} function value() {} }")

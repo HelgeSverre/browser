@@ -430,6 +430,13 @@ public final class JSContext {
         interpreter.globalObject.defineOwn(name, JSProperty(slot: .data(.object(function))))
     }
 
+    /// Installs the embedding operation used by `import()` expressions in this realm.
+    /// The resolver's result becomes the fulfilled value of the returned Promise.
+    package func setDynamicImportHandler(_ handler: @escaping JSDynamicImportHandler) {
+        guard !invalidated else { return }
+        interpreter.dynamicImportHandler = handler
+    }
+
     package var globalObject: JSObject { interpreter.globalObject }
 
     /// Register a host interface whose instances are supplied by the embedder.

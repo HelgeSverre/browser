@@ -296,10 +296,17 @@ extension JSParser {
         case .keyword("class"): return try classExpression()
         case .keyword("super"): return try superExpression()
         case .keyword("import"):
+            advance()
+            if consume("(") {
+                let specifier = try assignment()
+                var options: JSExpression?
+                if consume(","), !isPunctuator(")") { options = try assignment() }
+                try expect(")")
+                return .dynamicImport(specifier, options)
+            }
             guard goal == .module else {
                 throw JSSyntaxFailure("'import.meta' is only valid in modules")
             }
-            advance()
             guard consume("."), case .identifier("meta") = current.kind, !current.escaped else {
                 throw JSSyntaxFailure.unsupported("module declarations")
             }
