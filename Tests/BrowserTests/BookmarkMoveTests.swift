@@ -6,7 +6,8 @@ import Workspace
 
 @testable import Browser
 
-/// Moving bookmarks between folders from their menus, in the same series as the other AppKit cases.
+/// Moving bookmarks between folders from their menus, and control-clicks that open the same menus as
+/// right clicks, in the same series as the other AppKit cases.
 extension ViewportTests {
     /// The bookmarks of a test, by title.
     private struct Folders {
@@ -168,5 +169,137 @@ extension ViewportTests {
         window.bookmarks.move(ids["Beta"], to: store.value.bar)
         window.bookmarks.move(store.value.bar, to: ids["Archive"])
         #expect(store.value == before)
+    }
+
+    // MARK: Control-click
+
+    @Test func aControlClickOnABarItemOrAPanelRowAsksForTheSameMenuAsARightClick() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, ids) = try windowWithFolders(in: browser)
+        let host = try #require(window.window as? ChromeWindow)
+        let bar = window.bookmarks.bar
+        var asked: [BookmarkID?] = []
+        bar.onContextMenu = { id, event in
+            #expect(event.window === host)
+            asked.append(id)
+        }
+
+        // On a link and on a folder the window hands both clicks to the bar, which names the item
+        // under the pointer; the item's button never sees a press.
+        for title in ["Beta", "Reading"] {
+            let item = try #require(bar.item(for: ids[title]))
+            let center = NSPoint(x: item.bounds.midX, y: item.bounds.midY)
+            host.sendEvent(try press(.leftMouseDown, in: item, at: center, modifiers: .control))
+            host.sendEvent(try press(.rightMouseDown, in: item, at: center))
+            #expect(!item.button.interaction.contains(.pressed))
+        }
+        #expect(asked == [ids["Beta"], ids["Beta"], ids["Reading"], ids["Reading"]])
+        #expect(!bar.folders.isOpen)
+        // On the bar's empty space both ask for the bar's own menu.
+        asked = []
+        let empty = NSPoint(x: bar.bounds.maxX - 200, y: bar.bounds.midY)
+        host.sendEvent(try press(.leftMouseDown, in: bar, at: empty, modifiers: .control))
+        host.sendEvent(try press(.rightMouseDown, in: bar, at: empty))
+        #expect(asked == [nil, nil])
+        // A control-click over the page is left to the page.
+        asked = []
+        let page = try #require(window.selectedTab?.viewport)
+        host.sendEvent(try press(.leftMouseDown, in: page, at: NSPoint(x: 40, y: 40), modifiers: .control))
+        #expect(asked.isEmpty)
+
+        // The side panel: the row under the pointer, which it selects, on a row of the tree.
+        browser.profile.settings.update { $0.bookmarksPosition = .side }
+        let panel = window.bookmarks.panel
+        try #require(panel.window === host)
+        var rows: [BookmarkID?] = []
+        panel.onContextMenu = { id, _ in rows.append(id) }
+        let shown = window.selectedTab?.current
+        for (title, event) in [("Beta", NSEvent.EventType.leftMouseDown), ("Alpha", .rightMouseDown)] {
+            let frame = try #require(panel.rowFrame(for: ids[title]))
+            let center = NSPoint(x: frame.midX, y: frame.midY)
+            host.sendEvent(
+                try press(
+                    event,
+                    in: panel.tree,
+                    at: center,
+                    modifiers: event == .leftMouseDown ? .control : []
+                )
+            )
+            #expect(panel.selected == ids[title])
+        }
+        #expect(rows == [ids["Beta"], ids["Alpha"]])
+        // The control-click did not activate the row's link.
+        #expect(window.selectedTab?.current == shown && browser.tabs.count == 1)
+    }
+
+    @Test func aControlClickOnATabOrAGroupChipAsksForTheSameMenuAsARightClick() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let first = browser.openTab()
+        let window = try #require(first.host as? BrowserWindow)
+        let second = window.openTab(beside: first, selected: false)
+        let third = window.openTab(beside: second, selected: false)
+        let group = try #require(window.groupTabs([third.id], name: "Reading", color: .green))
+        let host = try #require(window.window as? ChromeWindow)
+        let strip = window.tabStrip
+        var tabs: [TabID?] = []
+        var groups: [GroupID] = []
+        strip.onContextMenu = { id, event in
+            #expect(event.window === host)
+            tabs.append(id)
+        }
+        strip.onGroupMenu = { id, event in
+            #expect(event != nil)
+            groups.append(id)
+        }
+
+        // A tab that is not selected stays unselected: the click is no press.
+        let frame = try #require(strip.frame(of: second.id))
+        let tab = CGPoint(x: frame.midX, y: frame.midY)
+        host.sendEvent(try press(.leftMouseDown, in: strip, at: tab, modifiers: .control))
+        host.sendEvent(try press(.rightMouseDown, in: strip, at: tab))
+        #expect(tabs == [second.id, second.id])
+        #expect(window.strip.selected == first.id)
+
+        // A chip asks for its group's menu and stays open.
+        let chip = try #require(strip.arrangement.groups.first?.chip)
+        let center = CGPoint(x: chip.midX, y: chip.midY)
+        host.sendEvent(try press(.leftMouseDown, in: strip, at: center, modifiers: .control))
+        host.sendEvent(try press(.rightMouseDown, in: strip, at: center))
+        #expect(groups == [group, group])
+        #expect(window.strip.groups.first?.isCollapsed == false)
+
+        // The new tab button belongs to the strip's own menu, as a right click on it does.
+        tabs = []
+        let button = strip.newTab.convert(
+            NSPoint(x: strip.newTab.bounds.midX, y: strip.newTab.bounds.midY),
+            to: strip
+        )
+        host.sendEvent(try press(.leftMouseDown, in: strip, at: button, modifiers: .control))
+        host.sendEvent(try press(.rightMouseDown, in: strip, at: button))
+        #expect(tabs == [nil, nil])
+        #expect(browser.tabs.count == 3)
+    }
+
+    @Test func aRowOfAFolderListGivesAppKitTheSameMenuForAControlClickAsForARightClick() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, ids) = try windowWithFolders(in: browser)
+        let bar = window.bookmarks.bar
+        let folder = try #require(bar.item(for: ids["Reading"]))
+        #expect(folder.accessibilityPerformPress())
+        let level = try #require(bar.folders.levels.first)
+        defer { bar.folders.close() }
+        let row = try #require(level.list.frame(ofRow: ids["Gamma"]))
+        let center = NSPoint(x: row.midX, y: row.midY)
+
+        // The list is a kit view in a panel window of its own. AppKit asks the view under the pointer
+        // for its menu on both clicks, and the list answers with the menu its rows fill.
+        let control = try press(.leftMouseDown, in: level.list, at: center, modifiers: .control)
+        let right = try press(.rightMouseDown, in: level.list, at: center)
+        let menu = try #require(level.list.menu(for: control))
+        #expect(menu === level.list.menu(for: right))
+        #expect(menu.delegate === level)
     }
 }

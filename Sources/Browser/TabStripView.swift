@@ -425,10 +425,9 @@ final class TabStripView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        // A control-click never comes here: the window hands it to `rightMouseDown` as a right click.
         if let group = group(at: point) {
-            if event.modifierFlags.contains(.control) {
-                onGroupMenu(group, event)
-            } else if let release = follow(.group(group), from: point),
+            if let release = follow(.group(group), from: point),
                 chipRect(of: group)?.contains(release) == true
             {
                 onToggleGroup(group)
@@ -438,10 +437,6 @@ final class TabStripView: NSView {
         guard let id = tab(at: point) else {
             // Empty strip: the chrome view decides between a window drag and a double-click.
             super.mouseDown(with: event)
-            return
-        }
-        if event.modifierFlags.contains(.control) {
-            onContextMenu(id, event)
             return
         }
         if closeRect(of: id)?.contains(point) == true {
