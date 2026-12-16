@@ -916,6 +916,17 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 """
             case "/private":
                 "unshared"
+            case "/control":
+                """
+                <title>Control</title><button>Action</button>
+                <script>
+                  const button = document.querySelector("button");
+                  button.addEventListener("blur", () => { document.title = "blurred"; });
+                  button.addEventListener("click", () => {
+                    document.title = document.activeElement === button ? "pressed" : "lost";
+                  });
+                </script>
+                """
             case "/timer":
                 """
                 <title>Initial</title>
