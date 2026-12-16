@@ -10,6 +10,55 @@ import Testing
 
 @Suite("CSS and HTML table layout")
 struct TableTests {
+    @Test("table fixup groups mixed children into anonymous cells in one row")
+    func fixesUpMixedTableChildren() throws {
+        let engine = makeEngine()
+        let table = Box(node: Node(tag: "div"), style: ["display": "table"], parent: nil, engine: engine)
+        let first = Box(
+            node: Node(tag: "div"),
+            style: ["display": "table-cell", "width": "12px", "height": "12px"],
+            parent: table,
+            engine: engine
+        )
+        let nested = Box(
+            node: Node(tag: "div"),
+            style: ["display": "table", "width": "12px", "height": "12px"],
+            parent: table,
+            engine: engine
+        )
+        let third = Box(
+            node: Node(tag: "div"),
+            style: ["display": "table-cell", "width": "12px", "height": "6px"],
+            parent: table,
+            engine: engine
+        )
+        let ordinary = Box(
+            node: Node(tag: "div"),
+            style: ["display": "block", "width": "12px", "height": "12px"],
+            parent: table,
+            engine: engine
+        )
+        func whitespace() -> Box {
+            Box(
+                node: Node(tag: "#text", data: "\n    "),
+                style: ["display": "inline"],
+                parent: table,
+                engine: engine
+            )
+        }
+        table.children = [first, whitespace(), nested, whitespace(), third, whitespace(), ordinary]
+        engine.fixupTableChildren(of: table)
+
+        engine.layout(table, width: 200)
+
+        #expect(table.children.count == 1)
+        let row = try #require(table.children.first)
+        #expect(row.display == "table-row")
+        #expect(row.children.count == 4)
+        #expect(row.children.map { $0.frame.width } == [12, 12, 12, 12])
+        #expect(table.frame.width == 48)
+    }
+
     @Test("legacy column hints participate in fixed layout")
     func honorsColumnWidths() {
         let table = Node(tag: "table", attributes: ["width": "240", "cellspacing": "4"])
