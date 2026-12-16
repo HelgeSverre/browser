@@ -292,19 +292,24 @@ private struct Tokenizer {
     }
 
     private func hasPrefix(_ prefix: String, at offset: Int? = nil) -> Bool {
-        let start = offset ?? position
-        let characters = Array(prefix)
-        guard start + characters.count <= input.count else { return false }
-        return input[start..<(start + characters.count)].elementsEqual(characters)
+        var index = offset ?? position
+        for expected in prefix {
+            guard index < input.count, input[index] == expected else { return false }
+            index += 1
+        }
+        return true
     }
 
     private func hasPrefixCaseInsensitive(_ prefix: String, at offset: Int? = nil) -> Bool {
-        let start = offset ?? position
-        let characters = Array(prefix)
-        guard start + characters.count <= input.count else { return false }
-        for index in characters.indices
-        where input[start + index].lowercased() != characters[index].lowercased() {
-            return false
+        var index = offset ?? position
+        for expected in prefix.unicodeScalars {
+            guard index < input.count, input[index].unicodeScalars.count == 1,
+                let actual = input[index].unicodeScalars.first
+            else { return false }
+            let lowercased = (65...90).contains(actual.value) ? actual.value + 32 : actual.value
+            let expectedLower = (65...90).contains(expected.value) ? expected.value + 32 : expected.value
+            guard lowercased == expectedLower else { return false }
+            index += 1
         }
         return true
     }
