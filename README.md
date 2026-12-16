@@ -22,7 +22,23 @@ Alternatively use `swift run Browser` and `swift test`. Press ⌘L to enter a UR
 
 Press ⌘T or click + to open a tab and ⌘W to close it. Control-Tab and Control-Shift-Tab cycle through tabs. ⌘1 through ⌘8 select by position and ⌘9 selects the last tab. Command-click or middle-click a link to open it in the background. Hold Shift as well to switch to it.
 
-Use Page Up, Page Down, Home, End, ↑, ↓, Space or Shift-Space to scroll. In the page, ⌘↑ and ⌘↓ jump to the ends and ⌘← and ⌘→ move through history. Tab and Shift-Tab move between the address field and page targets. Return follows a focused link. Form activation and DOM keyboard events are still in progress.
+Use Page Up, Page Down, Home, End, ↑, ↓, Space or Shift-Space to scroll. In the page, ⌘↑ and ⌘↓ jump to the ends and ⌘← and ⌘→ move through history. Tab and Shift-Tab move between the address field and page targets. Return follows a focused link or activates a button. Hold Space to press a focused button and release it to click. Pages can handle keyboard, focus and mouse events.
+
+## JavaScript shell
+
+```sh
+swift run js                            # Interactive session, .help for commands
+swift run js -p '6 * 7'
+swift run js -e 'print(scriptArgs[0])' -- hello
+swift run js --check example.js
+swift run js example.js
+swift run js --test
+swift run js --test --filter Promise
+```
+
+The shell runs classic scripts on the browser’s Swift engine. It accepts piped input and provides `print`, `console`, `scriptArgs` and `queueMicrotask`. Run `swift run js --help` for all options.
+
+Add language regressions as small `.js` files in [Runtime](Tests/JavaScriptTests/Runtime). Use `test`, optional `describe` groups and `expect(value).toBe(expected)`, `.toEqual(...)` or `.toThrow(...)`. Return a Promise for asynchronous assertions. Each file gets a fresh realm. Run a single file with `swift run js --test path/to/test.js`. The same suite runs in `swift test` alongside the Swift host tests and the pinned Test262 corpus.
 
 ## Engine
 

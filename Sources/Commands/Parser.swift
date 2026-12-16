@@ -22,7 +22,8 @@ struct Parser {
                 !option.name.contains(where: { $0.isWhitespace || $0 == "=" }),
                 option.short != "-", option.short != "=", option.short?.isWhitespace != true
             else {
-                throw result.error("Invalid option declaration '\(option.name)'. Use names without leading dashes.")
+                throw result.error(
+                    "Invalid option declaration '\(option.name)'. Use names without leading dashes.")
             }
             for spelling in option.spellings {
                 guard options.updateValue(option, forKey: spelling) == nil else {
@@ -40,7 +41,9 @@ struct Parser {
         for (index, parameter) in command.positionals.enumerated() {
             switch parameter.kind {
             case .argument(let required):
-                if optional && required { throw result.error("Required arguments must precede optional arguments.") }
+                if optional && required {
+                    throw result.error("Required arguments must precede optional arguments.")
+                }
                 optional = !required
             case .remaining where index != command.positionals.count - 1:
                 throw result.error("Remaining arguments must come last.")
@@ -69,7 +72,9 @@ struct Parser {
                 }
                 return try parse(command.selecting(child))
             }
-            guard let parameter = positionals.first else { throw result.error("Unexpected argument '\(token)'.") }
+            guard let parameter = positionals.first else {
+                throw result.error("Unexpected argument '\(token)'.")
+            }
             try store(token, for: parameter, label: "<\(parameter.name)>")
             if case .argument = parameter.kind { positionals.removeFirst() }
             if let rest = positionals.first, case .remaining(passthrough: true) = rest.kind {
@@ -103,7 +108,9 @@ struct Parser {
             guard let option = options[spelling] else { throw result.error("Unknown option '\(spelling)'.") }
             switch option.kind {
             case .flag:
-                guard suffix.first != "=" else { throw result.error("Flag '\(spelling)' does not take a value.") }
+                guard suffix.first != "=" else {
+                    throw result.error("Flag '\(spelling)' does not take a value.")
+                }
                 if option == Command.helpFlag.definition {
                     result.helpRequested = true
                     return

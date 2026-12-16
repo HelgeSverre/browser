@@ -39,8 +39,8 @@ package enum JavaScriptTestRunner {
     }
 
     package static func run(_ source: String, filter: String? = nil) throws -> [Outcome] {
-        let context = JSContext()
-        defer { context.invalidate() }
+        let session = ScriptSession()
+        let context = session.context
         var cases: [TestCase] = []
         var names = Set<String>()
         var registering = true
@@ -55,21 +55,20 @@ package enum JavaScriptTestRunner {
         try context.evaluate(harness.get())
         try context.evaluate(source)
         registering = false
+        try session.drainJobs()
         guard !cases.isEmpty else { throw JSError.host("script registered no tests") }
 
         var results: [Outcome] = []
         for test in cases {
-            if let filter, !test.name.localizedCaseInsensitiveContains(filter) { continue }
+            if let filter, test.name.range(of: filter, options: .caseInsensitive) == nil { continue }
             // Drain jobs even if the body threw, so later tests never inherit pending callbacks.
             let completion = Result { try context.callback(from: context.invoke(test.body)) }
-            let checkpoint = try context.performMicrotaskCheckpoint()
-            guard checkpoint.pendingJobs == 0 else {
-                throw JSError.host("\(test.name) exceeded the microtask budget")
-            }
             do {
-                if let error = checkpoint.uncaughtErrors.first { throw error }
+                try session.drainJobs()
                 try context.invoke(completion.get())
                 results.append(Outcome(name: test.name, failure: nil))
+            } catch JSError.budgetExceeded(let message) {
+                throw JSError.budgetExceeded("\(test.name) — \(message)")
             } catch {
                 results.append(Outcome(name: test.name, failure: String(describing: error)))
             }

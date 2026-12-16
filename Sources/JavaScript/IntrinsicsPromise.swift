@@ -1,5 +1,12 @@
 import Foundation
 
+/// HostPromiseRejectionTracker records potential rejections synchronously.
+/// The host decides when to notify users after reactions have had a chance to run.
+package enum JSPromiseRejectionEvent {
+    case rejected(JSObject, reason: JSValue)
+    case handled(JSObject)
+}
+
 /// The internal slots and reactions retained by a Promise object.
 final class JSPromise {
     enum State: Equatable {
@@ -9,6 +16,7 @@ final class JSPromise {
     }
 
     var state: State = .pending
+    var isHandled = false
     var result: JSValue = .undefined
     var fulfillReactions: [JSPromiseReaction] = []
     var rejectReactions: [JSPromiseReaction] = []
@@ -203,6 +211,9 @@ extension JSInterpreter {
         let reactions = state == .fulfilled ? slots.fulfillReactions : slots.rejectReactions
         slots.fulfillReactions = []
         slots.rejectReactions = []
+        if state == .rejected && !slots.isHandled {
+            promiseRejectionTracker?(.rejected(promise, reason: result))
+        }
         for reaction in reactions { try enqueuePromiseReaction(reaction, argument: result) }
     }
 
@@ -226,7 +237,9 @@ extension JSInterpreter {
             try enqueuePromiseReaction(fulfillReaction, argument: slots.result)
         case .rejected:
             try enqueuePromiseReaction(rejectReaction, argument: slots.result)
+            if !slots.isHandled { promiseRejectionTracker?(.handled(promise)) }
         }
+        slots.isHandled = true
         return capability.promise
     }
 

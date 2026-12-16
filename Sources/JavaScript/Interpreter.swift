@@ -105,6 +105,7 @@ final class JSInterpreter {
     private var jobs: [JSJob?] = []
     private var nextJobIndex = 0
     private var isPerformingMicrotaskCheckpoint = false
+    var promiseRejectionTracker: ((JSPromiseRejectionEvent) -> Void)?
 
     private struct WeakScope { weak var scope: JSScope? }
     private var trackedScopes: [WeakScope] = []
@@ -297,6 +298,7 @@ final class JSInterpreter {
     }
 
     func discardJobs() {
+        promiseRejectionTracker = nil
         jobs.removeAll()
         nextJobIndex = 0
     }

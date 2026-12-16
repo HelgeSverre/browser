@@ -15,6 +15,23 @@ struct ShellTests {
         #expect(shell.errors.isEmpty)
     }
 
+    @Test("Inspecting values handles cycles without running getters")
+    func inspect() {
+        let shell = Session()
+        #expect(
+            shell.run(
+                "-p",
+                """
+                const data = { values: [1, "two", -0], get hidden() { throw new Error("getter ran") } };
+                data.self = data;
+                data
+                """) == 0)
+        #expect(shell.output.contains(#"[1, "two", -0]"#))
+        #expect(shell.output.contains("[Getter]"))
+        #expect(shell.output.contains("[Circular]"))
+        #expect(shell.errors.isEmpty)
+    }
+
     @Test("Check parses without execution and distinguishes program errors from bad flags")
     func errors() {
         let shell = Session()
@@ -28,10 +45,47 @@ struct ShellTests {
         #expect(shell.errors.contains("Usage"))
     }
 
+    @Test("Unhandled rejections surface only after the complete job queue drains")
+    func rejections() {
+        let shell = Session()
+        #expect(shell.run("-e", "Promise.reject('lost').then(() => {})") == 1)
+        #expect(shell.errors.contains("lost"))
+        shell.errors = ""
+        #expect(
+            shell.run(
+                "-e",
+                """
+                let p = Promise.reject(17);
+                queueMicrotask(() => p.catch(print));
+                """) == 0)
+        #expect(shell.errors.isEmpty)
+        #expect(shell.output == "17\n")
+    }
+
+    @Test("Test selection reports mismatches and rejects an empty run")
+    func testSelection() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".js")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        test("valid", () => expect(1).toBe(1));
+        test("broken", () => expect(1).toBe(2));
+        """.write(to: file, atomically: true, encoding: .utf8)
+        let shell = Session()
+        #expect(shell.run("--test", "--filter", "VALID", file.path) == 0)
+        #expect(shell.output.contains("PASS valid"))
+        #expect(shell.errors.isEmpty)
+        #expect(shell.run("--test", file.path) == 1)
+        #expect(shell.errors.contains("broken"))
+        #expect(shell.run("--test", "--filter", "absent", file.path) == 1)
+        #expect(shell.errors.contains("no tests matched"))
+    }
+
     @Test("Interactive input waits for a complete program and recovers after an exception")
     func repl() {
         let shell = Session()
-        shell.lines = ["let n = 2", "function double(x) {", "return x * 2", "}", "missing", "double(n)", ".exit", "9"]
+        shell.lines = [
+            "let n = 2", "function double(x) {", "return x * 2", "}", "missing", "double(n)", ".exit", "9",
+        ]
         #expect(shell.run("-i") == 0)
         #expect(shell.output == "4\n")
         #expect(shell.errors.contains("ReferenceError"))

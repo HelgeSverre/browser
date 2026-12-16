@@ -10,6 +10,7 @@ struct Shell {
     var diagnose: (String) -> Void
 
     static func main() {
+        signal(SIGINT) { _ in _exit(130) }
         let shell = Shell(
             interactive: isatty(STDIN_FILENO) == 1, nextLine: { readLine() },
             write: { FileHandle.standardOutput.write(Data($0.utf8)) },
@@ -33,15 +34,16 @@ struct Shell {
                 guard let url = Bundle.module.url(forResource: "VERSION", withExtension: nil) else {
                     throw JSError.host("missing VERSION resource")
                 }
-                let version = try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+                let version = try String(contentsOf: url, encoding: .utf8).trimmingCharacters(
+                    in: .whitespacesAndNewlines)
                 write("Browser JavaScript \(version)\n")
             case .completion:
                 write(Invocation.command.zshCompletion)
             case .tests(let paths, let filter):
                 return try runTests(paths: paths, filter: filter)
-            case let .script(source, mode, arguments, repl):
-                let context = JSContext()
-                defer { context.invalidate() }
+            case .script(let source, let mode, let arguments, let repl):
+                let session = ScriptSession()
+                let context = session.context
                 if mode != .check {
                     try installGlobals(in: context, arguments: arguments)
                 }
@@ -51,16 +53,20 @@ struct Shell {
                         try context.checkSyntax(text)
                     } else {
                         let value = try context.evaluate(text)
-                        if mode == .print { write(value.description + "\n") }
-                        try drainJobs(in: context)
+                        if mode == .print { write(value.inspectedDescription + "\n") }
+                        try session.drainJobs()
                     }
                 }
-                if repl { try readEvaluatePrint(in: context) }
+                if repl { try readEvaluatePrint(in: session) }
             }
             return 0
         } catch {
             let label: String
-            if case .script(.file(let filename), _, _, _) = invocation { label = filename } else { label = "js" }
+            if case .script(.file(let filename), _, _, _) = invocation {
+                label = filename
+            } else {
+                label = "js"
+            }
             diagnose("\(label): \(error)\n")
             return 1
         }
@@ -68,14 +74,14 @@ struct Shell {
 
     private func installGlobals(in context: JSContext, arguments: [String]) throws {
         context.setGlobal("scriptArgs", value: try context.makeArray(arguments.map(JSValue.string)))
-        let printLine: ([JSValue]) -> JSValue = { values in
-            write(values.map(\.description).joined(separator: " ") + "\n")
-            return .undefined
+        func printer(to sink: @escaping (String) -> Void) -> ([JSValue]) -> JSValue {
+            { values in
+                sink(values.map(\.inspectedDescription).joined(separator: " ") + "\n")
+                return .undefined
+            }
         }
-        let printError: ([JSValue]) -> JSValue = { values in
-            diagnose(values.map(\.description).joined(separator: " ") + "\n")
-            return .undefined
-        }
+        let printLine = printer(to: write)
+        let printError = printer(to: diagnose)
         context.setHostFunction("print", body: printLine)
         let console = JSObject()
         console.defineHostFunction("log", body: printLine)
@@ -91,13 +97,8 @@ struct Shell {
         }
     }
 
-    private func drainJobs(in context: JSContext) throws {
-        let jobs = try context.performMicrotaskCheckpoint()
-        if let error = jobs.uncaughtErrors.first { throw error }
-        guard jobs.pendingJobs == 0 else { throw JSError.budgetExceeded("microtask checkpoint limit reached") }
-    }
-
-    private func readEvaluatePrint(in context: JSContext) throws {
+    private func readEvaluatePrint(in session: ScriptSession) throws {
+        let context = session.context
         var source = ""
         while true {
             if interactive { write(source.isEmpty ? "> " : "... ") }
@@ -108,7 +109,9 @@ struct Shell {
             }
             switch line.trimmingCharacters(in: .whitespaces) {
             case ".exit": return
-            case ".break": source = ""; continue
+            case ".break":
+                source = ""
+                continue
             case ".help":
                 write(".break  Discard pending input\n.exit   Close the shell\n")
                 continue
@@ -118,14 +121,17 @@ struct Shell {
             source += line + "\n"
             do {
                 guard let value = try context.evaluateInput(source) else { continue }
-                if case .undefined = value {} else { write(value.description + "\n") }
+                switch value {
+                case .undefined: break
+                default: write(value.inspectedDescription + "\n")
+                }
             } catch {
                 diagnose("\(error)\n")
             }
             source = ""
-            do { try drainJobs(in: context) }
-            catch JSError.budgetExceeded(let message) { throw JSError.budgetExceeded(message) }
-            catch { diagnose("\(error)\n") }
+            do { try session.drainJobs() } catch JSError.budgetExceeded(let message) {
+                throw JSError.budgetExceeded(message)
+            } catch { diagnose("\(error)\n") }
         }
     }
 
@@ -134,10 +140,13 @@ struct Shell {
         let files = try JavaScriptTestRunner.files(in: inputs.map { URL(filePath: $0) })
         var passed = 0
         var failed = 0
+        let directory = FileManager.default.currentDirectoryPath + "/"
         for file in files {
-            let label = file.path(percentEncoded: false)
+            let path = file.path(percentEncoded: false)
+            let label = path.hasPrefix(directory) ? String(path.dropFirst(directory.count)) : path
             do {
-                let results = try JavaScriptTestRunner.run(String(contentsOf: file, encoding: .utf8), filter: filter)
+                let results = try JavaScriptTestRunner.run(
+                    String(contentsOf: file, encoding: .utf8), filter: filter)
                 guard !results.isEmpty else { continue }
                 write("\(label)\n")
                 for result in results {
@@ -160,8 +169,8 @@ struct Shell {
     }
 }
 
-private extension Invocation.Source {
-    func read() throws -> String {
+extension Invocation.Source {
+    fileprivate func read() throws -> String {
         let input: FileHandle
         switch self {
         case .inline(let source): return source
@@ -173,9 +182,13 @@ private extension Invocation.Source {
         var bytes = Data()
         while let chunk = try input.read(upToCount: min(64 * 1024, limit - bytes.count + 1)), !chunk.isEmpty {
             bytes.append(chunk)
-            guard bytes.count <= limit else { throw JSError.budgetExceeded("source is larger than maximumSourceLength") }
+            guard bytes.count <= limit else {
+                throw JSError.budgetExceeded("source is larger than maximumSourceLength")
+            }
         }
-        guard let text = String(data: bytes, encoding: .utf8) else { throw JSError.syntax("expected UTF-8 input") }
+        guard let text = String(data: bytes, encoding: .utf8) else {
+            throw JSError.syntax("expected UTF-8 input")
+        }
         return text
     }
 }

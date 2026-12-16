@@ -245,6 +245,12 @@ public final class JSContext {
         try interpreter.enqueueCallbackJob(callback.function, this: receiver, arguments: arguments)
     }
 
+    /// The handler should only update host bookkeeping. It runs during promise settlement.
+    package var promiseRejectionTracker: ((JSPromiseRejectionEvent) -> Void)? {
+        get { interpreter.promiseRejectionTracker }
+        set { if !invalidated { interpreter.promiseRejectionTracker = newValue } }
+    }
+
     /// Drains a bounded FIFO of Promise reactions and host microtasks.
     @discardableResult
     public func performMicrotaskCheckpoint() throws -> JSJobCheckpoint {
