@@ -121,6 +121,20 @@
        {}
       ]
      ],
+     "at-rule-in-declaration-list.html": [
+      "f40975d27eadf436634491b4a158cee4f9c268ef",
+      [
+       null,
+       {}
+      ]
+     ],
+     "cdc-vs-ident-tokens.html": [
+      "02cfbe11ae906f50ec3498f554395b7ad495bd70",
+      [
+       null,
+       {}
+      ]
+     ],
      "charset-is-not-a-rule.html": [
       "ff8d3298b6216f7cedb29939554a30c65eac4bf0",
       [
@@ -144,6 +158,13 @@
      ],
      "declarations-trim-whitespace.html": [
       "a7d69d149e7bbf854efc2ef19af132af372ff521",
+      [
+       null,
+       {}
+      ]
+     ],
+     "escaped-eof.html": [
+      "b4450ea730f75d95838188aa09f652c9e91adc08",
       [
        null,
        {}
@@ -214,6 +235,13 @@
      ],
      "unicode-range-selector.html": [
       "db09540bb08c47f62b4255be6ba72b289987d64c",
+      [
+       null,
+       {}
+      ]
+     ],
+     "urange-parsing.html": [
+      "199118258c6e20c1ed97477345ba3c735f3ff2cb",
       [
        null,
        {}
