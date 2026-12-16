@@ -429,10 +429,10 @@ extension JSInterpreter {
         globalObject.defineOwn("Proxy", .hidden(.object(proxy)))
         method(proxy, "revocable", 2) { interpreter, _, arguments, _ in
             let object = try interpreter.makeProxy(arguments.at(0), arguments.at(1))
-            let state = object.proxy
-            let revoke = interpreter.makeBuiltin("", 0) { _, _, _, _ in
-                state?.target = nil
-                state?.handler = nil
+            guard let state = object.proxy else { throw JSError.type("Proxy.revocable requires a proxy") }
+            let revoke = interpreter.makeBuiltin("", 0, capturing: state) { state, _, _ in
+                state.target = nil
+                state.handler = nil
                 return .undefined
             }
             let result = interpreter.makeObject()

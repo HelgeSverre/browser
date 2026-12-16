@@ -124,13 +124,20 @@ final class JSWeakCollection {
     }
 
     func removeAll() { entries = [:] }
+
+    /// Drops the entry of a key that nothing can present again.
+    func removeEntry(for key: AnyObject) { entries[ObjectIdentifier(key)] = nil }
 }
 
 extension JSWeakCollection: JSReferenceHolder {
-    /// A value counts as held for as long as the collection is, whatever becomes of its key.
+    /// Each value is reachable only while this collection and the entry's key both are.
     func visitReferences(_ graph: inout JSReferenceGraph) {
-        entries.claimStorage()
-        for entry in entries.values { graph.visit(entry.value) }
+        if entries.values.contains(where: { $0.key == nil }) {
+            entries = entries.filter { $0.value.key != nil }
+        } else {
+            entries.claimStorage()
+        }
+        for entry in entries.values { graph.visit(entry.value, heldFor: entry.key) }
     }
 }
 

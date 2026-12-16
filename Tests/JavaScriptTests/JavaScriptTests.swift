@@ -648,6 +648,14 @@ struct JavaScriptTests {
             "const owner = {}; owner.settled = Promise.resolve(owner); return owner",
             "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
             "const owner = {}; (function () { owner.arguments = arguments })(owner); return owner",
+            "const owner = {}; owner.get = (function () {}).bind(null, 1, owner); return owner",
+            "const owner = {}; owner.pair = Proxy.revocable(owner, {}); return owner",
+            "const owner = {}; new Promise(resolve => { owner.resolve = resolve }).owner = owner; return owner",
+            "const owner = {}; owner.source = new Promise(() => {}); owner.source.finally(() => owner); return owner",
+            "const owner = {}; owner.source = new Promise(() => {}); Promise.all([owner.source]).owner = owner; return owner",
+            "const owner = {}; owner.source = new Promise(() => {}); Promise.any([owner.source]).owner = owner; return owner",
+            "globalThis.registry ??= new WeakMap(); const key = {}; registry.set(key, { key }); return key",
+            "globalThis.registry ??= new WeakMap(); const key = {}; const next = { key }; registry.set(key, { next }); registry.set(next, key); return key",
         ]
     )
     func cyclePassFreesUnreachableCycles(body: String) throws {
@@ -664,6 +672,33 @@ struct JavaScriptTests {
         #expect(context.collectCycles().reclaimed > 0)
         #expect(cyclic == nil)
         #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
+    }
+
+    @Test("a cycle pass drops a primitive WeakMap value with its unreachable key")
+    func cyclePassDropsWeakMapPrimitive() throws {
+        let context = JSContext()
+        weak var value: JSSymbol?
+        do {
+            let result = try context.evaluate(
+                """
+                var registry = new WeakMap();
+                (() => {
+                    const key = {}, value = Symbol();
+                    key.self = key;
+                    registry.set(key, value);
+                    return value;
+                })()
+                """
+            )
+            guard case .symbol(let symbol) = result else {
+                Issue.record("expected a symbol")
+                return
+            }
+            value = symbol
+        }
+        #expect(value != nil)
+        context.collectCycles()
+        #expect(value == nil)
     }
 
     @Test("a single cycle pass frees a module's closures and self-referential metadata")
@@ -712,6 +747,34 @@ struct JavaScriptTests {
         try context.evaluate(
             "Promise.resolve({ label: 'reaction' }).then(entry => { log.push(entry.label) })"
         )
+        // The host holds only a resolving function and a bound function.
+        let settle = try context.callback(
+            from: context.evaluate(
+                """
+                (() => {
+                    let settle;
+                    new Promise(resolve => { settle = resolve }).then(entry => { log.push(entry) });
+                    return settle;
+                })()
+                """
+            )
+        )
+        let bound = try context.callback(
+            from: context.evaluate(
+                "((entry, suffix) => entry.label + suffix).bind(null, { label: 'bound' }, '!')"
+            )
+        )
+        try context.evaluate(
+            """
+            var registry = new WeakMap(), first = {};
+            (() => {
+                const second = {}, nested = new WeakMap();
+                registry.set(first, { second });
+                registry.set(second, { nested });
+                nested.set(first, { label: 'entry' });
+            })()
+            """
+        )
         let pending = try context.makePromise()
         context.setGlobal("pending", value: pending.value)
         try context.evaluate("pending.then(entry => { log.push(entry.label) }); pending = undefined")
@@ -724,9 +787,13 @@ struct JavaScriptTests {
         let ring = try context.property("self", of: returned)
         #expect(try context.property("label", of: ring).description == "returned")
         #expect(try context.property("label", of: shared[0]).description == "shared")
+        #expect(try context.invoke(bound).description == "bound!")
+        let entry = try context.evaluate("registry.get(registry.get(first).second).nested.get(first).label")
+        #expect(entry.description == "entry")
+        try context.invoke(settle, arguments: [.string("settled")])
         try context.resolve(pending, with: context.evaluate("({ label: 'host promise' })"))
         try context.performMicrotaskCheckpoint()
-        #expect(try context.evaluate("log.join()").description == "job,reaction,host promise")
+        #expect(try context.evaluate("log.join()").description == "job,reaction,settled,host promise")
     }
 
     @Test("a long-lived context frees cycles by itself as allocations accumulate")
