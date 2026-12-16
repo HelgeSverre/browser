@@ -45,15 +45,19 @@ struct JavaScriptTests {
     @Test("a host accessor can report a native exception to JavaScript")
     func throwingHostAccessor() throws {
         let context = JSContext()
-        let sheet = JSObject()
-        sheet.defineThrowingAccessor("cssRules") {
-            throw JSHostException("SecurityError", "CSS rules are not origin-clean")
+        let host = JSObject()
+        host.defineThrowingAccessor("value") {
+            throw JSHostException("SecurityError", "Access denied")
         }
-        context.setGlobal("sheet", value: .object(sheet))
+        context.setGlobal("host", value: .object(host))
 
         #expect(
-            try context.evaluate("try { sheet.cssRules } catch (error) { error.name }").description
-                == "SecurityError"
+            try context.evaluate(
+                """
+                const descriptor = Object.getOwnPropertyDescriptor(host, "value");
+                try { host.value } catch (error) { typeof descriptor.get + "/" + error.name }
+                """
+            ).description == "function/SecurityError"
         )
     }
 

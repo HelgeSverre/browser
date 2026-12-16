@@ -25,12 +25,8 @@ final class JSRealm {
             guard object.realm == nil else { continue }
             register(object)
             for case .object(let element) in object.elements { pending.append(element) }
-            for property in object.storage.values {
-                if case .data(.object(let child)) = property.slot { pending.append(child) }
-            }
-            for property in object.symbolStorage.values {
-                if case .data(.object(let child)) = property.slot { pending.append(child) }
-            }
+            for property in object.storage.values { property.enqueueReferences(in: &pending) }
+            for property in object.symbolStorage.values { property.enqueueReferences(in: &pending) }
         }
         return value
     }
@@ -38,5 +34,18 @@ final class JSRealm {
     func releaseReferences() {
         for entry in objects { entry.object?.releaseReferences() }
         objects.removeAll()
+    }
+}
+
+extension JSProperty {
+    fileprivate func enqueueReferences(in pending: inout [JSObject]) {
+        switch slot {
+        case .data(.object(let child)):
+            pending.append(child)
+        case .accessor(let getter, let setter):
+            if let getter { pending.append(getter) }
+            if let setter { pending.append(setter) }
+        default: break
+        }
     }
 }

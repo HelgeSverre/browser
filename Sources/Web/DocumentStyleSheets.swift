@@ -72,30 +72,27 @@ final class DocumentStyleSheets {
         var result = Snapshot()
         let xhtml = document.children.first { $0.tag == "html" }?["xmlns"] == "http://www.w3.org/1999/xhtml"
         for node in document.descendants where node.tag == "style" || node.tag == "link" {
-            guard !pending.contains(ObjectIdentifier(node)) else { continue }
-            var css: String
+            let id = ObjectIdentifier(node)
+            guard !pending.contains(id) else { continue }
+            let sheet: Sheet
             if node.tag == "style" {
                 let type = node["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
                 guard type.isEmpty || type == "text/css" else { continue }
-                let source = node.textContent
-                let text = xhtml ? source.trimmingCharacters(in: .whitespacesAndNewlines) : source
-                if let edit = edits[ObjectIdentifier(node)], edit.source == source {
-                    css = edit.text
-                } else if xhtml, text.hasPrefix("<![CDATA["), text.hasSuffix("]]>") {
-                    css = String(text.dropFirst(9).dropLast(3))
-                } else {
-                    css = source
-                }
-                result.sheets.append(Sheet(node: node, source: source, href: nil, originClean: true))
+                sheet = Sheet(node: node, source: node.textContent, href: nil, originClean: true)
             } else {
-                guard Self.isStyleSheet(node), let sheet = linked[ObjectIdentifier(node)] else {
-                    continue
+                guard Self.isStyleSheet(node), let external = linked[id] else { continue }
+                sheet = external
+            }
+            result.sheets.append(sheet)
+
+            var css = sheet.source
+            if let edit = edits[id], edit.source == css {
+                css = edit.text
+            } else if xhtml, node.tag == "style" {
+                let text = css.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.hasPrefix("<![CDATA["), text.hasSuffix("]]>") {
+                    css = String(text.dropFirst(9).dropLast(3))
                 }
-                css = sheet.source
-                if let edit = edits[ObjectIdentifier(node)], edit.source == sheet.source {
-                    css = edit.text
-                }
-                result.sheets.append(sheet)
             }
 
             let media = node["media"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
