@@ -36,9 +36,15 @@ struct NodeInterfaces {
             inheriting: node,
             configure: bridge.installElementPrototype
         )
-        html = context.installHostInterface("HTMLElement", inheriting: element)
-        svg = context.installHostInterface("SVGElement", inheriting: element)
-        mathML = context.installHostInterface("MathMLElement", inheriting: element)
+        html = context.installHostInterface("HTMLElement", inheriting: element) {
+            bridge.installDataset(on: $0, namespace: .html)
+        }
+        svg = context.installHostInterface("SVGElement", inheriting: element) {
+            bridge.installDataset(on: $0, namespace: .svg)
+        }
+        mathML = context.installHostInterface("MathMLElement", inheriting: element) {
+            bridge.installDataset(on: $0, namespace: .mathML)
+        }
     }
 
     func prototype(for node: Node) -> JSObject {

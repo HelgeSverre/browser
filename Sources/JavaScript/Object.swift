@@ -167,11 +167,32 @@ public final class JSObject: CustomStringConvertible {
     /// Internal data for a native wrapper, independent of its mutable JavaScript prototype.
     package var hostState: AnyObject?
 
-    private struct HostProperties {
+    private final class HostProperties {
         let keys: () -> [String]
         let value: (String) -> JSValue?
         let writable: Bool
+        let operations: NamedOperations?
+
+        init(
+            keys: @escaping () -> [String],
+            value: @escaping (String) -> JSValue?,
+            writable: Bool,
+            operations: NamedOperations? = nil
+        ) {
+            self.keys = keys
+            self.value = value
+            self.writable = writable
+            self.operations = operations
+        }
     }
+
+    struct NamedOperations {
+        let set: (String, JSValue) throws -> Void
+        let remove: (String) -> Void
+    }
+
+    var namedOperations: NamedOperations? { hostProperties?.operations }
+
     /// Objects created by the host inherit from the intrinsic prototype of the context that reads them.
     var usesIntrinsicPrototype = false
     var extensible = true
@@ -272,6 +293,22 @@ public final class JSObject: CustomStringConvertible {
         value: @escaping (String) -> JSValue?
     ) {
         hostProperties = HostProperties(keys: keys, value: value, writable: writable)
+    }
+
+    /// String keys are managed by the host, including assignments to new names.
+    /// Symbols retain ordinary property semantics.
+    package func defineNamedProperties(
+        keys: @escaping () -> [String],
+        value: @escaping (String) -> JSValue?,
+        set: @escaping (String, JSValue) throws -> Void,
+        remove: @escaping (String) -> Void
+    ) {
+        hostProperties = HostProperties(
+            keys: keys,
+            value: value,
+            writable: true,
+            operations: NamedOperations(set: set, remove: remove)
+        )
     }
 
     /// Defines a synchronously evaluated host property. The getter and setter
@@ -396,7 +433,8 @@ public final class JSObject: CustomStringConvertible {
         return JSProperty(
             slot: .data(value),
             writable: hostProperties.writable,
-            enumerable: !hostProperties.writable && Self.arrayIndex(key) != nil
+            enumerable: hostProperties.operations != nil
+                || (!hostProperties.writable && Self.arrayIndex(key) != nil)
         )
     }
 

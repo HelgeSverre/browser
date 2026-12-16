@@ -6,6 +6,93 @@ import Web
 @Suite struct NodeInterfaceTests {
     private let url = URL(string: "https://example.org/")!
 
+    @Test func datasetReflectsAttributeChangesInOrder() async throws {
+        let page = Page(
+            html: """
+                <section data-z-id=3 title=x data-a--b=first data-Ö=last></section>
+                <script>
+                  const item = document.querySelector("section"), data = item.dataset;
+                  const initial = data === item.dataset && data instanceof DOMStringMap &&
+                    data.zId === "3" && data["a-B"] === "first" && data["z-id"] === undefined &&
+                    Object.keys(data).join() === "zId,a-B,Ö";
+                  item.setAttribute("data-z-id", "4");
+                  delete data["z-id"];
+                  item.removeAttribute("data-Ö");
+                  const live = data.zId === "4" && !("Ö" in data);
+                  delete data.zId;
+                  const removed = !item.hasAttribute("data-z-id");
+                  data.zId = { toString() { return "new" } };
+                  data.__proto__ = null;
+                  if (initial && live && removed && data.__proto__ === "null" &&
+                      item.getAttribute("data-z-id") === "new") document.title = Object.keys(data).join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "a-B,zId,__proto__")
+    }
+
+    @Test func datasetWritesAndDeletesInvalidateStyleAndQueueAttributeRecords() async throws {
+        let page = Page(
+            html: """
+                <style>p { height: 8px } p[data-size] { height: 24px }</style><p></p>
+                <script>
+                  const item = document.querySelector("p");
+                  const observer = new MutationObserver(() => {});
+                  observer.observe(item, { attributes: true, attributeOldValue: true });
+                  setTimeout(() => {
+                    item.dataset.size = 2;
+                    document.title = observer.takeRecords()[0].attributeName;
+                    setTimeout(() => {
+                      delete item.dataset.size;
+                      document.title += observer.takeRecords()[0].oldValue;
+                    }, 0);
+                  }, 0);
+                </script>
+                """,
+            url: url
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let item = try #require(page.document.descendants.first { $0.tag == "p" })
+        let viewport = CGSize(width: 120, height: 80)
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(item)]?.height == 8)
+        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(item)]?.height == 24)
+        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(item)]?.height == 8)
+        #expect(page.title == "data-size2")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func datasetValidatesNamesAndReflectsOnlyStringProperties() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const item = document.createElement("i"), data = item.dataset;
+                  const errors = [];
+                  for (const name of ["not-valid", "has space"]) {
+                    try { data[name] = 1; } catch (error) { errors.push(error.name); }
+                  }
+                  const key = Symbol();
+                  data[key] = 42;
+                  Object.defineProperty(data, "itemCount", { value: 3 });
+                  const desc = Object.getOwnPropertyDescriptor(data, "itemCount");
+                  try { Object.freeze(data); } catch (error) { errors.push(error.name); }
+                  if (desc.enumerable && desc.writable && desc.configurable &&
+                      data[key] === 42 && item.getAttribute("data-item-count") === "3" &&
+                      Object.keys(data).join() === "itemCount") document.title = errors.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "SyntaxError,InvalidCharacterError,TypeError")
+    }
+
     @Test func nodeInterfacesFollowTheTreeAndNamespace() async throws {
         let page = Page(
             html: """

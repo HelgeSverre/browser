@@ -600,10 +600,10 @@ extension JSInterpreter {
 
     /// `SetIntegrityLevel`.
     func setIntegrity(of object: JSObject, frozen: Bool) throws {
+        guard try preventExtensions(object) else {
+            throw JSError.type("cannot prevent extensions of this object")
+        }
         if object.proxy != nil {
-            guard try preventExtensions(object) else {
-                throw JSError.type("cannot prevent extensions of this object")
-            }
             for key in try ownPropertyKeys(object) {
                 try step()
                 var descriptor = JSPropertyDescriptor(configurable: false)
@@ -617,7 +617,6 @@ extension JSInterpreter {
             }
             return
         }
-        object.extensible = false
         object.sparsify(from: 0)
         if object.kind == .array, frozen { object.lengthWritable = false }
         for key in object.storage.keys {
