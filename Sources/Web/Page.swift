@@ -246,16 +246,22 @@ public final class Page {
             case "style":
                 authorSheets.activate(node)
             case "link":
-                var css: String?
+                var externalSheet: DocumentStyleSheets.Sheet?
                 if DocumentStyleSheets.isStyleSheet(node), let path = node["href"],
                     let response = fetched[path]
                 {
-                    css = try Self.rebaseStyleSheet(
+                    let source = try Self.rebaseStyleSheet(
                         String(decoding: response.data, as: UTF8.self),
                         at: response.url
                     )
+                    externalSheet = DocumentStyleSheets.Sheet(
+                        node: node,
+                        source: source,
+                        href: response.url,
+                        originClean: !response.redirected && HTTPOrigin(response.url) == HTTPOrigin(url)
+                    )
                 }
-                authorSheets.activate(node, externalSource: css)
+                authorSheets.activate(node, externalSheet: externalSheet)
             case "meta" where node.parent?.tag == "head":
                 if node["http-equiv"]?.lowercased() == "content-security-policy",
                     let content = node["content"]

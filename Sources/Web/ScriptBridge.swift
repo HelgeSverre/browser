@@ -50,7 +50,8 @@ final class ScriptBridge {
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     let ruleInterfaces: RuleInterfaces
-    var styleSheetObjects: [ObjectIdentifier: (source: String, object: JSObject)] = [:]
+    var styleSheetObjects:
+        [ObjectIdentifier: (source: String, href: String?, originClean: Bool, object: JSObject)] = [:]
     let location: DocumentLocation
     let focus: DocumentFocus
     var viewportWidth: Double
@@ -270,7 +271,7 @@ final class ScriptBridge {
         }
         object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
         guard !node.tag.hasPrefix("#") else { return .object(object) }
-        if node.tag == "style" {
+        if node.tag == "style" || node.tag == "link" {
             object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
             installStyleSheet(on: object, node: node)
         }
