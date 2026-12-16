@@ -47,6 +47,14 @@ struct HTMLParserTests {
         #expect(textarea.textContent == "<ok>")
     }
 
+    @Test("matches raw-text end tags using ASCII case-insensitivity")
+    func matchesRawTextEndTagsUsingASCIICaseInsensitivity() throws {
+        let document = HTMLParser.parse("<script>one</sKript>two</script>")
+        let script = try #require(document.descendants.first(where: { $0.tag == "script" }))
+
+        #expect(script.textContent == "one</sKript>two")
+    }
+
     @Test("repairs common omitted closing tags and preserves void elements")
     func repairsCommonMarkup() throws {
         let document = HTMLParser.parse("<ul><li>one<li>two</ul><p>alpha<p>beta<img src=a>tail")
