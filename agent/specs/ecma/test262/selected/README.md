@@ -5,8 +5,11 @@ Every `.js` file below `test/` is copied byte for byte from
 `e4a5a93b463b02653ce963c58c9fabbfaec528d3`. The files retain their copyright notices. The governing BSD
 licence is in [`../LICENSE`](../LICENSE). Digests are in [`../SHA256SUMS`](../SHA256SUMS).
 
-Each directory is complete: no file of an upstream directory is left out because it fails. The pinned
-directories of `test/` are:
+At this revision all 140 selected directory trees match the upstream Git tree IDs, including
+subdirectories and file modes. When updating a selection, compare each `git rev-parse HEAD:agent/specs/ecma/test262/selected/test/<path>` with the corresponding `test/<path>` tree ID in the upstream commit.
+The offline checksum test checks individual files against the reviewed manifest.
+
+The selection covers the following directories under `test/`.
 
 | Parent | Directories |
 | --- | --- |
@@ -43,6 +46,6 @@ Each scenario ends in one of three states, counted separately in [`../STATUS.md`
 | fail | The engine ran the test and produced the wrong result |
 
 [`../expectations.tsv`](../expectations.tsv) lists every failing scenario. The test suite fails when a
-scenario fails without being listed, and when a listed scenario stops failing. Syntax that the parser
+scenario starts failing, stops failing or changes failure category. Syntax that the parser
 recognises and does not implement fails as `unsupported-syntax`, including in negative tests, so a
 missing feature never counts as a correct rejection.

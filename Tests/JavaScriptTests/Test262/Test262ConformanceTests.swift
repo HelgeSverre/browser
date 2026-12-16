@@ -69,8 +69,12 @@ struct Test262ConformanceTests {
             let name = "\(result.scenario.path) [\(result.scenario.mode.rawValue)]"
             guard case .fail(let category, let detail) = result.outcome else { continue }
             failing.insert(result.scenario)
-            if expected[result.scenario] == nil {
+            guard let recorded = expected[result.scenario] else {
                 report("regression: \(name) fails with \(category): \(detail)")
+                continue
+            }
+            if recorded != category {
+                report("\(name) changed from \(recorded) to \(category): \(detail)")
             }
         }
         for scenario in expected.keys.sorted(by: { ($0.path, $0.mode.rawValue) < ($1.path, $1.mode.rawValue) }
