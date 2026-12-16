@@ -685,31 +685,43 @@ extension JSInterpreter {
 
     // MARK: Function
 
-    private func installFunction() {
-        constructor("Function", 1, prototype: functionPrototype) { interpreter, _, arguments, newTarget in
-            let parameters = try arguments.dropLast().map { try interpreter.toString($0) }.joined(
-                separator: ","
+    private func createDynamicFunction(_ arguments: [JSValue], newTarget: JSObject?, isAsync: Bool) throws
+        -> JSValue
+    {
+        let parameters = try arguments.dropLast().map { try toString($0) }.joined(separator: ",")
+        let body = try arguments.last.map { try toString($0) } ?? ""
+        do {
+            let node = try JSParser.parseDynamicFunction(
+                parameters: parameters,
+                body: body,
+                isAsync: isAsync,
+                limits: limits
             )
-            let body = try arguments.last.map { try interpreter.toString($0) } ?? ""
-            let source = "(\(parameters)\n) {\n\(body)\n}"
-            guard source.utf8.count <= interpreter.limits.maximumSourceLength else {
-                throw JSError.budgetExceeded("source is larger than maximumSourceLength")
-            }
-            do {
-                let tokens = try JSLexer(source: source, maximumTokens: interpreter.limits.maximumTokens)
-                    .lex()
-                let parser = JSParser(tokens: tokens, maximumTokens: interpreter.limits.maximumTokens)
-                let node = try parser.parseFunctionConstructorBody(name: "anonymous")
-                let function = interpreter.makeFunction(node, scope: interpreter.globalScope)
-                function.prototype = try interpreter.prototype(
-                    forNew: newTarget,
-                    default: interpreter.functionPrototype
-                )
-                return .object(function)
-            } catch let failure as JSSyntaxFailure {
-                throw JSThrow(value: .object(interpreter.makeError("SyntaxError", failure.message)))
-            }
+            let function = makeFunction(node, scope: globalScope)
+            function.prototype = try prototype(
+                forNew: newTarget,
+                default: isAsync ? asyncFunctionPrototype : functionPrototype
+            )
+            return .object(function)
+        } catch let failure as JSSyntaxFailure {
+            throw JSThrow(value: .object(makeError("SyntaxError", failure.message)))
         }
+    }
+
+    private func installFunction() {
+        let function = constructor("Function", 1, prototype: functionPrototype) { js, _, args, target in
+            try js.createDynamicFunction(args, newTarget: target, isAsync: false)
+        }
+        let asyncFunction = makeConstructor("AsyncFunction", 1, prototype: asyncFunctionPrototype) {
+            js,
+            _,
+            args,
+            target in
+            try js.createDynamicFunction(args, newTarget: target, isAsync: true)
+        }
+        asyncFunction.prototype = function
+        asyncFunctionPrototype.storage["constructor"]?.writable = false
+        defineTag(asyncFunctionPrototype, "AsyncFunction")
 
         method(functionPrototype, "call", 1) { interpreter, this, arguments, _ in
             try interpreter.call(

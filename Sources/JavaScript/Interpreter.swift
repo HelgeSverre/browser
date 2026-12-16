@@ -78,6 +78,7 @@ final class JSInterpreter {
 
     let objectPrototype: JSObject
     let functionPrototype: JSObject
+    let asyncFunctionPrototype: JSObject
     let arrayPrototype: JSObject
     let stringPrototype: JSObject
     let numberPrototype: JSObject
@@ -123,6 +124,7 @@ final class JSInterpreter {
         self.limits = limits
         objectPrototype = JSObject(prototype: nil)
         functionPrototype = JSObject(prototype: objectPrototype, kind: .function)
+        asyncFunctionPrototype = JSObject(prototype: functionPrototype)
         arrayPrototype = JSObject(prototype: objectPrototype, kind: .array)
         stringPrototype = JSObject(prototype: objectPrototype, kind: .string)
         numberPrototype = JSObject(prototype: objectPrototype, kind: .number)
@@ -145,10 +147,9 @@ final class JSInterpreter {
         globalObjectScope.isVarScope = true
         globalObjectScope.thisValue = .object(globalObject)
         for object in [
-            objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
-            booleanPrototype, symbolPrototype, regExpPrototype, errorPrototype, globalObject,
-            promisePrototype, arrayBufferPrototype, typedArrayPrototype,
-            dataViewPrototype,
+            objectPrototype, functionPrototype, asyncFunctionPrototype, arrayPrototype, stringPrototype,
+            numberPrototype, booleanPrototype, symbolPrototype, regExpPrototype, errorPrototype,
+            globalObject, promisePrototype, arrayBufferPrototype, typedArrayPrototype, dataViewPrototype,
         ] {
             realm.register(object)
         }
@@ -872,7 +873,7 @@ final class JSInterpreter {
     static func isConstructor(_ object: JSObject) -> Bool {
         switch object.callable {
         case .user(let node, _):
-            return node.kind != .normal || (!node.isArrow && !node.isMethod && !node.isGenerator)
+            return node.kind != .normal || node.isOrdinaryConstructor
         case .builtin(_, let constructs): return constructs
         case .bound(let target, _, _): return isConstructor(target)
         case .proxy(let constructs): return constructs
@@ -1178,10 +1179,15 @@ final class JSInterpreter {
     }
 
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
-        let function = makeObject(
-            prototype: node.isGenerator ? generatorFunctionPrototype : functionPrototype,
-            kind: .function
-        )
+        let prototype: JSObject
+        if node.isAsync {
+            prototype = asyncFunctionPrototype
+        } else if node.isGenerator {
+            prototype = generatorFunctionPrototype
+        } else {
+            prototype = functionPrototype
+        }
+        let function = makeObject(prototype: prototype, kind: .function)
         var closure = scope
         if let referrer = node.dynamicImportReferrer {
             closure = makeScope(parent: closure)
@@ -1212,7 +1218,7 @@ final class JSInterpreter {
                 enumerable: false
             )
         )
-        if !node.isArrow, !node.isMethod || node.isGenerator {
+        if node.isOrdinaryConstructor || node.isGenerator {
             let prototype = makeObject(
                 prototype: node.isGenerator ? generatorPrototypeObject : objectPrototype
             )
