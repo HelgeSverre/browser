@@ -216,7 +216,6 @@ final class Box {
         }
         return nil
     }
-    var emptyMargins = AdjoiningMargins()
     var viewport: CGSize
     var hasViewportTypography = false
     var outOfFlow: Bool { ["absolute", "fixed"].contains(self["position"]) }
@@ -557,7 +556,6 @@ final class Engine {
         parent: BlockParent? = nil
     ) {
         prepare(box, width: width)
-        box.emptyMargins = AdjoiningMargins()
         box.lines.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         let extra = box.extras
