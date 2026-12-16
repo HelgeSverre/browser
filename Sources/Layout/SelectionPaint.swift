@@ -1,0 +1,137 @@
+import CSS
+import DOM
+import Foundation
+import Graphics
+
+/// Selection fragments are keyed to their original draw commands, including
+/// those inside isolated inline groups. Colors are resolved once per origin.
+final class SelectionPaint {
+    private struct Style {
+        let originating: [String: String]
+        let highlight: SelectionStyle
+    }
+
+    private let rectsByContainer: [ObjectIdentifier: [Int: [CGRect]]]
+    private let palette: SelectionPalette
+    private let engine: Engine
+    private var styles: [ObjectIdentifier: Style] = [:]
+
+    init(_ fragments: [TextSelectionFragment], palette: SelectionPalette, engine: Engine) {
+        var rects: [ObjectIdentifier: [Int: [CGRect]]] = [:]
+        for fragment in fragments {
+            rects[fragment.container, default: [:]][fragment.runIndex, default: []].append(fragment.rect)
+        }
+        rectsByContainer = rects
+        self.palette = palette
+        self.engine = engine
+    }
+
+    private func style(for node: Node) -> Style {
+        let id = ObjectIdentifier(node)
+        if let style = styles[id] { return style }
+        let parent = node.parent.map(style(for:))
+        let ordinary = engine.originatingStyle(for: node, inheriting: parent?.originating ?? [:])
+        let highlight =
+            node.tag.hasPrefix("#")
+            ? parent?.highlight ?? SelectionStyle()
+            : engine.sheet.selectionStyle(
+                for: node,
+                originatingStyle: ordinary,
+                inheriting: parent?.highlight ?? SelectionStyle()
+            )
+        let style = Style(originating: ordinary, highlight: highlight)
+        styles[id] = style
+        return style
+    }
+
+    func lines(
+        in box: Box,
+        origin: CGPoint,
+        scale: Double,
+        shouldPaint: (DrawCommand) -> Bool
+    ) -> [DrawCommand]? {
+        guard let selected = rectsByContainer[ObjectIdentifier(box.node)] else { return nil }
+        var runIndex = 0
+
+        func paint(_ commands: [DrawCommand], grouped: Bool = false)
+            -> (commands: [DrawCommand], backgroundBounds: CGRect)
+        {
+            var painted: [DrawCommand] = []
+            var backgrounds: [DrawCommand] = []
+            var bounds = CGRect.null
+            for command in commands {
+                switch command {
+                case .group(let groupBounds, let effects, let children):
+                    let content = paint(children, grouped: true)
+                    bounds = bounds.union(content.backgroundBounds)
+                    let translated = groupBounds.offsetBy(dx: origin.x, dy: origin.y)
+                    painted.append(
+                        .group(
+                            bounds: translated.union(content.backgroundBounds),
+                            effects: effects,
+                            commands: content.commands
+                        )
+                    )
+                case .text(let text, let font, let color, let point, let spacing):
+                    let index = runIndex
+                    runIndex += 1
+                    let drawText = grouped || shouldPaint(command)
+                    guard let fragments = selected[index], box.textSources.indices.contains(index) else {
+                        if drawText { painted.append(command.offset(origin)) }
+                        continue
+                    }
+
+                    let source = box.textSources[index]
+                    let custom = source.owner.flatMap { style(for: $0).highlight.colors(currentColor: color) }
+                    let background = custom?.background ?? palette.background
+                    let foreground: Color? = if let custom { custom.foreground } else { palette.foreground }
+                    let rects = fragments.map { $0.snapped(to: scale) }.filter { !$0.isEmpty }
+                    if background.w > 0 {
+                        for rect in rects {
+                            backgrounds.append(.fill(rect, background, radius: 0))
+                            bounds = bounds.union(rect)
+                        }
+                    }
+                    guard drawText else { continue }
+                    guard let foreground, foreground != color, !rects.isEmpty else {
+                        painted.append(command.offset(origin))
+                        continue
+                    }
+
+                    // Clip the existing run on each side of the highlight. Both
+                    // draws have the original origin, string, font and spacing.
+                    let original = command.offset(origin)
+                    let selectedText = DrawCommand.text(
+                        text,
+                        font,
+                        foreground,
+                        origin: point,
+                        spacing: spacing
+                    )
+                    .offset(origin)
+                    let runBounds = source.bounds.offsetBy(dx: origin.x, dy: origin.y).snapped(to: scale)
+                    if rects.count == 1, rects[0].contains(runBounds) {
+                        if foreground.w > 0 { painted.append(selectedText) }
+                    } else {
+                        for rect in rects { painted.append(.clipOut(rect, radii: .zero)) }
+                        painted.append(original)
+                        for _ in rects { painted.append(.restore) }
+                        if foreground.w > 0 {
+                            for rect in rects {
+                                painted.append(.clip(rect, radii: .zero))
+                                painted.append(selectedText)
+                                painted.append(.restore)
+                            }
+                        }
+                    }
+                default:
+                    painted.append(command.offset(origin))
+                }
+            }
+            backgrounds.append(contentsOf: painted)
+            return (backgrounds, bounds)
+        }
+
+        return paint(box.lines).commands
+    }
+}

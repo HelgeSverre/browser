@@ -1,9 +1,31 @@
-import CoreGraphics
+import AppKit
 import Layout
 import Web
 
 /// Selection offsets refer to rendered text and survive layout changes in the same document.
 struct ViewportSelection {
+    @MainActor static func palette(in appearance: NSAppearance) -> SelectionPalette {
+        func components(_ color: NSColor) -> SIMD4<Float>? {
+            guard let rgb = color.usingColorSpace(.sRGB) else { return nil }
+            return SIMD4(
+                Float(rgb.redComponent),
+                Float(rgb.greenComponent),
+                Float(rgb.blueComponent),
+                Float(rgb.alphaComponent)
+            )
+        }
+
+        let fallback = SelectionPalette.fallback
+        var palette = fallback
+        appearance.performAsCurrentDrawingAppearance {
+            palette = SelectionPalette(
+                foreground: components(.selectedTextColor) ?? fallback.foreground,
+                background: components(.selectedTextBackgroundColor) ?? fallback.background
+            )
+        }
+        return palette
+    }
+
     enum Pointer: Sendable {
         case down(point: CGPoint, scroll: Double)
         case drag(point: CGPoint, scroll: Double)

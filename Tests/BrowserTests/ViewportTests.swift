@@ -435,6 +435,105 @@ struct ViewportTests {
         }
     }
 
+    @Test func selectionColorsMoveWithDocumentTextAndClearOnClick() async throws {
+        try await withSelectionPage(
+            """
+            <style>
+            body { margin: 0; min-height: 200px; font: 20px/40px Menlo }
+            p { position: absolute; top: 48px; margin: 0 }
+            span { position: fixed; left: 120px; top: 8px }
+            </style>
+            <p>H H</p><span>H H</span>
+            """
+        ) { viewport, _, _ in
+            @MainActor func currentImage() async throws -> (CGImage, FrameRequest) {
+                let request = try #require(viewport.frameData?.request)
+                let frame = try await viewport.content.frame(for: request, target: nil)
+                return (try #require(frame?.image), request)
+            }
+
+            func pixel(_ image: CGImage, _ request: FrameRequest, x: Double, y: Double) throws -> SIMD4<Float>
+            {
+                let rect = CGRect(
+                    x: floor(x * request.scale),
+                    y: floor(y * request.scale),
+                    width: 1,
+                    height: 1
+                )
+                let crop = try #require(image.cropping(to: rect))
+                var rgba = SIMD4<UInt8>.zero
+                try withUnsafeMutableBytes(of: &rgba) { bytes in
+                    let context = try #require(
+                        CGContext(
+                            data: bytes.baseAddress,
+                            width: 1,
+                            height: 1,
+                            bitsPerComponent: 8,
+                            bytesPerRow: 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                                | CGBitmapInfo.byteOrder32Big.rawValue
+                        )
+                    )
+                    context.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                }
+                return SIMD4<Float>(rgba) / 255
+            }
+
+            func expectPixel(
+                _ image: CGImage,
+                _ request: FrameRequest,
+                x: Double,
+                y: Double,
+                _ expected: SIMD4<Float>
+            ) throws {
+                let actual = try pixel(image, request, x: x, y: y)
+                #expect(
+                    (0..<4).allSatisfy { abs(actual[$0] - expected[$0]) <= 1.0 / 255 },
+                    "At (\(x), \(y)) expected \(expected), got \(actual)"
+                )
+            }
+
+            viewport.appearance = NSAppearance(named: .aqua)
+            viewport.selectAll(nil)
+            await viewport.pageTasks?.value
+            await viewport.drawing?.value
+            let (selected, initial) = try await currentImage()
+            try #require(viewport.frameData?.hasTextSelection == true)
+            let lightBackground = initial.selectionPalette.background
+            #expect(initial.selectionPalette == ViewportSelection.palette(in: viewport.effectiveAppearance))
+            try expectPixel(selected, initial, x: 18, y: 60, lightBackground)
+            try expectPixel(selected, initial, x: 138, y: 20, lightBackground)
+
+            viewport.appearance = NSAppearance(named: .darkAqua)
+            await viewport.drawing?.value
+            let (dark, appearanceChanged) = try await currentImage()
+            let background = appearanceChanged.selectionPalette.background
+            #expect(background != lightBackground)
+            #expect(
+                appearanceChanged.selectionPalette
+                    == ViewportSelection.palette(in: viewport.effectiveAppearance)
+            )
+            try expectPixel(dark, appearanceChanged, x: 18, y: 60, background)
+
+            viewport.scroll(by: 24)
+            await viewport.drawing?.value
+            let (scrolled, moved) = try await currentImage()
+            #expect(moved.scroll == 24)
+            try expectPixel(scrolled, moved, x: 18, y: 36, background)
+            try expectPixel(scrolled, moved, x: 138, y: 20, background)
+            try expectPixel(scrolled, moved, x: 18, y: 60, SIMD4(repeating: 1))
+
+            try click(viewport, at: CGRect(x: 250, y: 75, width: 1, height: 1))
+            await viewport.pageTasks?.value
+            await viewport.drawing?.value
+            let (cleared, last) = try await currentImage()
+            #expect(viewport.frameData?.hasTextSelection == false)
+            try expectPixel(cleared, last, x: 18, y: 36, SIMD4(repeating: 1))
+            try expectPixel(cleared, last, x: 138, y: 20, SIMD4(repeating: 1))
+        }
+    }
+
     @Test(arguments: ["mousedown", "selectstart"])
     func canceledMouseSelectionStillAllowsAnOrdinaryLinkClick(event: String) async throws {
         try await withSelectionPage(
