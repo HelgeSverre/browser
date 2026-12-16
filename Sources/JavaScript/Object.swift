@@ -137,6 +137,7 @@ public final class JSObject: CustomStringConvertible {
         case arguments
         case symbol
         case date
+        case promise
     }
 
     var kind: Kind
@@ -174,6 +175,8 @@ public final class JSObject: CustomStringConvertible {
     var collection: JSCollection?
     var weakCollection: JSWeakCollection?
     var weakCollectionIsSet = false
+    /// The internal slots of an ECMAScript Promise.
+    var promise: JSPromise?
 
     /// Creates a plain JavaScript object for values exposed by the host.
     public init() {
@@ -435,6 +438,8 @@ public final class JSObject: CustomStringConvertible {
         collection = nil
         weakCollection?.removeAll()
         weakCollection = nil
+        promise?.releaseReferences()
+        promise = nil
         mappedParameters = [:]
     }
 }

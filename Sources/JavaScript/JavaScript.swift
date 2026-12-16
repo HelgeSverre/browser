@@ -50,21 +50,29 @@ public struct JSExecutionLimits: Sendable, Equatable {
     public var maximumTokens: Int
     public var maximumSteps: Int
     public var maximumCallDepth: Int
+    /// The largest number of queued language jobs retained by one context.
+    public var maximumQueuedJobs: Int
+    /// The largest number of language jobs one host checkpoint may execute.
+    public var maximumJobsPerCheckpoint: Int
 
     public init(
         maximumSourceLength: Int = 1_000_000,
         maximumTokens: Int = 100_000,
         maximumSteps: Int = 1_000_000,
-        maximumCallDepth: Int = 256
+        maximumCallDepth: Int = 256,
+        maximumQueuedJobs: Int = 1_024,
+        maximumJobsPerCheckpoint: Int = 256
     ) {
         self.maximumSourceLength = maximumSourceLength
         self.maximumTokens = maximumTokens
         self.maximumSteps = maximumSteps
         self.maximumCallDepth = maximumCallDepth
+        self.maximumQueuedJobs = maximumQueuedJobs
+        self.maximumJobsPerCheckpoint = maximumJobsPerCheckpoint
     }
 }
 
-public enum JSError: Error, Equatable, CustomStringConvertible {
+public enum JSError: Error, Equatable, CustomStringConvertible, Sendable {
     case syntax(String)
     case reference(String)
     case type(String)
@@ -81,6 +89,26 @@ public enum JSError: Error, Equatable, CustomStringConvertible {
         case .budgetExceeded(let message): "Execution limit exceeded: \(message)"
         case .host(let message): "HostError: \(message)"
         }
+    }
+}
+
+/// The observable outcome of one host-directed microtask checkpoint.
+///
+/// A checkpoint is bounded and never discards queued work. An uncaught host
+/// callback error is recorded here and does not prevent later jobs from
+/// running. A job-limit or execution-budget boundary leaves remaining jobs
+/// queued for a later checkpoint.
+public struct JSJobCheckpoint: Sendable, Equatable {
+    public let jobsRun: Int
+    public let pendingJobs: Int
+    public let uncaughtErrors: [JSError]
+    public let reachedJobLimit: Bool
+
+    public init(jobsRun: Int, pendingJobs: Int, uncaughtErrors: [JSError], reachedJobLimit: Bool) {
+        self.jobsRun = jobsRun
+        self.pendingJobs = pendingJobs
+        self.uncaughtErrors = uncaughtErrors
+        self.reachedJobLimit = reachedJobLimit
     }
 }
 
@@ -129,10 +157,36 @@ public final class JSContext {
         }
     }
 
+    /// Appends a host callback to this realm's language-job FIFO.
+    ///
+    /// Its return value is intentionally discarded when the job runs. The
+    /// embedding application calls `performMicrotaskCheckpoint()` at its
+    /// chosen task boundary to deliver callbacks and Promise reactions.
+    public func enqueueMicrotask(
+        _ callback: JSCallback, this receiver: JSValue = .undefined, arguments: [JSValue] = []
+    ) throws {
+        try requireLive()
+        guard callback.function.realm === interpreter.realm else {
+            throw JSError.type("callback belongs to a different context")
+        }
+        interpreter.realm.adopt(receiver)
+        for argument in arguments { interpreter.realm.adopt(argument) }
+        try interpreter.enqueueCallbackJob(callback.function, this: receiver, arguments: arguments)
+    }
+
+    /// Drains a bounded FIFO of Promise reactions and host microtasks.
+    @discardableResult
+    public func performMicrotaskCheckpoint() throws -> JSJobCheckpoint {
+        try requireLive()
+        defer { releaseIfIdle() }
+        return interpreter.performMicrotaskCheckpoint()
+    }
+
     /// Releases script references after the owning document has finished using its realm.
     public func invalidate() {
         guard !invalidated else { return }
         invalidated = true
+        interpreter.discardJobs()
         releaseIfIdle()
     }
 

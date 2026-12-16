@@ -280,4 +280,147 @@ struct JavaScriptTests {
             try context.invoke(try #require(callback))
         }
     }
+
+    @Test("Promise reactions adopt thenables and preserve FIFO order")
+    func promiseReactions() throws {
+        let context = JSContext()
+        _ = try context.evaluate(
+            """
+            var trace = [];
+            new Promise(resolve => resolve({ then(resolve, reject) {
+                resolve({ then(resolve) { resolve('thenable'); } });
+                reject('late');
+            } }))
+                .then(value => { trace.push(value); return value + '!'; })
+                .finally(() => trace.push('finally'))
+                .then(value => trace.push(value));
+            Promise.reject('rejection').catch(value => trace.push(value));
+            """)
+
+        #expect(try context.evaluate("trace.join(',')").description == "")
+        let checkpoint = try context.performMicrotaskCheckpoint()
+        #expect(checkpoint.uncaughtErrors == [])
+        #expect(checkpoint.pendingJobs == 0)
+        let trace = try context.evaluate("trace.join(',')").description
+        #expect(trace == "rejection,thenable,finally,thenable!", "got \(trace)")
+    }
+
+    @Test("host microtasks report errors and continue in their shared FIFO")
+    func microtaskDelivery() throws {
+        let context = JSContext()
+        _ = try context.evaluate("var trace = []")
+        let failing = try context.callback(
+            from: context.evaluate("function failing() { throw new TypeError('job'); } failing"))
+        let succeeding = try context.callback(
+            from: context.evaluate("function succeeding() { trace.push('after'); } succeeding"))
+
+        try context.enqueueMicrotask(failing)
+        try context.enqueueMicrotask(succeeding)
+        let checkpoint = try context.performMicrotaskCheckpoint()
+
+        #expect(checkpoint.jobsRun == 2)
+        #expect(checkpoint.pendingJobs == 0)
+        #expect(checkpoint.uncaughtErrors == [.type("job")])
+        #expect(try context.evaluate("trace.join(',')").description == "after")
+    }
+
+    @Test("microtask checkpoints retain later work at their execution boundaries")
+    func microtaskLimitsAndReentrancy() throws {
+        let context = JSContext(
+            limits: .init(maximumSteps: 12, maximumQueuedJobs: 2, maximumJobsPerCheckpoint: 2))
+        _ = try context.evaluate("var trace = []")
+        let busy = try context.callback(from: context.evaluate("function busy() { while (true) {} } busy"))
+        let succeeding = try context.callback(
+            from: context.evaluate("function succeeding() { trace.push('after'); } succeeding"))
+        try context.enqueueMicrotask(busy)
+        try context.enqueueMicrotask(succeeding)
+        let limited = try context.performMicrotaskCheckpoint()
+        #expect(limited.jobsRun == 1)
+        #expect(limited.pendingJobs == 1)
+        #expect(limited.uncaughtErrors == [.budgetExceeded("maximumSteps reached")])
+        #expect(try context.performMicrotaskCheckpoint().pendingJobs == 0)
+        #expect(try context.evaluate("trace.join(',')").description == "after")
+
+        try context.enqueueMicrotask(succeeding)
+        try context.enqueueMicrotask(succeeding)
+        #expect(throws: JSError.budgetExceeded("maximumQueuedJobs reached")) {
+            try context.enqueueMicrotask(succeeding)
+        }
+
+        _ = try context.performMicrotaskCheckpoint()
+        var nested: JSJobCheckpoint?
+        context.setHostFunction("reenter") { _ in
+            nested = try context.performMicrotaskCheckpoint()
+            return .undefined
+        }
+        let reentering = try context.callback(
+            from: context.evaluate("function reentering() { reenter(); } reentering"))
+        try context.enqueueMicrotask(reentering)
+        try context.enqueueMicrotask(succeeding)
+        #expect(try context.performMicrotaskCheckpoint().jobsRun == 2)
+        #expect(nested == JSJobCheckpoint(jobsRun: 0, pendingJobs: 1, uncaughtErrors: [], reachedJobLimit: false))
+
+        let fanout = JSContext(limits: .init(maximumSteps: 10_000, maximumQueuedJobs: 2, maximumJobsPerCheckpoint: 10))
+        var repeating: JSCallback?
+        fanout.setHostFunction("enqueueTwice") { _ in
+            let callback = try #require(repeating)
+            try fanout.enqueueMicrotask(callback)
+            try fanout.enqueueMicrotask(callback)
+            return .undefined
+        }
+        repeating = try fanout.callback(
+            from: fanout.evaluate("function repeat() { enqueueTwice(); } repeat"))
+        try fanout.enqueueMicrotask(try #require(repeating))
+        let overflow = try fanout.performMicrotaskCheckpoint()
+        #expect(overflow.uncaughtErrors == [.budgetExceeded("maximumQueuedJobs reached")])
+        #expect(overflow.pendingJobs == 2)
+
+        let pending = JSContext(limits: .init(maximumQueuedJobs: 1))
+        _ = try pending.evaluate("var release; var pending = new Promise(resolve => release = resolve); pending.then(() => {});")
+        #expect(throws: JSError.budgetExceeded("maximumQueuedJobs reached")) {
+            try pending.evaluate("pending.then(() => {})")
+        }
+
+        let resolvedThenExhausted = JSContext(limits: .init(maximumSteps: 64, maximumQueuedJobs: 4, maximumJobsPerCheckpoint: 4))
+        _ = try resolvedThenExhausted.evaluate(
+            """
+            var result = '';
+            new Promise(resolve => resolve({ then(resolve) { resolve('settled'); while (true) {} } }))
+                .then(value => { result = value; });
+            """)
+        let exhausted = try resolvedThenExhausted.performMicrotaskCheckpoint()
+        #expect(exhausted.uncaughtErrors == [.budgetExceeded("maximumSteps reached")])
+        #expect(exhausted.pendingJobs == 1)
+        _ = try resolvedThenExhausted.performMicrotaskCheckpoint()
+        #expect(try resolvedThenExhausted.evaluate("result").description == "settled")
+
+        let hardFailure = JSContext()
+        hardFailure.setHostFunction("failAfterResolve") { _ in throw JSError.host("bridge") }
+        _ = try hardFailure.evaluate(
+            """
+            var result = '';
+            new Promise(resolve => resolve({ then(resolve) { resolve('settled'); failAfterResolve(); } }))
+                .then(value => { result = value; });
+            """)
+        let propagated = try hardFailure.performMicrotaskCheckpoint()
+        #expect(propagated.uncaughtErrors == [.host("bridge")])
+        #expect(try hardFailure.evaluate("result").description == "settled")
+    }
+
+    @Test("invalidating a context discards queued callbacks before releasing its realm")
+    func invalidatedContextDiscardsQueuedJobs() throws {
+        let context = JSContext()
+        weak var payload: JSObject?
+        do {
+            let object = JSObject()
+            payload = object
+            context.setGlobal("payload", value: .object(object))
+            let callback = try context.callback(
+                from: context.evaluate("function retainPayload() { return payload; } retainPayload"))
+            try context.enqueueMicrotask(callback)
+        }
+        context.invalidate()
+        #expect(payload == nil)
+        #expect(throws: JSError.self) { try context.performMicrotaskCheckpoint() }
+    }
 }

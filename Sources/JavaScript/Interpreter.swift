@@ -79,6 +79,7 @@ final class JSInterpreter {
     let numberPrototype: JSObject
     let booleanPrototype: JSObject
     let symbolPrototype: JSObject
+    let promisePrototype: JSObject
     let symbols = JSWellKnownSymbols()
     /// The global symbol registry behind `Symbol.for`.
     var symbolRegistry: [String: JSSymbol] = [:]
@@ -94,9 +95,15 @@ final class JSInterpreter {
     var throwTypeError: JSObject?
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
+    var promiseConstructor: JSObject?
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
+    /// A FIFO with a moving read index. Cleared slots release consumed callbacks and reactions eagerly;
+    /// compaction only moves the remaining suffix after enough entries have been consumed.
+    private var jobs: [JSJob?] = []
+    private var nextJobIndex = 0
+    private var isPerformingMicrotaskCheckpoint = false
 
     private struct WeakScope { weak var scope: JSScope? }
     private var trackedScopes: [WeakScope] = []
@@ -111,6 +118,7 @@ final class JSInterpreter {
         numberPrototype = JSObject(prototype: objectPrototype, kind: .number)
         booleanPrototype = JSObject(prototype: objectPrototype, kind: .boolean)
         symbolPrototype = JSObject(prototype: objectPrototype)
+        promisePrototype = JSObject(prototype: objectPrototype)
         errorPrototype = JSObject(prototype: objectPrototype)
         globalObject = JSObject(prototype: objectPrototype)
         globalObjectScope = JSScope(parent: nil)
@@ -125,6 +133,7 @@ final class JSInterpreter {
         for object in [
             objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
             booleanPrototype, symbolPrototype, errorPrototype, globalObject,
+            promisePrototype,
         ] {
             realm.register(object)
         }
@@ -174,9 +183,11 @@ final class JSInterpreter {
         nativeErrorPrototypes = [:]
         hostFunctions = [:]
         symbolRegistry = [:]
+        discardJobs()
         evalFunction = nil
         throwTypeError = nil
         arrayValues = nil
+        promiseConstructor = nil
     }
 
     // MARK: Entry points
@@ -260,6 +271,82 @@ final class JSInterpreter {
     func step() throws {
         guard stepsRemaining > 0 else { throw JSError.budgetExceeded("maximumSteps reached") }
         stepsRemaining -= 1
+    }
+
+    // MARK: Jobs
+
+    func enqueueCallbackJob(_ callback: JSObject, this receiver: JSValue, arguments: [JSValue]) throws {
+        try enqueueJob(.callback(callback, receiver, arguments))
+    }
+
+    func enqueuePromiseReaction(_ reaction: JSPromiseReaction, argument: JSValue) throws {
+        try enqueueJob(.promiseReaction(reaction, argument))
+    }
+
+    func enqueuePromiseResolveThenable(_ promise: JSObject, thenable: JSObject, then: JSObject) throws {
+        try enqueueJob(.promiseResolveThenable(promise, thenable, then))
+    }
+
+    private func enqueueJob(_ job: JSJob) throws {
+        guard pendingJobCount < limits.maximumQueuedJobs else {
+            throw JSError.budgetExceeded("maximumQueuedJobs reached")
+        }
+        jobs.append(job)
+    }
+
+    func discardJobs() {
+        jobs.removeAll()
+        nextJobIndex = 0
+    }
+
+    private var pendingJobCount: Int { jobs.count - nextJobIndex }
+
+    private func dequeueJob() -> JSJob? {
+        guard nextJobIndex < jobs.count else { return nil }
+        let job = jobs[nextJobIndex]
+        jobs[nextJobIndex] = nil
+        nextJobIndex += 1
+        if nextJobIndex >= 256, nextJobIndex * 2 >= jobs.count {
+            jobs.removeFirst(nextJobIndex)
+            nextJobIndex = 0
+        }
+        return job
+    }
+
+    func performMicrotaskCheckpoint() -> JSJobCheckpoint {
+        guard !isPerformingMicrotaskCheckpoint else {
+            return JSJobCheckpoint(
+                jobsRun: 0, pendingJobs: pendingJobCount, uncaughtErrors: [], reachedJobLimit: false)
+        }
+
+        isPerformingMicrotaskCheckpoint = true
+        if activations == 0 { stepsRemaining = limits.maximumSteps }
+        activations += 1
+        defer {
+            activations -= 1
+            isPerformingMicrotaskCheckpoint = false
+        }
+
+        var jobsRun = 0
+        var uncaughtErrors: [JSError] = []
+        while jobsRun < limits.maximumJobsPerCheckpoint, let job = dequeueJob() {
+            jobsRun += 1
+            do {
+                try run(job)
+            } catch {
+                let publicError = hostError(for: error) as? JSError
+                    ?? JSError.host(String(describing: error))
+                uncaughtErrors.append(publicError)
+                // A budget breach cannot safely resume the interrupted job. Keep every later job for
+                // the next host checkpoint, which receives a fresh shared execution budget.
+                if case .budgetExceeded = publicError { break }
+            }
+        }
+        return JSJobCheckpoint(
+            jobsRun: jobsRun,
+            pendingJobs: pendingJobCount,
+            uncaughtErrors: uncaughtErrors,
+            reachedJobLimit: jobsRun == limits.maximumJobsPerCheckpoint && pendingJobCount > 0)
     }
 
     // MARK: Property access
