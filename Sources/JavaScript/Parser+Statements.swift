@@ -58,7 +58,12 @@ extension JSParser {
         case .keyword("class"):
             guard position == .list else { throw JSSyntaxFailure("a declaration cannot be a statement body") }
             return try classDeclaration()
-        case .keyword("import"), .keyword("export"): throw JSSyntaxFailure.unsupported("module syntax")
+        case .keyword("import") where state.isModule && peek() == .punctuator("."):
+            let value = try expression()
+            try consumeSemicolon()
+            return .expression(value)
+        case .keyword("import"), .keyword("export"):
+            throw JSSyntaxFailure.unsupported("module declarations")
         case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
             advance()
             return try functionDeclaration(position, isAsync: true)

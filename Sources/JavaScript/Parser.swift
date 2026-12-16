@@ -5,6 +5,8 @@ final class JSParser {
     final class FunctionState {
         var strict: Bool
         let isFunction: Bool
+        /// Modules have their own parse goal and are always strict mode code.
+        let isModule: Bool
         var isAsync = false
         var allowsAwait = false
         var usesArguments = false
@@ -27,9 +29,10 @@ final class JSParser {
         var switchDepth = 0
         var blocks: [BlockState] = []
 
-        init(strict: Bool, isFunction: Bool) {
+        init(strict: Bool, isFunction: Bool, isModule: Bool = false) {
             self.strict = strict
             self.isFunction = isFunction
+            self.isModule = isModule
         }
     }
 
@@ -154,11 +157,17 @@ final class JSParser {
         var privateNames: Set<String> = []
     }
 
-    init(tokens: [JSToken], maximumTokens: Int, strict: Bool = false, context: EvalContext = EvalContext()) {
+    init(
+        tokens: [JSToken],
+        maximumTokens: Int,
+        strict: Bool = false,
+        module: Bool = false,
+        context: EvalContext = EvalContext()
+    ) {
         self.stackLimit = JSStackLimit()
         self.tokens = tokens
         self.maximumTokens = maximumTokens
-        self.state = FunctionState(strict: strict, isFunction: false)
+        self.state = FunctionState(strict: strict || module, isFunction: false, isModule: module)
         self.state.allowsSuperProperty = context.allowsSuperProperty
         self.state.allowsSuperCall = context.allowsSuperCall
         self.state.allowsNewTarget = context.allowsNewTarget
@@ -196,6 +205,12 @@ final class JSParser {
         program.varNames = state.varNames
         program.declarations = top.declarations
         return program
+    }
+
+    /// Parses the Module grammar goal. Import and export declarations remain unsupported until
+    /// the host provides module resolution and linking.
+    func parseModule() throws -> JSProgramNode {
+        try parseProgram()
     }
 
     /// Parses the parameters and body given to the `Function` constructor.
@@ -275,6 +290,9 @@ final class JSParser {
     func checkIdentifier(_ name: String, token: JSToken) throws {
         if token.escaped, JSLexer.keywords.contains(name) {
             throw JSSyntaxFailure("the reserved word '\(name)' cannot be spelled with an escape")
+        }
+        if state.isModule, !state.isFunction, name == "await" {
+            throw JSSyntaxFailure.unsupported("top-level await")
         }
         if state.isAsync, name == "await" {
             throw JSSyntaxFailure("'await' cannot be used in an async function")

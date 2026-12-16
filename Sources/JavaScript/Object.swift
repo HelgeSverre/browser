@@ -509,6 +509,8 @@ final class JSScope {
     var isCatchParameter = false
     /// The `this` value of a function or script. Arrow functions and blocks leave it unset.
     var thisValue: JSValue?
+    /// The host-created object exposed by `import.meta` in a module scope.
+    var importMeta: JSObject?
     /// The function this scope was created to call. Arrow functions and blocks leave it unset.
     var function: JSObject?
     /// The `new.target` of the call.
@@ -527,6 +529,7 @@ final class JSScope {
         parent = nil
         object = nil
         thisValue = nil
+        importMeta = nil
         function = nil
         newTarget = nil
     }
