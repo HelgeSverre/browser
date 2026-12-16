@@ -296,7 +296,7 @@ extension JSParser {
         case .keyword("class"): return try classExpression()
         case .keyword("super"): return try superExpression()
         case .keyword("import"):
-            guard state.isModule else {
+            guard goal == .module else {
                 throw JSSyntaxFailure("'import.meta' is only valid in modules")
             }
             advance()

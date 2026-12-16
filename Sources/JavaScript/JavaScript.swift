@@ -171,7 +171,7 @@ public final class JSContext {
             }
             interpreter.realm.adopt(.object(importMeta))
             return try interpreter.runModule(
-                try interpreter.parseModule(source, sourceName: sourceName),
+                try interpreter.parse(source, sourceName: sourceName, goal: .module),
                 importMeta: importMeta
             )
         }

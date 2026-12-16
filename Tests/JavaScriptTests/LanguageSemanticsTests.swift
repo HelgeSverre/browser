@@ -66,11 +66,10 @@ struct LanguageSemanticsTests {
         )
         #expect(try context.evaluate("shared").description == "2")
         #expect(try context.evaluate("typeof nested").description == "undefined")
-        #expect(throws: (any Error).self) {
-            try context.evaluateModule("010", sourceName: "strict.js", importMeta: JSObject())
-        }
-        #expect(throws: (any Error).self) {
-            try context.evaluateModule("await value", sourceName: "await.js", importMeta: JSObject())
+        for source in ["010", "await value", "function read() { var await = 0 }"] {
+            #expect(throws: (any Error).self) {
+                try context.evaluateModule(source, sourceName: "module.js", importMeta: JSObject())
+            }
         }
     }
 

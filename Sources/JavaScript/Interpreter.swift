@@ -201,6 +201,7 @@ final class JSInterpreter {
     func parse(
         _ source: String,
         sourceName: String? = nil,
+        goal: JSParser.Goal = .script,
         strict: Bool = false,
         context: JSParser.EvalContext = JSParser.EvalContext()
     ) throws -> JSProgramNode {
@@ -216,31 +217,12 @@ final class JSInterpreter {
                 tokens: tokens,
                 maximumTokens: limits.maximumTokens,
                 strict: strict,
+                goal: goal,
                 context: context
             )
             .parseProgram()
         } catch let failure as JSSyntaxFailure {
             guard let locations else { throw failure }
-            throw locations.diagnostic(failure, source: source)
-        }
-    }
-
-    func parseModule(_ source: String, sourceName: String) throws -> JSProgramNode {
-        guard source.utf8.count <= limits.maximumSourceLength else {
-            throw JSError.budgetExceeded("source is larger than maximumSourceLength")
-        }
-        let locations = JSParseLocations(name: sourceName)
-        do {
-            let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex(
-                recording: locations
-            )
-            return try JSParser(
-                tokens: tokens,
-                maximumTokens: limits.maximumTokens,
-                module: true
-            )
-            .parseModule()
-        } catch let failure as JSSyntaxFailure {
             throw locations.diagnostic(failure, source: source)
         }
     }
