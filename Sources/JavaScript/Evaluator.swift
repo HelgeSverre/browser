@@ -277,15 +277,15 @@ extension JSInterpreter {
         var visited: Set<String> = []
         var current: JSObject? = try toObject(subject)
         while let holder = current {
-            for key in holder.ownKeys() {
+            for key in try ownStringKeys(holder) {
                 try step()
                 // A key is visited once, and only if it still exists when its turn comes.
-                guard visited.insert(key).inserted, let property = holder.ownProperty(key),
-                    property.enumerable
+                guard let property = try getOwnProperty(holder, .string(key)),
+                    visited.insert(key).inserted, property.enumerable
                 else { continue }
                 if case .exit(let completion) = try iteration(.string(key)) { return completion }
             }
-            current = prototype(of: holder)
+            current = try getPrototypeOf(holder)
         }
         return .normal(value)
     }
@@ -670,7 +670,7 @@ extension JSInterpreter {
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
             let name = try propertyKey(keyValue, of: base)
-            let deleted = deleteProperty(try toObject(base), name)
+            let deleted = try deleteProperty(try toObject(base), name)
             if !deleted, strict { throw JSError.type("cannot delete property '\(name)'") }
             return deleted
         case .superMember(let key):
@@ -684,7 +684,7 @@ extension JSInterpreter {
                 holder.bindings[name] = nil
                 return true
             }
-            return deleteProperty(object, name)
+            return try deleteProperty(object, name)
         default:
             _ = try evaluate(operand, in: scope)
             return true

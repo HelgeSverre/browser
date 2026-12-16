@@ -12,7 +12,7 @@ extension JSInterpreter {
 
     /// `ArraySpeciesCreate`.
     func arraySpeciesCreate(_ original: JSObject, _ length: Double) throws -> JSObject {
-        guard original.kind == .array else { return try arrayCreate(length) }
+        guard try isArray(.object(original)) else { return try arrayCreate(length) }
         var constructor = try get(original, "constructor")
         if case .object(let object) = constructor {
             constructor = try get(object, .symbol(symbols.species))
@@ -44,7 +44,7 @@ extension JSInterpreter {
     func isConcatSpreadable(_ value: JSValue) throws -> JSObject? {
         guard case .object(let object) = value else { return nil }
         let spreadable = try get(object, .symbol(symbols.isConcatSpreadable))
-        if case .undefined = spreadable { return object.kind == .array ? object : nil }
+        if case .undefined = spreadable { return try isArray(value) ? object : nil }
         return JSInterpreter.toBoolean(spreadable) ? object : nil
     }
 
@@ -60,13 +60,13 @@ extension JSInterpreter {
             try step()
             let key = arrayKey(index)
             defer { index += 1 }
-            guard hasProperty(source, key) else { continue }
+            guard try hasProperty(source, key) else { continue }
             var element = try get(source, key)
             if let mapper {
                 element = try call(
                     mapper.callback, this: mapper.this, [element, .number(index), .object(source)])
             }
-            if depth > 0, case .object(let inner) = element, inner.kind == .array {
+            if depth > 0, case .object(let inner) = element, try isArray(element) {
                 position = try flatten(
                     into: target, inner, length: try lengthOfArrayLike(inner), at: position, depth: depth - 1,
                     nesting: nesting + 1)
@@ -193,7 +193,7 @@ extension JSInterpreter {
             while count > 0 {
                 try interpreter.step()
                 let (source, destination) = (interpreter.arrayKey(from), interpreter.arrayKey(to))
-                if interpreter.hasProperty(object, source) {
+                if try interpreter.hasProperty(object, source) {
                     try interpreter.setOrThrow(object, destination, try interpreter.get(object, source))
                 } else {
                     try interpreter.deleteOrThrow(object, destination)

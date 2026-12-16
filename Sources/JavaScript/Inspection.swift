@@ -31,6 +31,10 @@ private struct ValueInspector {
     }
 
     private mutating func render(_ object: JSObject) -> String {
+        if let proxy = object.proxy {
+            guard let target = proxy.target, let handler = proxy.handler else { return "Proxy { <revoked> }" }
+            return "Proxy { target: \(render(.object(target))), handler: \(render(.object(handler))) }"
+        }
         if let pattern = object.regExp {
             return "/\(JSInterpreter.escapedSource(pattern.source))/\(pattern.program.flags.text)"
         }

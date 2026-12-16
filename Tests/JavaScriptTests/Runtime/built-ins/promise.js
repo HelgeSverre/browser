@@ -61,4 +61,13 @@ test("AggregateError reads message and cause before the errors iterator", () => 
     expect(error.message).toBe("problem");
     expect(error.cause).toBe("root");
     expect(error.errors).toEqual([1]);
+
+    const abrupt = new Proxy({}, {
+        has(target, key) {
+            if (key === "cause") throw new RangeError("lookup");
+            return false;
+        }
+    });
+    expect(() => new AggregateError(errors, message, abrupt)).toThrow(RangeError);
+    expect(order).toEqual(["message", "cause", "errors", "message"]);
 });
