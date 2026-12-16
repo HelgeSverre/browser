@@ -90,6 +90,7 @@ final class Box {
     let spacing: TextSpacing
     var color: Color
     var image: CGImage?
+    var select: SelectControl?
     var isReplaced: Bool { image != nil || node.tag == "svg" }
     var frame = CGRect.zero
     /// First baseline exported by a flex formatting context for inline layout.
@@ -274,8 +275,10 @@ final class Engine {
         let box = Box(node: node, style: style, parent: parent, engine: self)
         box.hasViewportTypography = responsiveFont
         if node.tag == "select" {
-            if let option = node.children.first(where: { $0["selected"] != nil }) ?? node.children.first {
-                box.children = [build(Node(tag:"#text", data:option.textContent), parent: box)]
+            let control = SelectControl(box, engine: self)
+            box.select = control
+            if !control.label.isEmpty {
+                box.children = [build(Node(tag: "#text", data: control.label), parent: box)]
             }
         } else if box.display != "none", !box.isReplaced {
             for child in node.children where !["#comment","head","meta","link","style","script","template","title","base"].contains(child.tag) && child["hidden"] == nil {
@@ -299,6 +302,7 @@ final class Engine {
         box.margin = edges("margin")
         box.border = edges("border")
         box.padding = edges("padding")
+        box.select?.addInsets(to: &box.padding)
     }
 
     func intrinsic(_ box: Box, width: Double, percentagesAreAuto: Bool = false) -> Double {
@@ -307,11 +311,9 @@ final class Engine {
         if box.node.tag == "#text" { return textWidth(box.node.data, box: box) }
         let avail = max(0, width - box.extras.width)
         var preferred = 0.0
-        if box.node.tag == "select" {
-            let longest = box.node.children.map { textWidth($0.textContent,box:box) }.max() ?? 0
-            return min(width,ceil(longest) + 22)
-        }
-        if box.node.tag == "svg" {
+        if let control = box.select {
+            preferred = control.widestLabel
+        } else if box.node.tag == "svg" {
             preferred = SVGImage.intrinsicSize(box.node).width
         } else if let image = box.image {
             preferred = Double(image.width)
@@ -348,8 +350,10 @@ final class Engine {
         let extra = box.extras
         let available = max(0,width - box.margin.horizontal)
         let preferred = box["width"] == "max-content" ? intrinsic(box,width:1_000_000) : nil
-        var outer = forcedWidth ?? preferred ?? box.dimension("width",width) ?? (
-            box.isTable || box.display.hasPrefix("inline-") || box.isReplaced || box.node.tag == "img" ? intrinsic(box,width:available) : available)
+        let shrinkToFit = box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
+            || box.select != nil || box.node.tag == "img"
+        var outer = forcedWidth ?? preferred ?? box.dimension("width", width)
+            ?? (shrinkToFit ? intrinsic(box, width: available) : available)
         if forcedWidth == nil {
             outer = max(box.dimension("min-width",width) ?? 0, min(outer, box.dimension("max-width",width) ?? outer))
         }
@@ -374,6 +378,9 @@ final class Engine {
             natural = table(box, width: w)
         } else {
             natural = blockWithFloats(box, width: w, height: h)
+            if box.select != nil, box.children.isEmpty {
+                natural = box.lineHeight
+            }
         }
         var used = h ?? natural
         if forcedHeight == nil {

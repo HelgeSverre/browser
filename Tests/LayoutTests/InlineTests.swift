@@ -167,6 +167,26 @@ struct InlineTests {
         #expect(try !lastWordsShareLine("amber violet<br>cobalt", wrapping: "pretty"))
     }
 
+    @Test func singleSelectUsesOptionLabelsAndReservesSpaceForTheIndicator() throws {
+        let result = render("""
+            <select><option selected>X</option><optgroup><option selected label="Y">ignored</option></optgroup></select>
+            <select style="padding:0 8px"><option disabled>disabled</option><option>Z</option></select>
+            <select style="appearance:none"><option>Z</option></select>
+            """, width: 480)
+        #expect(result.runs.map(\.text) == ["Y", "Z", "Z"])
+        let first = try #require(result.runs.first)
+        let native = try #require(result.runs.first { $0.text == "Z" })
+        let plain = try #require(result.runs.last { $0.text == "Z" })
+        #expect(first.origin.x == 5)
+        #expect(native.origin.y == plain.origin.y)
+        // The native menu has an extra leading inset in addition to author padding.
+        let padded = try #require(result.fills.last { $0.contains(native.origin) })
+        let unstyled = try #require(result.fills.last { $0.contains(plain.origin) })
+        #expect(native.origin.x == padded.minX + 13)
+        #expect(plain.origin.x == unstyled.minX + 1)
+        #expect(padded.width > unstyled.width + 16)
+    }
+
     private typealias Run = (text: String, font: CTFont, origin: CGPoint)
 
     private func render(

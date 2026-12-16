@@ -118,6 +118,12 @@ extension Engine {
                 let destination = space.snapped(area)
                 commands.append(.image(image, destination), bounds: destination, clippedTo: space.snapped(content))
             }
+            if let control = box.select, rect.intersects(canvas),
+               let indicator = control.indicatorCommand(in: bounds.inset(by: box.border), color: box.color, scale: scale) {
+                commands.append(indicator)
+            }
+            let clipLabel = box.select != nil && !box.lines.isEmpty
+            if clipLabel { commands.append(.clip(space.snapped(content), radius: 0)) }
             for command in box.lines {
                 if case let .text(text, font, _, point, _) = command {
                     let outset = CTFontGetSize(font) * 2
@@ -127,6 +133,7 @@ extension Engine {
                 }
                 commands.append(command.offset(origin))
             }
+            if clipLabel { commands.append(.restore) }
             let ordered = box.children.sorted { ($0.paintOrder) < ($1.paintOrder) }
             for item in ordered {
                 if item["position"] == "fixed" {
@@ -232,7 +239,7 @@ extension CGRect {
                width: max(0, width - edges.horizontal), height: max(0, height - edges.vertical))
     }
 
-    fileprivate func snapped(to scale: Double) -> CGRect {
+    func snapped(to scale: Double) -> CGRect {
         let x = minX.snapped(to: scale), y = minY.snapped(to: scale)
         return CGRect(x: x, y: y, width: maxX.snapped(to: scale) - x, height: maxY.snapped(to: scale) - y)
     }
