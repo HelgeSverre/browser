@@ -26,7 +26,7 @@ public final class PopupMenu: NSObject {
         }
     }
 
-    public let elements: [MenuElement]
+    public private(set) var elements: [MenuElement]
     public let label: String
 
     /// A stable name by which automation finds the menu: its panel has it, its list is
@@ -110,6 +110,20 @@ public final class PopupMenu: NSObject {
     }
 
     public func dismiss() { levels.first?.panel.dismiss() }
+
+    /// Refreshes titles and command availability in place while a menu control is in use.
+    public func refresh(_ elements: [MenuElement]) {
+        self.elements = elements
+        levels.first?.view.elements = elements
+        for (parent, child) in zip(levels, levels.dropFirst()) {
+            guard let id = child.parentID, let item = parent.view.item(id), let submenu = item.submenu else {
+                child.panel.dismiss()
+                return
+            }
+            child.view.label = item.title
+            child.view.elements = submenu
+        }
+    }
 
     /// Closes the menus opened from the one at `depth` and from those after it.
     public func closeSubmenus(below depth: Int) {

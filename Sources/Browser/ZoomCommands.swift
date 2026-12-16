@@ -58,6 +58,7 @@ extension BrowserWindow {
 
     func addZoomMenu(to menu: NSMenu) {
         let item = menu.addItem(withTitle: "Zoom", action: nil, keyEquivalent: "")
+        item.setAccessibilityIdentifier("zoom")
         guard let viewport = zoomableViewport else { return }
         let submenu = NSMenu(title: item.title)
         item.submenu = submenu
@@ -102,6 +103,7 @@ extension BrowserWindow {
             viewport?.zoom = PageZoom(percent: next)
             item?.title = "Zoom \(next)%"
             label.text = "Page zoom \(next)%"
+            KitMenu.refresh(item?.menu, from: viewport)
         }
         return group
     }

@@ -48,6 +48,8 @@ public struct MenuItem {
 }
 
 public enum MenuElement {
+    /// A control at the top of the menu, sized by its owner. It stays above the scrolling commands.
+    case header(NSView)
     case item(MenuItem)
     case separator
 }
@@ -198,7 +200,7 @@ public struct MenuTypeSelect: Sendable {
 /// A `PopupMenu` shows one in a panel and opens the menus of its items beside it; a gallery board
 /// shows one in place.
 ///
-/// The view is not an accessibility element itself. Its list is the menu, and each item a menu item
+/// The view exposes the optional header and its list. The list is the menu, and each item a menu item
 /// with its title as the label, its shortcut as the help and, in a menu with a checked item, the
 /// check as the value.
 public final class MenuView: KitView, ScrollingContent {
@@ -232,6 +234,7 @@ public final class MenuView: KitView, ScrollingContent {
     private var movesByKeyboard = false
     private var isQuiet = false
     private var tracking: NSTrackingArea?
+    private var header: NSView?
 
     public init(_ elements: [MenuElement] = [], label: String) {
         self.elements = elements
@@ -290,10 +293,23 @@ public final class MenuView: KitView, ScrollingContent {
     }
 
     private func rebuild() {
+        // Keep an existing control attached while it changes the commands during a drag.
+        let control: NSView? = if case .header(let view) = elements.first { view } else { nil }
+        if header?.subviews.first !== control {
+            header?.removeFromSuperview()
+            // AppKit keeps a menu item's custom view at the origin. Position its container instead.
+            header = control.map { view in
+                let container = NSView(frame: view.frame)
+                container.addSubview(view)
+                addSubview(container, positioned: .below, relativeTo: list)
+                return container
+            }
+        }
         let theme = interfaceTheme
         let reservesCheck = items.contains(where: \.isChecked)
-        list.items = elements.map { element in
+        list.items = elements.compactMap { element in
             switch element {
+            case .header: nil
             case .item(let item): .row(MenuStyle.row(for: item, reservesCheck: reservesCheck, theme))
             case .separator: .separator
             }
@@ -307,14 +323,19 @@ public final class MenuView: KitView, ScrollingContent {
     public override var intrinsicContentSize: NSSize {
         let size = list.intrinsicContentSize
         return NSSize(
-            width: min(max(size.width, MenuStyle.minimumWidth), MenuStyle.maximumWidth),
-            height: size.height
+            width: max(
+                header?.frame.width ?? 0,
+                min(max(size.width, MenuStyle.minimumWidth), MenuStyle.maximumWidth)
+            ),
+            height: size.height + (header?.frame.height ?? 0)
         )
     }
 
     public override func layout() {
         super.layout()
-        list.frame = bounds
+        let height = max(0, bounds.height - (header?.frame.height ?? 0))
+        header?.setFrameOrigin(NSPoint(x: 0, y: height))
+        list.frame = NSRect(x: 0, y: 0, width: bounds.width, height: height)
     }
 
     public override func refresh() {

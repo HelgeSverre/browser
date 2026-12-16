@@ -9,6 +9,7 @@ extension ViewportTests {
     @Test func pageZoomCommandsAndSliderFollowTheSelectedDocument() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
+        defer { KitMenu.dismiss() }
         let first = browser.openTab()
         let window = try #require(first.host as? BrowserWindow)
         let menu = try #require(MenuCommands.mainMenu().main.item(withTitle: "View")?.submenu)
@@ -32,9 +33,20 @@ extension ViewportTests {
         await openDocument(first)
         try run(zoomIn)
         #expect(first.viewport.zoom.percent == 110)
-        let actions = MenuCommands.actionsMenu(in: window)
-        let zoom = try #require(actions.item(withTitle: "Zoom 110%"))
-        let group = try #require(zoom.submenu?.items.first?.view)
+        #expect(window.toolbar.more.accessibilityPerformPress())
+        let popup = try #require(KitMenu.shown)
+        let root = try #require(popup.levels.first)
+        let list = try #require(children(of: root.panel.surface).first)
+        func zoomItem() throws -> NSAccessibilityProtocol {
+            try #require(
+                children(of: list).first { seen($0).identifier == "window-menu.zoom" }
+                    as? NSAccessibilityProtocol
+            )
+        }
+        #expect(try zoomItem().accessibilityLabel() == "Zoom 110%")
+        #expect(try zoomItem().accessibilityPerformPress())
+        let submenu = try #require(popup.levels.last { $0 !== root })
+        let group = try #require(children(of: submenu.panel.surface).first)
         #expect(seen(group) == Seen(identifier: "page-zoom", role: .group, label: "Zoom"))
         let controls = children(of: group)
         #expect(
@@ -44,11 +56,29 @@ extension ViewportTests {
         #expect(slider.accessibilityValue() as? Double == 110)
         #expect(slider.accessibilityPerformIncrement())
         #expect(first.viewport.zoom.percent == 120)
-        #expect(zoom.title == "Zoom 120%")
+        #expect(try zoomItem().accessibilityLabel() == "Zoom 120%")
         #expect(slider.accessibilityPerformDecrement())
-        slider.setValueFromUser(500)
+        let start = NSPoint(x: 1, y: slider.bounds.midY)
+        let end = NSPoint(x: slider.bounds.maxX - 1, y: slider.bounds.midY)
+        submenu.panel.window.sendEvent(try press(.leftMouseDown, in: slider, at: start))
+        #expect(first.viewport.zoom.percent == 50)
+        submenu.panel.window.sendEvent(try press(.leftMouseDragged, in: slider, at: end))
+        submenu.panel.window.sendEvent(try press(.leftMouseUp, in: slider, at: end))
+        #expect(first.viewport.zoom.percent == 300)
         #expect(!window.validateMenuItem(zoomIn))
-        slider.setValueFromUser(110)
+        let commands = try #require(children(of: submenu.panel.surface).last)
+        #expect(children(of: commands).map { seen($0).label } == ["Zoom In", "Zoom Out", "Actual Size"])
+        func choose(_ title: String) throws -> Bool {
+            let command = try #require(
+                children(of: commands).first { seen($0).label == title } as? NSAccessibilityProtocol
+            )
+            return command.accessibilityPerformPress()
+        }
+        #expect(try !choose("Zoom In"))
+        slider.setValueFromUser(100)
+        #expect(try choose("Zoom In"))
+        #expect(first.viewport.zoom.percent == 110)
+        #expect(!popup.isShown)
 
         let second = window.openTab(beside: first)
         await openDocument(second)
