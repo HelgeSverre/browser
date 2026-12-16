@@ -17,8 +17,9 @@ struct ResourceLoadingTests {
                 @font-face { font-family: Retained; src: url(retained.woff2) }
                 @font-face { font-family: Unused; src: url(unused.woff2) }
                 @font-face { font-family: Shorthand; src: url(shorthand.woff2) }
-                p { font-family: Retained }
-                .card:hover::before { font-family: Retained }
+                @media (min-width: 1000px) {
+                    .card:hover::before { font-f\\61mily: Retained }
+                }
                 .caption { font: italic 12px Shorthand }
                 </style>
                 <p>text</p>

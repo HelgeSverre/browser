@@ -56,6 +56,29 @@ public struct StyleSheet: Sendable {
         rulesByKey = Self.index(ua.rules + author.rules, actions: &userActions, generated: &generatedElements)
     }
 
+    /// Keep families referenced by inactive media and interaction rules because
+    /// those rules can become active on resize or hover without another load.
+    package func referencedFontFaces(inlineStyles: [String]) -> [FontFaceRule] {
+        guard !fontFaces.isEmpty else { return [] }
+        var values = Set<String>()
+        func collect(_ declarations: [Declaration]) {
+            for declaration in declarations where declaration.name == "font-family" {
+                values.insert(declaration.value)
+            }
+        }
+        for rules in rulesByKey.values {
+            for rule in rules where rule.origin == .author { collect(rule.declarations) }
+        }
+        for text in inlineStyles { collect(CSSParser.declarations(text)) }
+        var families = Set<String>()
+        for value in values {
+            // A custom property can select a different family for each element.
+            if value.lowercased().contains("var(") { return fontFaces }
+            families.formUnion(cssFontFamilies(value).map { $0.lowercased() })
+        }
+        return fontFaces.filter { families.contains($0.family.lowercased()) }
+    }
+
     /// The specified declarations in ordinary style rules. This is separate
     /// from cascade output because CSSOM exposes author input before matching,
     /// inheritance, shorthand expansion, and value resolution.

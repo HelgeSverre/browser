@@ -395,23 +395,15 @@ public final class Page {
     }
 
     private func loadAssets(using resources: inout Resources) async throws {
-        let faces = styleSheet.fontFaces
-        let allFontURLs = Set(faces.map(\.source))
+        let sheet = styleSheet
         let nodes = document.descendants
-        let references = CSSFontReferences(
-            [styles] + nodes.filter { $0.tag == "style" }.map(\.textContent)
-                + nodes.compactMap { $0["style"] }
-        )
-        let fontURLs = Set(faces.lazy.filter { references.contains($0.family) }.map(\.source))
+        let inlineStyles = nodes.compactMap { $0["style"] }
+        let faces = sheet.referencedFontFaces(inlineStyles: inlineStyles)
         var sources = Set(cssResourceURLs(in: styles).map(\.value))
-        sources.subtract(allFontURLs)
-        for element in document.descendants {
-            if let image = element.imageSource { sources.insert(image) }
-            if let inline = element["style"] {
-                sources.formUnion(cssResourceURLs(in: inline).map(\.value))
-            }
-        }
-        let requested = sources.union(fontURLs)
+        sources.subtract(sheet.fontFaces.map(\.source))
+        sources.formUnion(nodes.compactMap(\.imageSource))
+        for text in inlineStyles { sources.formUnion(cssResourceURLs(in: text).map(\.value)) }
+        let requested = sources.union(faces.map(\.source))
         let files = try await resources.fetch(requested)
         if files.count != requested.count { record(.resourceLoadFailure) }
         loadedFonts = faces.compactMap { rule in
