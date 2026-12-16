@@ -189,9 +189,6 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
                 forward.isEnabled = history.next != nil
                 window?.title = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
                 if address.stringValue == url.absoluteString { address.stringValue = page.url.absoluteString }
-                #if DEBUG
-                    address.toolTip = page.diagnostics
-                #endif
                 viewport.startPage()
             } catch {
                 guard let self, !Task.isCancelled else { return }
