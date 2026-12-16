@@ -17,9 +17,207 @@ public struct ElementSelector: Sendable {
         self.selectors = selectors
     }
 
+    /// Validates a selector list and serializes the syntax that CSSOM exposes.
+    /// This is deliberately independent of matching, because callers can keep
+    /// a valid selector whose current document has no matching elements.
+    public static func serialized(_ source: String) -> String? {
+        let source = CSSSelectorInput.preprocess(source)
+        guard !Selector.list(source).isEmpty else { return nil }
+        return SelectorSerializer.serialize(source)
+    }
+
     public func matches(_ node: Node, scope: Node? = nil) -> Bool {
         !node.tag.hasPrefix("#") && selectors.contains { $0.matches(node, scope: scope) }
     }
+}
+
+/// CSS Syntax preprocessing occurs before selector tokenization. Swift strings
+/// already repair malformed UTF-16, leaving the null and newline conversions
+/// that can affect selector parsing.
+private enum CSSSelectorInput {
+    static func preprocess(_ source: String) -> String {
+        var result = String.UnicodeScalarView()
+        let scalars = Array(source.unicodeScalars)
+        var index = 0
+        while index < scalars.count {
+            let scalar = scalars[index]
+            switch scalar.value {
+            case 0:
+                result.append("\u{FFFD}")
+            case 0x0D:
+                result.append("\n")
+                if index + 1 < scalars.count, scalars[index + 1].value == 0x0A { index += 1 }
+            case 0x0C:
+                result.append("\n")
+            default:
+                result.append(scalar)
+            }
+            index += 1
+        }
+        return String(result)
+    }
+}
+
+private func isCSSSelectorWhitespace(_ character: Character) -> Bool {
+    CharacterSet.cssWhitespace.contains(character.unicodeScalars.first!)
+}
+
+/// The An+B micro-syntax used by structural pseudo-classes. Keeping it typed
+/// prevents selector matching from relying on lossy integer arithmetic.
+private struct AnB: Sendable {
+    let a: Int64
+    let b: Int64
+
+    init?(_ source: String) {
+        let characters = Array(CSSSelectorInput.preprocess(source).trimmingCharacters(in: .cssWhitespace))
+        var cursor = 0
+
+        func skipWhitespace() {
+            while cursor < characters.count, isCSSSelectorWhitespace(characters[cursor]) { cursor += 1 }
+        }
+        func take(_ character: Character) -> Bool {
+            guard cursor < characters.count, characters[cursor] == character else { return false }
+            cursor += 1
+            return true
+        }
+        func digits() -> String {
+            let start = cursor
+            while cursor < characters.count, characters[cursor].isASCII, characters[cursor].isNumber {
+                cursor += 1
+            }
+            return String(characters[start..<cursor])
+        }
+        func signedInteger(sign: Character?, digits: String) -> Int64? {
+            guard !digits.isEmpty else { return nil }
+            let prefix = sign.map(String.init) ?? ""
+            return Int64(prefix + digits)
+        }
+
+        skipWhitespace()
+        guard cursor < characters.count else { return nil }
+        let lower = String(characters[cursor...]).lowercased()
+        if lower == "odd" {
+            a = 2
+            b = 1
+            return
+        }
+        if lower == "even" {
+            a = 2
+            b = 0
+            return
+        }
+
+        let leadingSign: Character?
+        if cursor < characters.count, "+-".contains(characters[cursor]) {
+            leadingSign = characters[cursor]
+            cursor += 1
+            guard cursor < characters.count, !isCSSSelectorWhitespace(characters[cursor]) else { return nil }
+        } else {
+            leadingSign = nil
+        }
+        let coefficientDigits = digits()
+        if cursor < characters.count, characters[cursor].lowercased() == "n" {
+            cursor += 1
+            if coefficientDigits.isEmpty {
+                a = leadingSign == "-" ? -1 : 1
+            } else {
+                guard let value = signedInteger(sign: leadingSign, digits: coefficientDigits) else {
+                    return nil
+                }
+                a = value
+            }
+
+            skipWhitespace()
+            guard cursor < characters.count else {
+                b = 0
+                return
+            }
+            guard "+-".contains(characters[cursor]) else { return nil }
+            let offsetSign = characters[cursor]
+            cursor += 1
+            skipWhitespace()
+            let offsetDigits = digits()
+            guard let offset = signedInteger(sign: offsetSign, digits: offsetDigits) else { return nil }
+            skipWhitespace()
+            guard cursor == characters.count else { return nil }
+            b = offset
+            return
+        }
+
+        guard let value = signedInteger(sign: leadingSign, digits: coefficientDigits) else { return nil }
+        skipWhitespace()
+        guard cursor == characters.count else { return nil }
+        a = 0
+        b = value
+    }
+
+    var serialized: String {
+        guard a != 0 else { return String(b) }
+        let coefficient: String
+        switch a {
+        case 1: coefficient = "n"
+        case -1: coefficient = "-n"
+        default: coefficient = "\(a)n"
+        }
+        guard b != 0 else { return coefficient }
+        return coefficient + (b > 0 ? "+\(b)" : "\(b)")
+    }
+}
+
+private enum SelectorSerializer {
+    private static let nthNames: Set<String> = [
+        "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type",
+    ]
+
+    static func serialize(_ source: String) -> String? {
+        let characters = Array(source.trimmingCharacters(in: .cssWhitespace))
+        var result = ""
+        var index = 0
+        while index < characters.count {
+            guard characters[index] == ":" else {
+                result.append(characters[index])
+                index += 1
+                continue
+            }
+            let start = index
+            index += 1
+            if index < characters.count, characters[index] == ":" {
+                result += "::"
+                index += 1
+                continue
+            }
+            let nameStart = index
+            while index < characters.count, characters[index].isLetter || characters[index] == "-" {
+                index += 1
+            }
+            let name = String(characters[nameStart..<index]).lowercased()
+            guard nthNames.contains(name), index < characters.count, characters[index] == "(" else {
+                result += String(characters[start..<index])
+                continue
+            }
+            let argumentStart = index + 1
+            index += 1
+            var depth = 1
+            while index < characters.count, depth > 0 {
+                switch characters[index] {
+                case "(": depth += 1
+                case ")": depth -= 1
+                default: break
+                }
+                index += 1
+            }
+            guard depth == 0, let value = AnB(String(characters[argumentStart..<(index - 1)])) else {
+                return nil
+            }
+            result += ":\(name)(\(value.serialized))"
+        }
+        return result
+    }
+}
+
+private func positiveRemainder(_ value: Int64, _ modulus: Int64) -> Int64 {
+    let remainder = value % modulus
+    return remainder >= 0 ? remainder : remainder + modulus
 }
 
 private struct MatchContext {
@@ -46,7 +244,7 @@ struct Selector: Sendable {
         relative: Bool = false,
         allowsHas: Bool = true
     ) -> [Selector] {
-        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = CSSSelectorInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
         var selectors = splitTopLevel(trimmed, separator: ",").map {
             Selector($0, depth: depth, relative: relative, allowsHas: allowsHas)
         }
@@ -180,7 +378,7 @@ private struct Compound: Sendable {
         if let id, id != node["id"] { return false }
         if !classes.isEmpty {
             guard let list = node["class"] else { return false }
-            let names = list.split(whereSeparator: \.isWhitespace)
+            let names = list.split(whereSeparator: isCSSSelectorWhitespace)
             for name in classes where !names.contains(Substring(name)) { return false }
         }
         for condition in conditions {
@@ -195,7 +393,7 @@ private enum Condition: Sendable {
     case attribute(String, String, String, insensitive: Bool)
     case alternatives([Selector], negated: Bool)
     case has([Selector])
-    case nth(Int, Int, reversed: Bool, sameType: Bool)
+    case nth(Int64, Int64, reversed: Bool, sameType: Bool)
     case pseudo(String)
     case never
 
@@ -209,7 +407,8 @@ private enum Condition: Sendable {
             switch operation {
             case "": return true
             case "=": return actual == expected
-            case "~=": return actual.split(whereSeparator: \.isWhitespace).contains(Substring(expected))
+            case "~=":
+                return actual.split(whereSeparator: isCSSSelectorWhitespace).contains(Substring(expected))
             case "|=": return actual == expected || actual.hasPrefix(expected + "-")
             case "^=": return !expected.isEmpty && actual.hasPrefix(expected)
             case "$=": return !expected.isEmpty && actual.hasSuffix(expected)
@@ -231,9 +430,13 @@ private enum Condition: Sendable {
                 if child === node { position = count }
             }
             guard position > 0 else { return false }
-            let n = reversed ? count - position + 1 : position
+            let n = Int64(reversed ? count - position + 1 : position)
             if a == 0 { return n == b }
-            return (n - b).isMultiple(of: a) && (n - b) / a >= 0
+            let magnitude = a.magnitude
+            guard magnitude <= Int64.max.magnitude else { return false }
+            let divisor = Int64(magnitude)
+            guard positiveRemainder(n, divisor) == positiveRemainder(b, divisor) else { return false }
+            return a > 0 ? n >= b : n <= b
         case .pseudo(let name):
             switch name {
             case "scope":
@@ -347,7 +550,7 @@ private struct SelectorParser {
                             part.conditions.append(.has(list))
                             part.specificity += list.map(\.specificity).max() ?? 0
                         } else if ["lang", "dir", "state", "nth-col", "nth-last-col"].contains(name) {
-                            guard !argument.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            guard !argument.trimmingCharacters(in: .cssWhitespace).isEmpty else {
                                 return []
                             }
                             part.conditions.append(.never)
@@ -406,7 +609,7 @@ private struct SelectorParser {
     }
 
     private mutating func skipWhitespace() {
-        while next?.isWhitespace == true { index += 1 }
+        while next.map(isCSSSelectorWhitespace) == true { index += 1 }
     }
 
     /// Parses the optional type selector, including the namespace forms which
@@ -450,7 +653,7 @@ private struct SelectorParser {
                     index += 1
                 }
                 if index > start {
-                    if next?.isWhitespace == true { index += 1 }
+                    if next.map(isCSSSelectorWhitespace) == true { index += 1 }
                     name.unicodeScalars.append(Unicode.Scalar(value) ?? "\u{fffd}")
                 } else if index == input.count {
                     // A trailing escape is a valid escaped EOF. CSS Syntax
@@ -461,7 +664,7 @@ private struct SelectorParser {
                     name.append(input[index])
                     index += 1
                 }
-            } else if c.isLetter || c.isNumber || c == "-" || c == "_" || !c.isASCII {
+            } else if isIdentifierCodePoint(c) {
                 name.append(c)
                 index += 1
             } else {
@@ -484,6 +687,11 @@ private struct SelectorParser {
 
     private func isIdentifierStart(_ character: Character) -> Bool {
         character == "_" || character == "\\" || character.isLetter || !character.isASCII
+    }
+
+    private func isIdentifierCodePoint(_ character: Character) -> Bool {
+        guard character.isASCII else { return true }
+        return character.isLetter || character.isNumber || character == "-" || character == "_"
     }
 
     private mutating func attribute() -> Condition? {
@@ -553,19 +761,11 @@ private struct SelectorParser {
         guard ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"].contains(name) else {
             return nil
         }
-        let input = expression.lowercased().filter { !$0.isWhitespace }
-        func term(_ a: Int, _ b: Int) -> Condition {
+        guard let value = AnB(expression) else { return nil }
+        func term(_ a: Int64, _ b: Int64) -> Condition {
             .nth(a, b, reversed: name.contains("last"), sameType: name.hasSuffix("type"))
         }
-        if input == "odd" { return term(2, 1) }
-        if input == "even" { return term(2, 0) }
-        if let number = Int32(input) { return term(0, Int(number)) }
-        guard let n = input.firstIndex(of: "n") else { return nil }
-        let coefficient = input[..<n]
-        let offset = input[input.index(after: n)...]
-        let a: Int32? = coefficient == "-" ? -1 : ["", "+"].contains(coefficient) ? 1 : Int32(coefficient)
-        guard let a, let b = offset.isEmpty ? 0 : Int32(offset) else { return nil }
-        return term(Int(a), Int(b))
+        return term(value.a, value.b)
     }
 }
 
