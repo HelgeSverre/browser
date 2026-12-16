@@ -16,6 +16,7 @@ public final class Page {
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
     private var scripts: ScriptBridge?
+    private var scriptResources: Resources?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
     let authorSheets: DocumentStyleSheets
@@ -115,6 +116,7 @@ public final class Page {
     public func close() {
         scripts?.close()
         scripts = nil
+        scriptResources = nil
         closeInlineFrames()
     }
 
@@ -342,6 +344,7 @@ public final class Page {
         }
         navigation = bridge?.location.takeRequest()
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
+        scriptResources = resources
     }
 
     package struct TaskUpdate: Sendable {
@@ -397,6 +400,14 @@ public final class Page {
         var outcome = DocumentInteraction.Result()
         var focus: FocusChange?
         if let bridge = scripts {
+            if bridge.modules.hasPendingDynamicImport, var resources = scriptResources {
+                try await bridge.modules.loadNextDynamicImport(
+                    credentials: .sameOrigin,
+                    policy: bridge.policy,
+                    resources: &resources
+                )
+                scriptResources = resources
+            }
             let cookies = await session.cookieView(for: url)
             try Task.checkCancellation()
             guard scripts === bridge else { return nil }
@@ -476,6 +487,7 @@ public final class Page {
             return
         }
         let source: String
+        let sourceName: String
         switch script.source {
         case .external(let path):
             guard !script.requiresIntegrityCheck else {
@@ -485,6 +497,7 @@ public final class Page {
             do {
                 let response = try await resources.script(path, kind: script.kind, policy: policy)
                 source = String(decoding: response.data, as: UTF8.self)
+                sourceName = response.url.absoluteString
             } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
                 record(.scriptPolicyRejected)
                 return
@@ -499,9 +512,10 @@ public final class Page {
                 return
             }
             source = text
+            sourceName = url.absoluteString
         }
         try await runTask(using: bridge, session: resources.session) {
-            try bridge.evaluate(source)
+            try bridge.evaluate(source, sourceName: sourceName)
         }
     }
 

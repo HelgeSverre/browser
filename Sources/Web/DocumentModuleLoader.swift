@@ -11,10 +11,47 @@ final class DocumentModuleLoader {
     private var failures: [String: Error] = [:]
     private var records: [String: JSModuleRecord] = [:]
     private var bases: [String: URL] = [:]
+    private var dynamicImports: [(promise: JSHostPromise, url: URL)] = []
     private var nextInlineIdentity = 0
 
     init(context: JSContext) {
         self.context = context
+        context.setDynamicImportHandler { [weak self] request in
+            guard let self else { throw JSError.type("Document module loader is closed") }
+            return try self.enqueueDynamicImport(request)
+        }
+    }
+
+    var hasPendingDynamicImport: Bool { !dynamicImports.isEmpty }
+
+    func loadNextDynamicImport(
+        credentials: ScriptCredentials,
+        policy: ScriptPolicy,
+        resources: inout Resources,
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws {
+        guard !dynamicImports.isEmpty else { return }
+        let request = dynamicImports.removeFirst()
+        do {
+            let entry = try await load(
+                request.url,
+                credentials: credentials,
+                policy: policy,
+                resources: &resources
+            )
+            try evaluate(entry)
+            let graph = try context.makeModuleGraph(records: records) { [bases] identity, specifier in
+                guard let base = bases[identity] else {
+                    throw JSError.reference("module record is unavailable")
+                }
+                return try resolveModuleSpecifier(specifier, relativeTo: base).absoluteString
+            }
+            try context.resolve(request.promise, with: graph.namespace(entry))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try context.reject(request.promise, because: error)
+        }
     }
 
     func prepareInline(_ source: String, at base: URL, policy: ScriptPolicy) throws -> String {
@@ -42,7 +79,8 @@ final class DocumentModuleLoader {
         of identity: String,
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
-        resources: inout Resources
+        resources: inout Resources,
+        isolation: isolated (any Actor)? = #isolation
     ) async throws {
         guard let record = records[identity], let base = bases[identity] else {
             throw JSError.reference("module record is unavailable")
@@ -61,11 +99,27 @@ final class DocumentModuleLoader {
         _ = try graph.evaluate(entry)
     }
 
+    func cancelDynamicImports() { dynamicImports.removeAll() }
+
+    private func enqueueDynamicImport(_ request: JSDynamicImportRequest) throws -> JSValue {
+        let source: String?
+        switch request.referrer {
+        case .script(let value), .module(let value): source = value
+        }
+        guard let source, let base = URL(string: source) else {
+            throw JSError.type("Dynamic import has no source URL")
+        }
+        let promise = try context.makePromise()
+        dynamicImports.append((promise, try resolveModuleSpecifier(request.specifier, relativeTo: base)))
+        return promise.value
+    }
+
     private func load(
         _ url: URL,
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
-        resources: inout Resources
+        resources: inout Resources,
+        isolation: isolated (any Actor)? = #isolation
     ) async throws -> String {
         let identity = url.absoluteString
         if let failure = failures[identity] { throw failure }

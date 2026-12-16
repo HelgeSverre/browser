@@ -84,6 +84,11 @@ package final class JSModuleGraph {
         try context.performModuleGraph(self, entry: entry)
     }
 
+    package func namespace(_ entry: String) throws -> JSValue {
+        let record = try link(entry, depth: 0)
+        return .object(try namespace(for: record, depth: 0))
+    }
+
     private struct ExportResolutionKey: Hashable {
         let record: ObjectIdentifier
         let name: String

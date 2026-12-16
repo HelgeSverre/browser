@@ -41,6 +41,25 @@ struct ResourceLoadingTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test("Dynamic imports load through the document module map")
+    func dynamicImportsUseDocumentModuleMap() async throws {
+        ModuleLoadingProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ModuleLoadingProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: "<script>import('/shared.js').then(module => document.title = module.shared)</script>",
+            url: URL(string: "https://modules.example.test/document")!
+        )
+
+        try await page.prepare(session: session)
+        _ = try await page.runDueTask(session: session)
+
+        #expect(page.title == "shared")
+        #expect(page.diagnostics.isEmpty)
+        #expect(ModuleLoadingProtocol.requests.withLock { $0 } == ["/shared.js"])
+    }
+
     @Test("A module dependency failure prevents its importer from running")
     func missingModuleDependencyStopsImporter() async throws {
         ModuleLoadingProtocol.reset()

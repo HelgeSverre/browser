@@ -157,11 +157,15 @@ final class ScriptBridge {
         }
     }
 
-    func evaluate(_ source: String) throws { try context.evaluate(source) }
+    func evaluate(_ source: String, sourceName: String? = nil) throws {
+        _ = modules
+        try context.evaluate(source, sourceName: sourceName)
+    }
 
     var nextTaskDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        if modules.hasPendingDynamicImport { deadline = min(deadline ?? timers.now(), timers.now()) }
         switch continuation {
         case .none: return deadline
         case .ready: return timers.now()
@@ -217,6 +221,7 @@ final class ScriptBridge {
         continuation = nil
         timers.cancelAll()
         fetches.cancelAll()
+        modules.cancelDynamicImports()
         context.invalidate()
         eventObjects.removeAllObjects()
         objects.removeAll()
