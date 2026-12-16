@@ -420,6 +420,111 @@ struct GridTests {
         #expect(right.frame.width == 100)
     }
 
+    @Test(
+        "auto-fill uses a nested grid's available width and its column gap",
+        arguments: [162.0, 166.0, 181.0]
+    )
+    func autoFillUsesNestedContentWidth(width: Double) throws {
+        let document = HTMLParser.parse("<main><b></b><section><i></i><i></i><i></i></section></main>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                main { display: grid; grid-template-columns: 24px \(width)px }
+                section { display: grid; grid-template-columns: repeat(auto-fill, minmax(50px, 1fr)); gap: 8px }
+                i { height: 12px }
+                """,
+            viewport: CGSize(width: 400, height: 300)
+        )
+        let items = try document.descendants.filter { $0.tag == "i" }.map {
+            try #require(result.frames[ObjectIdentifier($0)])
+        }
+        let fitsThree = width >= 166
+        let trackWidth = fitsThree ? (width - 16) / 3 : (width - 8) / 2
+
+        #expect(Double(items[0].width) == trackWidth)
+        #expect(Double(items[1].minX) == 24 + trackWidth + 8)
+        #expect(Double(items[fitsThree ? 2 : 1].maxX) == 24 + width)
+        #expect(items[2].minY == (fitsThree ? 0 : 20))
+    }
+
+    @Test(
+        "repeat sizing counts a group's fixed maxima, surrounding tracks and every intervening gap",
+        arguments: [169.0, 170.0]
+    )
+    func autoRepeatIncludesSurroundingTracks(width: Double) {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "20px repeat(auto-fill, minmax(30px, 45px) 10px) 15px",
+                "column-gap": "5px",
+            ],
+            engine: engine
+        )
+        let last = box("div", style: ["grid-column": "-2 / -1"], engine: engine, parent: grid)
+        grid.children = [last]
+
+        _ = engine.grid(grid, width: width, height: nil)
+
+        #expect(last.frame.minX == (width == 169 ? 90 : 155))
+        #expect(last.frame.width == 15)
+    }
+
+    @Test(
+        "auto-fit collapses empty repeated tracks while auto-fill preserves them",
+        arguments: ["auto-fill", "auto-fit"],
+        [false, true]
+    )
+    func autoFitCollapsesEmptyTracks(repetition: String, separated: Bool) {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "repeat(\(repetition), minmax(50px, 1fr))",
+                "column-gap": "8px",
+            ],
+            engine: engine
+        )
+        let first = box("div", engine: engine, parent: grid)
+        let last = box(
+            "div",
+            style: separated ? ["grid-column": "-2 / -1"] : [:],
+            engine: engine,
+            parent: grid
+        )
+        grid.children = [first, last]
+
+        _ = engine.grid(grid, width: 181, height: nil)
+
+        let autoFit = repetition == "auto-fit"
+        #expect(first.frame.width == (autoFit ? 86.5 : 55))
+        #expect(last.frame.minX == (autoFit ? 94.5 : separated ? 126 : 63))
+        #expect(last.frame.width == first.frame.width)
+    }
+
+    @Test("a flexible track at its minimum leaves the remaining space to the other fractions")
+    func freezesFlexibleTrackAtMinimum() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid",
+                "grid-template-columns": "minmax(90px, 1fr) minmax(10px, 1fr) minmax(20px, 2fr)",
+                "column-gap": "15px",
+            ],
+            engine: engine
+        )
+        let items = (0..<3).map { _ in box("div", engine: engine, parent: grid) }
+        grid.children = items
+
+        _ = engine.grid(grid, width: 225, height: nil)
+
+        #expect(items.map { $0.frame.width } == [90, 35, 70])
+        #expect(items.map { $0.frame.minX } == [0, 105, 155])
+    }
+
     @Test("minified adjacent functional tracks retain both tracks and grow finite maxima")
     func tokenizesAdjacentFunctions() {
         let engine = makeEngine()

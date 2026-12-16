@@ -6,6 +6,30 @@ import Web
 @Suite struct InlineStyleTests {
     private let origin = URL(string: "https://example.test/")!
 
+    @Test func fontWidthAndStretchShareSpecifiedAndComputedValues() async throws {
+        let page = Page(
+            html: """
+                <p style="font: semi-condensed 12px serif"><span></span></p>
+                <script>
+                const span = document.querySelector('span');
+                const computed = getComputedStyle(span);
+                const inherited = computed.fontStretch;
+                span.style.fontWidth = 'expanded';
+                span.style.fontStretch = '-10%';
+                const values = [inherited, span.style.fontStretch, computed.fontWidth,
+                  computed.getPropertyValue('font-stretch')];
+                span.style.fontStretch = 'calc(60% + 15%)';
+                span.style.fontWidth = 'calc(25px)';
+                document.title = values.concat(computed.fontWidth).join('/');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "87.5%/expanded/125%/125%/75%")
+    }
+
     @Test func inlineStyleReflectsAttributeAndUpdatesTheCascade() async throws {
         let page = Page(
             html: """
