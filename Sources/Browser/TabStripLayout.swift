@@ -11,7 +11,7 @@ struct TabStripLayout: Equatable {
     static let buttonSide: CGFloat = 28
     /// Between two tabs of one run.
     static let tabGap: CGFloat = 2
-    /// Between a group's chip and its first tab.
+    /// Between a group's chip and its first tab: the gap between two tabs plus the chip's own margin.
     static let chipGap: CGFloat = 4
     /// Between runs, and around the new-tab button.
     static let runGap: CGFloat = 8
@@ -20,8 +20,10 @@ struct TabStripLayout: Equatable {
 
     struct Group: Equatable {
         let id: GroupID
-        let chip: CGRect
-        /// The line under the chip and the group's visible tabs.
+        /// Nil when the group shows its tabs without a label.
+        let chip: CGRect?
+        /// The line under the chip and the group's visible tabs. Under a collapsed group it sits
+        /// right below the chip.
         let line: CGRect
     }
 
@@ -42,25 +44,32 @@ struct TabStripLayout: Equatable {
     /// - Parameters:
     ///   - chipWidths: The measured width of each group's chip.
     ///   - compact: Reserved for icon-only tabs; it changes nothing yet.
+    ///   - showsGroupLabels: When false, a group that shows its tabs has no chip, only its line.
+    ///     A collapsed group keeps a chip, which is all there is to see of it.
     static func frames(
         width: CGFloat,
         height: CGFloat,
         runs: [TabStrip.Run],
         selected: TabID?,
         compact: Bool = false,
-        chipWidths: [GroupID: CGFloat] = [:]
+        chipWidths: [GroupID: CGFloat] = [:],
+        showsGroupLabels: Bool = true
     ) -> TabStripLayout {
         enum Piece {
             case tab(TabID)
             case chip(GroupID, CGFloat)
         }
         var pieces: [(piece: Piece, gap: CGFloat, run: Int)] = []
+        var grouped: [(group: TabGroup, run: Int)] = []
         for (index, run) in runs.enumerated() {
             var members: [Piece] = []
             switch run {
             case .loose(let ids): members = ids.map(Piece.tab)
             case .group(let group, let ids):
-                members = [.chip(group.id, chipWidths[group.id] ?? 0)]
+                grouped.append((group, index))
+                if showsGroupLabels || group.isCollapsed {
+                    members.append(.chip(group.id, chipWidths[group.id] ?? 0))
+                }
                 if !group.isCollapsed { members += ids.map(Piece.tab) }
             }
             for (position, piece) in members.enumerated() {
@@ -101,17 +110,19 @@ struct TabStripLayout: Equatable {
         let tabY = ((height - tabHeight) / 2).rounded()
         let chipY = ((height - chipHeight) / 2).rounded()
         var x: CGFloat = 0
-        var chips: [(id: GroupID, chip: CGRect, run: Int)] = []
+        var chips: [GroupID: CGRect] = [:]
+        var runStart: [Int: CGFloat] = [:]
         var runEnd: [Int: CGFloat] = [:]
         for entry in pieces {
             x += entry.gap
+            if runStart[entry.run] == nil { runStart[entry.run] = x }
             switch entry.piece {
             case .tab(let id):
                 layout.order.append(id)
                 layout.tabs[id] = CGRect(x: x, y: tabY, width: layout.tabWidth, height: tabHeight)
                 x += layout.tabWidth
             case .chip(let id, let width):
-                chips.append((id, CGRect(x: x, y: chipY, width: width, height: chipHeight), entry.run))
+                chips[id] = CGRect(x: x, y: chipY, width: width, height: chipHeight)
                 x += width
             }
             runEnd[entry.run] = x
@@ -122,15 +133,15 @@ struct TabStripLayout: Equatable {
             offset = min(max(0, frame.maxX - limit), x - limit)
         }
         for id in layout.order { layout.tabs[id]?.origin.x -= offset }
-        layout.groups = chips.map { entry in
-            let end = runEnd[entry.run] ?? entry.chip.maxX
+        layout.groups = grouped.compactMap { entry in
+            guard let start = runStart[entry.run], let end = runEnd[entry.run] else { return nil }
             return Group(
-                id: entry.id,
-                chip: entry.chip.offsetBy(dx: -offset, dy: 0),
+                id: entry.group.id,
+                chip: chips[entry.group.id]?.offsetBy(dx: -offset, dy: 0),
                 line: CGRect(
-                    x: entry.chip.minX - offset,
-                    y: tabY + tabHeight + lineGap,
-                    width: end - entry.chip.minX,
+                    x: start - offset,
+                    y: entry.group.isCollapsed ? chipY + chipHeight : tabY + tabHeight + lineGap,
+                    width: end - start,
                     height: lineThickness
                 )
             )

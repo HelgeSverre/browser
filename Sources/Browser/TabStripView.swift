@@ -15,6 +15,17 @@ final class TabStripView: NSView {
     var onClose: (TabID) -> Void = { _ in }
     /// A right click or a control-click, on a tab or on empty space.
     var onContextMenu: (TabID?, NSEvent) -> Void = { _, _ in }
+    /// A press on a group's chip, or the press action of the group's accessibility element.
+    var onToggleGroup: (GroupID) -> Void = { _ in }
+    /// A right click or a control-click on a group's chip. The event is nil when assistive
+    /// technology asks for the menu.
+    var onGroupMenu: (GroupID, NSEvent?) -> Void = { _, _ in }
+
+    /// Whether a group that shows its tabs also shows its name. Without labels such a group is only
+    /// underlined. A collapsed group keeps a chip holding its tab count, so it can be opened again.
+    var showsGroupLabels = true {
+        didSet { if showsGroupLabels != oldValue { rebuild() } }
+    }
 
     /// Where a followed press reads its drags and its release. Tests supply their own.
     lazy var nextPointerEvent: () -> NSEvent? = { [weak self] in
@@ -31,6 +42,7 @@ final class TabStripView: NSView {
     private var items: [TabID: TabItem] = [:]
     private var chips: [GroupID: Pill] = [:]
     private var lines: [GroupID: GroupLine] = [:]
+    private var groupElements: [GroupID: TabGroupElement] = [:]
 
     init() {
         super.init(frame: .zero)
@@ -57,18 +69,42 @@ final class TabStripView: NSView {
         return arrangement.tabs[id]
     }
 
+    func item(for tab: TabID) -> TabItem? { items[tab] }
+
+    /// The chip drawn for a group. It is hidden while the group shows its tabs without a label.
+    func chip(for group: GroupID) -> Pill? { chips[group] }
+    func line(for group: GroupID) -> GroupLine? { lines[group] }
+
+    /// Where a panel about a group opens from: its chip, or its tabs when it has no chip.
+    func anchor(for group: GroupID) -> (view: NSView, rect: NSRect)? {
+        layoutSubtreeIfNeeded()
+        if let chip = chips[group], !chip.isHidden { return (chip, chip.bounds) }
+        return span(of: group).map { (self, $0) }
+    }
+
+    /// The part of the strip a group takes up, from its chip to its last shown tab.
+    fileprivate func span(of group: GroupID) -> CGRect? {
+        guard let line = arrangement.groups.first(where: { $0.id == group })?.line else { return nil }
+        return CGRect(x: line.minX, y: 0, width: line.width, height: bounds.height)
+            .intersection(arrangement.tabArea)
+    }
+
     func show(runs: [TabStrip.Run], selected: TabID?, content: [TabID: Content]) {
         guard runs != self.runs || selected != self.selected || content != self.content else { return }
         self.runs = runs
         self.selected = selected
         self.content = content
-        var groups: [TabGroup] = []
+        rebuild()
+    }
+
+    private func rebuild() {
+        var groups: [(group: TabGroup, members: [TabID])] = []
         var ids: [TabID] = []
         for run in runs {
             switch run {
             case .loose(let members): ids += members
             case .group(let group, let members):
-                groups.append(group)
+                groups.append((group, members))
                 ids += members
             }
         }
@@ -92,55 +128,59 @@ final class TabStripView: NSView {
             item.leading = .letter(title, Self.hue(for: title))
             item.isLoading = content[id]?.isLoading ?? false
             item.isSelected = id == selected
+            item.setAccessibilityParent(self)
         }
-        for (id, chip) in chips where !groups.contains(where: { $0.id == id }) {
+        for (id, chip) in chips where !groups.contains(where: { $0.group.id == id }) {
             chip.removeFromSuperview()
             lines[id]?.removeFromSuperview()
             chips[id] = nil
             lines[id] = nil
+            groupElements[id]?.removeFromSuperview()
+            groupElements[id] = nil
         }
-        for group in groups {
+        // Automation addresses a group by its place among the groups, counted from one.
+        for (place, (group, members)) in groups.enumerated() {
             let hue = ThemeBridge.hue(group.color)
-            let members = ids.count { id in runs.contains { $0.holds(id, in: group.id) } }
             let chip = chips[group.id] ?? Pill(group.name, hue: hue)
             let line = lines[group.id] ?? GroupLine(hue: hue)
+            let element = groupElements[group.id] ?? TabGroupElement(group.id, in: self)
             if chips[group.id] == nil {
-                chip.setAccessibilityChildren([])
                 chips[group.id] = chip
                 lines[group.id] = line
+                groupElements[group.id] = element
+                tabArea.addSubview(element, positioned: .below, relativeTo: nil)
                 tabArea.addSubview(line)
                 tabArea.addSubview(chip)
             }
-            chip.title = group.name
+            // Without labels the chip of a collapsed group holds only the count of its tabs.
+            chip.title = showsGroupLabels ? group.name : "\(members.count)"
+            chip.count = showsGroupLabels && group.isCollapsed ? members.count : nil
+            chip.isHidden = !showsGroupLabels && !group.isCollapsed
             chip.hue = hue
-            chip.count = group.isCollapsed ? members : nil
             line.hue = hue
+            element.name = group.name
+            element.isCollapsed = group.isCollapsed
+            element.count = members.count
+            element.tabs = group.isCollapsed ? [] : members.compactMap { items[$0] }
+            element.setAccessibilityIdentifier("tab-group-\(place + 1)")
+            for item in element.tabs { item.setAccessibilityParent(element) }
         }
         needsLayout = true
         layoutSubtreeIfNeeded()
-        // Automation addresses a tab by its place in the strip, counted from one.
-        var place = 0
-        var groupPlace = 0
-        for element in orderedElements {
-            if element is TabItem {
-                place += 1
-                element.setAccessibilityIdentifier("tab-\(place)")
-            } else if element is Pill {
-                groupPlace += 1
-                element.setAccessibilityIdentifier("tab-group-\(groupPlace)")
-            }
+        // Automation addresses a tab by its place among the shown tabs, counted from one.
+        for (place, id) in arrangement.order.enumerated() {
+            items[id]?.setAccessibilityIdentifier("tab-\(place + 1)")
         }
     }
 
-    /// Chips and shown tabs as they read from the leading edge, then the two buttons.
-    private var orderedElements: [NSView] {
-        var elements: [NSView] = []
+    /// Loose tabs and groups as they read from the leading edge, then the two buttons. A group
+    /// holds its shown tabs, so those are not listed here.
+    private var orderedElements: [Any] {
+        var elements: [Any] = []
         for run in runs {
             switch run {
             case .loose(let members): elements += members.compactMap { items[$0] }
-            case .group(let group, let members):
-                if let chip = chips[group.id] { elements.append(chip) }
-                if !group.isCollapsed { elements += members.compactMap { items[$0] } }
+            case .group(let group, _): if let element = groupElements[group.id] { elements.append(element) }
             }
         }
         return elements + [newTab, search]
@@ -169,7 +209,8 @@ final class TabStripView: NSView {
             height: bounds.height,
             runs: runs,
             selected: selected,
-            chipWidths: chips.mapValues { $0.intrinsicContentSize.width }
+            chipWidths: chips.mapValues { $0.intrinsicContentSize.width },
+            showsGroupLabels: showsGroupLabels
         )
         tabArea.frame = arrangement.tabArea
         newTab.frame = arrangement.newTab
@@ -179,23 +220,46 @@ final class TabStripView: NSView {
             if let frame = arrangement.tabs[id] { item.frame = frame }
         }
         for group in arrangement.groups {
-            chips[group.id]?.frame = group.chip
+            if let chip = group.chip { chips[group.id]?.frame = chip }
             lines[group.id]?.frame = group.line
+            if let span = span(of: group.id) { groupElements[group.id]?.frame = span }
         }
     }
 
     // MARK: - Pointer
 
-    /// Presses on a tab come to the strip, which selects on the press and follows a press on the
-    /// close mark to its release. The items still track the pointer for their hover look.
+    /// Presses on a tab or a chip come to the strip, which selects a tab on the press and follows
+    /// a press on a close mark or a chip to its release. The items and chips still track the
+    /// pointer for their hover look.
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
         var view: NSView? = hit
         while let current = view, current !== self {
-            if current is TabItem { return self }
+            if current is TabItem || current is Pill { return self }
             view = current.superview
         }
         return hit
+    }
+
+    private func group(at point: NSPoint) -> GroupID? {
+        guard arrangement.tabArea.contains(point) else { return nil }
+        return arrangement.groups.first {
+            $0.chip?.contains(point) == true && chips[$0.id]?.isHidden == false
+        }?.id
+    }
+
+    private func chipRect(of id: GroupID) -> CGRect? {
+        arrangement.groups.first { $0.id == id }?.chip
+    }
+
+    /// Follows a press to its release and returns whether that came inside `rect`. Under the title
+    /// bar a release outside the strip never reaches `mouseUp`, so the events are read here.
+    private func isReleased(inside rect: () -> CGRect?) -> Bool {
+        while let next = nextPointerEvent() {
+            guard next.type == .leftMouseUp else { continue }
+            return rect()?.contains(convert(next.locationInWindow, from: nil)) == true
+        }
+        return false
     }
 
     private func tab(at point: NSPoint) -> TabID? {
@@ -217,6 +281,14 @@ final class TabStripView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if let group = group(at: point) {
+            if event.modifierFlags.contains(.control) {
+                onGroupMenu(group, event)
+            } else if isReleased(inside: { self.chipRect(of: group) }) {
+                onToggleGroup(group)
+            }
+            return
+        }
         guard let id = tab(at: point) else {
             // Empty strip: the chrome view decides between a window drag and a double-click.
             super.mouseDown(with: event)
@@ -230,17 +302,64 @@ final class TabStripView: NSView {
             onSelect(id)
             return
         }
-        // Under the title bar a release outside the strip never reaches `mouseUp`, so the press
-        // is followed here.
-        while let next = nextPointerEvent() {
-            guard next.type == .leftMouseUp else { continue }
-            if closeRect(of: id)?.contains(convert(next.locationInWindow, from: nil)) == true { onClose(id) }
-            break
-        }
+        if isReleased(inside: { self.closeRect(of: id) }) { onClose(id) }
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        onContextMenu(tab(at: convert(event.locationInWindow, from: nil)), event)
+        let point = convert(event.locationInWindow, from: nil)
+        if let group = group(at: point) {
+            onGroupMenu(group, event)
+        } else {
+            onContextMenu(tab(at: point), event)
+        }
+    }
+}
+
+/// A tab group as assistive technology and automation meet it: one element that holds the group's
+/// shown tabs. Its press collapses or expands the group, as a press on the chip does, and its
+/// show-menu action opens the chip's menu. The chip and the line are not elements of their own.
+///
+/// It covers the group's part of the strip and draws nothing; the pointer passes through it.
+private final class TabGroupElement: NSView {
+    let id: GroupID
+    private weak var strip: TabStripView?
+    var name = ""
+    var isCollapsed = false
+    var count = 0
+    var tabs: [TabItem] = []
+
+    init(_ id: GroupID, in strip: TabStripView) {
+        self.id = id
+        self.strip = strip
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityRoleDescription() -> String? { "tab group" }
+    override func isAccessibilityEnabled() -> Bool { true }
+    override func accessibilityLabel() -> String? { name }
+    override func accessibilityParent() -> Any? { strip }
+    override func accessibilityChildren() -> [Any]? { tabs }
+
+    override func accessibilityValue() -> Any? {
+        "\(isCollapsed ? "collapsed" : "expanded"), \(count) \(count == 1 ? "tab" : "tabs")"
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let strip else { return false }
+        strip.onToggleGroup(id)
+        return true
+    }
+
+    override func accessibilityPerformShowMenu() -> Bool {
+        guard let strip else { return false }
+        strip.onGroupMenu(id, nil)
+        return true
     }
 }
 
@@ -255,13 +374,4 @@ private final class TabArea: NSView {
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
-}
-
-extension TabStrip.Run {
-    fileprivate func holds(_ id: TabID, in group: GroupID) -> Bool {
-        if case .group(let candidate, let members) = self {
-            return candidate.id == group && members.contains(id)
-        }
-        return false
-    }
 }

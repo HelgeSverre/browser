@@ -111,13 +111,19 @@ struct TabStripLayoutTests {
         #expect(steps == [74])
     }
 
-    @Test func aGroupKeepsItsChipWidthAndIsUnderlinedAcrossItsShownTabs() throws {
+    /// A loose tab, an open group of two and a collapsed group of one.
+    private func grouped() -> (strip: TabStrip, open: GroupID, folded: GroupID) {
         var strip = TabStrip()
         for id in ids.prefix(4) { strip.insert(id, after: nil, select: false, placement: .endOfStrip) }
         let open = strip.group([ids[1], ids[2]], name: "Open", color: .green)
         let folded = strip.group([ids[3]], name: "Folded", color: .pink)
-        let collapsed = strip.setCollapsed(folded, true)
-        #expect(collapsed)
+        strip.setCollapsed(folded, true)
+        return (strip, open, folded)
+    }
+
+    @Test func aGroupKeepsItsChipWidthAndIsUnderlinedAcrossItsShownTabs() throws {
+        let (strip, open, folded) = grouped()
+        #expect(strip.groups.map(\.isCollapsed) == [false, true])
         let layout = TabStripLayout.frames(
             width: 1000,
             height: 38,
@@ -126,19 +132,65 @@ struct TabStripLayoutTests {
             chipWidths: [open: 50, folded: 60]
         )
         #expect(layout.order == Array(ids.prefix(3)))
+        #expect(layout.groups.map(\.id) == [open, folded])
         let first = try #require(layout.tabs[ids[0]])
-        let chip = try #require(layout.groups.first { $0.id == open })
-        #expect(chip.chip == CGRect(x: first.maxX + 8, y: 8, width: 50, height: 22))
+        let group = layout.groups[0]
+        let chip = try #require(group.chip)
+        #expect(chip == CGRect(x: first.maxX + 8, y: 8, width: 50, height: 22))
         let second = try #require(layout.tabs[ids[1]])
-        #expect(second.minX == chip.chip.maxX + 4)
+        #expect(second.minX == chip.maxX + 4)
         #expect(layout.tabs[ids[2]]?.minX == second.maxX + 2)
-        #expect(chip.line.minX == chip.chip.minX)
-        #expect(chip.line.maxX == layout.tabs[ids[2]]?.maxX)
-        #expect(chip.line.minY == first.maxY + 2 && chip.line.height == 2)
-        let closed = try #require(layout.groups.first { $0.id == folded })
-        #expect(closed.chip.minX == chip.line.maxX + 8)
-        #expect(closed.chip.width == 60 && closed.line.width == 60)
-        #expect(layout.newTab.minX == closed.chip.maxX + 8)
+        // The line runs under the chip and both tabs, two points below the tabs.
+        #expect(group.line.minX == chip.minX)
+        #expect(group.line.maxX == layout.tabs[ids[2]]?.maxX)
+        #expect(group.line.minY == first.maxY + 2 && group.line.height == 2)
+        // A collapsed group is its chip with the line right under it.
+        let closed = layout.groups[1]
+        #expect(closed.chip == CGRect(x: group.line.maxX + 8, y: 8, width: 60, height: 22))
+        #expect(closed.line == CGRect(x: group.line.maxX + 8, y: 30, width: 60, height: 2))
+        #expect(layout.newTab.minX == closed.line.maxX + 8)
+    }
+
+    @Test func chipsKeepTheirWidthWhileTheTabsOfEveryRunShrinkAlike() throws {
+        let (strip, open, folded) = grouped()
+        // 500 wide leaves 428 for the row. Gaps of 8, 4, 2 and 8 and chips of 50 and 60 take 132,
+        // so three tabs share 296: 98 each, rounded down.
+        let layout = TabStripLayout.frames(
+            width: 500,
+            height: 38,
+            runs: strip.runs,
+            selected: strip.selected,
+            chipWidths: [open: 50, folded: 60]
+        )
+        #expect(layout.tabWidth == 98)
+        #expect(layout.order.compactMap { layout.tabs[$0]?.width } == [98, 98, 98])
+        #expect(layout.groups.map { $0.chip?.width } == [50, 60])
+        #expect(try #require(layout.groups.last?.chip).maxX == 426)
+        #expect(layout.newTab.minX == 434)
+    }
+
+    @Test func withoutLabelsAnOpenGroupIsOnlyUnderlinedAndACollapsedOneKeepsItsChip() throws {
+        let (strip, open, folded) = grouped()
+        let layout = TabStripLayout.frames(
+            width: 1000,
+            height: 38,
+            runs: strip.runs,
+            selected: strip.selected,
+            chipWidths: [open: 50, folded: 24],
+            showsGroupLabels: false
+        )
+        let first = try #require(layout.tabs[ids[0]])
+        let second = try #require(layout.tabs[ids[1]])
+        let third = try #require(layout.tabs[ids[2]])
+        // The group starts a run gap after the loose tab, with no room kept for a chip.
+        #expect(second.minX == first.maxX + 8)
+        #expect(layout.groups[0].chip == nil)
+        #expect(
+            layout.groups[0].line == CGRect(x: second.minX, y: 35, width: third.maxX - second.minX, height: 2)
+        )
+        #expect(layout.groups[1].chip == CGRect(x: third.maxX + 8, y: 8, width: 24, height: 22))
+        #expect(layout.groups[1].line == CGRect(x: third.maxX + 8, y: 30, width: 24, height: 2))
+        #expect(layout.newTab.minX == third.maxX + 8 + 24 + 8)
     }
 
     @Test func anEmptyStripStillPlacesItsButtons() {
