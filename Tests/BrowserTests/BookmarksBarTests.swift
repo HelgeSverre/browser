@@ -402,13 +402,13 @@ extension ViewportTests {
         #expect(item(["Reading"], in: try menu())?.submenu?.items.map(\.title) == ["Gamma", "Delta", "Work"])
         #expect(
             item(manage + ["Alpha"], in: try menu())?.submenu?.items.map(\.title) == [
-                "Open", "Open in New Tab", "", "Edit…", "Delete", "", "Move Up", "Move Down", "",
+                "Open", "Open in New Tab", "", "Edit…", "Delete", "", "Move Up", "Move Down", "Move to", "",
                 "New Folder…",
             ]
         )
         #expect(
             item(manage + ["Reading"], in: try menu())?.submenu?.items.map(\.title) == [
-                "Open All in a Tab Group", "", "Rename…", "Delete", "", "Move Up", "Move Down", "",
+                "Open All in a Tab Group", "", "Rename…", "Delete", "", "Move Up", "Move Down", "Move to", "",
                 "New Folder…", "", "Gamma", "Delta", "Work",
             ]
         )
@@ -537,13 +537,13 @@ extension ViewportTests {
         let bookmarks = window.bookmarks
         #expect(
             bookmarks.menu(for: ids["Alpha"]).items.map(\.title) == [
-                "Open", "Open in New Tab", "", "Edit…", "Delete", "", "Move Up", "Move Down", "",
+                "Open", "Open in New Tab", "", "Edit…", "Delete", "", "Move Up", "Move Down", "Move to", "",
                 "New Folder…",
             ]
         )
         #expect(
             bookmarks.menu(for: ids["Reading"]).items.map(\.title) == [
-                "Open All in a Tab Group", "", "Rename…", "Delete", "", "Move Up", "Move Down", "",
+                "Open All in a Tab Group", "", "Rename…", "Delete", "", "Move Up", "Move Down", "Move to", "",
                 "New Folder…",
             ]
         )

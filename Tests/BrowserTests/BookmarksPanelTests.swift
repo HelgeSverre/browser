@@ -571,13 +571,13 @@ extension ViewportTests {
         panel.onContextMenu = popUp
         #expect(
             bookmarks.menu(for: ids["Delta"]).items.map(\.title) == [
-                "Open", "Open in New Tab", "", "Edit…", "Delete", "", "Move Up", "Move Down", "",
+                "Open", "Open in New Tab", "", "Edit…", "Delete", "", "Move Up", "Move Down", "Move to", "",
                 "New Folder…",
             ]
         )
         #expect(
             bookmarks.menu(for: reading).items.map(\.title) == [
-                "Open All in a Tab Group", "", "Rename…", "Delete", "", "Move Up", "Move Down", "",
+                "Open All in a Tab Group", "", "Rename…", "Delete", "", "Move Up", "Move Down", "Move to", "",
                 "New Folder…",
             ]
         )
