@@ -32,7 +32,7 @@ import Web
                   observer.observe(target, {
                     childList: true, attributes: true, characterData: true, subtree: true,
                     attributeOldValue: true, characterDataOldValue: true,
-                    attributeFilter: ['data-state']
+                    attributeFilter: ['data-state', 'IGNORED']
                   });
                   const text = document.createTextNode('before');
                   target.appendChild(text);

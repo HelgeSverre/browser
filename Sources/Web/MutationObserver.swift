@@ -241,7 +241,7 @@ final class MutationObserverInstaller {
         }
         return try Set(
             (0..<length).map { index in
-                Self.asciiLowercased(try context.string(context.property(String(index), of: list)))
+                try context.string(context.property(String(index), of: list))
             }
         )
     }
@@ -270,12 +270,5 @@ final class MutationObserverInstaller {
 
     private static func argument(at index: Int, in arguments: [JSValue]) -> JSValue {
         arguments.indices.contains(index) ? arguments[index] : .undefined
-    }
-
-    private static func asciiLowercased(_ value: String) -> String {
-        String(
-            bytes: value.utf8.map { byte in (65...90).contains(byte) ? byte + 32 : byte },
-            encoding: .utf8
-        )!
     }
 }
