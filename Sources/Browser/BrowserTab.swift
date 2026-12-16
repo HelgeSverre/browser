@@ -31,7 +31,7 @@ final class BrowserTab: Hashable {
     }
 
     enum Change: Equatable {
-        case title, load, address, history, focus, page, console
+        case title, load, address, history, focus, page, console, network
     }
 
     let id: TabID
@@ -76,10 +76,20 @@ final class BrowserTab: Hashable {
         self.console = console.map { ConsoleFeed($0, viewport: viewport) }
     }
 
+    /// The requests of the tab's documents: the viewport's log as the shell reads it. A test
+    /// replaces it with a feed it fills by hand.
+    var networkFeed: NetworkFeed {
+        didSet { host?.tab(self, changed: .network) }
+    }
+
+    /// The requests the developer panel shows for the tab. Nil while the shell draws the page.
+    var network: NetworkFeed? { page == nil ? networkFeed : nil }
+
     init(id: TabID = TabID(), session: BrowserSession, settings: Store<Settings>) {
         self.id = id
         self.settings = settings
         viewport = Viewport(session: session)
+        networkFeed = NetworkFeed(viewport.networkLog)
         // A document that was unloaded for an internal page may still report; it no longer owns the tab.
         viewport.onError = { [weak self] error in
             if let self, page == nil { fail(error) }

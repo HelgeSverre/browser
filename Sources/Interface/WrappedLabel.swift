@@ -38,6 +38,12 @@ public final class WrappedLabel: NSTextField {
 
     public override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    // The cell is the element assistive technology meets, so it is the one that is named.
+    public override func setAccessibilityIdentifier(_ identifier: String?) {
+        super.setAccessibilityIdentifier(identifier)
+        cell?.setAccessibilityIdentifier(identifier)
+    }
+
     /// The size of the text wrapped to a width that includes the cell's inset on both sides.
     public func size(forWidth width: CGFloat) -> NSSize {
         let size =
