@@ -8,6 +8,7 @@ struct MenuCommand {
         case file = "File"
         case edit = "Edit"
         case go = "Go"
+        case tab = "Tab"
         case window = "Window"
     }
 
@@ -32,7 +33,8 @@ struct MenuCommand {
 /// its own file; this file names the lists and holds the items that only AppKit answers.
 @MainActor
 enum MenuCommands {
-    static let all = about + Browser.commands + BrowserWindow.commands + standard
+    static let all =
+        about + Browser.commands + BrowserWindow.commands + BrowserWindow.tabGroupCommands + standard
 
     private static let about = [
         MenuCommand(
@@ -64,7 +66,7 @@ enum MenuCommands {
     /// The window's own commands as one menu, for the toolbar's menu button.
     static func actionsMenu() -> NSMenu {
         let menu = NSMenu()
-        for group in [MenuCommand.Menu.file, .go, .window] {
+        for group in [MenuCommand.Menu.file, .go, .tab, .window] {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             for command in all where command.menu == group && !command.isHiddenAlternate {
                 guard let action = command.action else {

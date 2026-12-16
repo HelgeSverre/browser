@@ -276,7 +276,7 @@ extension ViewportTests {
 
     @Test func windowCommandsUseActionsThatOnlyTheShellAnswers() {
         _ = NSApplication.shared
-        for command in BrowserWindow.commands {
+        for command in BrowserWindow.commands + BrowserWindow.tabGroupCommands {
             guard let action = command.action else { continue }
             #expect(BrowserWindow.instancesRespond(to: action), "\(action)")
             #expect(!NSWindow.instancesRespond(to: action), "\(action)")
@@ -289,7 +289,7 @@ extension ViewportTests {
             #expect(!NSApplication.instancesRespond(to: action), "\(action)")
         }
         let menus = MenuCommands.mainMenu()
-        #expect(menus.main.items.map(\.title) == ["Browser", "File", "Edit", "Go", "Window"])
+        #expect(menus.main.items.map(\.title) == ["Browser", "File", "Edit", "Go", "Tab", "Window"])
         let keys = menus.main.items.flatMap { $0.submenu?.items ?? [] }
             .filter { !$0.keyEquivalent.isEmpty }
             .map { "\($0.keyEquivalentModifierMask.rawValue):\($0.keyEquivalent)" }
@@ -298,7 +298,7 @@ extension ViewportTests {
 }
 
 /// What automation sees of one element.
-private struct Seen: Equatable, CustomStringConvertible {
+struct Seen: Equatable, CustomStringConvertible {
     var identifier: String
     var role: NSAccessibility.Role?
     var label: String
@@ -308,12 +308,12 @@ private struct Seen: Equatable, CustomStringConvertible {
 
 extension ViewportTests {
     /// The elements assistive technology meets directly below `element`, in its order.
-    private func children(of element: NSObject) -> [NSObject] {
+    func children(of element: NSObject) -> [NSObject] {
         let all = (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []
         return NSAccessibility.unignoredChildren(from: all).compactMap { $0 as? NSObject }
     }
 
-    private func seen(_ element: NSObject) -> Seen {
+    func seen(_ element: NSObject) -> Seen {
         let item = element as? NSAccessibilityProtocol
         return Seen(
             identifier: item?.accessibilityIdentifier() ?? "",
@@ -395,7 +395,7 @@ extension ViewportTests {
 }
 
 extension ViewportTests {
-    private func press(
+    func press(
         _ type: NSEvent.EventType,
         in view: NSView,
         at point: CGPoint,
@@ -461,7 +461,11 @@ extension ViewportTests {
         let second = window.openTab(beside: first)
         #expect(window.tabMenu(for: nil).items.map(\.title) == ["New Tab"])
         let menu = window.tabMenu(for: first.id)
-        #expect(menu.items.map(\.title) == ["New Tab", "", "Close Tab", "Move Tab to New Window"])
+        #expect(
+            menu.items.map(\.title) == [
+                "New Tab", "", "Close Tab", "Move Tab to New Window", "", "Add to New Group",
+            ]
+        )
         #expect(window.strip.selected == second.id)
         menu.performActionForItem(at: 3)
         #expect(browser.windows.count == 2)

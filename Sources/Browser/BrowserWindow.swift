@@ -57,6 +57,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private let pages = PageContainer()
     /// How the user learns that the selected tab refused an address.
     var onRejectedInput: () -> Void = { NSSound.beep() }
+    /// How groups are drawn and where a tab opened from a grouped tab goes.
+    var tabStripPreferences = TabStripPreferences() {
+        didSet { tabStrip.showsGroupLabels = tabStripPreferences.showsGroupLabels }
+    }
+    /// The open panel for a group's name and colour.
+    var groupEditor: TabGroupEditor?
 
     static let commands =
         [
@@ -194,6 +200,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             guard let self else { return }
             NSMenu.popUpContextMenu(tabMenu(for: id), with: event, for: tabStrip)
         }
+        configureTabGroups()
         window.rightClickTarget = tabStrip
         let root = ThemeBridge.installRoot(in: window, accent: profile.settings.value.accent)
         // No bookmarks bar exists yet, so the layout keeps its place closed whatever
@@ -219,7 +226,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         let tab = BrowserTab(session: session, settings: profile.settings)
         if let page { tab.show(page) }
         install(tab)
-        update { $0.insert(tab.id, after: source?.id, select: selected, placement: .sameGroup) }
+        update {
+            $0.insert(tab.id, after: source?.id, select: selected, placement: tabStripPreferences.placement)
+        }
         return tab
     }
 
@@ -291,7 +300,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     }
 
     /// Every change to the strip goes through here, so the screen always follows the model.
-    private func update(_ change: (inout TabStrip) -> Void) {
+    func update(_ change: (inout TabStrip) -> Void) {
         change(&strip)
         present()
         refreshStrip()
@@ -378,6 +387,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         menu.addItem(.separator())
         add("Close Tab", #selector(closeTabFromMenu(_:)))
         add("Move Tab to New Window", #selector(moveTabFromMenu(_:)))
+        if let id { addGroupItems(to: menu, for: id) }
         return menu
     }
 
