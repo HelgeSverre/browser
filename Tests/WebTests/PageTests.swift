@@ -530,7 +530,7 @@ import Web
     @Test func diagnosticsUseRedactedCategoriesAndAllowLaterScripts() async throws {
         let page = Page(
             html: """
-                <script type='module'>import './missing.js'; document.title='unreachable'</script>
+                <script type='module'>import 'missing-module'; document.title='unreachable'</script>
                 <script>let malformed = ;</script>
                 <script>missingCall()</script>
                 <script type=" TEXT/JAVASCRIPT ">document.title='finished'</script>
@@ -539,7 +539,7 @@ import Web
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "finished")
-        #expect(page.diagnostics == [.scriptSyntaxFailure, .scriptRuntimeFailure, .unsupportedScript])
+        #expect(page.diagnostics == [.scriptSyntaxFailure, .scriptRuntimeFailure, .resourceLoadFailure])
         let summary = try #require(page.diagnosticSummary)
         #expect(!summary.contains("secret"))
         #expect(!summary.contains("token"))

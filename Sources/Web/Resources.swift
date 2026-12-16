@@ -7,7 +7,6 @@ struct Resources: Sendable {
     let session: BrowserSession
     private var remainingRequests = 96
     private var remainingBytes = 64 * 1024 * 1024
-    private var moduleRequests: Set<URL> = []
 
     init(base: URL, session: BrowserSession) {
         self.base = base
@@ -52,19 +51,31 @@ struct Resources: Sendable {
         return result
     }
 
-    /// An external module is keyed by its request URL, even if a redirect
-    /// changes the base URL used for import.meta and dependency resolution.
-    mutating func script(_ path: String, kind: ScriptKind, policy: ScriptPolicy) async throws -> Response? {
+    mutating func script(_ path: String, kind: ScriptKind, policy: ScriptPolicy) async throws -> Response {
         guard !path.isEmpty, let url = URL(string: path, relativeTo: base)?.absoluteURL else {
             throw URLError(.badURL)
         }
+        return try await loadScript(url, kind: kind, policy: policy)
+    }
+
+    /// Modules arrive with absolute request URLs, resolved from their referrer.
+    /// The document module map performs identity reuse before this request is made.
+    mutating func module(
+        _ url: URL,
+        credentials: ScriptCredentials,
+        policy: ScriptPolicy
+    ) async throws -> Response {
+        try await loadScript(url, kind: .module(credentials), policy: policy)
+    }
+
+    private mutating func loadScript(
+        _ url: URL,
+        kind: ScriptKind,
+        policy: ScriptPolicy
+    ) async throws -> Response {
         let boundary = policy.externalScriptRequestPolicy(for: kind)
         guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
-        var credentials: ScriptCredentials?
-        if case .module(let mode) = kind {
-            guard moduleRequests.insert(url).inserted else { return nil }
-            credentials = mode
-        }
+        let credentials: ScriptCredentials? = if case .module(let mode) = kind { mode } else { nil }
         guard remainingRequests > 0, remainingBytes > 0 else { throw URLError(.dataLengthExceedsMaximum) }
         remainingRequests -= 1
         let response = try await load(url, policy: boundary, credentials: credentials)

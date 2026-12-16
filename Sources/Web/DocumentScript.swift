@@ -49,7 +49,7 @@ struct DocumentScript {
 }
 
 extension ScriptBridge {
-    func evaluateModule(_ source: String, base: URL) throws {
+    func moduleMetadata(base: URL) -> JSObject {
         let metadata = JSObject(prototype: nil)
         metadata["url"] = .string(base.absoluteString)
         metadata.defineHostFunction("resolve") { [weak context] arguments in
@@ -57,7 +57,7 @@ extension ScriptBridge {
             let value = try context.string(arguments.first ?? .undefined)
             return .string(try resolveModuleSpecifier(value, relativeTo: base).absoluteString)
         }
-        try context.evaluateModule(source, sourceName: base.absoluteString, importMeta: metadata)
+        return metadata
     }
 }
 
