@@ -32,14 +32,15 @@ enum ScriptBenchmarks {
             source: """
                 (bytes => function () {
                     var sum = 0;
+                    var key = bytes[0] === 0 ? 1 : 0;
                     for (var i = 0; i < 4096; ++i) {
-                        bytes[i] = i & 255;
-                        sum += bytes[i];
+                        bytes[i] = (i & 127) + key;
+                        sum += bytes[i] - key;
                     }
                     return sum;
                 })(new Uint8Array(4096))
                 """,
-            expected: 16 * 255 * 256 / 2
+            expected: 32 * 127 * 128 / 2
         ),
     ]
 

@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import Graphics
+import Networking
 import Rendering
 import Web
 
@@ -43,9 +44,9 @@ enum FrameBenchmarks {
         ]
     }
 
-    private static func linkPage(rows: Int) -> Page {
+    private static func linkPage(rows: Int) async throws -> Page {
         let links = (0..<rows).map { "<a href=\"#row-\($0)\">Document row</a>" }.joined()
-        return Page(
+        let page = Page(
             html: """
                 <!doctype html>
                 <style>
@@ -57,11 +58,13 @@ enum FrameBenchmarks {
             url: URL(fileURLWithPath: "/benchmark.html"),
             scripting: false
         )
+        try await page.prepare(session: BrowserSession(), scripting: false)
+        return page
     }
 
     private static func scrollPaint(_ size: String, rows: Int) -> Benchmark {
         Benchmark("scroll.paint.\(size)", units: rows, unit: "rows") {
-            let page = linkPage(rows: rows)
+            let page = try await linkPage(rows: rows)
             let layout = page.makeLayout(viewport: scrollViewport)
             let viewport = CGRect(origin: .zero, size: scrollViewport)
             let startRows = [8, 16, 24, 32]
@@ -76,7 +79,15 @@ enum FrameBenchmarks {
                 let (result, first) = sample
                 guard result.contentHeight == Double(rows * rowHeight) else { return false }
                 let visible = result.links.filter { !$0.rect.intersection(viewport).isEmpty }
-                return visible.count == visibleRows
+                let paintedRows = Set(
+                    result.displayList.commands.compactMap { command -> Int? in
+                        guard case .text(let text, _, _, let origin, _) = command, !text.isEmpty,
+                            viewport.contains(origin)
+                        else { return nil }
+                        return Int(origin.y) / rowHeight
+                    }
+                )
+                return visible.count == visibleRows && paintedRows == Set(0..<visibleRows)
                     && visible.enumerated().allSatisfy { index, link in
                         link.href == "#row-\(first + index)"
                             && link.rect.minY == CGFloat(index * rowHeight)
@@ -88,22 +99,25 @@ enum FrameBenchmarks {
 
     private static func focusOwnership(_ size: String, rows: Int) -> Benchmark {
         Benchmark("scroll.focus-ownership.\(size)", units: rows, unit: "rows") {
-            let page = linkPage(rows: rows)
+            let page = try await linkPage(rows: rows)
             let layout = page.makeLayout(viewport: scrollViewport)
             let result = layout.paint(scroll: Double(8 * rowHeight))
-            let targets = page.compositedFocusTargets(in: result).programmatic
-            guard targets.count == rows else {
+            let expected = page.compositedFocusTargets(in: result).programmatic.map(\.id)
+            guard expected.count == rows, Set(expected).count == rows else {
                 throw BenchmarkError.invalidResult("Expected one focus target per link")
             }
             let pageID = ObjectIdentifier(page.document)
             return Trial {
-                [ObjectIdentifier: ObjectIdentifier](
-                    uniqueKeysWithValues: targets.compactMap { target in
+                let targets = page.compositedFocusTargets(in: result)
+                let owners = Dictionary(
+                    uniqueKeysWithValues: targets.programmatic.compactMap { target in
                         page.documentID(forFocusTarget: target.id).map { (target.id, $0) }
                     }
                 )
-            } check: { owners in
-                owners.count == rows && targets.allSatisfy { owners[$0.id] == pageID }
+                return (targets, owners)
+            } check: { targets, owners in
+                targets.focus.map(\.id) == expected && targets.programmatic.map(\.id) == expected
+                    && owners.count == rows && expected.allSatisfy { owners[$0] == pageID }
             }
         }
     }
@@ -136,17 +150,35 @@ enum FrameBenchmarks {
     }
 
     private static func matchesScene(_ image: CGImage) -> Bool {
-        guard image.width == Int(renderViewport.width), image.height == Int(renderViewport.height),
-            image.bitsPerPixel == 32, let data = image.dataProvider?.data,
-            CFDataGetLength(data) >= image.bytesPerRow * image.height,
-            let bytes = CFDataGetBytePtr(data)
-        else { return false }
-        func pixel(_ x: Int, _ y: Int) -> SIMD4<UInt8> {
-            let index = y * image.bytesPerRow + x * 4
-            return SIMD4(bytes[index], bytes[index + 1], bytes[index + 2], bytes[index + 3])
+        image.checkPixels(size: renderViewport) { pixel in
+            for row in 0..<8 {
+                for column in 0..<8 {
+                    let x = column * 64
+                    let y = row * 40
+                    guard pixel(x + 1, y + 1) == SIMD4(repeating: 255),
+                        pixel(x + 8, y + 8) == SIMD4(0, 0, 255, 255),
+                        (12...26).contains(where: { dy in
+                            (9...49).contains { dx in pixel(x + dx, y + dy).x > 127 }
+                        })
+                    else { return false }
+                }
+            }
+            return true
         }
-        return pixel(1, 1) == SIMD4(repeating: 255)
-            && pixel(8, 8) == SIMD4(0, 0, 255, 255)
-            && (12...26).contains { y in (9...49).contains { x in pixel(x, y).x > 127 } }
+    }
+}
+
+extension CGImage {
+    func checkPixels(size: CGSize, _ check: ((Int, Int) -> SIMD4<UInt8>) -> Bool) -> Bool {
+        guard width == Int(size.width), height == Int(size.height), bitsPerPixel == 32,
+            bytesPerRow >= width * 4, let data = dataProvider?.data,
+            CFDataGetLength(data) >= bytesPerRow * height, let bytes = CFDataGetBytePtr(data)
+        else { return false }
+        return withExtendedLifetime(data) {
+            check { x, y in
+                let index = y * bytesPerRow + x * 4
+                return SIMD4(bytes[index], bytes[index + 1], bytes[index + 2], bytes[index + 3])
+            }
+        }
     }
 }
