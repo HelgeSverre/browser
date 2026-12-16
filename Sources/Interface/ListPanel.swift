@@ -540,7 +540,7 @@ public final class ListPanel: InteractiveView {
     }
 
     /// The scroll indicator. It is decoration: outside the accessibility tree and the pointer's reach.
-    private final class ScrollThumb: NSView {
+    final class ScrollThumb: NSView {
         init() {
             super.init(frame: .zero)
             wantsLayer = true

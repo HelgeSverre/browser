@@ -19,6 +19,20 @@ import Testing
         #expect(try decode(Settings.self, json) == expected)
     }
 
+    @Test func aFileWithoutTheDeveloperPanelOpensWithItClosedAtTheBottom() throws {
+        let old = try decode(Settings.self, #"{"bookmarksPosition": "side", "sidePanelWidth": 300}"#)
+        #expect(!old.developerPanelIsOpen)
+        #expect(old.developerPanelDock == .bottom)
+        #expect(old.developerPanelHeight == 400 && old.developerPanelWidth == 480)
+        // A value of the wrong kind is repaired alone; the readable ones beside it are kept.
+        let json =
+            #"{"developerPanelIsOpen": true, "developerPanelDock": "top", "developerPanelHeight": "tall", "developerPanelWidth": 512}"#
+        var expected = Settings()
+        expected.developerPanelIsOpen = true
+        expected.developerPanelWidth = 512
+        #expect(try decode(Settings.self, json) == expected)
+    }
+
     @Test func everyKeyRoundTrips() throws {
         var settings = Settings()
         settings.colorMode = .dark
@@ -29,6 +43,10 @@ import Testing
         settings.showsGroupLabels = false
         settings.newTabOpensInSameGroup = false
         settings.sidePanelWidth = 310.5
+        settings.developerPanelIsOpen = true
+        settings.developerPanelDock = .side
+        settings.developerPanelHeight = 222.5
+        settings.developerPanelWidth = 505
         settings.searchTemplate = "https://example.org/search?q=%s"
         let data = try ProfileFiles.encoder().encode(settings)
         #expect(try ProfileFiles.decoder().decode(Settings.self, from: data) == settings)
@@ -38,7 +56,7 @@ import Testing
         let text = String(decoding: try ProfileFiles.encode(Settings(), version: 1), as: UTF8.self)
         let keys = text.matches(of: /"(\w+)"\s*:/).map { String($0.output.1) }
             .filter { $0 != "value" && $0 != "version" }
-        #expect(keys.count == 8)
+        #expect(keys.count == 12)
         #expect(keys == keys.sorted())
     }
 
