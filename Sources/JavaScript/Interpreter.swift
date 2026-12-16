@@ -80,6 +80,7 @@ final class JSInterpreter {
     let booleanPrototype: JSObject
     let symbolPrototype: JSObject
     let promisePrototype: JSObject
+    let regExpPrototype: JSObject
     let symbols = JSWellKnownSymbols()
     /// The global symbol registry behind `Symbol.for`.
     var symbolRegistry: [String: JSSymbol] = [:]
@@ -119,6 +120,7 @@ final class JSInterpreter {
         booleanPrototype = JSObject(prototype: objectPrototype, kind: .boolean)
         symbolPrototype = JSObject(prototype: objectPrototype)
         promisePrototype = JSObject(prototype: objectPrototype)
+        regExpPrototype = JSObject(prototype: objectPrototype)
         errorPrototype = JSObject(prototype: objectPrototype)
         globalObject = JSObject(prototype: objectPrototype)
         globalObjectScope = JSScope(parent: nil)
@@ -132,7 +134,7 @@ final class JSInterpreter {
         globalObjectScope.thisValue = .object(globalObject)
         for object in [
             objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
-            booleanPrototype, symbolPrototype, errorPrototype, globalObject,
+            booleanPrototype, symbolPrototype, regExpPrototype, errorPrototype, globalObject,
             promisePrototype,
         ] {
             realm.register(object)

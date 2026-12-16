@@ -161,6 +161,7 @@ extension JSInterpreter {
         installDate()
         installURIFunctions()
         installPromise()
+        installRegExp()
     }
 
     private func installGlobals() {
@@ -540,6 +541,7 @@ extension JSInterpreter {
         case .string: return "[object String]"
         case .arguments: return "[object Arguments]"
         case .date: return "[object Date]"
+        case .regExp: return "[object RegExp]"
         case .function, .ordinary, .symbol: return "[object Object]"
         }
     }

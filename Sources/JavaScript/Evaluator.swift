@@ -384,6 +384,7 @@ extension JSInterpreter {
             return try getSuper(reference, try toPropertyKey(reference.key))
         case .superCall(let arguments): return try callSuper(arguments, in: scope)
         case .newTarget: return functionScope(of: scope)?.newTarget.map(JSValue.object) ?? .undefined
+        case .regExp(let source, let program): return .object(makeRegExp(source: source, program: program))
         case .privateMember(let object, let name):
             let base = try evaluate(object, in: scope)
             return try privateGet(base, try privateName(name, in: scope))

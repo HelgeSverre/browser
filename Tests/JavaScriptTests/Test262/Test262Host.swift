@@ -1,7 +1,7 @@
 @testable import JavaScript
 
 extension JSInterpreter {
-    /// Defines the `$262` host object that INTERPRETING.md requires: `global`, `evalScript` and `gc`.
+    /// Defines the `$262` host object that INTERPRETING.md requires: `global`, `evalScript` and `gc`, and the global `print`.
     /// `createRealm`, `detachArrayBuffer` and `agent` are absent because the engine has no second
     /// realm, array buffers or agents.
     func installTest262Host() {
@@ -21,5 +21,7 @@ extension JSInterpreter {
         }
         method(host, "gc", 0) { _, _, _, _ in .undefined }
         globalObject.defineOwn("$262", .hidden(.object(host)))
+        // INTERPRETING.md also requires a global `print`; its output is not inspected.
+        method(globalObject, "print", 1) { _, _, _, _ in .undefined }
     }
 }

@@ -29,6 +29,8 @@ struct JSToken {
         case punctuator(String)
         /// `#name`, without the `#`.
         case privateName(String)
+        /// The pattern and the flags of a regular expression literal.
+        case regularExpression(String, String)
     }
 
     var kind: Kind
@@ -171,9 +173,7 @@ final class JSLexer {
             return try readNumber()
         }
         if scalar == "\\" || JSLexer.isIdentifierStart(scalar) { return try readIdentifier() }
-        if scalar == "/", !matches("/="), JSLexer.regularExpressionMayFollow(previous) {
-            throw JSSyntaxFailure.unsupported("a regular expression literal")
-        }
+        if scalar == "/", JSLexer.regularExpressionMayFollow(previous) { return try readRegularExpression() }
         if scalar == "#" {
             index += 1
             guard index < scalars.count, scalars[index] == "\\" || JSLexer.isIdentifierStart(scalars[index])
@@ -205,6 +205,45 @@ final class JSLexer {
         case .keyword(let text): return !["this", "super", "true", "false", "null"].contains(text)
         default: return false
         }
+    }
+
+    private func readRegularExpression() throws -> JSToken {
+        index += 1
+        var pattern = String.UnicodeScalarView()
+        var inClass = false
+        while true {
+            guard index < scalars.count, !JSLexer.isLineTerminator(scalars[index]) else {
+                throw JSSyntaxFailure("unterminated regular expression literal")
+            }
+            let scalar = scalars[index]
+            index += 1
+            if scalar == "\\" {
+                guard index < scalars.count, !JSLexer.isLineTerminator(scalars[index]) else {
+                    throw JSSyntaxFailure("unterminated regular expression literal")
+                }
+                pattern.append(scalar)
+                pattern.append(scalars[index])
+                index += 1
+                continue
+            }
+            if scalar == "[" {
+                inClass = true
+            } else if scalar == "]" {
+                inClass = false
+            } else if scalar == "/", !inClass {
+                break
+            }
+            pattern.append(scalar)
+        }
+        var flags = String.UnicodeScalarView()
+        while index < scalars.count, JSLexer.isIdentifierPart(scalars[index]) {
+            flags.append(scalars[index])
+            index += 1
+        }
+        if index < scalars.count, scalars[index] == "\\" {
+            throw JSSyntaxFailure("invalid regular expression flags")
+        }
+        return JSToken(kind: .regularExpression(String(pattern), String(flags)))
     }
 
     private func readIdentifier() throws -> JSToken {

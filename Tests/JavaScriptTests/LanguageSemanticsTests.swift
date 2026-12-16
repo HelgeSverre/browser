@@ -315,6 +315,58 @@ struct LanguageSemanticsTests {
         #expect(try value("try { Date.prototype.getTime.call({}); } catch (e) { e.name; }") == "TypeError")
     }
 
+    @Test("regular expressions match by backtracking and drive the string pattern methods")
+    func regularExpressions() throws {
+        #expect(
+            try value(
+                #"""
+                var date = /(?<year>\d{4})-(?<month>\d\d)/u.exec('on 2024-05-17');
+                var sticky = /o/y;
+                sticky.lastIndex = 1;
+                [date.index, date[1], date.groups.month, /^a.+?c$/m.test('x\nabbc'), 'aBc'.replace(/b/i, '[$&]'),
+                 'a1b22c'.split(/\d+/).join(), 'x-y_z'.replace(/[-_](\w)/g, function (all, c) { return c.toUpperCase(); }),
+                 /(a)|(b)/.exec('b')[1], /(?<=\$)\d+(?!\d)/.exec('cost $42')[0], /(.)\1/.exec('hello')[0],
+                 'aaa'.lastIndexOf('a'), sticky.test('foo'), sticky.lastIndex, /\u{1F600}/u.test('\u{1F600}'),
+                 'a,b'.match(/[^,]+/g).length, String(/a\/b/), /[\q{ab}c]/v.exec('xab')[0],
+                 [...'a1b2'.matchAll(/\d/g)].map(function (m) { return m[0]; }).join(''),
+                 /(?:a|ab)(?:c|bcd)(?:d*)/.exec('abcd')[0], /(a*)*/.exec('b')[1], /\p{Lu}+/u.exec('abCDe')[0]].join('|')
+                """#)
+                == "3|2024|05|true|a[B]c|a,b,c|xYZ||42|ll|2|true|2|true|2|/a\\/b/|ab|12|abcd||CD")
+        for source in [
+            "/(/", "/a**/", "/\\1/u", "/[b-a]/", "/(?<n>a)(?<n>b)/", "/a/gg", "/{1}/u", "new RegExp('[')",
+        ] {
+            #expect(throws: JSError.self) { try JSContext().evaluate(source) }
+        }
+        // A pattern that needs exponential backtracking ends in the step limit.
+        #expect(throws: JSError.self) {
+            try JSContext(limits: JSExecutionLimits(maximumSteps: 10_000)).evaluate(
+                "/^(a+)+$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab')")
+        }
+        #expect(
+            try value(#"/(𐐀)\1/iu.test('𐐀𐐨') && /(𐐀)\1/iv.test('𐐀𐐨')"#) == "true")
+        #expect(try value(#"/(?<=\1(𐐀))x/iu.test('𐐀𐐨x') && !/(?<=\1(𐐀))x/iu.test('b𐐨x')"#) == "true")
+    }
+
+    @Test("regular expression compilation and searching observe execution limits")
+    func regularExpressionLimits() throws {
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try JSContext(limits: .init(maximumSteps: 64)).evaluate(
+                "/z/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")
+        }
+
+        let limited = JSContext(limits: .init(maximumSourceLength: 32))
+        limited.setGlobal("pattern", value: .string(String(repeating: "a", count: 64)))
+        #expect(throws: JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")) {
+            try limited.evaluate("new RegExp(pattern)")
+        }
+
+        let captureLimited = JSContext(limits: .init(maximumTokens: 16))
+        captureLimited.setGlobal("pattern", value: .string(String(repeating: "()", count: 17)))
+        #expect(throws: JSError.budgetExceeded("regular expression has too many capture groups")) {
+            try captureLimited.evaluate("new RegExp(pattern)")
+        }
+    }
+
     @Test("class fields, private names and static blocks")
     func classElements() throws {
         #expect(

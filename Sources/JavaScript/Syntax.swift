@@ -218,6 +218,8 @@ indirect enum JSExpression {
     /// `super(...)`.
     case superCall([JSExpression])
     case newTarget
+    /// A regular expression literal: its pattern and the program compiled from it.
+    case regExp(String, JSRegExpProgram)
     /// `object.#name`.
     case privateMember(JSExpression, String)
     case optionalPrivateMember(JSExpression, String)

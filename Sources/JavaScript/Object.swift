@@ -138,6 +138,7 @@ public final class JSObject: CustomStringConvertible {
         case symbol
         case date
         case promise
+        case regExp
     }
 
     var kind: Kind
@@ -153,6 +154,8 @@ public final class JSObject: CustomStringConvertible {
     var privateElements: [JSPrivateName: JSProperty] = [:]
     /// The time value of a `Date`.
     var dateValue: Double?
+    var regExp: JSRegExpState?
+    var regExpIteration: JSRegExpIteration?
     /// Set on a class constructor that has fields or private methods.
     var classElements: JSClassElements?
     private var nextSequence = 0
@@ -434,6 +437,7 @@ public final class JSObject: CustomStringConvertible {
         primitive = nil
         parameterScope = nil
         iteration = nil
+        regExpIteration = nil
         collection?.removeAll()
         collection = nil
         weakCollection?.removeAll()
