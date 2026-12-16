@@ -42,7 +42,8 @@ public enum IconButtonStyle {
     }
 }
 
-/// A square button that shows one icon. Its label is read by assistive technology and shown as a tooltip.
+/// A square button that shows one icon. Its label is read by assistive technology, and its tooltip
+/// shows the label, or the help when it has some, with the shortcut after it.
 public final class IconButton: KitControl {
     public enum Size: Sendable, CaseIterable {
         case toolbar, strip, field, small, mini
@@ -82,7 +83,7 @@ public final class IconButton: KitControl {
 
     /// The name of the action, such as "Reload".
     public var label: String {
-        didSet { toolTip = label }
+        didSet { if label != oldValue { tooltip.contentChanged(of: self) } }
     }
 
     public var size: Size {
@@ -99,17 +100,27 @@ public final class IconButton: KitControl {
 
     private let glyph: IconView
 
-    public init(_ icon: Icon, label: String, size: Size = .toolbar) {
+    /// `help` replaces the label in the tooltip; `shortcut` follows it, as in "Reload  ⌘R".
+    public init(
+        _ icon: Icon,
+        label: String,
+        size: Size = .toolbar,
+        help: String? = nil,
+        shortcut: String? = nil
+    ) {
         self.icon = icon
         self.label = label
         self.size = size
         glyph = IconView(icon, side: size.icon)
         super.init(frame: NSRect(x: 0, y: 0, width: size.side, height: size.side))
         addSubview(glyph)
-        toolTip = label
+        self.help = help
+        self.shortcut = shortcut
     }
 
     public var state: IconButtonState { IconButtonState(isOn: isOn, interaction: interaction) }
+
+    override var tooltipText: String? { help ?? label }
 
     public override var intrinsicContentSize: NSSize { NSSize(width: size.side, height: size.side) }
 

@@ -136,8 +136,9 @@ public class InteractiveView: KitView {
 
 /// An `NSControl` with no cell. It inherits target-action, enabling and the key loop; the kit draws
 /// the title, image, focus glow and pressed state. A shell view subclasses it for a control the kit
-/// does not draw, overriding `refresh()` to apply its own resolved style.
-open class KitControl: NSControl, ThemeFollowing {
+/// does not draw, overriding `refresh()` to apply its own resolved style. A control with `help` shows
+/// the kit tooltip.
+open class KitControl: NSControl, ThemeFollowing, TooltipOwner {
     /// Replaces the live pointer, focus and enabled state when set.
     public var interactionOverride: InteractionOverride? {
         didSet { needsDisplay = true }
@@ -159,6 +160,30 @@ open class KitControl: NSControl, ThemeFollowing {
 
     /// When the control joins the key loop.
     public var keyboardFocus = KeyboardFocus.fullKeyboardAccess
+
+    /// Text the kit tooltip shows when the pointer rests on the control, such as "Reload". It is
+    /// also the control's accessibility help. A disabled control shows its tooltip too.
+    public var help: String? {
+        didSet { if help != oldValue { tooltip.contentChanged(of: self) } }
+    }
+
+    /// The keys that run the control's action, such as "⌘R", shown after the help.
+    public var shortcut: String? {
+        didSet { if shortcut != oldValue { tooltip.contentChanged(of: self) } }
+    }
+
+    /// The kit shows its own tooltip and never the system's, so this is the same as `help`.
+    open override var toolTip: String? {
+        get { help }
+        set { help = newValue }
+    }
+
+    /// The tooltip the help shows in. Every control shares one, so only one shows at a time.
+    var tooltip = Tooltip.shared
+
+    /// What the tooltip shows, or nil for no tooltip.
+    var tooltipText: String? { help }
+    var tooltipShortcut: String? { shortcut }
 
     // A control without a cell has nowhere to keep these, so they are stored here.
     private weak var storedTarget: AnyObject?
@@ -267,11 +292,30 @@ open class KitControl: NSControl, ThemeFollowing {
         tracking = area
     }
 
-    public override func mouseEntered(with event: NSEvent) { liveInteraction.insert(.hovered) }
-    public override func mouseExited(with event: NSEvent) { liveInteraction.remove(.hovered) }
+    public override func mouseEntered(with event: NSEvent) {
+        liveInteraction.insert(.hovered)
+        tooltip.pointerEntered(self)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        liveInteraction.remove(.hovered)
+        tooltip.pointerExited(self)
+    }
 
     public override func mouseDown(with event: NSEvent) {
+        tooltip.hide()
         if isEnabled { liveInteraction.insert(.pressed) }
+    }
+
+    // A control that leaves its window or is hidden hears no exit, so its tooltip goes here.
+    open override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow !== window { tooltip.controlLeft(self) }
+    }
+
+    open override func viewDidHide() {
+        super.viewDidHide()
+        tooltip.controlLeft(self)
     }
 
     public override func mouseDragged(with event: NSEvent) {
@@ -321,6 +365,12 @@ open class KitControl: NSControl, ThemeFollowing {
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .button }
     public override func isAccessibilityEnabled() -> Bool { isEnabled }
+
+    /// The help and the shortcut. An icon button's label is its name already, so it is not repeated.
+    open override func accessibilityHelp() -> String? {
+        let parts = [help, shortcut].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
 
     public override func accessibilityPerformPress() -> Bool {
         guard isEnabled else { return false }

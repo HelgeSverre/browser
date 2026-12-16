@@ -156,6 +156,7 @@ public final class Slider: KitControl {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        tooltip.hide()
         guard isEnabled else { return }
         liveInteraction.insert(.pressed)
         follow(event)
