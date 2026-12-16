@@ -62,15 +62,18 @@ final class TextEncodingInstaller {
             let destination = Self.argument(at: 1, in: arguments)
             let capacity = try context.uint8ArrayByteLength(
                 destination,
-                operation: "TextEncoder.prototype.encodeInto"
+                operation: "TextEncoder.prototype.encodeInto",
+                detachedAsEmpty: true
             )
             let outcome = Self.encodeInto(input, capacity: capacity)
-            try context.replaceUint8ArrayBytes(
-                outcome.bytes,
-                in: destination,
-                at: 0,
-                operation: "TextEncoder.prototype.encodeInto"
-            )
+            if !outcome.bytes.isEmpty {
+                try context.replaceUint8ArrayBytes(
+                    outcome.bytes,
+                    in: destination,
+                    at: 0,
+                    operation: "TextEncoder.prototype.encodeInto"
+                )
+            }
             let result = try context.makeObject()
             result["read"] = .number(Double(outcome.read))
             result["written"] = .number(Double(outcome.bytes.count))
@@ -115,20 +118,24 @@ final class TextEncodingInstaller {
                 throw JSError.type("TextDecoder.prototype.decode requires a TextDecoder receiver")
             }
             guard let context else { throw JSError.host("context is invalidated") }
-            let input: [UInt8]
-            if case .undefined = Self.argument(at: 0, in: arguments) {
-                input = []
+            let source = Self.argument(at: 0, in: arguments)
+            let hasInput: Bool
+            let operation = "TextDecoder.prototype.decode"
+            // Web IDL converts arguments in order. The stream getter can change or detach the input.
+            if case .undefined = source {
+                hasInput = false
             } else {
-                input = try context.bufferSourceBytes(
-                    Self.argument(at: 0, in: arguments),
-                    operation: "TextDecoder.prototype.decode"
-                )
+                try context.validateBufferSource(source, operation: operation)
+                hasInput = true
             }
             let stream = try Self.option(
                 "stream",
                 in: Self.argument(at: 1, in: arguments),
                 context: context
             )
+            let input =
+                hasInput
+                ? try context.bufferSourceBytes(source, operation: operation, detachedAsEmpty: true) : []
             defer {
                 if !stream {
                     state.pending = []
@@ -158,20 +165,22 @@ final class TextEncodingInstaller {
     }
 
     private static func isUTF8(_ label: String) -> Bool {
-        switch label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "utf-8", "utf8", "unicode-1-1-utf-8": true
-        default: false
+        let whitespace = CharacterSet(charactersIn: "\t\n\u{C}\r ")
+        switch label.trimmingCharacters(in: whitespace).lowercased() {
+        case "utf-8", "utf8", "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "x-unicode20utf8":
+            return true
+        default: return false
         }
     }
 
     private static func encodeInto(_ input: String, capacity: Int) -> (read: Int, bytes: [UInt8]) {
         var read = 0
         var bytes: [UInt8] = []
-        bytes.reserveCapacity(capacity)
+        bytes.reserveCapacity(min(capacity, input.utf8.count))
         for scalar in input.unicodeScalars {
-            let encoded = Array(String(scalar).utf8)
+            let encoded = scalar.utf8
             guard encoded.count <= capacity - bytes.count else { break }
-            bytes += encoded
+            bytes.append(contentsOf: encoded)
             read += scalar.value > 0xFFFF ? 2 : 1
         }
         return (read, bytes)
@@ -185,63 +194,59 @@ final class TextEncodingInstaller {
         var index = 0
 
         func failure() throws {
-            if state.fatal { throw JSError.type("The encoded data was not valid UTF-8") }
-            scalars.append("\u{FFFD}")
+            if state.fatal {
+                state.sawBOM = false
+                throw JSError.type("The encoded data was not valid UTF-8")
+            }
+            append("\u{FFFD}", to: &scalars, state: state)
         }
 
-        while index < bytes.count {
+        decode: while index < bytes.count {
+            let start = index
             let first = bytes[index]
+            index += 1
             if first < 0x80 {
-                try append(UnicodeScalar(first), to: &scalars, state: state)
-                index += 1
+                append(UnicodeScalar(first), to: &scalars, state: state)
                 continue
             }
 
             let length: Int
-            let minimum: UInt32
+            var lower: UInt8 = 0x80
+            var upper: UInt8 = 0xBF
             switch first {
             case 0xC2...0xDF:
                 length = 2
-                minimum = 0x80
             case 0xE0...0xEF:
                 length = 3
-                minimum = 0x800
+                if first == 0xE0 { lower = 0xA0 }
+                if first == 0xED { upper = 0x9F }
             case 0xF0...0xF4:
                 length = 4
-                minimum = 0x10000
+                if first == 0xF0 { lower = 0x90 }
+                if first == 0xF4 { upper = 0x8F }
             default:
                 try failure()
-                index += 1
-                continue
-            }
-            guard index + length <= bytes.count else {
-                if stream {
-                    state.pending = Array(bytes[index...])
-                    break
-                }
-                try failure()
-                index = bytes.count
                 continue
             }
             var codePoint = UInt32(first & (0x7F >> length))
-            var valid = true
-            for offset in 1..<length {
-                let byte = bytes[index + offset]
-                guard byte & 0xC0 == 0x80 else {
-                    valid = false
-                    break
+            while index < start + length {
+                guard index < bytes.count else {
+                    if stream { state.pending = Array(bytes[start...]) } else { try failure() }
+                    break decode
                 }
+                let byte = bytes[index]
+                // Consume the valid prefix only. Reprocess a bad continuation as a new lead byte.
+                guard (lower...upper).contains(byte) else {
+                    try failure()
+                    continue decode
+                }
+                lower = 0x80
+                upper = 0xBF
+                index += 1
                 codePoint = (codePoint << 6) | UInt32(byte & 0x3F)
             }
-            guard valid, codePoint >= minimum, codePoint <= 0x10FFFF,
-                !(0xD800...0xDFFF).contains(codePoint), let scalar = UnicodeScalar(codePoint)
-            else {
-                try failure()
-                index += 1
-                continue
-            }
-            try append(scalar, to: &scalars, state: state)
-            index += length
+            // First continuation bounds exclude overlong encodings, surrogates and values above U+10FFFF.
+            append(UnicodeScalar(codePoint)!, to: &scalars, state: state)
         }
         return String(scalars)
     }
@@ -250,7 +255,7 @@ final class TextEncodingInstaller {
         _ scalar: UnicodeScalar,
         to output: inout String.UnicodeScalarView,
         state: DecoderState
-    ) throws {
+    ) {
         if !state.sawBOM {
             state.sawBOM = true
             if scalar.value == 0xFEFF, !state.ignoreBOM { return }

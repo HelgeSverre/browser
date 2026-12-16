@@ -315,6 +315,74 @@
       ]
      ]
     }
+   },
+   "encoding": {
+    "api-surrogates-utf8.any.js": [
+     "24e3a8a0c63db4d51c46020e72121fe8a14a279b",
+     [
+      "encoding/api-surrogates-utf8.any.html",
+      {
+       "script_metadata": [
+        [
+         "global",
+         "window,dedicatedworker"
+        ],
+        [
+         "title",
+         "Encoding API: Invalid UTF-16 surrogates with UTF-8 encoding"
+        ]
+       ]
+      }
+     ],
+     [
+      "encoding/api-surrogates-utf8.any.worker.html",
+      {
+       "script_metadata": [
+        [
+         "global",
+         "window,dedicatedworker"
+        ],
+        [
+         "title",
+         "Encoding API: Invalid UTF-16 surrogates with UTF-8 encoding"
+        ]
+       ]
+      }
+     ]
+    ],
+    "textencoder-utf16-surrogates.any.js": [
+     "b7294f314745d2dd3b95cf10197294f972696bca",
+     [
+      "encoding/textencoder-utf16-surrogates.any.html",
+      {
+       "script_metadata": [
+        [
+         "global",
+         "window,dedicatedworker"
+        ],
+        [
+         "title",
+         "Encoding API: USVString surrogate handling when encoding"
+        ]
+       ]
+      }
+     ],
+     [
+      "encoding/textencoder-utf16-surrogates.any.worker.html",
+      {
+       "script_metadata": [
+        [
+         "global",
+         "window,dedicatedworker"
+        ],
+        [
+         "title",
+         "Encoding API: USVString surrogate handling when encoding"
+        ]
+       ]
+      }
+     ]
+    ]
    }
   }
  },
