@@ -4,6 +4,24 @@ import Testing
 
 @Suite("Dedicated worker runtime")
 struct DedicatedWorkerRuntimeTests {
+    @Test func workerNavigatorIsStableAndLocalToEachWorker() async {
+        let worker = DedicatedWorkerRuntime()
+        let result = await worker.run(
+            """
+            const n = navigator;
+            WorkerNavigator.prototype.label = "local";
+            n.onLine = false;
+            let rejected = false;
+            try { new WorkerNavigator(); } catch (e) { rejected = e instanceof TypeError; }
+            rejected && n instanceof WorkerNavigator && typeof Navigator === "undefined" &&
+              !("vendor" in n) && n.onLine && n.language === n.languages[0] && Object.isFrozen(n.languages)
+            """
+        )
+        #expect(result == .value("true"))
+        #expect(await worker.run("self.navigator === n && n.label === 'local'") == .value("true"))
+        #expect(await DedicatedWorkerRuntime().run("typeof navigator.label") == .value("undefined"))
+    }
+
     @Test func workerGlobalsAndMicrotasksStayIsolated() async {
         let first = DedicatedWorkerRuntime()
         let second = DedicatedWorkerRuntime()

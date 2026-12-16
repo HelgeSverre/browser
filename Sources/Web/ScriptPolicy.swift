@@ -12,6 +12,8 @@ struct ScriptPolicy: Sendable {
     private var sourceLists: [CSPSourceList] = []
     private var attributeLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
+    private var workerLists: [CSPSourceList] = []
+    var referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin
     private let embedderPolicy: String?
 
     init(documentURL: URL, headerValues: [String], embedderPolicy: String? = nil) {
@@ -23,6 +25,11 @@ struct ScriptPolicy: Sendable {
 
     mutating func enforce(meta value: String) {
         let directives = cspDirectives(in: value)
+        if let workers = directives["worker-src"] ?? directives["child-src"]
+            ?? directives["script-src"] ?? directives["default-src"]
+        {
+            workerLists.append(CSPSourceList(tokens: workers))
+        }
         if let scripts = directives["script-src-elem"] ?? directives["script-src"]
             ?? directives["default-src"]
         {
@@ -36,6 +43,26 @@ struct ScriptPolicy: Sendable {
         if let connections = directives["connect-src"] ?? directives["default-src"] {
             connectionLists.append(CSPSourceList(tokens: connections))
         }
+    }
+
+    var workerEntryPolicy: ResourceRequestPolicy {
+        ResourceRequestPolicy(
+            checkRequest: { url in
+                url.isWebAddress && matchesCSPOrigin(url, documentURL)
+                    && workerLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+            },
+            checkResponse: { response in
+                guard (200..<300).contains(response.status) else { return true }
+                if embedderPolicy == "require-corp" || embedderPolicy == "credentialless" {
+                    let workerPolicy = response.headerValues(for: "Cross-Origin-Embedder-Policy").first?
+                        .split(separator: ";").first?.trimmingCharacters(in: .whitespaces)
+                    guard workerPolicy == "require-corp" || workerPolicy == "credentialless" else {
+                        return false
+                    }
+                }
+                return Self.javaScriptTypes.contains(response.mimeType ?? "")
+            }
+        )
     }
 
     func connectionPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {

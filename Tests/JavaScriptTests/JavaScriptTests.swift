@@ -221,6 +221,33 @@ struct JavaScriptTests {
         #expect(throws: JSError.self) { try context.evaluate("detachedData.getUint8(0)") }
     }
 
+    @Test("host buffer-source bridges preserve view ranges and reject detached storage")
+    func hostBufferSources() throws {
+        let context = JSContext()
+        let view = try context.evaluate("const bytes = new Uint8Array([0, 65, 66, 0]); bytes.subarray(1, 3)")
+
+        #expect(try context.bufferSourceBytes(view, operation: "test") == [65, 66])
+        #expect(try context.uint8ArrayByteLength(view, operation: "test") == 2)
+        try context.replaceUint8ArrayBytes([67], in: view, at: 1, operation: "test")
+        #expect(try context.bufferSourceBytes(view, operation: "test") == [65, 67])
+        #expect(throws: JSError.self) {
+            try context.replaceUint8ArrayBytes([68], in: view, at: 2, operation: "test")
+        }
+
+        let backing = try context.evaluate("bytes.buffer")
+        try context.interpreter.detachArrayBuffer(backing)
+        #expect(throws: JSError.self) { try context.bufferSourceBytes(view, operation: "test") }
+        #expect(throws: JSError.self) { try context.uint8ArrayByteLength(view, operation: "test") }
+        #expect(try context.bufferSourceBytes(view, operation: "test", detachedAsEmpty: true).isEmpty)
+        #expect(try context.uint8ArrayByteLength(view, operation: "test", detachedAsEmpty: true) == 0)
+        #expect(throws: JSError.self) {
+            try context.uint8ArrayByteLength(backing, operation: "test", detachedAsEmpty: true)
+        }
+        #expect(throws: JSError.self) {
+            try context.replaceUint8ArrayBytes([65], in: view, at: 0, operation: "test")
+        }
+    }
+
     @Test("parser accepts ordinary nested expressions within its safety limit")
     func practicalParserNesting() throws {
         let context = JSContext()
@@ -645,6 +672,8 @@ struct JavaScriptTests {
             "const key = {}; key.cache = new WeakMap([[key, key]]); return key",
             "const target = {}; target.proxy = new Proxy(target, {}); return target",
             "const owner = {}; owner.values = [owner].values(); return owner",
+            "function* read(item) { yield item } const item = {}; item.it = read(item); return item",
+            "function* read(item) { yield 1; return item } const item = {}; item.it = read(item); item.it.next(); return item",
             "const owner = {}; owner.settled = Promise.resolve(owner); return owner",
             "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
             "const owner = {}; (function () { owner.arguments = arguments })(owner); return owner",
@@ -672,6 +701,36 @@ struct JavaScriptTests {
         #expect(context.collectCycles().reclaimed > 0)
         #expect(cyclic == nil)
         #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
+    }
+
+    @Test("a live generator keeps its locals across collection and releases delivered values")
+    func cyclePassKeepsGeneratorLocals() throws {
+        let context = JSContext()
+        try context.evaluate(
+            """
+            function* read(input) {
+                const local = input;
+                yield { label: 'yielded' };
+                return local;
+            }
+            var stream = read({ label: 'held' });
+            """
+        )
+        context.collectCycles()
+        for label in ["yielded", "held"] {
+            weak var delivered: JSObject?
+            do {
+                guard case .object(let value) = try context.evaluate("stream.next().value") else {
+                    Issue.record("expected an object")
+                    return
+                }
+                #expect(try context.property("label", of: .object(value)).description == label)
+                delivered = value
+            }
+            context.collectCycles()
+            #expect(delivered == nil)
+        }
+        #expect(try context.evaluate("stream.next().done").description == "true")
     }
 
     @Test("a cycle pass drops a primitive WeakMap value with its unreachable key")

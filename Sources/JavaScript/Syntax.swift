@@ -42,6 +42,7 @@ final class JSFunctionNode {
     var strict = false
     var isArrow = false
     var isAsync = false
+    var isGenerator = false
     /// The script or module that supplied this function's source text.
     var dynamicImportReferrer: JSDynamicImportReferrer?
     /// A named function expression binds its own name in a scope around its closure.
@@ -207,6 +208,7 @@ indirect enum JSExpression {
     case function(JSFunctionNode)
     case unary(String, JSExpression)
     case `await`(JSExpression)
+    case `yield`(JSExpression?)
     case importMeta
     /// `import(specifier[, options])`.
     case dynamicImport(JSExpression, JSExpression?)

@@ -48,11 +48,11 @@ struct DocumentScript {
     }
 }
 
-extension DocumentModuleLoader {
+extension JSContext {
     func moduleMetadata(base: URL) -> JSObject {
         let metadata = JSObject(prototype: nil)
         metadata["url"] = .string(base.absoluteString)
-        metadata.defineHostFunction("resolve") { [weak context] arguments in
+        metadata.defineHostFunction("resolve") { [weak context = self] arguments in
             guard let context else { throw JSError.host("Module context is closed") }
             let value = try context.string(arguments.first ?? .undefined)
             return .string(try resolveModuleSpecifier(value, relativeTo: base).absoluteString)

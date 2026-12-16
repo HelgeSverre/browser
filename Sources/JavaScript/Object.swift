@@ -155,6 +155,8 @@ public final class JSObject: CustomStringConvertible {
     var realm: JSRealm?
     var prototype: JSObject?
     private var hostProperties: HostProperties?
+    /// Internal data for a native wrapper, independent of its mutable JavaScript prototype.
+    package var hostState: AnyObject?
 
     private struct HostProperties {
         let keys: () -> [String]
@@ -202,6 +204,8 @@ public final class JSObject: CustomStringConvertible {
     var mappedParameters: [String: String] = [:]
     /// The internal slots of an Array Iterator or String Iterator.
     var iteration: JSIterationState?
+    /// The internal slots of a synchronous generator iterator.
+    var generator: JSGeneratorExecution?
     /// The `[[MapData]]` or `[[SetData]]` of a Map or Set.
     var collection: JSCollection?
     var weakCollection: JSWeakCollection?
@@ -271,12 +275,27 @@ public final class JSObject: CustomStringConvertible {
         defineOwn(property, JSProperty(slot: .host(JSAccessor(getter: getter, setter: setter))))
     }
 
-    /// Represent a throwing getter with a callable accessor so ordinary
-    /// property lookup and descriptor reflection agree.
-    package func defineThrowingAccessor(_ property: String, getter: @escaping () throws -> JSValue) {
-        let function = JSObject(hostFunction: { _ in try getter() })
-        realm?.register(function)
-        defineOwn(property, JSProperty(slot: .accessor(getter: function, setter: nil)))
+    package func defineConstant(_ name: String, value: JSValue) {
+        defineOwn(name, JSProperty(slot: .data(value), writable: false, configurable: false))
+    }
+
+    /// Use callable accessors so lookup and descriptor reflection agree.
+    package func defineThrowingAccessor(
+        _ property: String,
+        getter: @escaping () throws -> JSValue,
+        setter: ((JSValue) throws -> Void)? = nil
+    ) {
+        let get = JSObject(hostFunction: { _ in try getter() })
+        realm?.register(get)
+        let set = setter.map { setter in
+            let function = JSObject(hostFunction: { arguments in
+                try setter(arguments.first ?? .undefined)
+                return .undefined
+            })
+            realm?.register(function)
+            return function
+        }
+        defineOwn(property, JSProperty(slot: .accessor(getter: get, setter: set)))
     }
 
     /// Defines a callable host function on this object.
@@ -512,6 +531,7 @@ public final class JSObject: CustomStringConvertible {
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
     func releaseReferences() {
         hostProperties = nil
+        hostState = nil
         storage = [:]
         symbolStorage = [:]
         privateElements = [:]
@@ -524,6 +544,7 @@ public final class JSObject: CustomStringConvertible {
         primitive = nil
         parameterScope = nil
         iteration = nil
+        generator = nil
         regExpIteration = nil
         arrayBuffer = nil
         typedArray = nil

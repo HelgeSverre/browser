@@ -22,6 +22,7 @@ public final class Page {
     public var styles: String { authorSheets.current.text }
     private var parsedSheet: (source: String, sheet: StyleSheet)?
     package var viewportWidth: Double = 0
+    package var workerScriptLoader: WorkerScriptLoader?
     let inlineFrameContext: InlineFrameContext
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
 
@@ -223,6 +224,7 @@ public final class Page {
             session: session,
             scripting: scripting,
             policyHeaders: response.headerValues(for: "Content-Security-Policy"),
+            referrerHeaders: response.headerValues(for: "Referrer-Policy"),
             embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
         )
         return page
@@ -232,6 +234,7 @@ public final class Page {
         session: BrowserSession,
         scripting: Bool = true,
         policyHeaders: [String] = [],
+        referrerHeaders: [String] = [],
         embedderPolicy: String? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
@@ -251,11 +254,12 @@ public final class Page {
         )
         let fetched = try await resources.fetch(sheets).filter { Self.supportsStyleSheet($0.value) }
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
-        let policy = ScriptPolicy(
+        var policy = ScriptPolicy(
             documentURL: url,
             headerValues: policyHeaders,
             embedderPolicy: embedderPolicy
         )
+        if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
         let bridge =
             scripting && scriptingEnabled
             ? ScriptBridge(
@@ -266,7 +270,8 @@ public final class Page {
                 now: now,
                 focus: interaction.focus,
                 viewportWidth: viewportWidth,
-                computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] }
+                computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
+                workerScriptLoader: workerScriptLoader
             )
             : nil
         scripts = bridge
@@ -356,6 +361,8 @@ public final class Page {
         }
         navigation = bridge?.location.takeRequest()
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
+        bridge?.modules.resources = resources
+        if let bridge { bridge.modules.startPending(policy: bridge.policy, now: bridge.timers.now) }
     }
 
     package struct TaskUpdate: Sendable {
@@ -392,7 +399,12 @@ public final class Page {
     {
         guard let scripts else { return (nil, false) }
         scripts.fetches.observe(wake)
-        return (scripts.nextTaskDeadline, scripts.fetches.hasPending)
+        scripts.workers?.observe(wake)
+        scripts.modules.observe(wake)
+        let fetching =
+            scripts.fetches.hasPending || scripts.modules.hasPendingDynamicImport
+            || scripts.workers?.hasPending == true
+        return (scripts.nextTaskDeadline, fetching)
     }
 
     /// User input and timers share the cookie view and microtask checkpoint.
@@ -547,6 +559,7 @@ public final class Page {
             return
         }
         let source: String
+        let sourceName: String
         switch script.source {
         case .external(let path):
             guard !script.requiresIntegrityCheck else {
@@ -556,6 +569,7 @@ public final class Page {
             do {
                 let response = try await resources.script(path, kind: script.kind, policy: policy)
                 source = String(decoding: response.data, as: UTF8.self)
+                sourceName = response.url.absoluteString
             } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
                 record(.scriptPolicyRejected)
                 return
@@ -570,6 +584,7 @@ public final class Page {
                 return
             }
             source = text
+            sourceName = url.absoluteString
         }
         try await runTask(using: bridge, session: resources.session) {
             bridge.parserInsertion = insertion
@@ -577,7 +592,7 @@ public final class Page {
                 insertion?.write("", final: true)
                 bridge.parserInsertion = nil
             }
-            try bridge.evaluate(source)
+            try bridge.evaluate(source, sourceName: sourceName)
         }
     }
 
@@ -605,7 +620,12 @@ public final class Page {
                     resources: &resources
                 )
             case .inline(let source):
-                entry = try moduleLoader.prepareInline(source, at: url, policy: policy)
+                entry = try moduleLoader.prepareInline(
+                    source,
+                    at: url,
+                    credentials: credentials,
+                    policy: policy
+                )
                 try await moduleLoader.prepareDependencies(
                     of: entry,
                     credentials: credentials,
@@ -655,6 +675,8 @@ public final class Page {
         try Task.checkCancellation()
         guard scripts === bridge else { return }
         bridge.fetches.startPending(session: session, now: bridge.timers.now)
+        bridge.modules.startPending(policy: bridge.policy, now: bridge.timers.now)
+        bridge.workers?.startPending(session: session)
     }
 
     private func performTask(

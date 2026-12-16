@@ -102,6 +102,8 @@ final class JSInterpreter {
     var throwTypeError: JSObject?
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
+    var generatorPrototypeObject = JSObject(prototype: nil)
+    var generatorFunctionPrototype = JSObject(prototype: nil)
     var promiseConstructor: JSObject?
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
@@ -213,9 +215,11 @@ final class JSInterpreter {
         }
         let locations = sourceName.map(JSParseLocations.init)
         do {
-            let tokens = try JSLexer(source: source, maximumTokens: limits.maximumTokens).lex(
-                recording: locations
-            )
+            let tokens = try JSLexer(
+                source: source,
+                maximumTokens: limits.maximumTokens,
+                isModule: goal == .module
+            ).lex(recording: locations)
             let program = try JSParser(
                 tokens: tokens,
                 maximumTokens: limits.maximumTokens,
@@ -342,6 +346,10 @@ final class JSInterpreter {
 
     func enqueueCallbackJob(_ callback: JSObject, this receiver: JSValue, arguments: [JSValue]) throws {
         try enqueueJob(.callback(callback, receiver, arguments))
+    }
+
+    func enqueueHostMicrotask(_ operation: @escaping () throws -> Void) throws {
+        try enqueueJob(.hostMicrotask(operation))
     }
 
     func enqueuePromiseReaction(_ reaction: JSPromiseReaction, argument: JSValue) throws {
@@ -825,7 +833,8 @@ final class JSInterpreter {
 
     static func isConstructor(_ object: JSObject) -> Bool {
         switch object.callable {
-        case .user(let node, _): return node.kind != .normal || (!node.isArrow && !node.isMethod)
+        case .user(let node, _):
+            return node.kind != .normal || (!node.isArrow && !node.isMethod && !node.isGenerator)
         case .builtin(_, let constructs): return constructs
         case .bound(let target, _, _): return isConstructor(target)
         case .proxy(let constructs): return constructs
@@ -1031,7 +1040,7 @@ final class JSInterpreter {
         }
     }
 
-    private func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
+    func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
         do {
             return realm.adopt(try body(arguments))
         } catch let exception as JSHostException {
@@ -1131,7 +1140,10 @@ final class JSInterpreter {
     }
 
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
-        let function = makeObject(prototype: functionPrototype, kind: .function)
+        let function = makeObject(
+            prototype: node.isGenerator ? generatorFunctionPrototype : functionPrototype,
+            kind: .function
+        )
         var closure = scope
         if let referrer = node.dynamicImportReferrer {
             closure = makeScope(parent: closure)
@@ -1162,9 +1174,13 @@ final class JSInterpreter {
                 enumerable: false
             )
         )
-        if !node.isArrow, !node.isMethod {
-            let prototype = makeObject()
-            prototype.defineOwn("constructor", .hidden(.object(function)))
+        if !node.isArrow, !node.isMethod || node.isGenerator {
+            let prototype = makeObject(
+                prototype: node.isGenerator ? generatorPrototypeObject : objectPrototype
+            )
+            // Generator iterators inherit their constructor from %GeneratorPrototype%.
+            // An own constructor here would keep the function and its closure alive.
+            if !node.isGenerator { prototype.defineOwn("constructor", .hidden(.object(function))) }
             function.defineOwn(
                 "prototype",
                 JSProperty(slot: .data(.object(prototype)), enumerable: false, configurable: false)
@@ -1266,6 +1282,12 @@ final class JSInterpreter {
             newTarget: newTarget
         )
 
+        // EvaluateGeneratorBody instantiates parameters before creating the iterator.
+        // Only the statements wait until the first next().
+        if node.isGenerator {
+            let iterator = try makeGenerator(node, function: function, scope: environments.body)
+            return (.object(iterator), environments.function)
+        }
         for statement in node.body {
             if case .returned(let value) = try execute(statement, in: environments.body) {
                 return (value, environments.function)
@@ -1275,7 +1297,7 @@ final class JSInterpreter {
     }
 
     /// Performs FunctionDeclarationInstantiation for synchronous and async user functions.
-    private func prepareUser(
+    func prepareUser(
         _ node: JSFunctionNode,
         closure: JSScope,
         function: JSObject,

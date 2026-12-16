@@ -21,6 +21,8 @@ public struct Response: Sendable {
     public let url: URL
     public let status: Int
     public let mimeType: String?
+    /// Fetch's internal response policy applies even when CORS does not expose the header to script.
+    package let referrerPolicy: ReferrerPolicy?
     public let navigationContext: NavigationContext
     package fileprivate(set) var redirected = false
     package fileprivate(set) var crossedOrigin = false
@@ -41,6 +43,7 @@ public struct Response: Sendable {
         self.headers = headers.reduce(into: [:]) { fields, entry in
             fields[entry.key.lowercased(), default: []].append(contentsOf: entry.value)
         }
+        referrerPolicy = ReferrerPolicy.last(in: self.headers["referrer-policy"] ?? [])
         if let types = self.headers["content-type"] {
             self.mimeType = Self.mediaTypeEssence(types)
         } else {
@@ -120,6 +123,16 @@ public struct CookieView: Sendable {
 /// Cookie policy remains local to this context, rather than using Foundation's
 /// shared cookie store.
 public actor BrowserSession {
+    /// Shared by HTTP requests and the document and worker navigator bindings.
+    package static let platform = "macOS"
+    package static let userAgent: String = {
+        let bundle = Bundle.main
+        guard bundle.object(forInfoDictionaryKey: "CFBundleName") as? String == "Browser",
+            let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        else { return "Browser (\(platform))" }
+        return "Browser/\(version) (\(platform))"
+    }()
+
     private static let maximumRedirects = 20
     private static let maximumResponseBytes = 20 * 1_024 * 1_024
     private let session: URLSession
@@ -190,13 +203,34 @@ public actor BrowserSession {
         credentials: ScriptCredentials = .sameOrigin,
         requestPolicy: ResourceRequestPolicy? = nil
     ) async throws -> Response {
+        try await fetchScriptResource(
+            url,
+            from: documentURL,
+            credentials: credentials,
+            referrer: nil,
+            requestPolicy: requestPolicy
+        )
+    }
+
+    /// Classic imports are opaque to the caller. They still use Fetch's
+    /// same-origin credentials mode and redirect tainting.
+    package func fetchScriptResource(
+        _ url: URL,
+        from owner: URL,
+        credentials: ScriptCredentials,
+        referrer: ScriptReferrer?,
+        requestPolicy: ResourceRequestPolicy?,
+        opaqueImport: Bool = false
+    ) async throws -> Response {
         try await request(
             url,
-            site: documentURL,
+            site: owner,
             initialContext: .sameSite,
             kind: .subresource,
             requestPolicy: requestPolicy,
-            script: ScriptRequest(documentURL: documentURL, credentials: credentials)
+            script: ScriptRequest(documentURL: owner, credentials: opaqueImport ? .sameOrigin : credentials),
+            referrer: referrer,
+            opaqueImport: opaqueImport
         )
     }
 
@@ -206,7 +240,9 @@ public actor BrowserSession {
         initialContext: CookieContext,
         kind: RequestKind,
         requestPolicy: ResourceRequestPolicy?,
-        script: ScriptRequest? = nil
+        script: ScriptRequest? = nil,
+        referrer: ScriptReferrer? = nil,
+        opaqueImport: Bool = false
     ) async throws -> Response {
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && site?.scheme?.lowercased() == "https"
@@ -215,6 +251,7 @@ public actor BrowserSession {
         var redirects = 0
         var crossedOrigin = false
         var script = script
+        var referrer = referrer
         while true {
             try Task.checkCancellation()
             guard current.isHTTP else { throw BrowserSessionError.unsupportedScheme(current.scheme) }
@@ -230,8 +267,14 @@ public actor BrowserSession {
             guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
             let sendsCredentials = script?.sendsCredentials ?? true
             var request = URLRequest(url: current)
+            request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
             request.httpShouldHandleCookies = false
-            if let origin = script?.originHeader { request.setValue(origin, forHTTPHeaderField: "Origin") }
+            if !opaqueImport, let origin = script?.originHeader {
+                request.setValue(origin, forHTTPHeaderField: "Origin")
+            }
+            if let header = referrer?.header(for: current) {
+                request.setValue(header, forHTTPHeaderField: "Referer")
+            }
             if sendsCredentials, let header = cookieStore.requestHeader(for: current, context: cookieContext)
             {
                 request.setValue(header, forHTTPHeaderField: "Cookie")
@@ -252,7 +295,7 @@ public actor BrowserSession {
                 navigationContext: cookieContext.navigationContext
             )
             guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
-            if let script {
+            if let script, !opaqueImport {
                 response.headers = try script.exposedHeaders(fields)
                 response.isCORS = script.originHeader != nil
             }
@@ -262,6 +305,7 @@ public actor BrowserSession {
                 return response
             }
             redirects += 1
+            if let policy = response.referrerPolicy { referrer?.policy = policy }
             guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
             crossedOrigin = crossedOrigin || HTTPOrigin(current) != HTTPOrigin(redirected)
             current = redirected

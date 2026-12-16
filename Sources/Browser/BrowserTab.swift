@@ -40,7 +40,6 @@ final class BrowserTab: Hashable {
     private let settings: Store<Settings>
     private var history = NavigationHistory()
     private(set) var loading: Task<Void, Never>?
-    private(set) var diagnostics: String?
     var current: URL? { history.current?.url }
     var canGoBack: Bool { history.previous != nil }
     var canGoForward: Bool { history.next != nil }
@@ -204,7 +203,6 @@ final class BrowserTab: Hashable {
         awaitsRestoredLoad = false
         // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
         viewport.stop()
-        diagnostics = nil
         self.page = page
         history.commit(page.url, replacing: entry)
         host?.tab(self, changed: .history)
@@ -249,7 +247,6 @@ final class BrowserTab: Hashable {
                 let page = try await content.navigate(to: url, action: action, viewportWidth: width)
                 guard let self, !Task.isCancelled else { return }
                 history.commit(page.url, replacing: entry)
-                diagnostics = page.diagnostics
                 if self.page != nil {
                     self.page = nil
                     request(.page)

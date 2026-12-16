@@ -39,13 +39,17 @@ extension ScriptBridge {
                 }
             }
         }
-        guard scope.tag != "#document" else { return }
-        object.defineHostFunction("matches") { [weak self, weak scope] arguments in
-            guard let self, let scope else { return .boolean(false) }
+    }
+
+    func installElementSelectors(on prototype: JSHostInterface) {
+        prototype.method("matches", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let scope = try wrappedElement(from: receiver)
             return .boolean(try selector(from: arguments).matches(scope, scope: scope))
         }
-        object.defineHostFunction("closest") { [weak self, weak scope] arguments in
-            guard let self, let scope else { return .null }
+        prototype.method("closest", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let scope = try wrappedElement(from: receiver)
             let selector = try selector(from: arguments)
             var candidate: Node? = scope
             while let node = candidate {
@@ -142,5 +146,11 @@ extension ScriptBridge {
             }
         }
         return .object(list)
+    }
+
+    /// Mutation records expose static NodeLists, unlike the query collections
+    /// above that recompute their contents for each access.
+    func makeStaticNodeList(_ nodes: [Node]) -> JSValue {
+        makeCollection(named: false) { nodes }
     }
 }

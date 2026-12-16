@@ -274,7 +274,21 @@ public struct StyleSheet: Sendable {
                 if keyword.contains("var(") { deferred.append(winner.declaration) }
             }
         }
-        guard !deferred.isEmpty else { return resolvingFloat(in: result) }
+        if !deferred.isEmpty {
+            resolveVariables(deferred, in: &result, inheriting: parent)
+        }
+        result["font-weight"] = CSSFontWeight.computed(
+            result["font-weight"],
+            inheriting: parent["font-weight"]
+        )
+        return resolvingFloat(in: result)
+    }
+
+    private func resolveVariables(
+        _ deferred: [Declaration],
+        in result: inout [String: String],
+        inheriting parent: [String: String]
+    ) {
         var resolver = CustomPropertyResolver(values: result, registrations: registeredProperties)
         // A shorthand with var() participates in the cascade as individual
         // longhands, but its token stream can only be parsed after substitution.
@@ -294,7 +308,6 @@ public struct StyleSheet: Sendable {
             }
             result[name] = expansions[shorthand]?.first { $0.name == name }?.value ?? inherited
         }
-        return resolvingFloat(in: result)
     }
 
     private func resolvingFloat(in style: [String: String]) -> [String: String] {
@@ -1047,14 +1060,21 @@ private struct CSSParser {
                 }
             }
             return background(value, make: declaration)
-        case "font" where ["inherit", "initial", "unset"].contains(value.lowercased()):
-            return [
+        case "font":
+            let properties = [
                 "font-style", "font-variant", "font-weight", "font-stretch", "font-size", "line-height",
                 "font-family",
-            ].map {
-                declaration($0, value)
+            ]
+            let lower = value.lowercased()
+            if lower.contains("var(") {
+                return properties.map {
+                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
+                }
             }
-        case "font": return font(value, make: declaration)
+            if CSSPropertyValue.cssWideKeywords.contains(lower) {
+                return properties.map { declaration($0, value) }
+            }
+            return font(value, make: declaration)
         default: return [declaration(name, value)]
         }
     }
@@ -1296,7 +1316,7 @@ private func font(_ value: String, make: (String, String) -> Declaration) -> [De
             "semi-expanded", "expanded", "extra-expanded", "ultra-expanded":
             stretch = token
         default:
-            if let number = Double(token), (1...1000).contains(number) {
+            if CSSFontWeight.number(token) != nil {
                 weight = token
                 continue
             }

@@ -188,6 +188,17 @@ public struct WebAssemblyModule: Sendable, Equatable {
         self.sections = sections
     }
 
+    package func customSections(named name: String) -> [[UInt8]] {
+        sections.compactMap { section in
+            guard section.id == .custom else { return nil }
+            var reader = BinaryReader(bytes: bytes, range: section.payloadRange)
+            guard let sectionName = try? reader.readName(limits: limits),
+                sectionName.utf8.elementsEqual(name.utf8)
+            else { return nil }
+            return Array(bytes[reader.offset..<reader.end])
+        }
+    }
+
     public func decodeDeclarations() throws -> WebAssemblyDeclarations {
         var functionTypes: [WebAssemblyFunctionType] = []
         var imports: [WebAssemblyImport] = []

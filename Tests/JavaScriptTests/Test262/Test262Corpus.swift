@@ -41,6 +41,16 @@ struct Test262Corpus {
             .sorted()
     }
 
+    /// Module entries are selected by front matter; their imported files remain dependencies only.
+    func moduleTestPaths() throws -> [String] {
+        var modules: [String] = []
+        for path in try testPaths() {
+            let source = try String(contentsOf: testDirectory.appending(path: path), encoding: .utf8)
+            if Test262Metadata(source: source).flags.contains("module") { modules.append(path) }
+        }
+        return modules
+    }
+
     /// The language group of a test: its directory below `test`.
     static func group(of path: String) -> String {
         (path as NSString).deletingLastPathComponent
@@ -50,11 +60,11 @@ struct Test262Corpus {
         let data = try Data(contentsOf: testDirectory.appending(path: path))
         let source = String(decoding: data, as: UTF8.self)
         let metadata = Test262Metadata(source: source)
-        let runner = Test262Runner(harnessDirectory: harnessDirectory)
+        let runner = Test262Runner(harnessDirectory: harnessDirectory, testDirectory: testDirectory)
         return Test262Runner.modes(for: metadata).map { mode in
             Result(
                 scenario: Scenario(path: path, mode: mode),
-                outcome: runner.run(source: source, metadata: metadata, mode: mode)
+                outcome: runner.run(source: source, metadata: metadata, mode: mode, path: path)
             )
         }
     }

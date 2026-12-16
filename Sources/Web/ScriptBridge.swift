@@ -3,6 +3,7 @@ import Foundation
 import HTML
 import JavaScript
 import Networking
+import WebAssemblyBindings
 
 extension JSExecutionLimits {
     /// A dense script can have many short tokens. With a 40-byte token and
@@ -14,18 +15,16 @@ extension JSExecutionLimits {
 final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
 
-    struct EventHandler: Hashable {
-        let object: ObjectIdentifier
-        let type: String
-    }
-
     let context = JSContext(limits: .webContent)
-    lazy var modules = DocumentModuleLoader(context: context)
+    lazy var modules = DocumentModuleLoader(context: context) { [weak self] in
+        self?.policy.referrerPolicy ?? .noReferrer
+    }
     let document: Node
     let authorSheets: DocumentStyleSheets
-    let timers: DocumentTimers
-    let messages = ScriptMessageQueue()
-    let fetches = DocumentFetches()
+    let timers: ScriptTimers
+    let messages: ScriptMessageQueue
+    let fetches = ScriptFetches()
+    var workers: WorkerHost?
     var policy: ScriptPolicy
     private enum JobContinuation {
         case ready
@@ -45,9 +44,15 @@ final class ScriptBridge {
     let windowTarget = DOMEventTarget()
     var window: JSObject { context.globalObject }
     var readyState: ReadyState = .loading
-    var listeners: [Listener: (target: DOMEventTarget, token: DOMEventListenerToken)] = [:]
-    var eventHandlers:
-        [EventHandler: (target: DOMEventTarget, token: DOMEventListenerToken, value: JSValue)] = [:]
+    lazy var eventListeners = ScriptEventListeners(context: context) { [weak self] callback, event in
+        guard let self else { return }
+        defer { checkpoint() }
+        do {
+            try context.invoke(callback, this: wrap(event.currentTarget), arguments: [.object(wrap(event))])
+        } catch {
+            reportException()
+        }
+    }
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
     var reportException: () -> Void = {}
@@ -55,11 +60,16 @@ final class ScriptBridge {
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .weakMemory
     )
+    private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
+    private lazy var nodeInterfaces = NodeInterfaces(self)
     let ruleInterfaces: RuleInterfaces
+    let textEncoding: TextEncodingInstaller
+    let webAssembly: WebAssemblyHost
     var styleSheetObjects:
         [ObjectIdentifier: (source: String, href: String?, originClean: Bool, object: JSObject)] = [:]
+
     let location: DocumentLocation
     let focus: DocumentFocus
     var viewportWidth: Double
@@ -80,10 +90,11 @@ final class ScriptBridge {
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         focus: DocumentFocus,
         viewportWidth: Double,
-        computedStyle: @escaping (Node) -> [String: String]
+        computedStyle: @escaping (Node) -> [String: String],
+        workerScriptLoader: WorkerScriptLoader? = nil
     ) {
         self.policy = policy
-        timers = DocumentTimers(now: now)
+        timers = ScriptTimers(now: now)
         self.document = document
         self.authorSheets = authorSheets
         self.focus = focus
@@ -91,39 +102,47 @@ final class ScriptBridge {
         self.computedStyle = computedStyle
         location = DocumentLocation(url: url)
         ruleInterfaces = RuleInterfaces(context)
-        let host = JSObject()
+        textEncoding = TextEncodingInstaller(context: context)
+        webAssembly = WebAssemblyHost(context: context)
+        messages = ScriptMessageQueue(context: context)
+        let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
         document.documentWindow = windowTarget
         objects[ObjectIdentifier(document)] = host
         nodes[ObjectIdentifier(host)] = document
         objects[ObjectIdentifier(windowTarget)] = window
         window["document"] = .object(host)
         DOMException.install(in: context)
+        Navigator.window.install(in: context)
+        _ = mutationObservers
         for name in ["window", "self", "frames", "parent", "top"] {
             window.defineAccessor(name) { [weak window] in window.map(JSValue.object) ?? .undefined }
         }
         window["opener"] = .null
         installWindowNames()
         location.install(document: host, window: window)
-        installListeners(on: host, target: document)
+        eventListeners.install(on: host, target: document)
         installSelectors(on: host, scope: document)
         installNodeFactory(on: host)
         installNodeOperations(on: host, node: document)
         installDocumentWrites(on: host)
         installDocumentFocus(on: host)
         installStyleSheets(on: host)
-        installListeners(on: window, target: windowTarget)
-        installEventHandler("onload", on: window, target: windowTarget, type: "load")
+        eventListeners.install(on: window, target: windowTarget)
+        eventListeners.installHandler("load", on: window, target: windowTarget)
         installMediaQueries()
         installComputedStyle()
-        installTimers()
+        timers.install(in: context)
         installMessaging()
-        installFetch()
-        window.defineHostFunction("queueMicrotask") { [weak self] arguments in
-            guard let self else { return .undefined }
-            let callback = try context.callback(from: arguments.first ?? .undefined)
-            try context.enqueueMicrotask(callback)
-            return .undefined
+        fetches.install(in: context) { [weak self] in
+            (self?.location.url ?? url, self?.policy ?? policy)
         }
+        workers = WorkerHost(
+            context: context,
+            base: url,
+            messagePrototype: messages.prototype,
+            policy: { [weak self] in self?.policy ?? policy },
+            loader: workerScriptLoader
+        )
         host.defineAccessor("defaultView", getter: { [weak window] in window.map(JSValue.object) ?? .null })
         host.defineAccessor("readyState", getter: { [weak self] in .string(self?.readyState.rawValue ?? "") })
         host.defineAccessor(
@@ -146,7 +165,7 @@ final class ScriptBridge {
         host.defineAccessor(
             "documentElement",
             getter: { [weak self] in
-                self?.wrap(document.children.first { !$0.tag.hasPrefix("#") }) ?? .null
+                self?.wrap(document.firstElementChild) ?? .null
             }
         )
         for name in ["head", "body"] {
@@ -166,12 +185,19 @@ final class ScriptBridge {
         }
     }
 
-    func evaluate(_ source: String) throws { try context.evaluate(source) }
+    func evaluate(_ source: String, sourceName: String? = nil) throws {
+        _ = modules
+        try context.evaluate(source, sourceName: sourceName)
+    }
 
     var nextTaskDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
-        if messages.hasPending { deadline = min(deadline ?? timers.now(), timers.now()) }
+        if messages.hasPending || workers?.hasEvents == true {
+            let now = timers.now()
+            deadline = min(deadline ?? now, now)
+        }
+        if let reply = modules.nextDeadline(now: timers.now()) { deadline = min(deadline ?? reply, reply) }
         switch continuation {
         case .none: return deadline
         case .ready: return timers.now()
@@ -189,8 +215,11 @@ final class ScriptBridge {
         if case .ready = continuation { return }
         if messages.hasPending {
             try messages.deliver(in: context, target: windowTarget, source: window, at: location.url)
-        } else if try !fetches.deliver(before: timers.nextDeadline, in: context) {
-            try timers.runNext(in: context, window: window)
+        } else if try workers?.deliverNext() != true,
+            try !modules.deliver(before: timers.nextDeadline, now: timers.now()),
+            try !fetches.deliver(before: timers.nextDeadline, in: context)
+        {
+            try timers.runNext(in: context)
         }
     }
 
@@ -215,14 +244,7 @@ final class ScriptBridge {
     }
 
     func close() {
-        for (listener, registration) in listeners {
-            registration.target.removeEventListener(listener.type, token: registration.token)
-        }
-        listeners.removeAll()
-        for (handler, registration) in eventHandlers {
-            registration.target.removeEventListener(handler.type, token: registration.token)
-        }
-        eventHandlers.removeAll()
+        eventListeners.removeAll()
         mediaQueryLists.removeAll()
         mediaEvents.removeAll()
         if document.documentWindow === windowTarget { document.documentWindow = nil }
@@ -230,6 +252,10 @@ final class ScriptBridge {
         timers.cancelAll()
         messages.cancelAll()
         fetches.cancelAll()
+        workers?.close()
+        workers = nil
+        modules.cancelDynamicImports()
+        mutationObservers.close()
         context.invalidate()
         eventObjects.removeAllObjects()
         objects.removeAll()
@@ -270,10 +296,10 @@ final class ScriptBridge {
         let id = ObjectIdentifier(target)
         if let cached = objects[id] { return .object(cached) }
         guard let node = target as? Node else { return .null }
-        let object = JSObject()
+        let object = context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
         objects[id] = object
         nodes[ObjectIdentifier(object)] = node
-        installListeners(on: object, target: node)
+        eventListeners.install(on: object, target: node)
         if !node.tag.hasPrefix("#") { installSelectors(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
         let setText: (JSValue) -> Void = { [weak self] value in
@@ -281,10 +307,6 @@ final class ScriptBridge {
             if node.tag == "style" {
                 self?.authorSheets.resetRules(in: node)
                 self?.styleSheetObjects[ObjectIdentifier(node)] = nil
-            } else if node.children.count == 1, let child = node.children.first,
-                child.tag == "#text", child.data == text
-            {
-                return
             }
             node.textContent = text
             self?.needsLayout = true
@@ -303,7 +325,6 @@ final class ScriptBridge {
                 getter: { .string(node[attribute] ?? "") },
                 setter: { [weak self] value in
                     let text = value.description
-                    guard node.attributes[attribute] != text else { return }
                     node.setAttribute(attribute, value: text)
                     self?.needsLayout = true
                 }

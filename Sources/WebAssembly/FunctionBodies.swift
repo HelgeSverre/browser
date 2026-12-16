@@ -13,6 +13,7 @@ public struct WebAssemblyLocalRun: Sendable, Equatable {
 public struct WebAssemblyFunctionBody: Sendable, Equatable {
     private let parameters: [WebAssemblyValueType]
     public let locals: [WebAssemblyLocalRun]
+    private let localRunEnds: [UInt32]
     public let expressionRange: Range<Int>
     public let localCount: UInt64
 
@@ -26,12 +27,19 @@ public struct WebAssemblyFunctionBody: Sendable, Equatable {
 
     /// Looks up a declared local by its local-space index, excluding parameters.
     public func local(at index: UInt32) -> WebAssemblyValueType? {
-        var remaining = UInt64(index)
-        for run in locals {
-            guard remaining >= UInt64(run.count) else { return run.type }
-            remaining -= UInt64(run.count)
+        guard index < localCount else { return nil }
+        // Zero-length runs can have the same exclusive end as their predecessor.
+        var lower = 0
+        var upper = localRunEnds.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if index < localRunEnds[middle] {
+                upper = middle
+            } else {
+                lower = middle + 1
+            }
         }
-        return nil
+        return locals[lower].type
     }
 
     /// Looks up a local index in the combined parameter and declared-local space.
@@ -51,6 +59,11 @@ public struct WebAssemblyFunctionBody: Sendable, Equatable {
     ) {
         self.parameters = parameters
         self.locals = locals
+        var end: UInt32 = 0
+        localRunEnds = locals.map { run in
+            end += run.count
+            return end
+        }
         self.expressionRange = expressionRange
         self.localCount = localCount
     }
@@ -130,9 +143,7 @@ extension BinaryReader {
         let locals = try body.readVector(limits: limits) { reader in
             let count = try reader.readUnsignedLEB32(or: .truncatedSectionContents)
             let type = try reader.readValueType()
-            if case .reference(let reference) = type, case .indexed(let index) = reference.heapType {
-                guard index < typeCount else { throw WebAssemblyBinaryError.invalidTypeIndex(index) }
-            }
+            try type.checkTypeIndex(count: typeCount)
             return WebAssemblyLocalRun(count: count, type: type)
         }
 

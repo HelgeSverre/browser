@@ -13,11 +13,14 @@ public enum NodeNamespace: Sendable {
 public final class Node: DOMEventTarget {
     package static let maximumTreeDepth = 128
 
+    var nodeIteratorRegistrations: [ObjectIdentifier: NodeIteratorRegistration] = [:]
+
     public let tag: String
     public let namespace: NodeNamespace
     public var attributes: [String: String]
     public var children: [Node]
     public weak var parent: Node?
+    package var mutationRegistrations: [DOMMutationRegistration] = []
     package var userActionState: UserActionState = []
     package weak var documentWindow: DOMEventTarget?
 
@@ -27,7 +30,14 @@ public final class Node: DOMEventTarget {
     }
 
     /// Character data for text and comment nodes.
-    public var data: String
+    public var data: String {
+        didSet {
+            guard oldValue != data else { return }
+            queueMutation(
+                DOMMutation(type: .characterData, target: self, oldValue: oldValue)
+            )
+        }
+    }
 
     public init(
         tag: String,
@@ -114,11 +124,13 @@ public final class Node: DOMEventTarget {
             if current === child { return false }
             ancestor = current.parent
         }
-        if let oldParent = child.parent {
-            oldParent.children.removeAll { $0 === child }
-        }
+        child.parent?.remove(child)
+        let previous = children.last
         child.parent = self
         children.append(child)
+        queueMutation(
+            DOMMutation(type: .childList, target: self, addedNodes: [child], previousSibling: previous)
+        )
         return true
     }
 
@@ -126,8 +138,21 @@ public final class Node: DOMEventTarget {
     @discardableResult
     public func remove(_ child: Node) -> Bool {
         guard let index = children.firstIndex(where: { $0 === child }) else { return false }
+        let previous = index > 0 ? children[index - 1] : nil
+        let next = children.indices.contains(index + 1) ? children[index + 1] : nil
+        child.installTransientMutationRegistrations(from: self)
+        prepareToRemove(child)
         children.remove(at: index)
         child.parent = nil
+        queueMutation(
+            DOMMutation(
+                type: .childList,
+                target: self,
+                removedNodes: [child],
+                previousSibling: previous,
+                nextSibling: next
+            )
+        )
         return true
     }
 
@@ -163,13 +188,23 @@ public final class Node: DOMEventTarget {
         guard !name.isEmpty, !name.utf8.contains(where: { $0 == 61 || Self.invalidNameByte($0) }) else {
             return false
         }
-        attributes[name.asciiLowercased] = value
+        let key = name.asciiLowercased
+        let oldValue = attributes[key]
+        attributes[key] = value
+        queueMutation(
+            DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
+        )
         return true
     }
 
     @discardableResult
     package func removeAttribute(_ name: String) -> Bool {
-        attributes.removeValue(forKey: name.asciiLowercased) != nil
+        let key = name.asciiLowercased
+        guard let oldValue = attributes.removeValue(forKey: key) else { return false }
+        queueMutation(
+            DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
+        )
+        return true
     }
 
     /// The concatenated text descendants. Setting it replaces existing children
@@ -189,11 +224,24 @@ public final class Node: DOMEventTarget {
                 data = newValue
                 return
             }
-            for child in children { child.parent = nil }
-            children.removeAll(keepingCapacity: true)
-            if !newValue.isEmpty {
-                append(Node(tag: "#text", data: newValue))
+            let removed = children
+            guard !removed.isEmpty || !newValue.isEmpty else { return }
+            while let child = children.last {
+                child.installTransientMutationRegistrations(from: self)
+                prepareToRemove(child)
+                children.removeLast()
+                child.parent = nil
             }
+            var added: [Node] = []
+            if !newValue.isEmpty {
+                let child = Node(tag: "#text", data: newValue)
+                child.parent = self
+                children.append(child)
+                added = [child]
+            }
+            queueMutation(
+                DOMMutation(type: .childList, target: self, addedNodes: added, removedNodes: removed)
+            )
         }
     }
 

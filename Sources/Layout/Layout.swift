@@ -303,12 +303,10 @@ final class Box {
         fontSize = min(max(size, 0), 4096)
         rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16
         let lengths = CSSLength(fontSize: fontSize, viewport: engine.viewport, rootFontSize: rootFontSize)
-        let weight = style["font-weight"] ?? ""
-        let numericWeight = Double(weight).flatMap { (1...1000).contains($0) ? $0 : nil }
         fontCascade = engine.fonts.cascade(
             family: style["font-family"] ?? "Times",
             size: max(0.01, fontSize),
-            weight: numericWeight ?? (weight == "bold" ? 700 : 400),
+            weight: style["font-weight"].flatMap(Double.init) ?? CSSFontWeight.normal,
             italic: style["font-style"] == "italic"
         )
         let font = fontCascade.primary

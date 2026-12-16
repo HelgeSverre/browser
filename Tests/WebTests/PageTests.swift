@@ -11,6 +11,210 @@ import Web
 @Suite struct PageTests {
     let origin = URL(string: "https://example.org/start")!
 
+    @Test func windowNavigatorHasReadOnlyIdentityAndFrozenPreferences() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const n = navigator, proto = Navigator.prototype;
+                  const get = Object.getOwnPropertyDescriptor(proto, "language").get;
+                  const languages = n.languages;
+                  window.navigator = null;
+                  n.language = "changed";
+                  let rejected = false;
+                  try { get.call(Object.create(proto)); } catch (e) { rejected = e instanceof TypeError; }
+                  if (rejected && n === window.navigator && n === clientInformation &&
+                      Object.getPrototypeOf(n) === proto &&
+                      typeof WorkerNavigator === "undefined" && n.vendor === "" && n.platform === "macOS" &&
+                      n.onLine && n.language === languages[0] && Object.isFrozen(languages) &&
+                      languages === n.languages) {
+                    try { new Navigator(); } catch (e) {
+                      if (e instanceof TypeError) document.title = languages.join(",");
+                    }
+                  }
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        let preferred = Locale.preferredLanguages
+        let expected =
+            preferred.isEmpty ? Locale.current.identifier(.bcp47) : preferred.joined(separator: ",")
+        #expect(page.title == expected)
+    }
+
+    @Test func mutationObserversBatchFilteredRecordsAtTheMicrotaskCheckpoint() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const target = document.createElement('section');
+                  document.body.appendChild(target);
+                  target.setAttribute('data-state', 'cold');
+                  let delivered = '';
+                  const observer = new MutationObserver((records, receiver) => {
+                    const added = records[0];
+                    const attribute = records[1];
+                    const characterData = records[2];
+                    delivered = [records.length, receiver === observer,
+                      added.type, added.target === target, added.addedNodes.length,
+                      added.addedNodes.item(0) === text, attribute.attributeName,
+                      attribute.oldValue, characterData.type, characterData.oldValue,
+                      added.constructor === MutationRecord].join('|');
+                  });
+                  observer.observe(target, {
+                    childList: true, attributes: true, characterData: true, subtree: true,
+                    attributeOldValue: true, characterDataOldValue: true,
+                    attributeFilter: ['data-state', 'IGNORED']
+                  });
+                  const text = document.createTextNode('before');
+                  target.appendChild(text);
+                  target.setAttribute('data-state', 'warm');
+                  target.setAttribute('ignored', 'value');
+                  text.textContent = 'after';
+                  Promise.resolve().then(() => { document.title = delivered; });
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "3|true|childList|true|1|true|data-state|cold|characterData|before|true")
+    }
+
+    @Test func mutationObserversKeepDetachedSubtreesObservableUntilDelivery() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const root = document.createElement('section');
+                  const branch = document.createElement('i');
+                  const text = document.createTextNode('before');
+                  branch.appendChild(text);
+                  root.appendChild(branch);
+                  document.body.appendChild(root);
+                  let delivered = '';
+                  const observer = new MutationObserver(records => {
+                    delivered = records[0].type + ',' + records[1].type;
+                    text.textContent = 'after-delivery';
+                  });
+                  observer.observe(root, { childList: true, characterData: true, subtree: true });
+                  root.removeChild(branch);
+                  text.textContent = 'before-delivery';
+                  Promise.resolve().then(() => { document.title = delivered; });
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "childList,characterData")
+    }
+
+    @Test func textEncodingUsesUint8ViewsAndStreamingUTF8State() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const encoder = new TextEncoder();
+                  const bytes = encoder.encode('A¢');
+                  const target = new Uint8Array(4);
+                  const into = encoder.encodeInto('A¢€', target);
+                  const emoji = encoder.encodeInto('😀', new Uint8Array(4));
+                  const decoder = new TextDecoder('UTF8');
+                  const bom = decoder.decode(new Uint8Array([239, 187, 191, 65]));
+                  const first = decoder.decode(new Uint8Array([226, 130]), { stream: true });
+                  const second = decoder.decode(new Uint8Array([172]));
+                  const incomplete = new TextDecoder().decode(new Uint8Array([226, 130]));
+                  const offset = new Uint8Array([0, 66, 0]).subarray(1, 2);
+                  let fatal = false;
+                  try { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([255])); }
+                  catch (error) { fatal = error instanceof TypeError; }
+                  let receiver = false;
+                  try { TextDecoder.prototype.decode.call({}); }
+                  catch (error) { receiver = error instanceof TypeError; }
+                  const mutated = decoder.decode(offset, { get stream() { offset[0] = 67; return false; } });
+                  document.title = [encoder.encoding, bytes[0], bytes[1], bytes[2],
+                    into.read, into.written, emoji.read, emoji.written, target[0], target[1], target[2], bom,
+                    first.length, second, incomplete.length, mutated, fatal, receiver].join('|');
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "utf-8|65|194|162|2|3|2|4|65|194|162|A|0|€|1|C|true|true")
+    }
+
+    @Test func textDecoderLabelsUseASCIIWhitespace() async throws {
+        let page = Page(
+            html: #"""
+                <script>
+                  document.title = ['unicode11utf8', '\tUnicode20UTF8\r', ' X-unicode20utf8\f',
+                                    'unicode-1-1-utf-8', '\vutf8', 'utf-8\u00a0', 'utf-16'].map(label => {
+                    try { return new TextDecoder(label).encoding; }
+                    catch (error) { return error.name; }
+                  }).join('|');
+                </script>
+                """#,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "utf-8|utf-8|utf-8|utf-8|RangeError|RangeError|RangeError")
+    }
+
+    @Test func encodingSeesAnEmptyViewAfterTransferDuringOptionConversion() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const view = new Uint8Array([65]);
+                  const text = new TextDecoder().decode(view, { get stream() {
+                    structuredClone(view.buffer, {transfer: [view.buffer]});
+                    return false;
+                  }});
+                  const {read, written} = new TextEncoder().encodeInto('x', view);
+                  document.title = [text.length, read, written].join(',');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "0,0,0")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func malformedUTF8ConsumesOnlyTheValidPrefixAndResetsAfterFatalErrors() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const decoder = new TextDecoder();
+                  const stream = {stream: true};
+                  const prefix = decoder.decode(new Uint8Array([0xf0, 0x91]), stream);
+                  const broken = decoder.decode(new Uint8Array([65, 0xed, 0xa0]), stream);
+                  const bom = new Uint8Array([0xef, 0xbb, 0xbf]);
+                  const tail = decoder.decode(bom);
+                  const truncated = decoder.decode(new Uint8Array([0xe1, 66]));
+                  const afterError = decoder.decode(new Uint8Array([0xff, 0xef, 0xbb, 0xbf]));
+                  const fatal = new TextDecoder('utf-8', {fatal: true});
+                  fatal.decode(bom, stream);
+                  let errorName;
+                  try { fatal.decode(new Uint8Array([0xff]), stream); }
+                  catch (error) { errorName = error.name; }
+                  document.title = [prefix, broken, tail.length, truncated, afterError.length,
+                                    errorName, fatal.decode(bom).length].join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "|�A��|1|�B|2|TypeError|0")
+    }
+
     @Test func domExceptionsExposeTheirWebIDLIdentity() async throws {
         let page = Page(
             html: """
@@ -171,6 +375,32 @@ import Web
             page.title
                 == "rgb(1, 2, 3):rgb(0, 128, 0):rgb(0, 0, 255):calm:sharp:rgb(255, 0, 0):warm:rgb(255, 0, 0)"
         )
+    }
+
+    @Test func computedFontWeightTracksTheParentWithoutRepeatingRelativeSteps() async throws {
+        let page = Page(
+            html: """
+                <section><span style="font-weight: bolder"><i></i></span></section>
+                <script>
+                  const parent = document.querySelector('section');
+                  const child = document.querySelector('span');
+                  const descendant = getComputedStyle(document.querySelector('i'));
+                  const read = () => [getComputedStyle(parent).fontWeight,
+                    getComputedStyle(child).getPropertyValue('font-weight'), descendant.fontWeight].join('/');
+                  const initial = read();
+                  parent.style.fontWeight = 'bold';
+                  const heavier = read();
+                  child.style.fontWeight = 'lighter';
+                  document.title = [initial, heavier, child.style.fontWeight, read()].join('|');
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "400/700/700|700/900/900|lighter|700/400/400")
     }
 
     @Test func computedStyleSerializesWhiteSpaceAndFloatAfterSiblingRemoval() async throws {

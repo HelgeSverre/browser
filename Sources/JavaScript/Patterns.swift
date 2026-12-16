@@ -39,6 +39,10 @@ extension JSInterpreter {
     func getIterator(_ value: JSValue) throws -> JSIteratorRecord {
         if JSInterpreter.isNullish(value) { throw JSError.type("\(value.description) is not iterable") }
         let method = try getValue(value, .symbol(symbols.iterator))
+        return try getIterator(value, method: method)
+    }
+
+    func getIterator(_ value: JSValue, method: JSValue) throws -> JSIteratorRecord {
         guard JSInterpreter.isCallable(method) else { throw JSError.type("value is not iterable") }
         guard case .object(let iterator) = try call(method, this: value, []) else {
             throw JSError.type("an iterator must be an object")
