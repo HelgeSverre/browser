@@ -7,10 +7,12 @@ import Foundation
 struct JSSyntaxFailure: Error, Equatable {
     let message: String
     let unsupported: Bool
+    var atEndOfInput: Bool
 
-    init(_ message: String, unsupported: Bool = false) {
+    init(_ message: String, unsupported: Bool = false, atEndOfInput: Bool = false) {
         self.message = message
         self.unsupported = unsupported
+        self.atEndOfInput = atEndOfInput
     }
 
     static func unsupported(_ feature: String) -> JSSyntaxFailure {
@@ -153,7 +155,7 @@ final class JSLexer {
                     if JSLexer.isLineTerminator(scalars[index]) { sawNewline = true }
                     index += 1
                 }
-                guard closed else { throw JSSyntaxFailure("unterminated comment") }
+                guard closed else { throw JSSyntaxFailure("unterminated comment", atEndOfInput: true) }
             } else {
                 break
             }
@@ -426,7 +428,7 @@ final class JSLexer {
                 index += 1
             }
         }
-        throw JSSyntaxFailure("unterminated template literal")
+        throw JSSyntaxFailure("unterminated template literal", atEndOfInput: true)
     }
 
     /// Advances past the `}` that closes the interpolation whose expression starts at `index`.
@@ -450,7 +452,7 @@ final class JSLexer {
             default: index += 1
             }
         }
-        throw JSSyntaxFailure("unterminated template interpolation")
+        throw JSSyntaxFailure("unterminated template interpolation", atEndOfInput: true)
     }
 
     /// Splits the raw text of a template literal into cooked strings and interpolated expression sources.

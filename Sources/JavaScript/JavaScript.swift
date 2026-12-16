@@ -155,6 +155,33 @@ public final class JSContext {
         try perform { try interpreter.run(try interpreter.parse(source)) }
     }
 
+    /// Parse without instantiating declarations or executing any statements.
+    package func checkSyntax(_ source: String) throws {
+        _ = try perform { try interpreter.parse(source) }
+    }
+
+    /// A nil result requests more source. A completed program can return JavaScript undefined.
+    package func evaluateInput(_ source: String) throws -> JSValue? {
+        try perform {
+            let program: JSProgramNode
+            do { program = try interpreter.parse(source) }
+            catch let failure as JSSyntaxFailure where failure.atEndOfInput { return nil }
+            return try interpreter.run(program)
+        }
+    }
+
+    /// Creates a native Array, preserving the element values without interpolating source text.
+    package func makeArray(_ elements: [JSValue]) throws -> JSValue {
+        try requireLive()
+        for value in elements {
+            if case .object(let object) = value, let realm = object.realm, realm !== interpreter.realm {
+                throw JSError.type("array element belongs to a different context")
+            }
+            interpreter.realm.adopt(value)
+        }
+        return .object(interpreter.makeArray(elements))
+    }
+
     /// The host may perform a checkpoint after unwinding the outermost callback.
     package var isExecuting: Bool { interpreter.activations != 0 }
 

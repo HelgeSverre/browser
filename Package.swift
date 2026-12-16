@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .executable(name: "Browser", targets: ["Browser"]),
+        .executable(name: "js", targets: ["JavaScriptShell"]),
         .executable(name: "Snapshot", targets: ["Snapshot"]),
         .executable(name: "SpecGen", targets: ["SpecGen"]),
     ],
@@ -28,9 +29,14 @@ let package = Package(
             "DOM", "HTML", "CSS", "JavaScript", "Networking", "Layout", "Graphics",
         ]),
         .executableTarget(name: "Browser", dependencies: ["Web", "Rendering", "Networking", "Layout", "DOM"]),
+        .executableTarget(
+            name: "JavaScriptShell", dependencies: ["Commands", "JavaScript", "JavaScriptTesting"],
+            resources: [.copy("../../VERSION")]
+        ),
         .executableTarget(name: "Snapshot", dependencies: ["Web", "Layout", "Rendering", "PixelTest"]),
         .executableTarget(name: "SpecGen"),
         .testTarget(name: "CommandsTests", dependencies: ["Commands"]),
+        .testTarget(name: "JavaScriptShellTests", dependencies: ["JavaScriptShell"]),
         .testTarget(name: "HTMLTests", dependencies: ["HTML", "DOM"]),
         .testTarget(name: "CSSTests", dependencies: ["CSS", "DOM"]),
         .testTarget(

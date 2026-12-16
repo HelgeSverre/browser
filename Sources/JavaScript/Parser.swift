@@ -183,7 +183,12 @@ final class JSParser {
         let top = BlockState(isFunctionTop: true)
         state.blocks = [top]
         let program = JSProgramNode()
-        program.body = try statementList(directives: true) { $0 == .eof }
+        do {
+            program.body = try statementList(directives: true) { $0 == .eof }
+        } catch var failure as JSSyntaxFailure where current.kind == .eof && !failure.unsupported {
+            failure.atEndOfInput = true
+            throw failure
+        }
         try checkDeferredErrors()
         program.strict = state.strict
         program.varNames = state.varNames
