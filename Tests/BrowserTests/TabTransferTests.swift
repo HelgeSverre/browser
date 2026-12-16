@@ -309,6 +309,7 @@ extension ViewportTests {
             guard handed == 2 else { return }
             pictured = preview.isShown ? preview.frame : nil
             isLoadingPictured = preview.item.isLoading && preview.item.title == tab.title
+            #expect(preview.item.progress == tab.progress.fraction)
             isOutOfSight = strip.item(for: tab.id)?.isHidden
             // The picture is decoration: nothing of it reaches assistive technology, and the strip
             // still lists the tab.
