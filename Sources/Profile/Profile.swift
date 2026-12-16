@@ -66,6 +66,12 @@ public enum ProfileLocation: Sendable, Equatable {
         return store
     }
 
+    /// Called on the main actor when a store's write fails and remains unsaved.
+    public var onWriteFailure: (@MainActor () -> Void)? {
+        get { files?.onWriteFailure }
+        set { files?.onWriteFailure = newValue }
+    }
+
     /// Writes every store's unsaved changes now. The browser calls this before quitting.
     public func flush() {
         for store in stores.values {
