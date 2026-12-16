@@ -212,16 +212,17 @@ extension ViewportTests {
         }
         let size = content.bounds.size
         let top = window.stripHeight + ChromeLayout.toolbarHeight + 1
-        try #require(size.width == 1280)
+        // The host's screen decides how wide the window is, so the page's share is what is left.
+        try #require(size.width > 600)
         #expect(panel.superview == nil)
 
         browser.profile.settings.update { $0.bookmarksPosition = .side }
         #expect(controller.bookmarksPosition == .side)
         #expect(regions() == ["tab-strip", "toolbar", "bookmarks-panel", "page-container"])
         #expect(controller.bookmarks.bar.superview == nil)
-        // The panel is 236 wide under the rule, and the page takes the 1044 beside it.
+        // The panel is 236 wide under the rule, and the page takes the rest beside it.
         #expect(panel.frame == CGRect(x: 0, y: top, width: 236, height: size.height - top))
-        #expect(pages.frame == CGRect(x: 236, y: top, width: 1044, height: size.height - top))
+        #expect(pages.frame == CGRect(x: 236, y: top, width: size.width - 236, height: size.height - top))
         #expect(tab.viewport.frame.size == pages.frame.size)
 
         // The heading starts 16 in and 12 down, with its 22 point button at the other end; the
@@ -236,18 +237,18 @@ extension ViewportTests {
 
         // The stored width moves the page at once, inside the range the window allows.
         browser.profile.settings.update { $0.sidePanelWidth = 300 }
-        #expect(panel.frame.width == 300 && pages.frame.minX == 300 && pages.frame.width == 980)
+        #expect(panel.frame.width == 300 && pages.frame.minX == 300 && pages.frame.width == size.width - 300)
         browser.profile.settings.update { $0.sidePanelWidth = 20 }
-        #expect(panel.frame.width == 180 && pages.frame.width == 1100)
+        #expect(panel.frame.width == 180 && pages.frame.width == size.width - 180)
         browser.profile.settings.update { $0.sidePanelWidth = 4000 }
-        #expect(panel.frame.width == 480 && pages.frame.width == 800)
+        #expect(panel.frame.width == 480 && pages.frame.width == size.width - 480)
         browser.profile.settings.update { $0.sidePanelWidth = 236 }
 
         // Leaving the side gives the bar its place again and the page its width.
         browser.profile.settings.update { $0.bookmarksPosition = .bottom }
         #expect(panel.superview == nil)
         #expect(regions() == ["tab-strip", "toolbar", "page-container", "bookmarks-bar"])
-        #expect(pages.frame.minX == 0 && pages.frame.width == 1280)
+        #expect(pages.frame.minX == 0 && pages.frame.width == size.width)
     }
 
     @Test func theToolbarToggleAndTheSettingAgreeAndTheToggleReturnsToThePositionBefore() throws {

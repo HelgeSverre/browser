@@ -280,13 +280,15 @@ extension ViewportTests {
         for element in children(of: page) {
             #expect((element as? NSAccessibilityProtocol)?.accessibilityParent() as? NSView === page)
         }
-        // The corner grids are drawn at this width and are not in the tree.
-        #expect(window.window?.contentView?.frame.width == 1280)
-        #expect(page.frames?.motif != nil)
+        // The corner grids are drawn when the window is wide enough for them, which the host's
+        // screen decides, and are never in the tree.
+        let width = try #require(window.window?.contentView?.frame.width)
+        let drawn = width >= StartPageLayout.minimumMotifWidth
+        #expect((page.frames?.motif != nil) == drawn)
         func views(in view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + views(in: $0) } }
         let grids = views(in: page).compactMap { $0 as? DotGridView }
         #expect(grids.map(\.corner) == [.topRight, .bottomLeft])
-        #expect(grids.allSatisfy { !$0.isHidden && !$0.isAccessibilityElement() })
+        #expect(grids.allSatisfy { $0.isHidden != drawn && !$0.isAccessibilityElement() })
         func walk(_ element: NSObject) -> [NSObject] { children(of: element).flatMap { [$0] + walk($0) } }
         #expect(!walk(page).contains { $0 is DotGridView })
 
