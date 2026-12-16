@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings: Appearance</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 100%; min-height: 100vh; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px 40px; padding: 40px; background: {{t.page}}; color: {{t.text}}; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.35">
+<nav aria-label="Settings sections" style="flex: 1 1 200px; display: flex; flex-direction: column; gap: 2px">
+<h2 style="margin: 0 0 12px; padding: 0 10px; font-size: 15px; font-weight: 600">Settings</h2>
+<sc-for list="{{nav}}" as="n" hint-placeholder-count="7">
+<a href="#appearance" style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 8px; text-decoration: none; font-weight: {{n.weight}}; background: {{n.bg}}; color: {{n.fg}}">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{n.d}}"></path></svg>
+<span>{{n.label}}</span>
+</a>
+</sc-for>
+</nav>
+
+<main id="appearance" style="flex: 999 1 560px; min-width: 0; max-width: 720px; display: flex; flex-direction: column; gap: 28px">
+<h1 style="margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.01em">Appearance</h1>
+<sc-for list="{{sections}}" as="sec" hint-placeholder-count="3">
+<section style="display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{sec.muted}}">{{sec.title}}</h2>
+<div style="display: flex; flex-direction: column; border-radius: 12px; background: {{sec.card}}; box-shadow: inset 0 0 0 1px {{sec.border}}">
+<sc-for list="{{sec.rows}}" as="r" hint-placeholder-count="3">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; min-height: 60px; box-sizing: border-box; padding: 10px 16px; border-top: {{r.rule}}">
+<div style="flex: 1 1 240px; display: flex; flex-direction: column; gap: 2px">
+<span style="font-weight: 500">{{r.label}}</span>
+<span style="font-size: 12px; color: {{r.text2}}">{{r.help}}</span>
+</div>
+<sc-if value="{{r.isSeg}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: {{r.field}}; box-shadow: inset 0 0 0 1px {{r.border}}">
+<sc-for list="{{r.segs}}" as="s" hint-placeholder-count="3">
+<button aria-pressed="{{s.on}}" style="all: unset; height: 26px; padding: 0 12px; border-radius: 6px; cursor: pointer; font-weight: {{s.weight}}; background: {{s.bg}}; color: {{s.fg}}; box-shadow: {{s.ring}}">{{s.label}}</button>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{r.isHues}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; gap: 12px">
+<sc-for list="{{r.hues}}" as="h" hint-placeholder-count="6">
+<button aria-label="{{h.label}}" aria-pressed="{{h.on}}" style="all: unset; width: 20px; height: 20px; border-radius: 50%; cursor: pointer; background: {{h.bg}}; box-shadow: {{h.ring}}"></button>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{r.isSelect}}" hint-placeholder-val="{{false}}">
+<button style="all: unset; box-sizing: border-box; min-width: 180px; height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 10px; border-radius: 8px; cursor: pointer; background: {{r.field}}; box-shadow: inset 0 0 0 1px {{r.border}}">
+<span>{{r.value}}</span>
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+</button>
+</sc-if>
+<sc-if value="{{r.isOn}}" hint-placeholder-val="{{true}}">
+<button role="switch" aria-checked="true" aria-label="{{r.label}}" style="all: unset; width: 36px; height: 22px; box-sizing: border-box; border-radius: 11px; display: flex; align-items: center; justify-content: flex-end; padding: 0 2px; cursor: pointer; background: {{r.accent}}"><span style="width: 18px; height: 18px; border-radius: 50%; background: {{r.onAccent}}"></span></button>
+</sc-if>
+<sc-if value="{{r.isOff}}" hint-placeholder-val="{{false}}">
+<button role="switch" aria-checked="false" aria-label="{{r.label}}" style="all: unset; width: 36px; height: 22px; box-sizing: border-box; border-radius: 11px; display: flex; align-items: center; padding: 0 2px; cursor: pointer; background: {{r.track}}"><span style="width: 18px; height: 18px; border-radius: 50%; background: #FFFFFF"></span></button>
+</sc-if>
+</div>
+</sc-for>
+</div>
+</section>
+</sc-for>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const light = this.props.theme === 'light';
+    const t = light
+      ? { page: '#F3F4F6', surface: '#FFFFFF', card: '#FFFFFF', field: '#FBFBFC', border: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', accent: '#3457D5', onAccent: '#FFFFFF', hover: '#E1E3E8', track: '#B4B8C1' }
+      : { page: '#111214', surface: '#2B2D33', card: '#1C1D21', field: '#0F1012', border: '#34373E', text: '#ECEDEF', text2: '#B1B5BD', text3: '#8E939D', accent: '#7C9CFF', onAccent: '#0E1220', hover: '#26282D', track: '#4A4E57' };
+    const hues = light
+      ? [['Blue', '#3457D5'], ['Orange', '#B4530A'], ['Green', '#1F7A46'], ['Purple', '#7445C7'], ['Pink', '#B93A7A'], ['Teal', '#0F7480']]
+      : [['Blue', '#7C9CFF'], ['Orange', '#F2A65A'], ['Green', '#7DD3A0'], ['Purple', '#B79CFF'], ['Pink', '#F28DB8'], ['Teal', '#6FD0DA']];
+    const row = (label, help, kind, value) => Object.assign({}, t, {
+      label, help, value: value || '',
+      isSeg: kind === 'seg', isHues: kind === 'hues', isSelect: kind === 'select', isOn: kind === 'on', isOff: kind === 'off',
+      segs: ['Light', 'Dark', 'Match system'].map((label) => {
+        const on = label === (light ? 'Light' : 'Dark');
+        return {
+          label, on: on ? 'true' : 'false', weight: on ? 500 : 400,
+          bg: on ? t.surface : 'transparent', fg: on ? t.text : t.text2,
+          ring: on ? 'inset 0 0 0 1px ' + t.border : 'none',
+        };
+      }),
+      hues: hues.map((h, i) => ({
+        label: h[0] + ' accent', bg: h[1], on: i === 0 ? 'true' : 'false',
+        ring: i === 0 ? '0 0 0 2px ' + t.card + ', 0 0 0 4px ' + h[1] : 'none',
+      })),
+    });
+    const section = (title, rows) => ({
+      title, muted: t.text3, card: t.card, border: t.border,
+      rows: rows.map((r, i) => Object.assign(r, { rule: i ? '1px solid ' + t.border : 'none' })),
+    });
+    const nav = [
+      ['Appearance', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19'],
+      ['Tabs', 'M4 9h16v10H4zM4 9V5h7v4'],
+      ['Bookmarks', 'M7 4h10v16l-5-4-5 4z'],
+      ['Search', 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4'],
+      ['Privacy', 'M12 3l8 3v6c0 4.5-3.2 7.9-8 9-4.8-1.1-8-4.5-8-9V6z'],
+      ['Downloads', 'M12 4v11M7 11l5 5 5-5M5 20h14'],
+      ['History', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2'],
+    ];
+    return {
+      t,
+      nav: nav.map((n, i) => ({ label: n[0], d: n[1], bg: i ? 'transparent' : t.hover, fg: i ? t.text2 : t.text, weight: i ? 400 : 600 })),
+      sections: [
+        section('Theme', [
+          row('Colour mode', 'Applies to the window, menus and built-in pages.', 'seg'),
+          row('Accent colour', 'Used for focus rings, selection and primary buttons.', 'hues'),
+        ]),
+        section('Toolbar', [
+          row('Bookmarks position', 'Show bookmarks under the toolbar, in the side panel or along the bottom.', 'select', 'Top'),
+          row('Show the full address', 'Off shows only the site name until the field has focus.', 'on'),
+          row('Compact tabs', 'Shrink tabs to their icon when the tab strip is full.', 'off'),
+        ]),
+        section('Tab groups', [
+          row('Show group labels', 'Off shows a coloured line only.', 'on'),
+          row('New tab opens', 'Where a tab opened from a grouped tab goes.', 'select', 'In the same group'),
+        ]),
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

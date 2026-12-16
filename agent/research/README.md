@@ -18,6 +18,7 @@ The [brief](brief.md) separates data extraction, browser behavior and visual ver
 | [DOM events](dom-events.md), [callbacks](script-callbacks.md), [cookies](cookie-policy.md) and [network performance](network-performance.md) | Dispatch and navigation policies | Keep target state in DOM and cookie state in Networking | 🟡 host integration |
 | [WPT](wpt.md) | Upstream assertions and reftests | Track supported and skipped cases separately | 🟢 |
 | [Chrome](chrome.md) | Versioned captures | Fixed viewport and assets, then live smoke | 🟢 capture, 🟡 live reproducibility |
+| [Shell](shell.md) and its [design kit](../design/shell-kit) | Tokens, component metrics and window layouts | Keep the interface kit, tab model and profile store out of the engine | 🟢 plan, 🟡 title bar behaviour |
 
 ## Decisions
 

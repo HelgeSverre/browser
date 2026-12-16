@@ -1,0 +1,31 @@
+{
+  "v": 3,
+  "createdOnFiles": { "v": 1, "at": "2026-12-16T12:00:00Z" },
+  "title": "Browser shell design kit",
+  "launch": { "view": "canvas" },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": { "x": 0, "y": 0, "w": 1280, "h": 800, "title": "Window · dark", "expand": "fill", "radius": 10 },
+    "ShellLight.dc.html": { "x": 1360, "y": 0, "w": 1280, "h": 800, "title": "Window · light", "expand": "fill", "radius": 10 },
+    "ShellSide.dc.html": { "x": 0, "y": 1300, "w": 1280, "h": 800, "title": "Bookmarks side · folder open", "expand": "fill", "radius": 10 },
+    "ShellBottom.dc.html": { "x": 1360, "y": 1300, "w": 1280, "h": 800, "title": "Bookmarks bottom", "expand": "fill", "radius": 10 },
+    "FolderTop.dc.html": { "x": 2720, "y": 1300, "w": 1280, "h": 800, "title": "Bookmarks top · folder open", "expand": "fill", "radius": 10 },
+    "FolderBottom.dc.html": { "x": 4080, "y": 1300, "w": 1280, "h": 800, "title": "Bookmarks bottom · folder open", "expand": "fill", "radius": 10 },
+    "ShellEmpty.dc.html": { "x": 5440, "y": 1300, "w": 1280, "h": 800, "title": "Empty state · bookmarks top", "expand": "fill", "radius": 10 },
+    "ShellEmptySide.dc.html": { "x": 6800, "y": 1300, "w": 1280, "h": 800, "title": "Empty state · bookmarks side", "expand": "fill", "radius": 10 },
+    "Tabs.dc.html": { "x": 0, "y": 2600, "w": 1280, "h": 720, "title": "Tabs, groups, bookmark items" },
+    "Menus.dc.html": { "x": 1360, "y": 2600, "w": 1360, "h": 820, "title": "Menus, dropdowns, suggestions" },
+    "Controls.dc.html": { "x": 2800, "y": 2600, "w": 1360, "h": 560, "title": "Controls" },
+    "Tokens.dc.html": { "x": 4240, "y": 2600, "w": 1280, "h": 800, "title": "Tokens" },
+    "Settings.dc.html": { "x": 0, "y": 3940, "w": 1280, "h": 860, "title": "Settings · dark", "expand": "fill" },
+    "SettingsLight.dc.html": { "x": 1360, "y": 3940, "w": 1280, "h": 860, "title": "Settings · light", "expand": "fill" }
+  },
+  "order": ["Main.dc.html", "ShellLight.dc.html", "ShellSide.dc.html", "ShellBottom.dc.html", "FolderTop.dc.html", "FolderBottom.dc.html", "ShellEmpty.dc.html", "ShellEmptySide.dc.html", "Tabs.dc.html", "Menus.dc.html", "Controls.dc.html", "Tokens.dc.html", "Settings.dc.html", "SettingsLight.dc.html"],
+  "notes": {
+    "t-settings": { "x": 0, "y": 3640, "text": "Settings", "kind": "title1", "maxW": 2640 },
+    "t-kit": { "x": 0, "y": 2300, "text": "Components and tokens", "kind": "title1", "maxW": 5600 },
+    "t-marks": { "x": 0, "y": 1000, "text": "Bookmarks: placement, open folders, empty states", "kind": "title1", "maxW": 8080 },
+    "t-window": { "x": 0, "y": -300, "text": "Browser window", "kind": "title1", "maxW": 2640 }
+  },
+  "designSystems": []
+}

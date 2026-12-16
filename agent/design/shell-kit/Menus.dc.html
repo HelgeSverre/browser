@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Menus, dropdowns and address suggestions</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1360px; height: 820px; box-sizing: border-box; display: flex; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.3">
+<sc-for list="{{themes}}" as="th" hint-placeholder-count="2">
+<section style="flex: 1; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; padding: 28px; background: {{th.window}}; color: {{th.text}}">
+<h1 style="margin: 0; font-size: 15px; font-weight: 600">{{th.name}}</h1>
+
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Window menu</h2>
+<div role="menu" style="display: flex; flex-direction: column; padding: 6px; border-radius: 10px; background: {{th.raised}}; box-shadow: {{th.pop}}">
+<sc-for list="{{th.appMenu}}" as="m" hint-placeholder-count="10">
+<sc-if value="{{m.sep}}" hint-placeholder-val="{{false}}"><div style="height: 1px; margin: 4px 10px; background: {{m.rule}}"></div></sc-if>
+<sc-if value="{{m.item}}" hint-placeholder-val="{{true}}">
+<div style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 6px; background: {{m.bg}}; color: {{m.fg}}">
+<span style="flex: 1">{{m.label}}</span>
+<span style="font-size: 12px; color: {{m.sc}}">{{m.shortcut}}</span>
+<sc-if value="{{m.sub}}" hint-placeholder-val="{{false}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></sc-if>
+</div>
+</sc-if>
+</sc-for>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Tab context menu</h2>
+<div role="menu" style="display: flex; flex-direction: column; padding: 6px; border-radius: 10px; background: {{th.raised}}; box-shadow: {{th.pop}}">
+<sc-for list="{{th.tabMenu}}" as="m" hint-placeholder-count="8">
+<sc-if value="{{m.sep}}" hint-placeholder-val="{{false}}"><div style="height: 1px; margin: 4px 10px; background: {{m.rule}}"></div></sc-if>
+<sc-if value="{{m.item}}" hint-placeholder-val="{{true}}">
+<div style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 6px; background: {{m.bg}}; color: {{m.fg}}">
+<span style="flex: 1">{{m.label}}</span>
+<span style="font-size: 12px; color: {{m.sc}}">{{m.shortcut}}</span>
+<sc-if value="{{m.sub}}" hint-placeholder-val="{{false}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></sc-if>
+</div>
+</sc-if>
+</sc-for>
+</div>
+
+<h2 style="margin: 12px 0 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Dropdown, open</h2>
+<div style="display: flex; align-items: center; justify-content: space-between; height: 30px; padding: 0 10px; border-radius: 8px; background: {{th.field}}; box-shadow: {{th.focus}}">
+<span>Top</span>
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+</div>
+<div role="listbox" aria-label="Bookmarks position" style="display: flex; flex-direction: column; padding: 6px; border-radius: 10px; background: {{th.raised}}; box-shadow: {{th.pop}}">
+<sc-for list="{{th.options}}" as="o" hint-placeholder-count="4">
+<div style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 6px; background: {{o.bg}}; color: {{o.fg}}">
+<span style="width: 14px; height: 14px; display: grid; place-items: center"><sc-if value="{{o.check}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Selected"><path d="M5 12l5 5 9-10"></path></svg></sc-if></span>
+<span>{{o.label}}</span>
+</div>
+</sc-for>
+</div>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Address field, focused, with suggestions</h2>
+<div style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 9px; background: {{th.field}}; box-shadow: {{th.focus}}">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg>
+<span>grid</span>
+</div>
+<div role="listbox" aria-label="Suggestions" style="display: flex; flex-direction: column; padding: 6px; border-radius: 10px; background: {{th.raised}}; box-shadow: {{th.pop}}">
+<sc-for list="{{th.sugg}}" as="s" hint-placeholder-count="3">
+<div style="display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 10px; border-radius: 6px; background: {{s.bg}}; color: {{s.fg}}">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{s.d}}"></path></svg>
+<span style="flex: none">{{s.title}}</span>
+<span style="flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: {{s.sub}}">{{s.url}}</span>
+<span style="font-size: 11.5px; color: {{s.sub}}">{{s.kind}}</span>
+</div>
+</sc-for>
+</div>
+</div>
+</section>
+</sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":820}}'>
+class Component extends DCLogic {
+  theme(name) {
+    const light = name === 'Light';
+    const t = light
+      ? { window: '#E8E9EC', raised: '#FFFFFF', field: '#FBFBFC', border: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', accent: '#3457D5', onAccent: '#FFFFFF', pop: '0 0 0 1px #CFD2D8, 0 12px 32px rgba(20, 22, 28, 0.16)' }
+      : { window: '#18191C', raised: '#2B2D33', field: '#0F1012', border: '#3D4048', text: '#ECEDEF', text2: '#B1B5BD', text3: '#8E939D', accent: '#7C9CFF', onAccent: '#0E1220', pop: '0 0 0 1px #3D4048, 0 12px 32px rgba(0, 0, 0, 0.45)' };
+    const sub3 = light ? '#5F636B' : '#A4A8B1';
+    const item = (label, shortcut, o) => Object.assign({
+      item: true, sep: false, label, shortcut: shortcut || '', sub: false,
+      bg: 'transparent', fg: t.text, sc: sub3,
+    }, o);
+    const hot = { bg: t.accent, fg: t.onAccent, sc: t.onAccent };
+    const sep = () => ({ sep: true, item: false, rule: t.border });
+    const option = (label, check, active) => ({ label, check, bg: active ? t.accent : 'transparent', fg: active ? t.onAccent : t.text });
+    const sugg = (title, url, kind, d, active) => ({
+      title, url, kind, d, bg: active ? t.accent : 'transparent', fg: active ? t.onAccent : t.text, sub: active ? t.onAccent : sub3,
+    });
+    return Object.assign({ name, focus: 'inset 0 0 0 1px ' + t.accent + ', 0 0 0 3px ' + (light ? 'rgba(52, 87, 213, 0.25)' : 'rgba(124, 156, 255, 0.3)') }, t, {
+      appMenu: [
+        item('New tab', '⌘T'), item('New window', '⌘N'), item('New tab group', '⌥⌘G'), sep(),
+        item('Bookmarks', '', Object.assign({ sub: true }, hot)), item('History', '⌘Y'), item('Downloads', '⌥⌘L'), sep(),
+        item('Find in page', '⌘F'), item('Zoom', '100%', { sub: true }), sep(),
+        item('Settings', '⌘,'),
+      ],
+      tabMenu: [
+        item('Reload tab', '⌘R'), item('Duplicate tab'), item('Pin tab'), item('Add to group', '', { sub: true }), item('Move to new window'), sep(),
+        item('Close tab', '⌘W'), item('Close other tabs'),
+      ],
+      options: [option('Top', true, true), option('Side panel', false), option('Bottom', false), option('Hidden', false)],
+      sugg: [
+        sugg('Grid layout draft', 'example.org/css/grid-layout', 'Open tab', 'M4 9h16v10H4zM4 9V5h7v4', true),
+        sugg('Grid layout', 'example.org/css/grid', 'Bookmark', 'M7 4h10v16l-5-4-5 4z'),
+        sugg('grid template areas', 'Search the web', 'Search', 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4'),
+      ],
+    });
+  }
+  renderVals() {
+    return { themes: [this.theme('Dark'), this.theme('Light')] };
+  }
+}
+</script>
+</body>
+</html>
