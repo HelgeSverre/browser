@@ -84,14 +84,46 @@ extension InternalPage.SettingsSection {
         case .appearance: .appearance
         case .tabs: .tabs
         case .bookmarks: .bookmark
+        case .search: .search
         case .history: .history
         case .downloads: .download
         }
     }
 }
 
+/// Reads the search address typed in settings: a template whose `%s` the address field replaces with
+/// the text it searches for. No address is shipped, so search stays off until the user gives one.
+enum SearchAddressInput {
+    enum Reading: Equatable {
+        /// The template to save; nil turns search off.
+        case valid(String?)
+        /// Why the text is refused, as the field shows it.
+        case invalid(String)
+    }
+
+    static let missingQuery = "Include %s where the search text goes."
+    static let notWebAddress = "Enter a web address."
+
+    /// Empty text turns search off. Any other text must hold `%s` and be a template the address field
+    /// searches with. Text without a scheme is read over https, as the field reads a bare host.
+    static func read(_ text: String) -> Reading {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return .valid(nil) }
+        guard typed.contains("%s") else { return .invalid(missingQuery) }
+        let template = typed.contains("://") ? typed : "https://" + typed
+        guard case .search = AddressInput.resolve(probe, searchTemplate: template) else {
+            return .invalid(notWebAddress)
+        }
+        return .valid(template)
+    }
+
+    /// Words that are never an address, so the field searches for them whenever it can.
+    private static let probe = "search words"
+}
+
 /// The settings page of a tab: the sections on the left, and the shown section's settings in cards.
-/// A control changes the profile's settings at once, and a change made anywhere else moves the control.
+/// A control changes the profile's settings at once, the search address once it is committed, and a
+/// change made anywhere else moves the control.
 @MainActor
 final class SettingsPage: NSView {
     let section: InternalPage.SettingsSection
@@ -251,6 +283,8 @@ final class SettingsPage: NSView {
                     ]
                 )
             ]
+        case .search:
+            [("Search engine", [searchAddress()])]
         case .history:
             [("Saved visits", [historyRow(history)])]
         }
@@ -284,15 +318,17 @@ final class SettingsPage: NSView {
     }
 
     /// A row whose control Tab reaches, and that shows the stored value through `update`.
+    /// - Parameter keyView: Where Tab stops in the control, when that is a view inside it.
     private func row(
         _ title: String,
         help: String,
         identifier: String,
         control: NSView,
+        keyView: NSView? = nil,
         update: @escaping (Settings) -> Void
     ) -> SettingsRow {
         control.automationIdentifier = identifier
-        controls.append((control as? TextField)?.editor ?? control)
+        controls.append(keyView ?? control)
         updates.append(update)
         return SettingsRow(title, help: help, accessory: control)
     }
@@ -338,7 +374,8 @@ final class SettingsPage: NSView {
             title,
             help: "Enter a folder path, or clear it to use Downloads.",
             identifier: "setting-download-folder",
-            control: field
+            control: FieldColumn(field),
+            keyView: field.editor
         ) { settings in
             if !field.isFocused {
                 field.text = settings.downloadDirectory.path
@@ -415,6 +452,72 @@ final class SettingsPage: NSView {
             identifier: "setting-accent",
             control: control
         ) { control.selected = ThemeBridge.hue($0.accent) }
+    }
+
+    /// The search address. What the user types is judged when it is committed with Return or by
+    /// leaving the field: a valid address is saved, empty text turns search off, and anything else
+    /// marks the field and leaves the setting alone. Escape puts the saved address back.
+    private func searchAddress() -> SettingsRow {
+        let title = "Search address"
+        let field = TextField(
+            store.value.searchTemplate ?? "",
+            placeholder: "search.example/?q=%s",
+            label: title
+        )
+        field.onCommand = { [weak self, weak field] command in
+            guard let self, let field else { return false }
+            switch command {
+            case .commit: commitSearchAddress(in: field)
+            case .cancel: display(store.value.searchTemplate, in: field)
+            case .moveUp, .moveDown: return false
+            }
+            return true
+        }
+        field.onFocusChange = { [weak self, weak field] isFocused in
+            guard let self, let field, !isFocused else { return }
+            commitSearchAddress(in: field)
+        }
+        // Typing takes the complaint away; the next commit judges the new text.
+        field.onChange = { [weak self, weak field] _ in
+            guard let self, let field else { return }
+            mark(field, nil)
+        }
+        return row(
+            title,
+            help: "%s is replaced by what you type in the address field. Leave it empty to turn search "
+                + "suggestions off.",
+            identifier: "setting-search-address",
+            control: FieldColumn(field),
+            keyView: field.editor
+        ) { [weak self, weak field] settings in
+            // A change made elsewhere shows, unless the user is typing here.
+            guard let self, let field, !field.isFocused else { return }
+            display(settings.searchTemplate, in: field)
+        }
+    }
+
+    private func commitSearchAddress(in field: TextField) {
+        switch SearchAddressInput.read(field.text) {
+        case .valid(let template):
+            store.update { $0.searchTemplate = template }
+            display(template, in: field)
+        case .invalid(let message):
+            mark(field, message)
+        }
+    }
+
+    /// Show a saved address, which leaves the field nothing to complain about.
+    private func display(_ template: String?, in field: TextField) {
+        let text = template ?? ""
+        if field.text != text { field.text = text }
+        mark(field, nil)
+    }
+
+    /// Set or clear the field's complaint. Its row grows and shrinks with the message under it.
+    private func mark(_ field: TextField, _ message: String?) {
+        guard field.invalidMessage != message else { return }
+        field.invalidMessage = message
+        needsLayout = true
     }
 
     // MARK: Keyboard
@@ -498,6 +601,40 @@ final class SettingsPage: NSView {
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
     override func accessibilityLabel() -> String? { InternalPage.settings(section).title }
     override func accessibilityChildren() -> [Any]? { [navigation, scroll] }
+}
+
+/// A text field at the width a settings row gives a long value, so a whole search address shows,
+/// its `%s` at the end included. It is not an element of its own: assistive technology meets the
+/// field, which also carries the identifier.
+@MainActor
+private final class FieldColumn: NSView {
+    static let width: CGFloat = 300
+
+    let field: TextField
+
+    init(_ field: TextField) {
+        self.field = field
+        super.init(frame: .zero)
+        addSubview(field)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: Self.width, height: field.intrinsicContentSize.height)
+    }
+    override var fittingSize: NSSize { intrinsicContentSize }
+
+    override func layout() {
+        super.layout()
+        field.frame = bounds
+    }
+
+    override func setAccessibilityIdentifier(_ identifier: String?) {
+        field.setAccessibilityIdentifier(identifier)
+    }
+    override func accessibilityIdentifier() -> String { field.accessibilityIdentifier() }
 }
 
 /// The scrolling content: the section's title, then a header and a card for each group of settings.

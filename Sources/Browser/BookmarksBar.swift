@@ -504,6 +504,7 @@ final class BookmarksBar: NSView {
 
     // MARK: Pointer
 
+    /// A right click or a control-click, which the window hands here from the items too.
     override func rightMouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         let hit = items.prefix(visibleCount).first { $0.view.frame.contains(point) }
@@ -525,6 +526,8 @@ final class BookmarksBar: NSView {
         return children
     }
 }
+
+extension BookmarksBar: ContextMenuHost {}
 
 /// The lists that open from the bar: a folder's content, or the items that did not fit. A folder
 /// inside a list opens beside its row, in a list of its own.

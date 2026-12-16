@@ -5,9 +5,9 @@ import Interface
 /// empty compact toolbar gives the title bar its height and keeps the lights centred in it.
 @MainActor
 final class ChromeWindow: NSWindow {
-    /// Receives right clicks inside its bounds, and with them presses of the other buttons and
-    /// scrolling. The toolbar view over the title bar swallows right clicks before any content view
-    /// is asked, so none of these is left to it.
+    /// Receives right clicks and control-clicks inside its bounds, and with them presses of the other
+    /// buttons and scrolling. The toolbar view over the title bar swallows right clicks before any
+    /// content view is asked, so none of these is left to it.
     weak var rightClickTarget: NSView?
     private var windowedStripHeight: CGFloat = 0
 
@@ -23,19 +23,35 @@ final class ChromeWindow: NSWindow {
             super.sendEvent(event)
             return
         }
-        if [.rightMouseDown, .otherMouseDown, .scrollWheel].contains(event.type),
+        if [.rightMouseDown, .otherMouseDown, .scrollWheel].contains(event.type) || event.isControlClick,
             let target = rightClickTarget,
             !target.isHiddenOrHasHiddenAncestor,
             target.bounds.contains(target.convert(event.locationInWindow, from: nil))
         {
             switch event.type {
-            case .rightMouseDown: target.rightMouseDown(with: event)
             case .otherMouseDown: target.otherMouseDown(with: event)
-            default: target.scrollWheel(with: event)
+            case .scrollWheel: target.scrollWheel(with: event)
+            default: target.rightMouseDown(with: event)
             }
             return
         }
+        if event.type == .rightMouseDown || event.isControlClick,
+            let host = contextMenuHost(at: event.locationInWindow)
+        {
+            host.rightMouseDown(with: event)
+            return
+        }
         super.sendEvent(event)
+    }
+
+    /// The view under a point, or the nearest view around it, that opens a context menu. AppKit asks
+    /// only the view under the pointer for a menu on a control-click, and a kit item there takes the
+    /// click as a press, so the window hands the click on itself.
+    private func contextMenuHost(at point: NSPoint) -> NSView? {
+        guard let content = contentView else { return nil }
+        var view = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+        while let current = view, !(current is ContextMenuHost) { view = current.superview }
+        return view
     }
 
     var isFullScreen: Bool { styleMask.contains(.fullScreen) }
@@ -55,6 +71,16 @@ final class ChromeWindow: NSWindow {
         }
         return container.convert(zoom.frame, to: nil).maxX + WindowChrome.spaceAfterButtons
     }
+}
+
+/// A view that opens its context menu from `rightMouseDown(with:)`. The window gives it the right
+/// clicks and the control-clicks made over it and over everything inside it.
+@MainActor
+protocol ContextMenuHost: NSView {}
+
+extension NSEvent {
+    /// A press of the left button with Control held, which macOS treats as a right click.
+    var isControlClick: Bool { type == .leftMouseDown && modifierFlags.contains(.control) }
 }
 
 @MainActor
