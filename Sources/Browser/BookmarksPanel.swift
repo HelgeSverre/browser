@@ -177,9 +177,8 @@ final class BookmarksPanel: NSView {
         setAccessibilityIdentifier("bookmarks-panel")
         addFolder.setAccessibilityIdentifier("bookmarks-add-folder")
         tree.setAccessibilityIdentifier("bookmarks-tree")
-        // The panel lists the tree itself, without the views that scroll it.
+        // The views that scroll the tree are left out, so the tree is the panel's own child.
         for view in [scroller, scroller.contentView, rows] { view.setAccessibilityElement(false) }
-        tree.setAccessibilityParent(self)
 
         addFolder.onPress = { [weak self] in
             guard let self else { return }
