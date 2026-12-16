@@ -234,11 +234,13 @@ public final class Node: DOMEventTarget {
         }
     }
 
+    package static func isValidAttributeName(_ name: String) -> Bool {
+        !name.isEmpty && !name.utf8.contains(where: { $0 == 61 || Self.invalidNameByte($0) })
+    }
+
     @discardableResult
     package func setAttribute(_ name: String, value: String) -> Bool {
-        guard !name.isEmpty, !name.utf8.contains(where: { $0 == 61 || Self.invalidNameByte($0) }) else {
-            return false
-        }
+        guard Self.isValidAttributeName(name) else { return false }
         let key = name.asciiLowercased
         let oldValue = attributes[key]
         attributeList[key] = value

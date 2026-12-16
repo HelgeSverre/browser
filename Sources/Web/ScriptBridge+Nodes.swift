@@ -158,7 +158,7 @@ extension ScriptBridge {
         }
     }
 
-    private func attributeName(from arguments: [JSValue]) throws -> String {
+    func attributeName(from arguments: [JSValue]) throws -> String {
         guard let name = arguments.first else { throw JSError.type("Missing attribute name") }
         return try context.string(name)
     }

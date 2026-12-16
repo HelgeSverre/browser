@@ -51,6 +51,7 @@ import Testing
         try bridge.evaluate(
             """
             new MutationObserver(() => {}).observe(document.body, { childList: true });
+            document.body.attributes;
             document.body.append("pending");
             """
         )
