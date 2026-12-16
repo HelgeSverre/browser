@@ -24,6 +24,7 @@ final class ScriptBridge {
     let authorSheets: DocumentStyleSheets
     let timers: DocumentTimers
     let fetches = DocumentFetches()
+    var workers: WorkerHost?
     var policy: ScriptPolicy
     private enum JobContinuation {
         case ready
@@ -73,7 +74,8 @@ final class ScriptBridge {
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         focus: DocumentFocus,
         viewportWidth: Double,
-        computedStyle: @escaping (Node) -> [String: String]
+        computedStyle: @escaping (Node) -> [String: String],
+        workerScriptLoader: WorkerScriptLoader? = nil
     ) {
         self.policy = policy
         timers = DocumentTimers(now: now)
@@ -108,6 +110,9 @@ final class ScriptBridge {
         installComputedStyle()
         installTimers()
         installFetch()
+        if let workerScriptLoader {
+            installWorkers(loader: workerScriptLoader, base: url)
+        }
         window.defineHostFunction("queueMicrotask") { [weak self] arguments in
             guard let self else { return .undefined }
             let callback = try context.callback(from: arguments.first ?? .undefined)
@@ -161,6 +166,7 @@ final class ScriptBridge {
     var nextTaskDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        if workers?.hasEvents == true { deadline = min(deadline ?? timers.now(), timers.now()) }
         switch continuation {
         case .none: return deadline
         case .ready: return timers.now()
@@ -176,6 +182,7 @@ final class ScriptBridge {
         // The host performs a checkpoint after each task. An immediate continuation
         // takes that turn before a timer, while a sustained chain lets timers run.
         if case .ready = continuation { return }
+        if try workers?.deliverNext() == true { return }
         if try !fetches.deliver(before: timers.nextDeadline, in: context) {
             try timers.runNext(in: context, window: window)
         }
@@ -216,6 +223,8 @@ final class ScriptBridge {
         continuation = nil
         timers.cancelAll()
         fetches.cancelAll()
+        workers?.close()
+        workers = nil
         context.invalidate()
         eventObjects.removeAllObjects()
         objects.removeAll()

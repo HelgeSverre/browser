@@ -14,6 +14,12 @@ package enum DedicatedWorkerTaskResult: Sendable, Equatable {
     case terminated
 }
 
+package enum DedicatedWorkerEvent: Sendable, Equatable {
+    case message(JSStructuredClone)
+    case messageError
+    case scriptError(JSError)
+}
+
 /// Resource bounds for an isolated worker realm and its host task queue.
 package struct DedicatedWorkerLimits: Sendable, Equatable {
     package var execution: JSExecutionLimits
@@ -38,8 +44,13 @@ package struct DedicatedWorkerLimits: Sendable, Equatable {
 package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private enum Lifecycle { case active, closing, terminated }
 
+    private enum WorkKind {
+        case source(String)
+        case message(JSStructuredClone)
+    }
+
     private struct Work {
-        let source: String
+        let kind: WorkKind
         let finish: @Sendable (DedicatedWorkerTaskResult) -> Void
     }
 
@@ -55,9 +66,14 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private let limits: DedicatedWorkerLimits
         private var context: JSContext?
         private var closeRequested = false
+        private var messageHandler: JSCallback?
+        private var messageHandlerValue: JSValue = .null
+        private var messageListeners: [JSCallback] = []
+        private let emit: @Sendable (DedicatedWorkerEvent) -> Void
 
-        init(limits: DedicatedWorkerLimits) {
+        init(limits: DedicatedWorkerLimits, emit: @escaping @Sendable (DedicatedWorkerEvent) -> Void) {
             self.limits = limits
+            self.emit = emit
         }
 
         func execute(_ source: String, stopped: @escaping @Sendable () -> Bool) -> DedicatedWorkerTaskResult {
@@ -84,6 +100,38 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
         var didClose: Bool { closeRequested }
 
+        func deliver(_ clone: JSStructuredClone, stopped: @escaping @Sendable () -> Bool)
+            -> DedicatedWorkerTaskResult
+        {
+            guard !closeRequested, !stopped(), let context else { return .terminated }
+            do {
+                let data = try context.reconstructStructuredClone(clone)
+                let event = JSObject()
+                event["data"] = data
+                let callbacks = [messageHandler].compactMap { $0 } + messageListeners
+                for callback in callbacks {
+                    _ = try context.invoke(
+                        callback,
+                        this: .object(context.globalObject),
+                        arguments: [.object(event)]
+                    )
+                }
+                let checkpoint = try context.performMicrotaskCheckpoint()
+                if let error = checkpoint.uncaughtErrors.first { emit(.scriptError(error)) }
+                return .value("undefined")
+            } catch is JSStructuredCloneError {
+                emit(.messageError)
+                return .value("undefined")
+            } catch let error as JSError {
+                emit(.scriptError(error))
+                return .failure(error)
+            } catch {
+                let error = JSError.host(String(describing: error))
+                emit(.scriptError(error))
+                return .failure(error)
+            }
+        }
+
         func invalidate() {
             context?.invalidate()
             context = nil
@@ -97,6 +145,38 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 self?.closeRequested = true
                 return .undefined
             }
+            context.setHostFunction("postMessage") { [weak self] arguments in
+                guard let self, let context = self.context else {
+                    throw JSError.host("worker context is closed")
+                }
+                self.emit(.message(try context.serializeStructuredClone(arguments.first ?? .undefined)))
+                return .undefined
+            }
+            context.globalObject.defineAccessor(
+                "onmessage",
+                getter: { [weak self] in self?.messageHandlerValue ?? .null },
+                setter: { [weak self] value in
+                    self?.messageHandler = try? context.callback(from: value)
+                    self?.messageHandlerValue = self?.messageHandler == nil ? .null : value
+                }
+            )
+            context.globalObject.defineHostFunction("addEventListener") { [weak self] arguments in
+                guard arguments.count >= 2, try context.string(arguments[0]) == "message" else {
+                    return .undefined
+                }
+                guard let callback = try? context.callback(from: arguments[1]) else { return .undefined }
+                if self?.messageListeners.contains(callback) != true {
+                    self?.messageListeners.append(callback)
+                }
+                return .undefined
+            }
+            context.globalObject.defineHostFunction("removeEventListener") { [weak self] arguments in
+                guard arguments.count >= 2, try context.string(arguments[0]) == "message",
+                    let callback = try? context.callback(from: arguments[1])
+                else { return .undefined }
+                self?.messageListeners.removeAll { $0 == callback }
+                return .undefined
+            }
             self.context = context
             return context
         }
@@ -107,9 +187,12 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private let state = Mutex(State())
     private let realm: Realm
 
-    package init(limits: DedicatedWorkerLimits = .init()) {
+    package init(
+        limits: DedicatedWorkerLimits = .init(),
+        emit: @escaping @Sendable (DedicatedWorkerEvent) -> Void = { _ in }
+    ) {
         self.limits = limits
-        realm = Realm(limits: limits)
+        realm = Realm(limits: limits, emit: emit)
     }
 
     deinit {
@@ -120,7 +203,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     /// Schedules a task without moving JavaScript objects across realms.
     package func run(_ source: String) async -> DedicatedWorkerTaskResult {
         await withCheckedContinuation { continuation in
-            let work = Work(source: source) { result in
+            let work = Work(kind: .source(source)) { result in
                 continuation.resume(returning: result)
             }
             let disposition = state.withLock { state -> Submission in
@@ -144,6 +227,19 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 continuation.resume(returning: .terminated)
             }
         }
+    }
+
+    package func post(_ clone: JSStructuredClone) {
+        let shouldSchedule = state.withLock { state -> Bool in
+            guard state.lifecycle == .active, state.work.count < limits.maximumPendingTasks else {
+                return false
+            }
+            state.work.append(Work(kind: .message(clone), finish: { _ in }))
+            guard !state.draining else { return false }
+            state.draining = true
+            return true
+        }
+        if shouldSchedule { queue.async { self.drain() } }
     }
 
     /// Requests shutdown without waiting for the worker thread.
@@ -174,8 +270,16 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         while true {
             switch next() {
             case .work(let work):
-                let result = realm.execute(work.source) { [weak self] in
-                    self?.state.withLock { $0.lifecycle != .active } ?? true
+                let result: DedicatedWorkerTaskResult
+                switch work.kind {
+                case .source(let source):
+                    result = realm.execute(source) { [weak self] in
+                        self?.state.withLock { $0.lifecycle != .active } ?? true
+                    }
+                case .message(let clone):
+                    result = realm.deliver(clone) { [weak self] in
+                        self?.state.withLock { $0.lifecycle != .active } ?? true
+                    }
                 }
                 let interrupted = state.withLock { state in
                     guard state.lifecycle == .active else { return true }
