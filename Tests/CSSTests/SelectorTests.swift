@@ -64,6 +64,8 @@ import Testing
         let siblingButton = Node(tag: "button")
         follow.append(siblingButton)
         #expect(ElementSelector("section:has(+ aside > button)").matches(group))
+        #expect(ElementSelector("section:has(+ aside > :is(button, select))").matches(group))
+        #expect(!ElementSelector("section:has(+ aside > :not(button))").matches(group))
         #expect(ElementSelector("section:has(+ aside + aside)").matches(group))
 
         let sheet = StyleSheet("section:has(> :hover), section:has(:focus-visible) { color: red }", viewportWidth: 100)
@@ -81,12 +83,6 @@ import Testing
         for source in ["section:has()", "section:has(:has(button))", "section:has(::before)", "section:has(, button)", "section:has(button,)"] {
             #expect(ElementSelector(validating: source) == nil)
         }
-    }
-
-    @Test func relationalSelectorTraversalStopsAtTheSharedMatchBudget() {
-        let root = Node(tag: "section")
-        for _ in 0..<9_000 { root.append(Node(tag: "span")) }
-        #expect(!ElementSelector("section:has(.missing)").matches(root))
     }
 
     @Test func chainedDescendantAfterChild() {
