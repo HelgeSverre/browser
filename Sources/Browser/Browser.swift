@@ -8,6 +8,7 @@ final class Browser: NSObject, NSApplicationDelegate {
     private let session: BrowserSession
     /// The user's settings, bookmarks and favorites. It is in memory unless `main()` chose a directory.
     let profile: UserProfile
+    let downloads = DownloadList()
     private(set) var windows: [BrowserWindow] = []
     var tabs: Set<BrowserTab> { Set(windows.flatMap(\.tabs.values)) }
     private var themeObservation: Profile.Observation?

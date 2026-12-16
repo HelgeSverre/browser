@@ -83,6 +83,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     var groupEditor: TabGroupEditor?
     /// The panel that lists this window's tabs.
     let tabSearch = TabSearch()
+    let downloadsPanel: DownloadsPanel
+    private let downloads: DownloadList
 
     static let commands =
         [
@@ -184,6 +186,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     init(browser: Browser, session: BrowserSession, profile: UserProfile) {
         self.browser = browser
+        downloads = browser.downloads
+        downloadsPanel = DownloadsPanel(downloads: downloads, button: toolbar.downloads)
         self.session = session
         self.profile = profile
         bookmarksPosition = ChromeLayout.supported(profile.settings.value.bookmarksPosition)
@@ -209,7 +213,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     private func configureControls(in window: ChromeWindow) {
         for button in [
-            toolbar.back, toolbar.forward, toolbar.reload, toolbar.bookmarksPanel, tabStrip.newTab,
+            toolbar.back, toolbar.forward, toolbar.reload, toolbar.downloads, toolbar.bookmarksPanel,
+            tabStrip.newTab,
         ] {
             button.target = self
         }
@@ -278,7 +283,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         selected: Bool = true,
         showing page: InternalPage? = .start
     ) -> BrowserTab {
-        let tab = BrowserTab(session: session, settings: profile.settings)
+        let tab = BrowserTab(session: session, settings: profile.settings, downloads: downloads)
         if let page { tab.show(page) }
         install(tab)
         update {
@@ -485,6 +490,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         internalViews = [:]
         settingsObservation?.cancel()
         bookmarks.close()
+        downloadsPanel.panel.dismiss()
         for tab in closing {
             tab.host = nil
             tab.close()

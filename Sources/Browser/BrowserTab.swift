@@ -38,12 +38,16 @@ final class BrowserTab: Hashable {
     let viewport: Viewport
     weak var host: (any TabHost)?
     private let settings: Store<Settings>
+    private let downloads: DownloadList
     private var history = NavigationHistory()
     private(set) var loading: Task<Void, Never>?
     private(set) var diagnostics: String?
     var current: URL? { history.current?.url }
     var canGoBack: Bool { history.previous != nil }
     var canGoForward: Bool { history.next != nil }
+
+    /// A download restores the displayed document even if it superseded another pending navigation.
+    private var titleBeforeLoad = "New Tab"
 
     private(set) var load = Load.idle {
         didSet { host?.tab(self, changed: .load) }
@@ -63,7 +67,8 @@ final class BrowserTab: Hashable {
         didSet { if page != oldValue { host?.tab(self, changed: .page) } }
     }
 
-    init(id: TabID = TabID(), session: BrowserSession, settings: Store<Settings>) {
+    init(id: TabID = TabID(), session: BrowserSession, settings: Store<Settings>, downloads: DownloadList) {
+        self.downloads = downloads
         self.id = id
         self.settings = settings
         viewport = Viewport(session: session)
@@ -219,13 +224,20 @@ final class BrowserTab: Hashable {
         viewport.pausePageTasks()
         // An internal page stays in front, with the keyboard, until the document has loaded.
         if page == nil { request(.page) }
+        if load != .loading { titleBeforeLoad = title }
         load = .loading
+        let folder = settings.value.downloadDirectory
         title = "Loading…"
         addressText = url.absoluteString
         let width = viewport.bounds.width
         loading = Task { [weak self, content = viewport.content] in
             do {
-                let page = try await content.navigate(to: url, action: action, viewportWidth: width)
+                let page = try await content.navigate(
+                    to: url,
+                    action: action,
+                    viewportWidth: width,
+                    downloadFolder: folder
+                )
                 guard let self, !Task.isCancelled else { return }
                 history.commit(page.url, replacing: entry)
                 diagnostics = page.diagnostics
@@ -238,6 +250,16 @@ final class BrowserTab: Hashable {
                 title = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
                 if addressText == url.absoluteString { addressText = page.url.absoluteString }
                 viewport.startPage()
+            } catch let transfer as Page.DownloadStarted {
+                guard let self, !Task.isCancelled else {
+                    transfer.download.cancel()
+                    return
+                }
+                downloads.add(transfer.download)
+                load = .idle
+                title = titleBeforeLoad
+                if addressText == url.absoluteString { revertAddress() }
+                if page == nil { viewport.resumePageTasks() }
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 // The page that stays in place is a document unless an internal page is shown.

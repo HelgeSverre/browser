@@ -1,0 +1,124 @@
+import CoreServices
+import Darwin
+import Foundation
+
+/// Once the session accepts the headers the response belongs to its own task.
+public struct Download: Sendable {
+    public enum State: Sendable, Equatable {
+        case receiving(bytes: Int64, total: Int64?)
+        case saved(URL)
+        case cancelled
+        case failed(String)
+    }
+
+    public let filename: String
+    public let updates: AsyncStream<State>
+    let task: URLSessionDataTask
+
+    public func cancel() {
+        task.cancel()
+    }
+}
+
+extension HTTPURLResponse {
+    var isDownload: Bool {
+        guard (200..<300).contains(statusCode), ![204, 205, 206].contains(statusCode) else { return false }
+        let disposition = value(forHTTPHeaderField: "Content-Disposition")?
+            .prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces).lowercased()
+        return disposition == "attachment" || mimeType?.lowercased() == "application/octet-stream"
+    }
+
+    /// Foundation handles quoted and encoded filenames. Treat the result only as a leaf name.
+    var downloadFilename: String {
+        var forbidden = CharacterSet.controlCharacters
+        forbidden.formUnion(.newlines)
+        forbidden.insert(charactersIn: "/\\:")
+        let name = (suggestedFilename ?? "").components(separatedBy: forbidden).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        return name.isEmpty || name.utf8.count > 230 ? "Download" : name
+    }
+}
+
+/// Writes only to a new, private staging file. An exclusive rename publishes the
+/// complete file without replacing an existing file or following a symlink.
+struct DownloadWriter: Sendable {
+    let folder: URL
+    let filename: String
+    let total: Int64?
+    let updates: AsyncStream<Download.State>.Continuation
+    private let temporary = ".\(UUID().uuidString).download"
+    private var handle: FileHandle?
+    private var bytes: Int64 = 0
+    private var failure: Error?
+
+    init(folder: URL, response: HTTPURLResponse, updates: AsyncStream<Download.State>.Continuation) {
+        self.folder = folder
+        filename = response.downloadFilename
+        self.updates = updates
+        let length = response.expectedContentLength
+        total = length >= 0 && response.value(forHTTPHeaderField: "Content-Encoding") == nil ? length : nil
+    }
+
+    private var stagingURL: URL { folder.appending(path: temporary) }
+
+    private mutating func openFile() throws -> FileHandle {
+        if let handle { return handle }
+        guard folder.isFileURL else { throw CocoaError(.fileWriteUnsupportedScheme) }
+        guard !folder.path.utf8.contains(0) else { throw CocoaError(.fileWriteInvalidFileName) }
+        let fd = open(stagingURL.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        handle = file
+        var values = URLResourceValues()
+        values.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String]
+        var url = stagingURL
+        try url.setResourceValues(values)
+        return file
+    }
+
+    mutating func append(_ data: Data) -> Bool {
+        guard failure == nil else { return false }
+        do {
+            try openFile().write(contentsOf: data)
+            bytes += Int64(data.count)
+            updates.yield(.receiving(bytes: bytes, total: total))
+            return true
+        } catch {
+            failure = error
+            return false
+        }
+    }
+
+    mutating func finish(error: Error?) {
+        defer { updates.finish() }
+        do {
+            if let failure { throw failure }
+            if let error { throw error }
+            if let total, total != bytes { throw URLError(.networkConnectionLost) }
+            try openFile().close()
+            updates.yield(.saved(try publish()))
+        } catch {
+            if let handle {
+                try? handle.close()
+                unlink(stagingURL.path)
+            }
+            if (error as? URLError)?.code == .cancelled {
+                updates.yield(.cancelled)
+            } else {
+                updates.yield(.failed(error.localizedDescription))
+            }
+        }
+    }
+
+    private func publish() throws -> URL {
+        let base = (filename as NSString).deletingPathExtension
+        let suffix = filename.dropFirst(base.count)
+        for number in 1...1000 {
+            let name = number == 1 ? filename : "\(base) (\(number))\(suffix)"
+            let url = folder.appending(component: name, directoryHint: .notDirectory)
+            if renamex_np(stagingURL.path, url.path, UInt32(RENAME_EXCL)) == 0 { return url }
+            guard errno == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        throw CocoaError(.fileWriteFileExists)
+    }
+}

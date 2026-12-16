@@ -84,6 +84,7 @@ extension InternalPage.SettingsSection {
         case .appearance: .appearance
         case .tabs: .tabs
         case .bookmarks: .bookmark
+        case .downloads: .download
         }
     }
 }
@@ -217,6 +218,8 @@ final class SettingsPage: NSView {
                     ]
                 ),
             ]
+        case .downloads:
+            [("Location", [downloadFolder()])]
         case .bookmarks:
             [
                 (
@@ -255,9 +258,59 @@ final class SettingsPage: NSView {
         update: @escaping (Settings) -> Void
     ) -> SettingsRow {
         control.automationIdentifier = identifier
-        controls.append(control)
+        controls.append((control as? TextField)?.editor ?? control)
         updates.append(update)
         return SettingsRow(title, help: help, accessory: control)
+    }
+
+    private func downloadFolder() -> SettingsRow {
+        let title = "Download folder"
+        let field = TextField(store.value.downloadDirectory.path, label: title)
+        let commit: () -> Void = { [weak self, weak field] in
+            guard let self, let field else { return }
+            if field.text == store.value.downloadDirectory.path {
+                field.invalidMessage = nil
+                needsLayout = true
+                return
+            }
+            let path = (field.text as NSString).expandingTildeInPath
+            var directory: ObjCBool = false
+            let valid =
+                path.hasPrefix("/") && !path.contains("\0")
+                && FileManager.default.fileExists(atPath: path, isDirectory: &directory)
+                && directory.boolValue && FileManager.default.isWritableFile(atPath: path)
+            if !path.isEmpty && !valid {
+                field.invalidMessage = "Choose an existing, writable folder."
+            } else {
+                field.invalidMessage = nil
+                store.update { $0.downloadFolder = path.isEmpty ? nil : path }
+                field.text = store.value.downloadDirectory.path
+            }
+            needsLayout = true
+        }
+        field.onCommand = { [weak self, weak field] command in
+            switch command {
+            case .commit: commit()
+            case .cancel:
+                field?.invalidMessage = nil
+                field?.text = self?.store.value.downloadDirectory.path ?? ""
+                self?.needsLayout = true
+            default: return false
+            }
+            return true
+        }
+        field.onFocusChange = { focused in if !focused { commit() } }
+        return row(
+            title,
+            help: "Enter a folder path, or clear it to use Downloads.",
+            identifier: "setting-download-folder",
+            control: field
+        ) { settings in
+            if !field.isFocused {
+                field.text = settings.downloadDirectory.path
+                field.invalidMessage = nil
+            }
+        }
     }
 
     private func toggle(
@@ -349,12 +402,14 @@ final class SettingsPage: NSView {
         let style = SettingsPageStyle.self
         let stacked = bounds.width < style.sideBySideWidth
         navigation.isStacked = stacked
+        let available = max(0, bounds.width - 2 * style.padding)
         let navigationSize = navigation.fittingSize
         navigation.frame = NSRect(
             x: style.padding,
             y: style.padding,
-            width: stacked ? max(0, bounds.width - 2 * style.padding) : style.navigationWidth,
-            height: navigationSize.height
+            width: stacked ? available : style.navigationWidth,
+            height: stacked
+                ? navigation.stackedFrames(width: available).last?.maxY ?? 0 : navigationSize.height
         )
         let left: CGFloat
         let top: CGFloat
@@ -504,6 +559,22 @@ final class SettingsNavigation: NSView {
 
     private var headingHeight: CGFloat { heading.fittingSize.height }
 
+    /// On narrow pages keep the sections in reading order across as many lines as needed.
+    func stackedFrames(width: CGFloat) -> [NSRect] {
+        let style = NavigationItemStyle.self
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        return items.map { item in
+            let itemWidth = min(item.fittingWidth, width)
+            if x > 0 && x + itemWidth > width {
+                x = 0
+                y += style.height + style.gap
+            }
+            defer { x += itemWidth + style.gap }
+            return NSRect(x: x, y: y, width: itemWidth, height: style.height)
+        }
+    }
+
     override var intrinsicContentSize: NSSize {
         let style = NavigationItemStyle.self
         let count = CGFloat(items.count)
@@ -524,10 +595,8 @@ final class SettingsNavigation: NSView {
         super.layout()
         let style = NavigationItemStyle.self
         if isStacked {
-            var x: CGFloat = 0
-            for item in items {
-                item.frame = NSRect(x: x, y: 0, width: item.fittingWidth, height: style.height)
-                x += item.fittingWidth + style.gap
+            for (item, frame) in zip(items, stackedFrames(width: bounds.width)) {
+                item.frame = frame
             }
             return
         }

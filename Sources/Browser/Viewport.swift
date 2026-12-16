@@ -46,7 +46,12 @@ actor Content {
         self.session = session
     }
 
-    func navigate(to url: URL, action: NavigationAction = .direct, viewportWidth: Double = 0) async throws
+    func navigate(
+        to url: URL,
+        action: NavigationAction = .direct,
+        viewportWidth: Double = 0,
+        downloadFolder: URL? = nil
+    ) async throws
         -> (url: URL, title: String, diagnostics: String?)
     {
         if action != .userReload, action != .scriptReload, let page,
@@ -64,7 +69,13 @@ actor Content {
             case .initiatedBy(let document): .initiatedBy(document)
             case .userReload: .userReload(page?.navigationContext ?? .sameSite)
             }
-        let loaded = try await Page.load(url, source: source, session: session, viewportWidth: viewportWidth)
+        let loaded = try await Page.load(
+            url,
+            source: source,
+            session: session,
+            viewportWidth: viewportWidth,
+            downloadFolder: downloadFolder
+        )
         try Task.checkCancellation()
         page?.close()
         page = loaded
