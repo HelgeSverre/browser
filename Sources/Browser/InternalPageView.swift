@@ -19,15 +19,6 @@ enum InternalPageView {
         case .settings(let section): SettingsPage(section: section, settings: settings, show: show)
         }
     }
-
-    /// Placeholders only, for a window that does not pass the profile's settings yet. It goes once
-    /// `BrowserWindow.showContent(of:)` calls `make(_:settings:show:)`.
-    static func make(_ page: InternalPage) -> NSView {
-        switch page {
-        case .start: PlaceholderPage(title: page.title, identifier: "start-page")
-        case .settings: PlaceholderPage(title: page.title, identifier: "settings-page")
-        }
-    }
 }
 
 /// Stands in for an internal page that is not built yet: the page colour and the page's title.

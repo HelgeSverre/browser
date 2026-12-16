@@ -57,12 +57,6 @@ extension ViewportTests {
 
     // MARK: The tree automation reads
 
-    /// The elements assistive technology meets directly below `element`, in its order.
-    private func children(of element: NSObject) -> [NSObject] {
-        let all = (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []
-        return NSAccessibility.unignoredChildren(from: all).compactMap { $0 as? NSObject }
-    }
-
     private func identifier(_ element: NSObject?) -> String {
         (element as? NSAccessibilityProtocol)?.accessibilityIdentifier() ?? ""
     }
@@ -643,5 +637,43 @@ extension ViewportTests {
         #expect(surface.layer?.backgroundColor == system.palette.raised.cgColor)
         #expect(tabs.layer?.backgroundColor == SettingsPageStyle.background(system).cgColor)
         #expect(labels.layer?.backgroundColor == system.palette.accent.cgColor)
+    }
+}
+
+extension ViewportTests {
+    @Test func theWindowShowsTheSettingsPageAndGivesItTheKeyboard() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let first = browser.openTab()
+        let window = try #require(first.host as? BrowserWindow)
+        // The start page has nothing to focus, so the keyboard stays in the address field.
+        #expect(window.window?.firstResponder is NSTextView)
+
+        browser.showSettings(nil)
+        let tab = try #require(window.selectedTab)
+        let page = try #require(window.content(of: tab) as? SettingsPage)
+        #expect(page.section == .appearance)
+        #expect(window.window?.firstResponder === page.navigation)
+
+        // Choosing a section replaces the page, and the keyboard stays in the sections.
+        #expect((page.navigation.items.last?.accessibilityPerformPress()) == true)
+        let bookmarks = try #require(window.content(of: tab) as? SettingsPage)
+        #expect(bookmarks !== page && bookmarks.section == .bookmarks)
+        #expect(page.superview == nil)
+        #expect(window.window?.firstResponder === bookmarks.navigation)
+
+        // Tab from the address field enters the page at its sections, and Shift-Tab at its last control.
+        window.openLocation(nil)
+        #expect(window.address.onLeave(.forward))
+        #expect(window.window?.firstResponder === bookmarks.navigation)
+        window.openLocation(nil)
+        #expect(window.address.onLeave(.backward))
+        #expect(window.window?.firstResponder === bookmarks.controls.last)
+
+        // Another tab's start page leaves the keyboard in the address field again.
+        window.select(first)
+        #expect(window.window?.firstResponder is NSTextView)
+        window.select(tab)
+        #expect(window.window?.firstResponder === bookmarks.navigation)
     }
 }

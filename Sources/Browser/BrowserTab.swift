@@ -185,13 +185,15 @@ final class BrowserTab: Hashable {
         // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
         viewport.stop()
         diagnostics = nil
-        request(.address)
         self.page = page
         history.commit(page.url, replacing: entry)
         host?.tab(self, changed: .history)
         load = .idle
         title = page.title
         addressText = Self.addressText(for: page.url)
+        // The page's view exists now. The window gives it the keyboard, or keeps the keyboard in the
+        // address field when the page has nothing to focus.
+        request(.page)
     }
 
     /// What the address field shows for a committed address. The start page shows an empty field.

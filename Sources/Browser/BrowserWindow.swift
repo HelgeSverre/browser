@@ -298,7 +298,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private func showContent(of tab: BrowserTab) {
         internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
         if let page = tab.page {
-            let view = InternalPageView.make(page)
+            let view = InternalPageView.make(page, settings: profile.settings) { [weak tab] in tab?.show($0) }
             internalViews[tab.id] = view
             pages.add(view)
         }
@@ -342,7 +342,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     /// Hide a tab's viewport without telling its page: the document keeps its focused element.
     private func conceal(_ tab: BrowserTab) {
-        if window?.firstResponder === tab.viewport {
+        if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: content(of: tab)) {
             tab.focus = .page
         } else if address.isEditing {
             tab.focus = .address
@@ -357,9 +357,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         switch tab.focus {
         case .page:
             let content = content(of: tab)
-            // A page with nothing to focus leaves the keyboard in the address field.
+            // A page with nothing to focus leaves the keyboard in the address field. An internal page
+            // names its first control as the view that follows it.
             if content.acceptsFirstResponder {
                 window?.makeFirstResponder(content)
+            } else if let first = content.nextValidKeyView, first.isDescendant(of: content) {
+                window?.makeFirstResponder(first)
             } else {
                 address.selectAll()
             }
@@ -463,6 +466,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     /// Tab from the address field goes to the first or last control of the selected page.
     private func moveFocusIntoPage(_ direction: KeyboardNavigation.FocusDirection) -> Bool {
+        if let shown, let view = internalViews[shown.id], let first = view.nextValidKeyView,
+            first.isDescendant(of: view)
+        {
+            let target = direction == .forward ? first : first.previousValidKeyView ?? first
+            return window?.makeFirstResponder(target) == true
+        }
         guard let viewport = shown?.viewport, let frame = viewport.frameData,
             window?.makeFirstResponder(viewport) == true
         else { return false }

@@ -161,3 +161,8 @@ final class AddressField: NSView, NSTextFieldDelegate {
 
     @objc private func commit() { onCommit() }
 }
+
+/// The border and the glow of a focused field use the accent, which the window's theme root announces.
+extension AddressField: ThemeFollowing {
+    func themeDidChange() { needsDisplay = true }
+}

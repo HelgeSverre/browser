@@ -91,7 +91,7 @@ extension ViewportTests {
         #expect(window.address.text == "about:settings/tabs")
         #expect(tab.viewport.isHidden && tab.viewport.superview != nil)
         #expect(tab.viewport.bounds.width > 0)
-        #expect(window.window?.firstResponder is NSTextView)
+        #expect(window.window?.firstResponder === (window.content(of: tab) as? SettingsPage)?.navigation)
         await running.value
         await tab.viewport.drawing?.value
         #expect(tab.title == "Settings")
