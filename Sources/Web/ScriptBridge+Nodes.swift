@@ -89,7 +89,6 @@ extension ScriptBridge {
             guard arguments.count >= 2 else { throw JSError.type("Missing attribute name or value") }
             let name = arguments[0].description
             let value = arguments[1].description
-            guard node[name] != value else { return .undefined }
             guard node.setAttribute(name, value: value) else {
                 throw JSHostException("InvalidCharacterError", "Invalid attribute name")
             }
@@ -104,7 +103,7 @@ extension ScriptBridge {
         }
     }
 
-    private func wrappedNode(from value: JSValue?) throws -> Node {
+    func wrappedNode(from value: JSValue?) throws -> Node {
         guard case .object(let object) = value, let node = nodes[ObjectIdentifier(object)] else {
             throw JSError.type("value is not a Node")
         }

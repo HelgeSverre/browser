@@ -286,6 +286,14 @@ public final class JSContext {
         return try interpreter.getValue(value, key)
     }
 
+    /// Checks an ordinary property, including inherited members, for Web IDL
+    /// dictionaries whose distinction between omitted and false is observable.
+    package func hasProperty(_ key: String, of value: JSValue) throws -> Bool {
+        try requireLive()
+        let object = try interpreter.toObject(value)
+        return try interpreter.hasProperty(object, key)
+    }
+
     package func string(_ value: JSValue) throws -> String {
         try requireLive()
         return try interpreter.toString(value)
@@ -337,6 +345,14 @@ public final class JSContext {
         interpreter.realm.adopt(receiver)
         for argument in arguments { interpreter.realm.adopt(argument) }
         try interpreter.enqueueCallbackJob(callback.function, this: receiver, arguments: arguments)
+    }
+
+    /// Appends embedding work to the same FIFO as JavaScript Promise reactions.
+    /// This is package-only so a web embedding can preserve microtask ordering
+    /// without exposing native closures to script.
+    package func enqueueMicrotask(_ operation: @escaping () throws -> Void) throws {
+        try requireLive()
+        try interpreter.enqueueHostMicrotask(operation)
     }
 
     /// The handler should only update host bookkeeping. It runs during promise settlement.

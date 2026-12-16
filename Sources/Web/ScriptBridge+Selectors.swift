@@ -143,4 +143,10 @@ extension ScriptBridge {
         }
         return .object(list)
     }
+
+    /// Mutation records expose static NodeLists, unlike the query collections
+    /// above that recompute their contents for each access.
+    func makeStaticNodeList(_ nodes: [Node]) -> JSValue {
+        makeCollection(named: false) { nodes }
+    }
 }

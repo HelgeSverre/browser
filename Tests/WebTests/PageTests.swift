@@ -11,6 +11,76 @@ import Web
 @Suite struct PageTests {
     let origin = URL(string: "https://example.org/start")!
 
+    @Test func mutationObserversBatchFilteredRecordsAtTheMicrotaskCheckpoint() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const target = document.createElement('section');
+                  document.body.appendChild(target);
+                  target.setAttribute('data-state', 'cold');
+                  let delivered = '';
+                  const observer = new MutationObserver((records, receiver) => {
+                    const added = records[0];
+                    const attribute = records[1];
+                    const characterData = records[2];
+                    delivered = [records.length, receiver === observer,
+                      added.type, added.target === target, added.addedNodes.length,
+                      added.addedNodes.item(0) === text, attribute.attributeName,
+                      attribute.oldValue, characterData.type, characterData.oldValue,
+                      added.constructor === MutationRecord].join('|');
+                  });
+                  observer.observe(target, {
+                    childList: true, attributes: true, characterData: true, subtree: true,
+                    attributeOldValue: true, characterDataOldValue: true,
+                    attributeFilter: ['data-state']
+                  });
+                  const text = document.createTextNode('before');
+                  target.appendChild(text);
+                  target.setAttribute('data-state', 'warm');
+                  target.setAttribute('ignored', 'value');
+                  text.textContent = 'after';
+                  Promise.resolve().then(() => { document.title = delivered; });
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "3|true|childList|true|1|true|data-state|cold|characterData|before|true")
+    }
+
+    @Test func mutationObserversKeepDetachedSubtreesObservableUntilDelivery() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const root = document.createElement('section');
+                  const branch = document.createElement('i');
+                  const text = document.createTextNode('before');
+                  branch.appendChild(text);
+                  root.appendChild(branch);
+                  document.body.appendChild(root);
+                  let delivered = '';
+                  const observer = new MutationObserver(records => {
+                    delivered = records[0].type + ',' + records[1].type;
+                    text.textContent = 'after-delivery';
+                  });
+                  observer.observe(root, { childList: true, characterData: true, subtree: true });
+                  root.removeChild(branch);
+                  text.textContent = 'before-delivery';
+                  Promise.resolve().then(() => { document.title = delivered; });
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "childList,characterData")
+    }
+
     @Test func textEncodingUsesUint8ViewsAndStreamingUTF8State() async throws {
         let page = Page(
             html: """
