@@ -134,6 +134,65 @@ struct JavaScriptTests {
         }
     }
 
+    @Test("typed views share backing bytes, preserve overlaps, and validate detached ranges")
+    func typedViews() throws {
+        let context = JSContext()
+        let output = try context.evaluate(
+            """
+                const values = new Uint8Array([1, 2, 3, 4]);
+                values.set(values.subarray(0, 3), 1);
+                const bytes = new ArrayBuffer(12);
+                const view = new Uint8Array(bytes, 2, 4);
+                view[0] = 258;
+                view[1] = -1;
+                const data = new DataView(bytes);
+                data.setInt16(2, -2, true);
+                data.setFloat32(4, 1.5, true);
+                data.setUint32(8, 0x01020304);
+                values[0] + ',' + values[1] + ',' + values[2] + ',' + values[3] + ';' +
+                    view[0] + ',' + view[1] + ',' + view[2] + ',' + view[3] + ';' +
+                    data.getFloat32(4, true) + ',' + data.getUint32(8) + ';' +
+                    (view.buffer === bytes) + ',' + view.byteOffset + ',' + view.byteLength + ',' +
+                    view.length + ',' + ArrayBuffer.isView(view) + ',' + ArrayBuffer.isView(data)
+            """
+        )
+        #expect(output.description == "1,1,2,3;254,255,0,0;1.5,16909060;true,2,4,4,true,true")
+        let byteSource = try context.interpreter.bufferSource(
+            of: try context.evaluate("view"),
+            operation: "test"
+        )
+        #expect(try byteSource.copiedBytes() == [254, 255, 0, 0])
+        try byteSource.replaceBytes([7], at: 2)
+        #expect(try context.evaluate("view[2]").description == "7")
+        #expect(
+            try context.evaluate("data.setUint16(1, 0x1234); data.getUint16(1)").description == "4660"
+        )
+        #expect(try context.evaluate("data.setInt32(0, -1); data.getInt32(0)").description == "-1")
+        #expect(throws: JSError.self) { try context.evaluate("data.getFloat64(5)") }
+        #expect(try context.evaluate("Object.keys(new Uint8Array(2)).join(',')").description == "0,1")
+        #expect(
+            try context.evaluate("let outside = new Uint8Array(1); outside[1] = 9; outside[1]").description
+                == "undefined"
+        )
+        #expect(
+            try context.evaluate(
+                "let indexed = new Uint8Array(1); indexed[-1] = 9; indexed['01'] = 4; indexed[-1] === undefined && indexed['01'] === 4"
+            ).description == "true"
+        )
+        #expect(throws: JSError.self) { try context.evaluate("new Uint8Array(new ArrayBuffer(2), 3)") }
+        #expect(throws: JSError.self) { try context.evaluate("new DataView(new ArrayBuffer(2), 1, 2)") }
+
+        let backing = try context.evaluate(
+            "const detached = new ArrayBuffer(2); const detachedTyped = new Uint8Array(detached); const detachedData = new DataView(detached); detached"
+        )
+        try context.interpreter.detachArrayBuffer(backing)
+        #expect(
+            try context.evaluate("detachedTyped[0] === undefined && detachedTyped.length === 0").description
+                == "true"
+        )
+        #expect(throws: JSError.self) { try context.evaluate("detachedData.getUint8(0)") }
+    }
+
     @Test("parser accepts ordinary nested expressions within its safety limit")
     func practicalParserNesting() throws {
         let context = JSContext()

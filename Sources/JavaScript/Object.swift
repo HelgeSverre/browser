@@ -40,6 +40,11 @@ struct JSProperty {
     }
 }
 
+enum JSIntegerIndexedKey {
+    case index(Int)
+    case invalid
+}
+
 /// A unique Symbol value. Symbols use identity semantics.
 public final class JSSymbol: Hashable, CustomStringConvertible {
     /// The `[[Description]]` of the symbol.
@@ -142,6 +147,8 @@ public final class JSObject: CustomStringConvertible {
         case promise
         case regExp
         case arrayBuffer
+        case typedArray
+        case dataView
     }
 
     var kind: Kind
@@ -168,6 +175,10 @@ public final class JSObject: CustomStringConvertible {
     var regExpIteration: JSRegExpIteration?
     /// Owned bytes and detachment state for an ArrayBuffer object.
     var arrayBuffer: JSArrayBuffer?
+    /// The backing range for an integer-indexed typed array.
+    var typedArray: JSTypedArray?
+    /// The backing range for a DataView.
+    var dataView: JSDataView?
     /// Set on a class constructor that has fields or private methods.
     var classElements: JSClassElements?
     private var nextSequence = 0
@@ -290,6 +301,18 @@ public final class JSObject: CustomStringConvertible {
         return value < 4_294_967_295 ? value : nil
     }
 
+    /// `CanonicalNumericIndexString` for integer-indexed exotic objects. A canonical numeric
+    /// spelling that is not a non-negative integral index must not fall through to the prototype.
+    static func integerIndexedKey(_ key: String) -> JSIntegerIndexedKey? {
+        if key == "-0" { return .invalid }
+        let number = JSNumber.parse(key)
+        guard JSNumber.string(from: number) == key else { return nil }
+        guard number.isFinite, number >= 0, number.rounded(.towardZero) == number,
+            number <= Double(Int.max)
+        else { return .invalid }
+        return .index(Int(number))
+    }
+
     func ownProperty(_ key: String) -> JSProperty? {
         switch kind {
         case .array:
@@ -315,6 +338,11 @@ public final class JSObject: CustomStringConvertible {
             else { break }
             property.slot = .data(binding.value)
             return property
+        case .typedArray:
+            guard case .index(let index)? = JSObject.integerIndexedKey(key), let view = typedArray,
+                !view.isDetached, index < view.length, let value = try? view.element(at: index)
+            else { break }
+            return JSProperty(slot: .data(.number(value)), configurable: false)
         default: break
         }
         if let stored = storage[key] { return stored }
@@ -451,6 +479,9 @@ public final class JSObject: CustomStringConvertible {
         if kind == .string, case .string(let text) = primitive {
             result.append(contentsOf: (0..<text.utf16.count).map(String.init))
         }
+        if kind == .typedArray, let view = typedArray, !view.isDetached {
+            result.append(contentsOf: (0..<view.length).map(String.init))
+        }
         result.append(contentsOf: (0..<elements.count).map(String.init))
         if let hostProperties {
             result.append(contentsOf: hostProperties.keys().filter { storage[$0] == nil })
@@ -477,6 +508,8 @@ public final class JSObject: CustomStringConvertible {
         iteration = nil
         regExpIteration = nil
         arrayBuffer = nil
+        typedArray = nil
+        dataView = nil
         collection?.removeAll()
         collection = nil
         weakCollection?.removeAll()

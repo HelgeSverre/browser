@@ -83,6 +83,9 @@ final class JSInterpreter {
     let promisePrototype: JSObject
     let regExpPrototype: JSObject
     let arrayBufferPrototype: JSObject
+    let typedArrayPrototype: JSObject
+    let uint8ArrayPrototype: JSObject
+    let dataViewPrototype: JSObject
     let symbols = JSWellKnownSymbols()
     /// The global symbol registry behind `Symbol.for`.
     var symbolRegistry: [String: JSSymbol] = [:]
@@ -126,6 +129,9 @@ final class JSInterpreter {
         promisePrototype = JSObject(prototype: objectPrototype)
         regExpPrototype = JSObject(prototype: objectPrototype)
         arrayBufferPrototype = JSObject(prototype: objectPrototype)
+        typedArrayPrototype = JSObject(prototype: objectPrototype)
+        uint8ArrayPrototype = JSObject(prototype: typedArrayPrototype)
+        dataViewPrototype = JSObject(prototype: objectPrototype)
         errorPrototype = JSObject(prototype: objectPrototype)
         globalObject = JSObject(prototype: objectPrototype)
         globalObjectScope = JSScope(parent: nil)
@@ -140,7 +146,8 @@ final class JSInterpreter {
         for object in [
             objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
             booleanPrototype, symbolPrototype, regExpPrototype, errorPrototype, globalObject,
-            promisePrototype, arrayBufferPrototype,
+            promisePrototype, arrayBufferPrototype, typedArrayPrototype, uint8ArrayPrototype,
+            dataViewPrototype,
         ] {
             realm.register(object)
         }
@@ -426,6 +433,10 @@ final class JSInterpreter {
     }
 
     func get(_ object: JSObject, _ key: JSPropertyKey, receiver: JSValue) throws -> JSValue {
+        if let integerIndex = integerIndexedProperty(object, key) {
+            guard case .index(let index) = integerIndex else { return .undefined }
+            return try typedArrayGet(object, index: index)
+        }
         var current: JSObject? = object
         while let holder = current {
             if let proxy = holder.proxy { return try get(proxy: proxy, key, receiver: receiver) }
@@ -472,6 +483,11 @@ final class JSInterpreter {
     }
 
     func hasProperty(_ object: JSObject, _ key: JSPropertyKey) throws -> Bool {
+        if let integerIndex = integerIndexedProperty(object, key) {
+            guard case .index(let index) = integerIndex else { return false }
+            guard let view = object.typedArray else { return false }
+            return !view.isDetached && index < view.length
+        }
         var current: JSObject? = object
         while let holder = current {
             if let proxy = holder.proxy { return try hasProperty(proxy: proxy, key) }
@@ -487,6 +503,10 @@ final class JSInterpreter {
     }
 
     func set(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
+        if let integerIndex = integerIndexedProperty(object, key) {
+            guard case .index(let index) = integerIndex else { return false }
+            return try typedArraySet(object, index: index, value: value)
+        }
         var current: JSObject? = object
         search: while let holder = current {
             if let proxy = holder.proxy { return try set(proxy: proxy, key, value, receiver: receiver) }
@@ -535,6 +555,10 @@ final class JSInterpreter {
     }
 
     func deleteProperty(_ object: JSObject, _ key: JSPropertyKey) throws -> Bool {
+        if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
+            guard case .index(let index) = integerIndex else { return true }
+            return view.isDetached || index >= view.length
+        }
         if let proxy = object.proxy { return try deleteProperty(proxy: proxy, key) }
         guard let property = object.ownProperty(key) else { return true }
         guard property.configurable else { return false }
@@ -553,6 +577,15 @@ final class JSInterpreter {
         throws -> Bool
     {
         if let proxy = object.proxy { return try defineOwnProperty(proxy: proxy, key, descriptor) }
+        if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
+            guard case .index(let index) = integerIndex else { return false }
+            guard !view.isDetached, index < view.length else { return false }
+            guard !descriptor.isAccessor, descriptor.configurable != true, descriptor.enumerable != false,
+                descriptor.writable != false
+            else { return false }
+            guard let value = descriptor.value else { return true }
+            return try typedArraySet(object, index: index, value: value)
+        }
         if object.kind == .array, case .string(let name) = key {
             if name == "length" { return try defineArrayLength(object, descriptor) }
             if let index = JSObject.arrayIndex(name), index >= object.arrayLength, !object.lengthWritable {
