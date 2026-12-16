@@ -531,6 +531,25 @@ struct JavaScriptTests {
         #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
     }
 
+    @Test("a single cycle pass frees a module's closures and self-referential metadata")
+    func cyclePassReclaimsModuleMetadata() throws {
+        let context = JSContext()
+        weak var retained: JSObject?
+        do {
+            let metadata = JSObject(prototype: nil)
+            metadata["self"] = .object(metadata)
+            retained = metadata
+            try context.evaluateModule(
+                "const read = () => import.meta; read.self = read",
+                sourceName: "entry.js",
+                importMeta: metadata
+            )
+        }
+        #expect(retained != nil)
+        context.collectCycles()
+        #expect(retained == nil)
+    }
+
     @Test("a cycle pass keeps everything the global object, the host and queued jobs still hold")
     func cyclePassKeepsReachableValues() throws {
         let context = JSContext()

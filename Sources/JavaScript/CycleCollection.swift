@@ -186,6 +186,7 @@ extension JSScope: JSReferenceHolder {
         graph.visit(parent)
         graph.visit(object)
         graph.visit(thisValue)
+        graph.visit(importMeta)
         graph.visit(function)
         graph.visit(newTarget)
         for binding in bindings.values { graph.visit(binding.value) }
