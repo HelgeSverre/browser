@@ -12,6 +12,14 @@ package enum JSTypedElementKind: String, CaseIterable, Sendable {
         }
     }
 
+    func read(from buffer: JSArrayBuffer, at offset: Int) throws -> Double {
+        switch self {
+        case .uint8, .uint8Clamped: return Double(try buffer.byte(at: offset))
+        case .int32: return Double(Int32(bitPattern: try buffer.word(at: offset)))
+        case .uint32: return Double(try buffer.word(at: offset))
+        }
+    }
+
     func byteLength(for length: Int) throws -> Int {
         guard length >= 0, length <= JSArrayBuffer.maximumByteLength / byteWidth else {
             throw JSError.range("\(rawValue) length exceeds the supported limit")
@@ -46,12 +54,7 @@ final class JSTypedArray {
 
     func element(at index: Int) throws -> Double? {
         guard !isDetached, index >= 0, index < length else { return nil }
-        let offset = byteOffset + index * elementKind.byteWidth
-        switch elementKind {
-        case .uint8, .uint8Clamped: return Double(try buffer.byte(at: offset))
-        case .int32: return Double(Int32(bitPattern: try buffer.word(at: offset)))
-        case .uint32: return Double(try buffer.word(at: offset))
-        }
+        return try elementKind.read(from: buffer, at: byteOffset + index * elementKind.byteWidth)
     }
 
     func setElement(at index: Int, to value: Double) throws {
@@ -206,7 +209,10 @@ extension JSInterpreter {
             byteLength: kind.byteLength(for: length),
             operation: kind.rawValue
         )
-        let object = makeObject(prototype: prototype ?? typedArrayTypes[kind]?.prototype, kind: .typedArray)
+        let object = makeObject(
+            prototype: prototype ?? typedArrayIntrinsics[kind]?.prototype,
+            kind: .typedArray
+        )
         object.typedArray = JSTypedArray(
             bufferObject: bufferObject,
             buffer: buffer,
@@ -232,6 +238,9 @@ extension JSInterpreter {
     }
 
     func makeTypedArray(_ kind: JSTypedElementKind, copying bytes: [UInt8]) throws -> JSObject {
+        guard bytes.count.isMultiple(of: kind.byteWidth) else {
+            throw JSError.range("invalid typed array buffer length")
+        }
         let buffer = try makeArrayBuffer(copying: bytes)
         return try makeTypedArray(
             kind,
@@ -284,18 +293,20 @@ extension JSInterpreter {
             )
             return
         }
+        let input: JSArrayBuffer
+        let inputOffset: Int
         if snapshot && shared {
-            let bytes = try source.buffer.copiedBytes(in: start..<end)
-            let temporary = try makeTypedArray(source.elementKind, copying: bytes)
-            let view = try typedArray(of: .object(temporary), operation: "TypedArray.prototype.set")
-            try copyElements(from: view, range: 0..<range.count, to: target, offset: offset)
-            return
+            input = try JSArrayBuffer(copying: source.buffer.copiedBytes(in: start..<end))
+            inputOffset = 0
+        } else {
+            input = source.buffer
+            inputOffset = start
         }
-        for (index, sourceIndex) in range.enumerated() {
+        for index in 0..<range.count {
             try step()
-            if let value = try source.element(at: sourceIndex) {
-                try target.setElement(at: offset + index, to: value)
-            }
+            let byteIndex = inputOffset + index * source.elementKind.byteWidth
+            let value = try source.elementKind.read(from: input, at: byteIndex)
+            try target.setElement(at: offset + index, to: value)
         }
     }
 
@@ -327,6 +338,8 @@ extension JSInterpreter {
         }
     }
 
+    /// Iterable inputs are collected before construction. Array-like properties are
+    /// read one at a time, interleaved with any mapping and writes.
     private func typedArrayElements(_ source: JSValue) throws -> (Int, (Int) throws -> JSValue) {
         let method = try getValue(source, .symbol(symbols.iterator))
         if JSInterpreter.isNullish(method) {
@@ -345,8 +358,6 @@ extension JSInterpreter {
         return (values.count, { values[$0] })
     }
 
-    /// %TypedArray%.from collects iterable values before construction. Array-like
-    /// properties are instead read one at a time, interleaved with mapping and writes.
     private func typedArrayFrom(_ this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
         guard case .object(let constructor) = this, JSInterpreter.isConstructor(constructor) else {
             throw JSError.type("TypedArray.from requires a constructor")
@@ -427,7 +438,7 @@ extension JSInterpreter {
         let first = Int(try relativeIndex(arguments.at(0), length: length, fallback: 0))
         let end = Int(try relativeIndex(arguments.at(1), length: length, fallback: length))
         let count = max(end - first, 0)
-        guard let defaultConstructor = typedArrayTypes[source.elementKind]?.constructor else {
+        guard let defaultConstructor = typedArrayIntrinsics[source.elementKind]?.constructor else {
             throw JSError.type("missing typed array constructor")
         }
         let species = try speciesConstructor(object, default: defaultConstructor)
@@ -641,7 +652,7 @@ extension JSInterpreter {
             let width = JSProperty.constant(.number(Double(kind.byteWidth)))
             concrete.defineOwn("BYTES_PER_ELEMENT", width)
             prototype.defineOwn("BYTES_PER_ELEMENT", width)
-            typedArrayTypes[kind] = (prototype, concrete)
+            typedArrayIntrinsics[kind] = (prototype, concrete)
         }
 
         for (name, value) in [("buffer", 0), ("byteOffset", 1), ("byteLength", 2), ("length", 3)] {

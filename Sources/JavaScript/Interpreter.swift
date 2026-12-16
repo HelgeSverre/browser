@@ -85,7 +85,7 @@ final class JSInterpreter {
     let regExpPrototype: JSObject
     let arrayBufferPrototype: JSObject
     let typedArrayPrototype: JSObject
-    var typedArrayTypes: [JSTypedElementKind: (prototype: JSObject, constructor: JSObject)] = [:]
+    var typedArrayIntrinsics: [JSTypedElementKind: (prototype: JSObject, constructor: JSObject)] = [:]
     let dataViewPrototype: JSObject
     let symbols = JSWellKnownSymbols()
     /// The global symbol registry behind `Symbol.for`.

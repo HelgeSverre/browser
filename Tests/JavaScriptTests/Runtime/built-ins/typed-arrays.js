@@ -32,7 +32,16 @@ describe("integer typed arrays", () => {
         expect(() => new Int32Array(2 ** 31)).toThrow(RangeError);
     });
 
-    test("slice copies a clamped element range onto its own buffer", () => {
+    test("set snapshots overlapping views but reads array-like properties in order", () => {
+        const words = Uint32Array.from([4, -1, 7.5]);
+        const bytes = new Uint8ClampedArray(words.buffer, 7, 3);
+        bytes.set(words);
+        expect(Array.from(bytes)).toEqual([4, 255, 7]);
+        bytes.set({ length: 2, 0: 8, get 1() { return bytes[0]; } });
+        expect(bytes[1]).toBe(8);
+    });
+
+    test("slice copies an element range onto its own buffer", () => {
         const source = new Uint8Array([1, 2, 3, 4, 5, 6]);
         const copy = source.slice(1.75, -1);
         source[1] = 99;
@@ -41,5 +50,11 @@ describe("integer typed arrays", () => {
         expect(Array.from(copy)).toEqual([2, 3, 4, 5]);
         expect(new Uint32Array(copy.buffer).length).toBe(1);
         expect(source.slice(4, 2).length).toBe(0);
+
+        const words = new Int32Array([-5, 515, 3]);
+        words.constructor = { [Symbol.species]: Uint8ClampedArray };
+        const bytes = words.slice();
+        expect(bytes instanceof Uint8ClampedArray).toBe(true);
+        expect(Array.from(bytes)).toEqual([0, 255, 3]);
     });
 });
