@@ -38,6 +38,9 @@ struct JSReferenceGraph {
     private var targets: [Int] = []
     /// Where each holder's targets start. One trailing entry closes the last range.
     private var firstTarget: [Int] = []
+    /// The values of weak collections. Each is retained by `owner` and reachable through it only
+    /// while `key` is reachable too.
+    private var keyedValues: [(owner: Int, key: Int, value: Int)] = []
 
     init() {
         // A holder nothing else references measures the retains the pass itself adds.
@@ -77,6 +80,19 @@ struct JSReferenceGraph {
         }
     }
 
+    /// Reports a value the holder being visited stores for a key it does not retain.
+    mutating func visit(_ value: JSValue, heldFor key: AnyObject?) {
+        guard case .object(let object) = value, let position = positions[ObjectIdentifier(object)] else {
+            return
+        }
+        // A key outside the graph can never be shown unreachable, so the value is held outright.
+        guard let key, let keyPosition = positions[ObjectIdentifier(key)] else {
+            targets.append(position)
+            return
+        }
+        keyedValues.append((owner: firstTarget.count - 1, key: keyPosition, value: position))
+    }
+
     /// Reports a reference to an internal record, enrolling it the first time it is seen.
     mutating func visit(record: (some JSReferenceHolder)?) {
         guard let record else { return }
@@ -101,6 +117,7 @@ struct JSReferenceGraph {
         let examined = holders.count - 1
         var incoming = [Int](repeating: 0, count: holders.count)
         for target in targets { incoming[target] += 1 }
+        for entry in keyedValues { incoming[entry.value] += 1 }
 
         var reachable = [Bool](repeating: false, count: holders.count)
         reachable[0] = true
@@ -116,18 +133,30 @@ struct JSReferenceGraph {
                 pending.append(position)
             }
         }
-        while let position = pending.popLast() {
-            let reported = targets[firstTarget[position]..<firstTarget[position + 1]]
-            for target in reported where !reachable[target] {
-                reachable[target] = true
-                pending.append(target)
+        // A keyed value can make further keys reachable, so repeat until nothing new is found.
+        repeat {
+            while let position = pending.popLast() {
+                let reported = targets[firstTarget[position]..<firstTarget[position + 1]]
+                for target in reported where !reachable[target] {
+                    reachable[target] = true
+                    pending.append(target)
+                }
             }
-        }
+            for entry in keyedValues
+            where reachable[entry.owner] && reachable[entry.key] && !reachable[entry.value] {
+                reachable[entry.value] = true
+                pending.append(entry.value)
+            }
+        } while !pending.isEmpty
 
         var reclaimed = 0
         for (position, holder) in holders.enumerated() where !reachable[position] {
             holder.releaseReferences()
             reclaimed += 1
+        }
+        // An entry whose key is being freed would otherwise retain its value until a later pass.
+        for entry in keyedValues where !reachable[entry.key] {
+            (holders[entry.owner] as? JSWeakCollection)?.removeEntry(for: holders[entry.key])
         }
         return JSCycleCollection(examined: examined, reclaimed: reclaimed)
     }
@@ -164,12 +193,17 @@ extension JSObject: JSReferenceHolder {
         for property in privateElements.values { graph.visit(property) }
         switch callable {
         case .user(_, let scope): graph.visit(scope)
-        case .bound(let target, let thisValue, _):
-            // The argument array cannot be claimed inside the payload, so its values stay pinned.
+        case .bound(let target, let thisValue, var arguments):
+            // The array is claimed while the payload does not share it, then stored back.
+            callable = nil
+            arguments.claimStorage()
             graph.visit(target)
             graph.visit(thisValue)
+            for argument in arguments { graph.visit(argument) }
+            callable = .bound(target: target, thisValue: thisValue, arguments: arguments)
         case .native, .host, .builtin, .proxy, nil: break
         }
+        if let captures { graph.visit(record: captures) }
         graph.visit(record: classElements)
         graph.visit(record: iteration)
         graph.visit(record: regExpIteration)

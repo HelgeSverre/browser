@@ -56,8 +56,38 @@ final class JSPromiseReaction {
     }
 }
 
-private final class JSPromiseResolvingFunctions {
+/// The state a pair of resolving functions shares.
+private final class JSPromiseResolvingFunctions: JSReferenceHolder {
+    let promise: JSObject
     var alreadyResolved = false
+
+    init(promise: JSObject) { self.promise = promise }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(promise) }
+}
+
+/// The resolving functions a Promise constructor hands to a capability executor.
+private final class JSPromiseCapabilityExecutor: JSReferenceHolder {
+    var resolve: JSObject?
+    var reject: JSObject?
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(resolve)
+        graph.visit(reject)
+    }
+}
+
+/// What a `finally` reaction keeps: the callback, then the settlement it passes on.
+private final class JSPromiseFinally: JSReferenceHolder {
+    let value: JSValue
+    let forwardsRejection: Bool
+
+    init(_ value: JSValue, forwardsRejection: Bool) {
+        self.value = value
+        self.forwardsRejection = forwardsRejection
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(value) }
 }
 
 private struct JSPromiseResolvers {
@@ -73,7 +103,7 @@ private enum JSPromiseCombinator {
     case any
 }
 
-private final class JSPromiseCombinatorState {
+private final class JSPromiseCombinatorState: JSReferenceHolder {
     let capability: JSPromiseCapability
     var values: [JSValue] = []
     var remaining = 1
@@ -81,10 +111,41 @@ private final class JSPromiseCombinatorState {
     init(capability: JSPromiseCapability) {
         self.capability = capability
     }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        values.claimStorage()
+        graph.visit(record: capability)
+        for value in values { graph.visit(value) }
+    }
 }
 
 private final class JSPromiseCombinatorElement {
     var wasCalled = false
+}
+
+/// One of the two reactions a combinator attaches to each input promise.
+private final class JSPromiseCombinatorHandler: JSReferenceHolder {
+    let kind: JSPromiseCombinator
+    let state: JSPromiseCombinatorState
+    let element: JSPromiseCombinatorElement
+    let index: Int
+    let fulfilled: Bool
+
+    init(
+        kind: JSPromiseCombinator,
+        state: JSPromiseCombinatorState,
+        element: JSPromiseCombinatorElement,
+        index: Int,
+        fulfilled: Bool
+    ) {
+        self.kind = kind
+        self.state = state
+        self.element = element
+        self.index = index
+        self.fulfilled = fulfilled
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(record: state) }
 }
 
 enum JSJob {
@@ -132,10 +193,9 @@ extension JSInterpreter {
         guard case .object(let object) = constructor, JSInterpreter.isConstructor(object) else {
             throw JSError.type("Promise constructor is not a constructor")
         }
-        var resolve: JSObject?
-        var reject: JSObject?
-        let executor = makeBuiltin("", 2) { _, _, arguments, _ in
-            guard resolve == nil, reject == nil else {
+        let functions = JSPromiseCapabilityExecutor()
+        let executor = makeBuiltin("", 2, capturing: functions) { functions, _, arguments in
+            guard functions.resolve == nil, functions.reject == nil else {
                 throw JSError.type("Promise capability executor called more than once")
             }
             guard case .object(let resolved) = arguments.at(0), resolved.callable != nil,
@@ -143,12 +203,13 @@ extension JSInterpreter {
             else {
                 throw JSError.type("Promise capability executor requires callable resolving functions")
             }
-            resolve = resolved
-            reject = rejected
+            functions.resolve = resolved
+            functions.reject = rejected
             return .undefined
         }
         guard case .object(let promise) = try construct(object, [.object(executor)]),
-            let resolve, let reject
+            let resolve = functions.resolve,
+            let reject = functions.reject
         else {
             throw JSError.type("Promise constructor did not provide resolving functions")
         }
@@ -156,17 +217,17 @@ extension JSInterpreter {
     }
 
     private func makePromiseResolvers(for promise: JSObject) -> JSPromiseResolvers {
-        let state = JSPromiseResolvingFunctions()
-        let resolve = makeBuiltin("", 1) { interpreter, _, arguments, _ in
+        let state = JSPromiseResolvingFunctions(promise: promise)
+        let resolve = makeBuiltin("", 1, capturing: state) { state, interpreter, arguments in
             guard !state.alreadyResolved else { return .undefined }
             state.alreadyResolved = true
-            try interpreter.resolvePromise(promise, with: arguments.at(0))
+            try interpreter.resolvePromise(state.promise, with: arguments.at(0))
             return .undefined
         }
-        let reject = makeBuiltin("", 1) { interpreter, _, arguments, _ in
+        let reject = makeBuiltin("", 1, capturing: state) { state, interpreter, arguments in
             guard !state.alreadyResolved else { return .undefined }
             state.alreadyResolved = true
-            try interpreter.rejectPromise(promise, reason: arguments.at(0))
+            try interpreter.rejectPromise(state.promise, reason: arguments.at(0))
             return .undefined
         }
         return JSPromiseResolvers(state: state, resolve: resolve, reject: reject)
@@ -286,13 +347,14 @@ extension JSInterpreter {
     }
 
     private func makeFinallyHandler(_ onFinally: JSValue, forwardsRejection: Bool) -> JSObject {
-        makeBuiltin("", 0) { interpreter, _, arguments, _ in
-            let preserved = arguments.at(0)
-            let result = try interpreter.call(onFinally, this: .undefined, [])
+        let callback = JSPromiseFinally(onFinally, forwardsRejection: forwardsRejection)
+        return makeBuiltin("", 0, capturing: callback) { callback, interpreter, arguments in
+            let result = try interpreter.call(callback.value, this: .undefined, [])
             let settled = try interpreter.promiseResolve(result)
-            let forward = interpreter.makeBuiltin("", 0) { _, _, _, _ in
-                if forwardsRejection { throw JSThrow(value: preserved) }
-                return preserved
+            let settlement = JSPromiseFinally(arguments.at(0), forwardsRejection: callback.forwardsRejection)
+            let forward = interpreter.makeBuiltin("", 0, capturing: settlement) { settlement, _, _ in
+                if settlement.forwardsRejection { throw JSThrow(value: settlement.value) }
+                return settlement.value
             }
             return .object(
                 try interpreter.performPromiseThen(
@@ -319,9 +381,19 @@ extension JSInterpreter {
         index: Int,
         fulfilled: Bool
     ) -> JSObject {
-        makeBuiltin("", 1) { interpreter, _, arguments, _ in
+        let handler = JSPromiseCombinatorHandler(
+            kind: kind,
+            state: state,
+            element: element,
+            index: index,
+            fulfilled: fulfilled
+        )
+        return makeBuiltin("", 1, capturing: handler) { handler, interpreter, arguments in
+            let (state, element, index, fulfilled) = (
+                handler.state, handler.element, handler.index, handler.fulfilled
+            )
             let value = arguments.at(0)
-            switch kind {
+            switch handler.kind {
             case .race:
                 if fulfilled {
                     try interpreter.callResolver(state.capability.resolve, with: value)
