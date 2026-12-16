@@ -414,7 +414,9 @@ extension Engine {
         }
         guard offset > 0 else { return }
         for child in cell.children { child.frame.origin.y += offset }
-        cell.lines = cell.lines.map { $0.offset(CGPoint(x: 0, y: offset)) }
+        let shift = CGPoint(x: 0, y: offset)
+        cell.lines = cell.lines.map { $0.offset(shift) }
+        for index in cell.textSources.indices { cell.textSources[index].offset(shift) }
         cell.interactionFragments = cell.interactionFragments.map { ($0.0.offsetBy(dx: 0, dy: offset), $0.1) }
     }
 

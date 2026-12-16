@@ -143,13 +143,29 @@ public final class LayoutEngine {
     /// A canvas height extends painting below the viewport, as in a capture of the whole
     /// document. Layout, viewport units and fixed positioning keep using the viewport.
     public func paint(scroll: Double, canvasHeight: Double? = nil) -> LayoutResult {
+        paintFrame(scroll: scroll, canvasHeight: canvasHeight)
+    }
+
+    package func paint(scroll: Double, selection: TextSelection?, palette: SelectionPalette) -> LayoutResult {
+        guard let selection, !selection.isCollapsed else { return paint(scroll: scroll) }
+        let fragments = selectionFragments(for: selection, scroll: scroll)
+        let highlights = fragments.isEmpty ? nil : SelectionPaint(fragments, palette: palette, engine: engine)
+        return paintFrame(scroll: scroll, selection: highlights)
+    }
+
+    private func paintFrame(
+        scroll: Double,
+        canvasHeight: Double? = nil,
+        selection: SelectionPaint? = nil
+    ) -> LayoutResult {
         engine.paint(
             root,
             scroll: scroll,
             canvasHeight: canvasHeight,
             scale: engine.scale,
             candidates: interactionCandidates,
-            embeddedContentProvider: embeddedContentProvider
+            embeddedContentProvider: embeddedContentProvider,
+            selection: selection
         )
     }
 
@@ -474,6 +490,11 @@ final class Engine {
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
 
     func clearMatches() { matched.removeAll(keepingCapacity: true) }
+
+    func originatingStyle(for node: Node, inheriting parent: [String: String]) -> [String: String] {
+        let rules = matched[ObjectIdentifier(node)] ?? sheet.match(node)
+        return sheet.style(for: rules, inheriting: parent)
+    }
 
     init(
         viewport: CGSize,
