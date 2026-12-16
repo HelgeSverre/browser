@@ -356,7 +356,7 @@ private struct InlineLineAccumulator {
     var items: [InlineItem] = []
     private var pending: [InlineLine] = []
     private var separator = TextSource.Separator.block
-    private var openGroups: [(group: InlineContext.Group, start: Int)] = []
+    private var openGroups: [(group: InlineContext.Group, commandStart: Int, sourceStart: Int)] = []
     /// The measured advance of `items`. Keeping this incrementally avoids
     /// rescanning and reshaping every preceding run when adding a word.
     var used = 0.0
@@ -474,11 +474,14 @@ private struct InlineLineAccumulator {
             shared += 1
         }
         while openGroups.count > shared {
-            let (group, start) = openGroups.removeLast()
-            container.lines.isolate(group.effects, from: start)
+            let (group, commandStart, sourceStart) = openGroups.removeLast()
+            container.lines.isolate(group.effects, from: commandStart)
+            if container.lines.count == commandStart {
+                container.textSources.removeSubrange(sourceStart...)
+            }
         }
         for group in groups.dropFirst(shared) {
-            openGroups.append((group, container.lines.count))
+            openGroups.append((group, container.lines.count, container.textSources.count))
         }
     }
 
