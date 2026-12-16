@@ -59,8 +59,30 @@ public struct StyleSheet: Sendable {
     /// The specified declarations in ordinary style rules. This is separate
     /// from cascade output because CSSOM exposes author input before matching,
     /// inheritance, shorthand expansion, and value resolution.
-    package static func cssRules(in source: String, viewportWidth: Double) -> [CSSStyleRule] {
+    package static func cssRules(in source: String, viewportWidth: Double) -> [CSSRule] {
         CSSParser(source, viewportWidth: viewportWidth, purpose: .cssOM).parse().styleRules
+    }
+
+    /// Unlike parsing a sheet, insertRule requires exactly one complete rule.
+    package static func cssRule(_ text: String, viewportWidth: Double) -> CSSRule? {
+        let source = CSSParser.stripComments(text).trimmingCharacters(in: .cssWhitespace)
+        guard let open = ruleBoundary(in: source, from: source.startIndex) else { return nil }
+        let end = source[open] == "{" ? matchingBrace(in: source, from: open) : open
+        if let end, source.index(after: end) != source.endIndex { return nil }
+        let rules = cssRules(in: text, viewportWidth: viewportWidth)
+        return rules.count == 1 ? rules.first : nil
+    }
+
+    /// CSSOM property setters consume a single value with priority supplied separately.
+    package static func propertyValue(_ text: String, for property: String) -> String? {
+        let custom = property.hasPrefix("--")
+        let name = custom ? property : property.lowercased()
+        guard isSupportedProperty(name) else { return nil }
+        let text = (custom ? text : CSSParser.stripComments(text)).trimmingCharacters(in: .cssWhitespace)
+        guard let value = CSSComponentScanner.declarationValue(text, custom: custom), !value.important,
+            !rejectsNonzeroUnitlessLength(property: name, value: value.text)
+        else { return nil }
+        return value.text
     }
 
     /// Parses the declarations represented by an element's `style` attribute.
@@ -368,7 +390,7 @@ private struct RegisteredPropertyRule: Sendable {
 }
 
 private struct ParsedStyleSheet: Sendable {
-    var styleRules: [CSSStyleRule] = []
+    var styleRules: [CSSRule] = []
     var rules: [Rule] = []
     var registrations: [RegisteredPropertyRule] = []
     var fontFaces: [FontFaceRule] = []
@@ -466,7 +488,12 @@ private struct CSSParser {
             guard let close = matchingBrace(in: source, from: boundary) else { break }
             let body = String(source[index..<close])
             index = source.index(after: close)
-            if purpose == .cssOM && prelude.hasPrefix("@") { continue }
+            if purpose == .cssOM {
+                if let rule = Self.declarationRule(prelude: prelude, body: body) {
+                    parsed.styleRules.append(rule)
+                }
+                continue
+            }
             if keyword == "@media" {
                 let query = MediaQuery(String(suffix))
                 let combined = media.map { $0.combined(with: query) } ?? query
@@ -500,23 +527,17 @@ private struct CSSParser {
             } else if !prelude.hasPrefix("@") {
                 let selectors = Selector.list(prelude)
                 guard !selectors.isEmpty else { continue }
-                switch purpose {
-                case .cssOM:
-                    let style = CSSStyleDeclaration(Self.specifiedDeclarations(body))
-                    parsed.styleRules.append(CSSStyleRule(selectorText: prelude, style: style))
-                case .cascade:
-                    let declarations = Self.declarations(body)
-                    guard !declarations.isEmpty else { continue }
-                    parsed.rules.append(
-                        Rule(
-                            selectors: selectors,
-                            declarations: declarations,
-                            layer: layer,
-                            media: media,
-                            origin: origin
-                        )
+                let declarations = Self.declarations(body)
+                guard !declarations.isEmpty else { continue }
+                parsed.rules.append(
+                    Rule(
+                        selectors: selectors,
+                        declarations: declarations,
+                        layer: layer,
+                        media: media,
+                        origin: origin
                     )
-                }
+                )
             }
         }
         return parsed
@@ -574,6 +595,36 @@ private struct CSSParser {
             )
         }
         return output
+    }
+
+    private static func declarationRule(prelude: String, body: String) -> CSSRule? {
+        let kind: CSSRule.Kind
+        let selector: String
+        if prelude.hasPrefix("@") {
+            let name = prelude.prefix { $0.isLetter || $0 == "-" || $0 == "@" }.lowercased()
+            switch name {
+            case "@font-face" where name == prelude.lowercased(): kind = .fontFace
+            case "@page": kind = .page
+            case "@media": kind = .media
+            case "@supports": kind = .supports
+            case "@layer": kind = .layer
+            case "@keyframes": kind = .keyframes
+            default: return nil
+            }
+            if kind != .fontFace && kind != .page {
+                return CSSRule(kind: kind, selectorText: prelude + " {" + body + "}", style: nil)
+            }
+            selector = prelude
+        } else {
+            guard let serialized = ElementSelector.serialized(prelude) else { return nil }
+            kind = .style
+            selector = serialized
+        }
+        return CSSRule(
+            kind: kind,
+            selectorText: selector,
+            style: CSSStyleDeclaration(specifiedDeclarations(body))
+        )
     }
 
     static func specifiedDeclarations(_ text: String) -> [CSSSpecifiedDeclaration] {

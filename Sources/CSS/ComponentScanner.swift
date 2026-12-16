@@ -83,7 +83,7 @@ enum CSSComponentScanner {
             {
                 return nil
             }
-            if character == ")" || character == "]" || character == "}" { return nil }
+            if character == ";" || character == ")" || character == "]" || character == "}" { return nil }
         }
         return custom || !text.isEmpty ? (text, false) : nil
     }

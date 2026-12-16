@@ -176,6 +176,50 @@ import Web
         #expect(page.title == "2|true|.later|true|.tile, .other|blue|lime|teal|important|color|3")
     }
 
+    @Test func editingStyleRulesKeepsLiveReferencesAndOriginalText() async throws {
+        let page = Page(
+            html: """
+                <style>aside { color: red } @media all { p { height: 37px } }</style><p></p>
+                <script>
+                  const node = document.querySelector("style");
+                  const source = node.textContent;
+                  const sheet = node.sheet;
+                  const rules = sheet.cssRules;
+                  const rule = rules[0];
+                  const declaration = rule.style;
+                  const computed = getComputedStyle(document.querySelector("p"));
+                  rule.selectorText = "p";
+                  rule.selectorText = "[";
+                  const start = computed.color;
+                  const index = sheet.insertRule("p { color: green !important }");
+                  const inserted = rules[0];
+                  const insertedColor = computed.color;
+                  const stable = rules[1] === rule && rule.style === declaration;
+                  sheet.deleteRule(index);
+                  inserted.style.color = "red";
+                  declaration.cssText = "color: blue; width: 35px";
+                  declaration.setProperty("width", "71px; color: red");
+                  const end = computed.color;
+                  let errors = [];
+                  try { sheet.insertRule("p{}aside{}"); } catch (e) { errors.push(e.name); }
+                  try { sheet.deleteRule(100); } catch (e) { errors.push(e.name); }
+                  document.title = [start, insertedColor, stable, end, computed.height,
+                    rule.cssText, source === node.textContent, errors.join(",")].join("|");
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title == "rgb(255, 0, 0)|rgb(0, 128, 0)|true|rgb(0, 0, 255)|37px|"
+                + "p { color: blue; width: 35px; }|true|SyntaxError,IndexSizeError"
+        )
+        let result = page.layout(viewport: CGSize(width: 320, height: 160))
+        let paragraph = try #require(page.document.descendants.first { $0.tag == "p" })
+        #expect(result.frames[ObjectIdentifier(paragraph)]?.size == CGSize(width: 35, height: 37))
+    }
+
     @Test func connectedStyleChangesUpdateTheCascadeAndRetainedSheetList() async throws {
         let page = Page(
             html: """

@@ -2,10 +2,37 @@ import CSS
 import DOM
 import JavaScript
 
+/// The rule survives removal when a script keeps a reference to it. Only
+/// attached rules propagate edits to the document's author cascade.
+private final class RuleBinding {
+    weak var sheet: SheetBinding?
+    var rule: CSSRule {
+        didSet { sheet?.changed() }
+    }
+
+    init(_ rule: CSSRule, sheet: SheetBinding) {
+        self.rule = rule
+        self.sheet = sheet
+    }
+}
+
+private final class SheetBinding {
+    weak var object: JSObject?
+    var rules: [(binding: RuleBinding, object: JSObject)] = []
+    let apply: (String) -> Void
+
+    init(object: JSObject, apply: @escaping (String) -> Void) {
+        self.object = object
+        self.apply = apply
+    }
+
+    func changed() {
+        apply(rules.map { $0.binding.rule.cssText }.joined(separator: "\n"))
+    }
+}
+
 extension ScriptBridge {
-    /// Installs the document's live, same-document stylesheet list. Linked
-    /// sheets and grouped rules are deliberately absent until their origin,
-    /// resource policy, and CSSOM grouping interfaces can be represented.
+    /// Only inline sheets are exposed until the origin of linked sheets is tracked.
     func installStyleSheets(on documentObject: JSObject) {
         let list = makeRuleList(
             count: { [weak self] in self?.authorSheets.current.inline.count ?? 0 },
@@ -38,9 +65,40 @@ extension ScriptBridge {
 
         let object = JSObject()
         styleSheetObjects[identifier] = (source, object)
-        let rules = StyleSheet.cssRules(in: source, viewportWidth: viewportWidth)
-        let ruleObjects = rules.map(makeStyleRule)
-        let list = makeRuleList(count: { ruleObjects.count }, item: { .object(ruleObjects[$0]) })
+        let sheet = SheetBinding(object: object) { [weak self, weak node, weak object] text in
+            guard let self, let node, let object, styleSheetObjects[identifier]?.object === object,
+                node.textContent == source
+            else { return }
+            authorSheets.replaceRules(in: node, source: source, with: text)
+            needsLayout = true
+        }
+        sheet.rules = StyleSheet.cssRules(in: source, viewportWidth: viewportWidth).map {
+            makeRule($0, in: sheet)
+        }
+        let list = makeRuleList(count: { sheet.rules.count }, item: { .object(sheet.rules[$0].object) })
+        object.defineHostFunction("insertRule") { [weak self] arguments in
+            guard let self, let first = arguments.first else { throw JSError.type("Missing rule") }
+            let index = try arguments.dropFirst().first.map { Int(try context.int32($0)) } ?? 0
+            guard (0...sheet.rules.count).contains(index) else {
+                throw JSHostException("IndexSizeError", "Rule index exceeds the stylesheet length")
+            }
+            guard let rule = StyleSheet.cssRule(first.description, viewportWidth: viewportWidth) else {
+                throw JSHostException("SyntaxError", "Expected a single CSS rule")
+            }
+            sheet.rules.insert(makeRule(rule, in: sheet), at: index)
+            sheet.changed()
+            return .number(Double(index))
+        }
+        object.defineHostFunction("deleteRule") { [weak self] arguments in
+            guard let self, let value = arguments.first else { throw JSError.type("Missing index") }
+            let index = Int(try context.int32(value))
+            guard sheet.rules.indices.contains(index) else {
+                throw JSHostException("IndexSizeError", "Rule index is outside the stylesheet")
+            }
+            sheet.rules.remove(at: index).binding.sheet = nil
+            sheet.changed()
+            return .undefined
+        }
         object.defineAccessor("cssRules", getter: { list })
         object.defineAccessor("rules", getter: { list })
         object.defineAccessor(
@@ -54,13 +112,35 @@ extension ScriptBridge {
         return .object(object)
     }
 
-    private func makeStyleRule(_ rule: CSSStyleRule) -> JSObject {
+    private func makeRule(_ rule: CSSRule, in sheet: SheetBinding) -> (RuleBinding, JSObject) {
+        let binding = RuleBinding(rule, sheet: sheet)
         let object = JSObject()
-        let declaration = makeStyleDeclaration(rule.style)
-        object.defineAccessor("type", getter: { .number(1) })
-        object.defineAccessor("selectorText", getter: { .string(rule.selectorText) })
-        object.defineAccessor("style", getter: { .object(declaration) })
-        return object
+        object.defineAccessor("type", getter: { .number(Double(binding.rule.kind.rawValue)) })
+        object.defineAccessor("cssText", getter: { .string(binding.rule.cssText) })
+        object.defineAccessor(
+            "parentStyleSheet",
+            getter: { binding.sheet?.object.map(JSValue.object) ?? .null }
+        )
+        if rule.kind == .style {
+            object.defineAccessor(
+                "selectorText",
+                getter: { .string(binding.rule.selectorText) },
+                setter: { value in
+                    guard let text = ElementSelector.serialized(value.description) else { return }
+                    binding.rule.selectorText = text
+                }
+            )
+        }
+        if let style = rule.style {
+            installStyle(
+                on: object,
+                binding: StyleDeclarationBinding(
+                    read: { binding.rule.style ?? style },
+                    write: { binding.rule.style = $0 }
+                )
+            )
+        }
+        return (binding, object)
     }
 
     private func makeRuleList(count: @escaping () -> Int, item: @escaping (Int) -> JSValue) -> JSValue {

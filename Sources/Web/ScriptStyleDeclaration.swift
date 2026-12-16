@@ -2,96 +2,78 @@ import CSS
 import DOM
 import JavaScript
 
-final class StyleDeclarationBinding {
+struct StyleDeclarationBinding {
     let read: () -> CSSStyleDeclaration
-    let write: ((CSSStyleDeclaration) -> Void)?
-
-    init(
-        read: @escaping () -> CSSStyleDeclaration,
-        write: ((CSSStyleDeclaration) -> Void)? = nil
-    ) {
-        self.read = read
-        self.write = write
-    }
+    let write: (CSSStyleDeclaration) -> Void
 
     func replace(with source: String) {
-        write?(StyleSheet.inlineStyle(source))
+        write(StyleSheet.inlineStyle(source))
     }
 
-    func set(
-        property: String,
-        value: String,
-        priority: String
-    ) {
-        let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedValue.isEmpty {
-            write?(read().removing(property: property))
+    func set(property: String, value: String, priority: String) {
+        if value.isEmpty {
+            _ = remove(property: property)
             return
         }
-
-        let normalizedPriority = priority.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard normalizedPriority.isEmpty || normalizedPriority == "important" else { return }
-        let candidate = StyleSheet.inlineStyle(
-            property + ": " + trimmedValue + (normalizedPriority.isEmpty ? ";" : " !important;")
-        )
-        guard let name = candidate.propertyNames.first else { return }
-        write?(
-            read().setting(
-                property: name,
-                value: candidate.value(for: name),
-                important: candidate.priority(for: name) == "important"
-            )
-        )
+        let important = priority.lowercased() == "important"
+        guard priority.isEmpty || important, let value = StyleSheet.propertyValue(value, for: property)
+        else { return }
+        write(read().setting(property: property, value: value, important: important))
     }
 
     func remove(property: String) -> String {
         let old = read().value(for: property)
-        write?(read().removing(property: property))
+        if !old.isEmpty || read().propertyNames.contains(property) {
+            write(read().removing(property: property))
+        }
         return old
     }
 }
 
 extension ScriptBridge {
     func installElementStyle(on object: JSObject, node: Node) {
-        let identifier = ObjectIdentifier(node)
-        let declaration: JSObject
-        if let cached = inlineStyleObjects[identifier] {
-            declaration = cached
-        } else {
-            let binding = StyleDeclarationBinding(
-                read: { [weak node] in StyleSheet.inlineStyle(node?["style"] ?? "") },
-                write: { [weak self, weak node] value in
-                    guard let self, let node else { return }
-                    node.setAttribute("style", value: value.cssText)
-                    needsLayout = true
-                }
-            )
-            declaration = makeStyleDeclaration(binding)
-            inlineStyleObjects[identifier] = declaration
-        }
-        object.defineAccessor(
-            "style",
-            getter: { .object(declaration) },
-            setter: { [weak self] value in
-                guard let self, let style = inlineStyleObjects[identifier] else { return }
-                guard let binding = styleDeclarationBindings[ObjectIdentifier(style)] else { return }
-                binding.replace(with: value.description)
+        var cached: (text: String, value: CSSStyleDeclaration)?
+        let binding = StyleDeclarationBinding(
+            read: { [weak node] in
+                let text = node?["style"] ?? ""
+                if let cached, cached.text == text { return cached.value }
+                let value = StyleSheet.inlineStyle(text)
+                cached = (text, value)
+                return value
+            },
+            write: { [weak self, weak node] value in
+                guard let self, let node else { return }
+                let text = value.cssText
+                cached = (text, value)
+                node.setAttribute("style", value: text)
+                needsLayout = true
             }
         )
+        installStyle(on: object, binding: binding)
     }
 
-    func makeStyleDeclaration(_ declaration: CSSStyleDeclaration) -> JSObject {
-        makeStyleDeclaration(StyleDeclarationBinding(read: { declaration }))
+    func installStyle(on object: JSObject, binding: StyleDeclarationBinding) {
+        var declaration: JSObject?
+        object.defineAccessor(
+            "style",
+            getter: { [weak self] in
+                if let declaration { return .object(declaration) }
+                guard let self else { return .null }
+                let result = makeStyleDeclaration(binding)
+                declaration = result
+                return .object(result)
+            },
+            setter: { value in binding.replace(with: value.description) }
+        )
     }
 
     private func makeStyleDeclaration(_ binding: StyleDeclarationBinding) -> JSObject {
         let object = JSObject()
-        styleDeclarationBindings[ObjectIdentifier(object)] = binding
         object.defineAccessor("length", getter: { .number(Double(binding.read().propertyNames.count)) })
         object.defineAccessor(
             "cssText",
             getter: { .string(binding.read().cssText) },
-            setter: binding.write == nil ? nil : { binding.replace(with: $0.description) }
+            setter: { binding.replace(with: $0.description) }
         )
         object.defineHostFunction("getPropertyValue") { arguments in
             guard let property = arguments.first else { throw JSError.type("Missing property name") }
@@ -123,12 +105,9 @@ extension ScriptBridge {
         let properties = cssOMCommonProperties.union(binding.read().propertyNames)
         for name in properties {
             let property = cssOMPropertyName(name)
-            let setter: ((JSValue) -> Void)? =
-                binding.write == nil
-                ? nil
-                : { value in
-                    binding.set(property: name, value: value.description, priority: "")
-                }
+            let setter: (JSValue) -> Void = { value in
+                binding.set(property: name, value: value.description, priority: "")
+            }
             object.defineAccessor(
                 property,
                 getter: { .string(binding.read().value(for: name)) },
@@ -163,7 +142,7 @@ let cssOMCommonProperties: Set<String> = [
     "background-color", "border-bottom-color", "border-left-color", "border-right-color", "border-top-color",
     "color", "display", "font-family", "font-size", "font-style", "font-weight", "height", "line-height",
     "margin-bottom", "margin-left", "margin-right", "margin-top", "opacity", "padding-bottom", "padding-left",
-    "padding-right", "padding-top", "position", "visibility", "width",
+    "padding-right", "padding-top", "position", "visibility", "width", "z-index", "background-image",
 ]
 
 func cssOMPropertyName(_ name: String) -> String {

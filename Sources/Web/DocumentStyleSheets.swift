@@ -13,6 +13,7 @@ final class DocumentStyleSheets {
     private let document: Node
     private var pending: Set<ObjectIdentifier> = []
     private var linked: [String: String] = [:]
+    private var edits: [ObjectIdentifier: (source: String, text: String)] = [:]
     private var cached: Snapshot? = Snapshot()
 
     init(document: Node) {
@@ -21,6 +22,7 @@ final class DocumentStyleSheets {
 
     func begin(_ elements: [Node]) {
         linked.removeAll()
+        edits.removeAll()
         pending = Set(
             elements.lazy.filter { $0.tag == "style" || $0.tag == "link" }.map(ObjectIdentifier.init)
         )
@@ -30,6 +32,17 @@ final class DocumentStyleSheets {
     func activate(_ node: Node, externalSource: String? = nil) {
         if let externalSource, let path = node["href"] { linked[path] = externalSource }
         pending.remove(ObjectIdentifier(node))
+        invalidate()
+    }
+
+    /// CSSOM edits affect the sheet, never the style element's child text.
+    func replaceRules(in node: Node, source: String, with text: String) {
+        edits[ObjectIdentifier(node)] = (source, text)
+        invalidate()
+    }
+
+    func resetRules(in node: Node) {
+        edits.removeValue(forKey: ObjectIdentifier(node))
         invalidate()
     }
 
@@ -56,7 +69,9 @@ final class DocumentStyleSheets {
                 result.inline.append(node)
                 let source = node.textContent
                 let text = xhtml ? source.trimmingCharacters(in: .whitespacesAndNewlines) : source
-                if xhtml, text.hasPrefix("<![CDATA["), text.hasSuffix("]]>") {
+                if let edit = edits[ObjectIdentifier(node)], edit.source == source {
+                    css = edit.text
+                } else if xhtml, text.hasPrefix("<![CDATA["), text.hasSuffix("]]>") {
                     css = String(text.dropFirst(9).dropLast(3))
                 } else {
                     css = source

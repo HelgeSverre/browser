@@ -1,9 +1,26 @@
 import Foundation
 
-/// A parsed author rule exposed through the browser's read-only CSSOM subset.
-package struct CSSStyleRule: Sendable {
-    package let selectorText: String
-    package let style: CSSStyleDeclaration
+/// Top-level author rules. Group contents stay intact when a sibling is edited.
+package struct CSSRule: Sendable {
+    package enum Kind: Int, Sendable {
+        case layer = 0
+        case style = 1
+        case media = 4
+        case fontFace = 5
+        case page = 6
+        case keyframes = 7
+        case supports = 12
+    }
+
+    package let kind: Kind
+    package var selectorText: String
+    package var style: CSSStyleDeclaration?
+
+    package var cssText: String {
+        guard let style else { return selectorText }
+        let text = style.cssText
+        return selectorText + (text.isEmpty ? " { }" : " { " + text + " }")
+    }
 }
 
 /// A declaration as it appeared in a style rule, before cascade resolution.
@@ -16,18 +33,26 @@ package struct CSSSpecifiedDeclaration: Sendable {
 /// Specified declaration values shared by style rules and inline styles.
 package struct CSSStyleDeclaration: Sendable {
     private let declarations: [CSSSpecifiedDeclaration]
+    private let indices: [String: Int]
 
-    init(_ declarations: [CSSSpecifiedDeclaration]) {
-        self.declarations = declarations
-    }
-
-    package var propertyNames: [String] {
-        var names: [String] = []
-        for declaration in declarations where !names.contains(declaration.name) {
-            names.append(declaration.name)
+    init(_ input: [CSSSpecifiedDeclaration]) {
+        var declarations: [CSSSpecifiedDeclaration] = []
+        var indices: [String: Int] = [:]
+        for declaration in input {
+            if let index = indices[declaration.name] {
+                if !declarations[index].important || declaration.important {
+                    declarations[index] = declaration
+                }
+            } else {
+                indices[declaration.name] = declarations.count
+                declarations.append(declaration)
+            }
         }
-        return names
+        self.declarations = declarations
+        self.indices = indices
     }
+
+    package var propertyNames: [String] { declarations.map(\.name) }
 
     package func value(for property: String) -> String {
         selectedDeclaration(for: property)?.value ?? ""
@@ -51,8 +76,13 @@ package struct CSSStyleDeclaration: Sendable {
         important: Bool
     ) -> CSSStyleDeclaration {
         let name = normalizedProperty(property)
-        var updated = declarations.filter { $0.name != name }
-        updated.append(CSSSpecifiedDeclaration(name: name, value: value, important: important))
+        var updated = declarations
+        let declaration = CSSSpecifiedDeclaration(name: name, value: value, important: important)
+        if let index = indices[name] {
+            updated[index] = declaration
+        } else {
+            updated.append(declaration)
+        }
         return CSSStyleDeclaration(updated)
     }
 
@@ -62,14 +92,7 @@ package struct CSSStyleDeclaration: Sendable {
     }
 
     private func selectedDeclaration(for property: String) -> CSSSpecifiedDeclaration? {
-        let name = normalizedProperty(property)
-        var selected: CSSSpecifiedDeclaration?
-        for declaration in declarations where declaration.name == name {
-            if selected?.important != true || declaration.important {
-                selected = declaration
-            }
-        }
-        return selected
+        indices[normalizedProperty(property)].map { declarations[$0] }
     }
 
     private func normalizedProperty(_ property: String) -> String {
