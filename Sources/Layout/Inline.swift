@@ -28,7 +28,7 @@ extension Engine {
         var output = InlineLineAccumulator(engine: self, container: container, y: y, width: max(0, width))
         var collapsingSpace = true
 
-        func addText(_ text: String, from box: Box) {
+        func addText(_ text: String, from box: Box, context: InlineContext?) {
             let mode = whitespaceMode(of: box)
             let transformed = textTransform(text, style: box["text-transform"])
             let pieces = inlinePieces(transformed, mode: mode)
@@ -40,18 +40,18 @@ extension Engine {
                     collapsingSpace = true
                 case .space:
                     if mode.collapses && collapsingSpace { continue }
-                    output.add(.text(" ", box: box, breakBefore: true))
+                    output.add(.text(" ", box: box, breakBefore: true, context: context))
                     collapsingSpace = mode.collapses
                 case let .word(value):
-                    output.add(.text(value, box: box, breakBefore: output.items.last?.isAtomic == true))
+                    output.add(.text(value, box: box, breakBefore: output.items.last?.isAtomic == true, context: context))
                     collapsingSpace = false
                 }
             }
         }
 
-        func visit(_ item: Box) {
+        func visit(_ item: Box, context: InlineContext? = nil) {
             if item.node.tag == "#text" {
-                addText(item.node.data, from: item)
+                addText(item.node.data, from: item, context: context)
                 return
             }
             if item.node.tag == "br" {
@@ -60,12 +60,13 @@ extension Engine {
                 return
             }
             if isAtomicInline(item) {
-                output.add(.atomic(item))
+                output.add(.atomic(item, context: context))
                 collapsingSpace = false
                 return
             }
+            let childContext = item.display == "inline" ? .inline(item, parent: context) : context
             for child in item.children where child.display != "none" {
-                visit(child)
+                visit(child, context: childContext)
             }
         }
 
@@ -157,13 +158,40 @@ private enum InlinePiece {
     case `break`
 }
 
+private indirect enum InlineContext {
+    case inline(Box, parent: InlineContext?)
+}
+
+private final class AlignedSubtree {
+    enum Alignment { case baseline, top, bottom }
+
+    let alignment: Alignment
+    var top = Double.infinity
+    var bottom = -Double.infinity
+    var offset = 0.0
+    var height: Double { max(0, bottom - top) }
+
+    init(_ alignment: Alignment) { self.alignment = alignment }
+
+    func include(top: Double, height: Double) {
+        self.top = min(self.top, top)
+        bottom = max(bottom, top + height)
+    }
+}
+
+private struct InlinePosition {
+    let group: AlignedSubtree
+    let top: Double
+    let baseline: Double
+}
+
 private enum InlineItem {
-    case text(String, box: Box, breakBefore: Bool)
-    case atomic(Box)
+    case text(String, box: Box, breakBefore: Bool, context: InlineContext?)
+    case atomic(Box, context: InlineContext?)
 
     var box: Box {
         switch self {
-        case let .text(_, box, _), let .atomic(box): return box
+        case let .text(_, box, _, _), let .atomic(box, _): return box
         }
     }
 
@@ -174,8 +202,14 @@ private enum InlineItem {
 
     var canBreakBefore: Bool {
         switch self {
-        case let .text(_, _, allowed): return allowed
+        case let .text(_, _, allowed, _): return allowed
         case .atomic: return true
+        }
+    }
+
+    var context: InlineContext? {
+        switch self {
+        case let .text(_, _, _, context), let .atomic(_, context): return context
         }
     }
 }
@@ -207,7 +241,7 @@ private struct InlineLineAccumulator {
     }
 
     mutating func add(_ item: InlineItem) {
-        if case let .atomic(box) = item, box.frame.size == .zero {
+        if case let .atomic(box, _) = item, box.frame.size == .zero {
             // Atomic inline boxes establish their own formatting context. Text
             // nodes never reach this path, which prevents recursive text layout.
             engine.layout(box, width: width)
@@ -215,10 +249,10 @@ private struct InlineLineAccumulator {
         let itemWidth = measure(item)
         let doesWrap = engine.whitespaceMode(of: item.box).wraps
         if doesWrap, items.isEmpty, itemWidth > width, width > 0, canBreakLongWords(item.box),
-           case let .text(text, box, _) = item {
+           case let .text(text, box, _, context) = item {
             let fragments = breakText(text, box: box, width: width)
             for (index, fragment) in fragments.enumerated() {
-                let part = InlineItem.text(fragment, box: box, breakBefore: false)
+                let part = InlineItem.text(fragment, box: box, breakBefore: false, context: context)
                 append(part, width: measure(part))
                 if index + 1 < fragments.count {
                     flush(.soft)
@@ -227,7 +261,7 @@ private struct InlineLineAccumulator {
             return
         }
         if doesWrap, !items.isEmpty, used + itemWidth > width {
-            if case .text(" ", _, _) = item {
+            if case .text(" ", _, _, _) = item {
                 // A collapsed space at the beginning of a wrapped line is
                 // discarded by CSS whitespace processing.
                 flush(.soft)
@@ -239,7 +273,7 @@ private struct InlineLineAccumulator {
             } else if let boundary = items.lastIndex(where: \.canBreakBefore), boundary > 0 {
                 let boundaryItem = items[boundary]
                 let trailing: [InlineItem]
-                if case .text(" ", _, _) = boundaryItem {
+                if case .text(" ", _, _, _) = boundaryItem {
                     trailing = Array(items[(boundary + 1)...])
                 } else {
                     trailing = Array(items[boundary...])
@@ -282,10 +316,10 @@ private struct InlineLineAccumulator {
         // CSS Text leaves the choice of breaks to the user agent. Move a word
         // only if both resulting lines occupy at least a third of the measure.
         let minimum = width / 3
-        guard items.count == 1, used < minimum, case let .text(_, box, _) = items[0],
+        guard items.count == 1, used < minimum, case let .text(_, box, _, _) = items[0],
               engine.whitespaceMode(of: box).collapses, previous.items.count >= 3,
               previous.items.allSatisfy({ $0.box === box }),
-              case .text(" ", _, _) = previous.items[previous.items.count - 2],
+              case .text(" ", _, _, _) = previous.items[previous.items.count - 2],
               let word = previous.items.last, case .text = word else { return }
         let space = previous.items[previous.items.count - 2]
         let wordWidth = measure(word)
@@ -298,13 +332,13 @@ private struct InlineLineAccumulator {
     }
 
     private mutating func paintCurrentLine() {
-        let metrics = lineMetrics
+        let (positions, height) = alignLine()
         var x = alignedX(for: used)
-        for item in items {
+        for (item, position) in zip(items, positions) {
             let box = item.box
             switch item {
-            case let .text(string, _, _):
-                let baseline = cursor + metrics.baseline
+            case let .text(string, _, _, _):
+                let baseline = position.group.offset + position.baseline
                 container.lines.append(.text(string, box.font, box.color, origin: CGPoint(x: x, y: baseline), spacing: box.spacing))
                 let itemWidth = measure(item)
                 appendTextDecorations(
@@ -314,14 +348,13 @@ private struct InlineLineAccumulator {
                     width: itemWidth
                 )
                 if let target = interactionTarget(for: box.node) {
-                    container.interactionFragments.append((CGRect(x: x, y: cursor, width: itemWidth, height: metrics.height), target))
+                    container.interactionFragments.append((CGRect(x: x, y: cursor, width: itemWidth, height: height), target))
                 }
                 x += itemWidth
-            case let .atomic(box):
+            case let .atomic(box, _):
                 let itemWidth = measure(item)
                 let itemHeight = atomicHeight(box)
-                let outerHeight = itemHeight + box.margin.vertical
-                let outerTop = atomicOuterTop(box, metrics: metrics, outerHeight: outerHeight)
+                let outerTop = position.group.offset + position.top
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
                 box.frame.size = CGSize(width: max(0, itemWidth - box.margin.horizontal), height: itemHeight)
                 if let target = interactionTarget(for: box.node) {
@@ -330,50 +363,16 @@ private struct InlineLineAccumulator {
                 x += itemWidth
             }
         }
-        cursor += metrics.height
+        cursor += height
         items.removeAll(keepingCapacity: true)
         used = 0
     }
 
-    private var lineMetrics: InlineLineMetrics {
-        items.reduce(into: InlineLineMetrics(container)) { metrics, item in
-            let box = item.box
-            switch item {
-            case .text:
-                let line = InlineLineMetrics(box)
-                metrics.above = max(metrics.above, line.above)
-                metrics.below = max(metrics.below, line.below)
-            case .atomic:
-                let height = atomicHeight(box) + box.margin.vertical
-                switch box["vertical-align"].lowercased() {
-                case "middle":
-                    let xHeight = Double(CTFontGetXHeight(container.font))
-                    metrics.above = max(metrics.above, height / 2 + xHeight / 2)
-                    metrics.below = max(metrics.below, height / 2 - xHeight / 2)
-                case "text-top":
-                    metrics.above = max(metrics.above, container.fontMetrics.ascent)
-                    metrics.below = max(metrics.below, height - container.fontMetrics.ascent)
-                case "text-bottom":
-                    metrics.above = max(metrics.above, height - container.fontMetrics.descent)
-                    metrics.below = max(metrics.below, container.fontMetrics.descent)
-                case "top", "bottom":
-                    // Their final placement uses the line edge. Their natural
-                    // extent still participates in line-height calculation.
-                    metrics.above = max(metrics.above, height - metrics.below)
-                default:
-                    let baseline = inlineBaseline(box)
-                    metrics.above = max(metrics.above, baseline)
-                    metrics.below = max(metrics.below, height - baseline)
-                }
-            }
-        }
-    }
-
     private func measure(_ item: InlineItem) -> Double {
         switch item {
-        case let .text(string, box, _):
+        case let .text(string, box, _, _):
             return engine.textWidth(string, box: box)
-        case let .atomic(box):
+        case let .atomic(box, _):
             let content: Double
             if box.frame.width > 0 { content = box.frame.width }
             else if let explicit = box.value("width", width) { content = explicit }
@@ -401,37 +400,88 @@ private struct InlineLineAccumulator {
         }
     }
 
-    private func atomicOuterTop(_ box: Box, metrics: InlineLineMetrics, outerHeight: Double) -> Double {
-        switch box["vertical-align"].lowercased() {
-        case "middle":
-            return cursor + metrics.baseline - Double(CTFontGetXHeight(container.font)) / 2 - outerHeight / 2
-        case "text-top":
-            return cursor + metrics.baseline - container.fontMetrics.ascent
-        case "text-bottom":
-            return cursor + metrics.baseline + container.fontMetrics.descent - outerHeight
-        case "top":
-            return cursor
-        case "bottom":
-            return cursor + metrics.height - outerHeight
-        default:
-            return cursor + metrics.baseline - inlineBaseline(box)
+    /// Resolve every box once in its nearest aligned subtree. A top or bottom
+    /// alignment starts a separate subtree whose whole bounds meet the line edge.
+    private func alignLine() -> (positions: [InlinePosition], height: Double) {
+        let root = AlignedSubtree(.baseline)
+        let strut = container.fontMetrics.baseline(lineHeight: container.lineHeight)
+        root.include(top: -strut, height: container.lineHeight)
+        var edges: [AlignedSubtree] = []
+        var positions: [ObjectIdentifier: InlinePosition] = [:]
+
+        func place(_ box: Box, context: InlineContext?, atomic: Bool) -> InlinePosition {
+            let id = ObjectIdentifier(box)
+            if let position = positions[id] { return position }
+
+            let parent: Box
+            let parentPosition: InlinePosition
+            if case let .inline(ancestor, parentContext) = context {
+                parent = ancestor
+                parentPosition = place(ancestor, context: parentContext, atomic: false)
+            } else {
+                parent = container
+                parentPosition = InlinePosition(group: root, top: -strut, baseline: 0)
+            }
+
+            let height = atomic ? atomicHeight(box) + box.margin.vertical : box.lineHeight
+            let baseline = atomic ? inlineBaseline(box) : box.fontMetrics.baseline(lineHeight: height)
+            var group = parentPosition.group
+            let top: Double
+            let alignment = box["vertical-align"].lowercased()
+            switch alignment {
+            case "middle":
+                top = parentPosition.baseline - (xHeight(of: parent) + height) / 2
+            case "text-top":
+                top = parentPosition.baseline - parent.fontMetrics.ascent
+            case "text-bottom":
+                top = parentPosition.baseline + parent.fontMetrics.descent - height
+            case "top", "bottom":
+                group = AlignedSubtree(alignment == "top" ? .top : .bottom)
+                edges.append(group)
+                top = 0
+            default:
+                let raise = alignment.isEmpty ? 0 : box.length(alignment, box.lineHeight) ?? 0
+                top = parentPosition.baseline - baseline - raise
+            }
+            group.include(top: top, height: height)
+            let position = InlinePosition(group: group, top: top, baseline: top + baseline)
+            positions[id] = position
+            return position
         }
+
+        let leaves = items.map { place($0.box, context: $0.context, atomic: $0.isAtomic) }
+        var height = root.height
+        var above = -root.top
+        for edge in edges {
+            height = max(height, edge.height)
+            if edge.alignment == .bottom { above = max(above, edge.height - root.bottom) }
+        }
+        root.offset = cursor + above
+        for edge in edges {
+            edge.offset = cursor + (edge.alignment == .top ? -edge.top : height - edge.bottom)
+        }
+        return (leaves, height)
+    }
+
+    private func xHeight(of box: Box) -> Double {
+        // Layout uses a 1/64 CSS-pixel grid; quantize the font metric when it
+        // becomes an alignment distance, like other resolved layout lengths.
+        Double(CTFontGetXHeight(box.font)).layoutUnit(.toNearestOrAwayFromZero, scale: engine.scale)
     }
 
     private func inlineBaseline(_ box: Box) -> Double {
         let height = atomicHeight(box)
-        let offset = box.length(box["vertical-align"], box.lineHeight) ?? 0
         if box.display == "inline-flex" || box.display == "inline-grid", let first = box.firstBaseline {
-            return box.margin.top + first + offset
+            return box.margin.top + first
         }
         if box.display == "inline-block", box["overflow"].isEmpty || box["overflow"] == "visible" {
             for command in box.lines.reversed() {
                 if case let .text(_,_,_,point,_) = command {
-                    return box.margin.top + box.padding.top + box.border.top + point.y + offset
+                    return box.margin.top + box.padding.top + box.border.top + point.y
                 }
             }
         }
-        return height + box.margin.vertical + offset
+        return height + box.margin.vertical
     }
 
     private mutating func append(_ item: InlineItem, width: Double) {
@@ -440,7 +490,7 @@ private struct InlineLineAccumulator {
     }
 
     private mutating func discardTrailingCollapsedSpace() {
-        guard let last = items.last, case .text(" ", let box, _) = last,
+        guard let last = items.last, case .text(" ", let box, _, _) = last,
               engine.whitespaceMode(of: box).collapses else { return }
         items.removeLast()
         used -= measure(last)
@@ -489,17 +539,4 @@ private struct InlineLineAccumulator {
         }
         return nil
     }
-}
-
-private struct InlineLineMetrics {
-    var above: Double
-    var below: Double
-
-    init(_ box: Box) {
-        above = box.fontMetrics.baseline(lineHeight: box.lineHeight)
-        below = box.lineHeight - above
-    }
-
-    var baseline: Double { above }
-    var height: Double { max(0, above + below) }
 }

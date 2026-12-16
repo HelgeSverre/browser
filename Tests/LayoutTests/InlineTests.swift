@@ -83,6 +83,38 @@ struct InlineTests {
         #expect(try extraLineHeight("align-items:baseline") == 0)
     }
 
+    @Test(arguments: [35, 85])
+    func inlineAlignmentUsesTheImmediateParentGeometry(width: Int) throws {
+        let wrapped = width == 35
+        let ancestor = try inlineImage(
+            "abc <span style='vertical-align:middle'><span><svg width=14 height=14></svg></span></span>", width: width)
+        #expect(ancestor.line.height == (wrapped ? 39.703125 : 20.203125))
+        #expect(ancestor.image.minY == (wrapped ? 20.203125 : 0.703125))
+
+        let atomic = try inlineImage(
+            "abc <span><svg style='vertical-align:middle' width=14 height=14></svg></span>", width: width)
+        #expect(atomic.line.height == (wrapped ? 39 : 19.5))
+        #expect(atomic.image.minY == (wrapped ? 22.953125 : 3.453125))
+    }
+
+    @Test func verticalOffsetsAndLineEdgesApplyToTheAlignedSubtree() throws {
+        let shifted = try inlineImage("<span><svg style='vertical-align:2px' width=8 height=6></svg></span>")
+        #expect(shifted.image.maxY == 12) // Parent baseline at 14 px, raised once.
+
+        let edge = try inlineImage("<span style='vertical-align:top'><svg width=8 height=30></svg></span>")
+        #expect(edge.image.minY == 0)
+        #expect(edge.line.height == 35.5) // The span descends 5.5 px below the image.
+    }
+
+    private func inlineImage(_ body: String, width: Int = 85) throws -> (line: CGRect, image: CGRect) {
+        let document = HTMLParser.parse("<!doctype html><div>\(body)</div>")
+        let line = try #require(document.descendants.first { $0.tag == "div" })
+        let image = try #require(document.descendants.first { $0.tag == "svg" })
+        let result = LayoutEngine.render(document, css: "body { margin:0; font:13px/1.5 Verdana, sans-serif }",
+                                         viewport: CGSize(width: width, height: 120))
+        return (try #require(result.frames[ObjectIdentifier(line)]), try #require(result.frames[ObjectIdentifier(image)]))
+    }
+
     @Test func underlineFollowsTheTextBaseline() throws {
         let line = render("linked", style: "text-decoration:underline")
         let baseline = try #require(line.runs.first?.origin.y)
