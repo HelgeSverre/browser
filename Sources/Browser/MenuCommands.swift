@@ -43,7 +43,8 @@ enum MenuCommands {
         + BrowserWindow.historyCommands
         + BrowserWindow.zoomCommands
         + BrowserWindow.findCommands
-        + BrowserWindow.tabGroupCommands + BrowserWindow.tabSearchCommands + standard
+        + BrowserWindow.tabGroupCommands + BrowserWindow.tabSearchCommands
+        + BrowserWindow.downloadCommands + standard
 
     private static let about = [
         MenuCommand(

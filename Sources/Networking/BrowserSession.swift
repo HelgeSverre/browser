@@ -17,6 +17,8 @@ public enum NavigationSource: Sendable, Equatable {
 }
 
 public struct Response: Sendable {
+    /// For a streamed attachment the body is delivered here and data remains empty.
+    public fileprivate(set) var download: Download?
     public let data: Data
     public let url: URL
     public let status: Int
@@ -158,10 +160,12 @@ public actor BrowserSession {
     }
 
     /// Loads a top-level document with the request context established by its source.
+    /// A download folder opts in to handing off attachments after the headers pass policy.
     public func navigate(
         to url: URL,
         source: NavigationSource = .direct,
-        requestPolicy: ResourceRequestPolicy? = nil
+        requestPolicy: ResourceRequestPolicy? = nil,
+        downloadFolder: URL? = nil
     ) async throws -> Response {
         let provenance: (site: URL?, context: CookieContext) =
             switch source {
@@ -174,7 +178,8 @@ public actor BrowserSession {
             site: provenance.site,
             initialContext: provenance.context,
             kind: .navigation,
-            requestPolicy: requestPolicy
+            requestPolicy: requestPolicy,
+            downloadFolder: downloadFolder
         )
     }
 
@@ -202,7 +207,8 @@ public actor BrowserSession {
         initialContext: CookieContext,
         kind: RequestKind,
         requestPolicy: ResourceRequestPolicy?,
-        script: ScriptRequest? = nil
+        script: ScriptRequest? = nil,
+        downloadFolder: URL? = nil
     ) async throws -> Response {
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && site?.scheme?.lowercased() == "https"
@@ -232,15 +238,21 @@ public actor BrowserSession {
             {
                 request.setValue(header, forHTTPHeaderField: "Cookie")
             }
-            let collector = ResponseCollector(limit: Self.maximumResponseBytes)
-            let (data, http) = try await collector.load(session.dataTask(with: request))
+            let collector = ResponseCollector(
+                limit: Self.maximumResponseBytes,
+                downloadFolder: downloadFolder
+            )
+            let received = try await collector.load(session.dataTask(with: request))
+            var disposition = URLSession.ResponseDisposition.cancel
+            defer { received.pending?.decide(disposition) }
+            let http = received.response
             try Task.checkCancellation()
             var fields = responseHeaders(http)
             let cookies = fields.removeValue(forKey: "set-cookie") ?? []
             fields.removeValue(forKey: "set-cookie2")
             if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
             var response = Response(
-                data: data,
+                data: received.data,
                 url: current,
                 status: http.statusCode,
                 mimeType: http.mimeType,
@@ -253,6 +265,8 @@ public actor BrowserSession {
                 response.isCORS = script.originHeader != nil
             }
             guard let redirected = redirectURL(from: http, relativeTo: current) else {
+                disposition = .allow
+                response.download = received.pending?.download
                 response.redirected = redirects > 0
                 response.crossedOrigin = crossedOrigin
                 return response

@@ -26,6 +26,15 @@ public struct Settings: Codable, Sendable, Equatable {
     public var sidePanelWidth = 236.0
     /// A search address for typed text that is not a URL; `nil` turns the search fallback off.
     public var searchTemplate: String?
+    /// A custom absolute directory. Nil uses the system Downloads directory.
+    public var downloadFolder: String?
+
+    public var downloadDirectory: URL {
+        if let downloadFolder, downloadFolder.hasPrefix("/"), !downloadFolder.contains("\0") {
+            return URL(fileURLWithPath: downloadFolder, isDirectory: true)
+        }
+        return .downloadsDirectory
+    }
 
     public init() {}
 
@@ -43,6 +52,7 @@ public struct Settings: Codable, Sendable, Equatable {
         showsGroupLabels = value(.showsGroupLabels, or: defaults.showsGroupLabels)
         newTabOpensInSameGroup = value(.newTabOpensInSameGroup, or: defaults.newTabOpensInSameGroup)
         sidePanelWidth = value(.sidePanelWidth, or: defaults.sidePanelWidth)
+        downloadFolder = try? container.decodeIfPresent(String.self, forKey: .downloadFolder)
         searchTemplate = try? container.decodeIfPresent(String.self, forKey: .searchTemplate)
     }
 }

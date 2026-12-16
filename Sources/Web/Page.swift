@@ -169,12 +169,18 @@ public final class Page {
 
     public typealias ProgressHandler = @Sendable (LoadProgress) async -> Void
 
+    /// A successful handoff leaves the previous document in place.
+    public struct DownloadStarted: Error {
+        public let download: Download
+    }
+
     public static func load(
         _ url: URL,
         source: NavigationSource = .direct,
         session: BrowserSession = BrowserSession(),
         scripting: Bool = true,
         viewportWidth: Double = 0,
+        downloadFolder: URL? = nil,
         progress: @escaping ProgressHandler = { _ in }
     ) async throws -> sending Page {
         var target = url
@@ -189,6 +195,7 @@ public final class Page {
                 session: session,
                 scripting: scripting,
                 viewportWidth: viewportWidth,
+                downloadFolder: downloadFolder,
                 progress: progress
             )
             try Task.checkCancellation()
@@ -219,13 +226,15 @@ public final class Page {
         session: BrowserSession,
         scripting: Bool,
         viewportWidth: Double,
+        downloadFolder: URL?,
         progress: @escaping ProgressHandler
     ) async throws -> sending Page {
         let response: Response
         if url.isFileURL {
             response = Response(data: try Data(contentsOf: url), url: url, status: 200, mimeType: "text/html")
         } else {
-            response = try await session.navigate(to: url, source: source)
+            response = try await session.navigate(to: url, source: source, downloadFolder: downloadFolder)
+            if let download = response.download { throw DownloadStarted(download: download) }
         }
         try Task.checkCancellation()
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }

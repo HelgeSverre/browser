@@ -57,6 +57,7 @@ actor Content {
         to url: URL,
         action: NavigationAction = .direct,
         viewportWidth: Double = 0,
+        downloadFolder: URL? = nil,
         progress: @escaping Page.ProgressHandler = { _ in }
     ) async throws -> (url: URL, title: String, diagnostics: String?, icon: CGImage?) {
         if action != .userReload, action != .scriptReload, let page,
@@ -79,6 +80,7 @@ actor Content {
             source: source,
             session: session,
             viewportWidth: viewportWidth,
+            downloadFolder: downloadFolder,
             progress: progress
         )
         try Task.checkCancellation()

@@ -29,6 +29,7 @@ import Testing
         settings.showsGroupLabels = false
         settings.newTabOpensInSameGroup = false
         settings.sidePanelWidth = 310.5
+        settings.downloadFolder = FileManager.default.temporaryDirectory.path
         settings.searchTemplate = "https://example.org/search?q=%s"
         let data = try ProfileFiles.encoder().encode(settings)
         #expect(try ProfileFiles.decoder().decode(Settings.self, from: data) == settings)

@@ -170,6 +170,26 @@ extension ViewportTests {
         #expect(store.value.searchTemplate == nil && store.value.sidePanelWidth == Settings().sidePanelWidth)
     }
 
+    @Test func downloadFolderRejectsMissingPathsAndCanBeReset() throws {
+        let store = UserProfile().settings
+        let (page, window) = try hostedPage(.downloads, settings: store)
+        let field = try #require(page.controls.first?.superview as? TextField)
+        let folder = FileManager.default.temporaryDirectory
+        field.text = folder.path
+        #expect(field.onCommand?(.commit) == true)
+        #expect(store.value.downloadDirectory.path == folder.path)
+        field.text = folder.appending(path: UUID().uuidString).path
+        #expect(field.onCommand?(.commit) == true)
+        #expect(field.invalidMessage != nil)
+        #expect(store.value.downloadDirectory.path == folder.path)
+        field.text = ""
+        #expect(field.onCommand?(.commit) == true)
+        #expect(field.invalidMessage == nil)
+        #expect(store.value.downloadFolder == nil)
+        #expect(try value("setting-download-folder", in: page) == URL.downloadsDirectory.path)
+        withExtendedLifetime(window) {}
+    }
+
     @Test func aChangeMadeElsewhereMovesEveryControlWithoutWritingBack() throws {
         let store = UserProfile().settings
         let pages = try InternalPage.SettingsSection.allCases.map { try hostedPage($0, settings: store).page }
@@ -315,7 +335,9 @@ extension ViewportTests {
             (.appearance, kVK_DownArrow, .tabs), (.appearance, kVK_RightArrow, .tabs),
             (.tabs, kVK_UpArrow, .appearance), (.tabs, kVK_LeftArrow, .appearance),
             (.tabs, kVK_RightArrow, .bookmarks), (.bookmarks, kVK_DownArrow, .history),
-            (.history, kVK_RightArrow, nil),
+            (.history, kVK_RightArrow, .downloads),
+
+            (.downloads, kVK_RightArrow, nil), (.downloads, kVK_DownArrow, nil),
         ]
         for (section, key, next) in cases {
             var shown: [InternalPage] = []
@@ -373,6 +395,7 @@ extension ViewportTests {
             "  RadioButton settings-nav-tabs 'Tabs' = \(selected[1])",
             "  RadioButton settings-nav-bookmarks 'Bookmarks' = \(selected[2])",
             "  RadioButton settings-nav-history 'History' = \(selected[3])",
+            "  RadioButton settings-nav-downloads 'Downloads' = \(selected[4])",
             "ScrollArea settings-content '\(section.title)'",
             "  StaticText = \(section.title)",
         ]
@@ -407,6 +430,13 @@ extension ViewportTests {
                     "      CheckBox/Switch setting-group-labels 'Show group labels' = 1",
                     "    Group 'New tab opens'",
                     "      PopUpButton setting-new-tab-group 'New tab opens' = In the same group",
+                ]
+            case .downloads:
+                [
+                    "  StaticText 'Location' = Location",
+                    "  Group 'Location'",
+                    "    Group 'Download folder'",
+                    "      TextField setting-download-folder 'Download folder' = \(URL.downloadsDirectory.path)",
                 ]
             case .bookmarks:
                 [
@@ -452,8 +482,16 @@ extension ViewportTests {
 
         var visited: [String] = []
         repeat {
-            visited.append(identifier(window.firstResponder))
-            window.selectNextKeyView(nil)
+            visited.append(
+                identifier(
+                    (window.firstResponder as? NSTextView)?.delegate as? NSObject ?? window.firstResponder
+                )
+            )
+            if let editor = window.firstResponder as? NSTextView {
+                editor.insertTab(nil)
+            } else {
+                window.selectNextKeyView(nil)
+            }
         } while window.firstResponder !== page.navigation && visited.count < 10
         let controls: [String] =
             switch section {
@@ -461,11 +499,15 @@ extension ViewportTests {
             case .tabs: ["setting-compact-tabs", "setting-group-labels", "setting-new-tab-group"]
             case .bookmarks: ["setting-bookmarks-position", "setting-full-address"]
             case .history: ["setting-clear-history"]
+            case .downloads: ["setting-download-folder"]
             }
         #expect(visited == ["settings-nav"] + controls)
         // Every control joins the loop whatever the full keyboard access setting.
         window.selectPreviousKeyView(nil)
-        #expect(identifier(window.firstResponder) == controls.last)
+        #expect(
+            identifier((window.firstResponder as? NSTextView)?.delegate as? NSObject ?? window.firstResponder)
+                == controls.last
+        )
         #expect(page.navigation.items.allSatisfy { !$0.state.isFocused })
     }
 
@@ -501,8 +543,11 @@ extension ViewportTests {
         // Too narrow for both side by side, the sections form a row above the content.
         let narrow = try hostedPage(.tabs, settings: store, width: 600).page
         let items = narrow.navigation.items.map { $0.convert($0.bounds, to: narrow) }
-        #expect(Set(items.map(\.minY)).count == 1)
-        #expect(zip(items, items.dropFirst()).allSatisfy { $0.maxX < $1.minX })
+        #expect(zip(items, items.dropFirst()).allSatisfy { $0.maxX < $1.minX || $0.maxY < $1.minY })
+        let small = try hostedPage(.downloads, settings: store, width: 370).page
+        let wrapped = small.navigation.items.map(\.frame)
+        #expect(Set(wrapped.map(\.minY)).count > 1)
+        #expect(wrapped.allSatisfy { small.navigation.bounds.contains($0) })
         let narrowCards = narrow.controls.compactMap { $0.superview?.superview as? Card }
         #expect(narrowCards.allSatisfy { $0.frame.width == 600 - 2 * 40 })
         #expect(narrowCards.allSatisfy { $0.convert($0.bounds, to: narrow).minY > items[0].maxY })

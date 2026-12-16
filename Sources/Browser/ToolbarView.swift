@@ -25,8 +25,7 @@ final class ToolbarView: NSView {
         reload.action = #selector(BrowserWindow.reload(_:))
         back.isEnabled = false
         forward.isEnabled = false
-        downloads.isEnabled = false
-        downloads.help = "Downloads are not available yet"
+        downloads.action = #selector(BrowserWindow.showDownloads(_:))
         bookmarksPanel.action = #selector(BrowserWindow.toggleBookmarksPanel(_:))
         more.onPress = { [weak self] in self?.showMenu() }
         for view in ordered { addSubview(view) }
