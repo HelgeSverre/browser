@@ -304,7 +304,7 @@ final class JSInterpreter {
         }
     }
 
-    private func beginActivation() {
+    func beginActivation() {
         if activations == 0 {
             stepsRemaining = limits.maximumSteps
             stackLimit = JSStackLimit()
@@ -1337,7 +1337,7 @@ final class JSInterpreter {
         }
     }
 
-    private func instantiateModuleDeclarations(of program: JSProgramNode, in scope: JSScope) {
+    func instantiateModuleDeclarations(of program: JSProgramNode, in scope: JSScope) {
         for name in program.varNames {
             scope.declare(name, .undefined)
         }
@@ -1439,6 +1439,7 @@ final class JSInterpreter {
             return try get(object, name)
         }
         guard let binding = holder.bindings[name] else { return .undefined }
+        if let imported = binding.imported { return try readBinding(imported.name, in: imported.scope) }
         guard binding.initialized else {
             throw JSError.reference("cannot access '\(name)' before initialization")
         }

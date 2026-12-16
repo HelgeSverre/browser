@@ -146,6 +146,9 @@ final class JSParser {
     var deferredErrors: [(index: Int, message: String)] = []
     /// Positions of spread elements followed by a comma, which an assignment pattern does not allow.
     var spreadsBeforeComma: [Int] = []
+    var moduleImports: [JSImportEntry] = []
+    var moduleExports: [JSExportEntry] = []
+    var moduleRequests: [String] = []
     let privateNames: PrivateNames
 
     /// What the code around a direct `eval` allows the evaluated source to refer to.
@@ -206,7 +209,35 @@ final class JSParser {
         program.strict = state.strict
         program.varNames = state.varNames
         program.declarations = top.declarations
+        if goal == .module {
+            program.moduleImports = moduleImports
+            program.moduleExports = moduleExports
+            program.moduleRequests = moduleRequests
+            try validateModule(program)
+            program.moduleRequests = Array(Set(program.moduleRequests)).sorted()
+        }
         return program
+    }
+
+    private func validateModule(_ program: JSProgramNode) throws {
+        var exported: Set<String> = []
+        for entry in program.moduleExports {
+            let name: String? =
+                switch entry {
+                case .local(let exportedName, _), .indirect(let exportedName, _, _): exportedName
+                case .all: nil
+                }
+            if let name, !exported.insert(name).inserted {
+                throw JSSyntaxFailure("duplicate export '\(name)'")
+            }
+        }
+        let declared = Set(
+            program.varNames + program.declarations.lexicals.map(\.name)
+                + program.declarations.functions.compactMap(\.name) + program.moduleImports.map(\.localName)
+        )
+        for case .local(_, let localName) in program.moduleExports where !declared.contains(localName) {
+            throw JSSyntaxFailure("exported binding '\(localName)' is not declared")
+        }
     }
 
     /// Parses the parameters and body given to the `Function` constructor.

@@ -94,6 +94,146 @@ struct LanguageSemanticsTests {
         }
     }
 
+    @Test("module records expose raw static requests without resolving them")
+    func parsedModuleRecords() throws {
+        let context = JSContext()
+        let record = try context.parseModule(
+            "import value, * as space from 'first'; export { value as result }; export * from 'second';",
+            sourceName: "entry.js",
+            importMeta: JSObject()
+        )
+        #expect(record.requestedSpecifiers == ["first", "second"])
+    }
+
+    @Test("module graphs link live exports, reject missing names, and evaluate cycles once")
+    func moduleGraphLinking() throws {
+        let context = JSContext()
+        func record(_ source: String) throws -> JSModuleRecord {
+            try context.parseModule(source, sourceName: "module.js", importMeta: JSObject())
+        }
+        let shared = try record("export let value = 1; export function raise() { value = 2; }")
+        let entry = try record("import { value, raise } from 'shared'; raise(); value")
+        let graph = try context.makeModuleGraph(records: ["shared": shared, "entry": entry]) { _, request in
+            request
+        }
+        #expect(try graph.evaluate("entry").description == "2")
+
+        let namespaceEntry = try record("import * as values from 'shared'; values.raise(); values.value")
+        let namespaceGraph = try context.makeModuleGraph(records: ["shared": shared, "entry": namespaceEntry])
+        { _, request in request }
+        #expect(try namespaceGraph.evaluate("entry").description == "2")
+
+        let relay = try record("export { value as relayed } from 'shared'; export * from 'shared';")
+        let relayEntry = try record("import { relayed, value } from 'relay'; relayed + value")
+        let relayGraph = try context.makeModuleGraph(
+            records: ["shared": shared, "relay": relay, "entry": relayEntry]
+        ) { _, request in request }
+        #expect(try relayGraph.evaluate("entry").description == "4")
+
+        let missing = try record("import { absent } from 'shared'; absent")
+        let missingGraph = try context.makeModuleGraph(records: ["shared": shared, "missing": missing]) {
+            _,
+            request in request
+        }
+        #expect(throws: JSError.self) { try missingGraph.evaluate("missing") }
+
+        context.setGlobal("count", value: .number(0))
+        let first = try record("import { second } from 'second'; count = count + 1; export const first = 1;")
+        let second = try record("import { first } from 'first'; count = count + 1; export const second = 2;")
+        let cycle = try context.makeModuleGraph(records: ["first": first, "second": second]) { _, request in
+            request
+        }
+        _ = try cycle.evaluate("first")
+        _ = try cycle.evaluate("first")
+        #expect(try context.evaluate("count").description == "2")
+    }
+
+    @Test("module declarations reject malformed import clauses")
+    func malformedModuleDeclarations() throws {
+        for source in [
+            "import value * as space from 'dependency'",
+            "import from 'dependency'",
+            "import * as space 'dependency'",
+        ] {
+            #expect(throws: (any Error).self) {
+                try JSContext().parseModule(source, sourceName: "entry.js", importMeta: JSObject())
+            }
+        }
+    }
+
+    @Test("module graphs preflight indirect exports and retain evaluation failures")
+    func moduleGraphPreflightAndFailures() throws {
+        let context = JSContext()
+        func record(_ source: String) throws -> JSModuleRecord {
+            try context.parseModule(source, sourceName: "module.js", importMeta: JSObject())
+        }
+
+        let dependency = try record("export const present = 1")
+        let indirect = try record("export { absent } from 'dependency'")
+        let preflight = try context.makeModuleGraph(records: ["dependency": dependency, "entry": indirect]) {
+            _,
+            request in request
+        }
+        #expect(throws: (any Error).self) { try preflight.evaluate("entry") }
+
+        let failing = try record("throw new TypeError('failure')")
+        let entry = try record("import 'failing'")
+        let failures = try context.makeModuleGraph(records: ["failing": failing, "entry": entry]) {
+            _,
+            request in request
+        }
+        #expect(throws: (any Error).self) { try failures.evaluate("entry") }
+        #expect(throws: (any Error).self) { try failures.evaluate("entry") }
+    }
+
+    @Test("module namespaces are canonical, readonly, and include resolved star exports")
+    func moduleNamespaces() throws {
+        let context = JSContext()
+        func record(_ source: String) throws -> JSModuleRecord {
+            try context.parseModule(source, sourceName: "module.js", importMeta: JSObject())
+        }
+        let source = try record("export let value = 1; export function raise() { value = 2 }")
+        let relay = try record(
+            "export * as sourceValues from 'source'; export { value as alias } from 'source'; export * from 'source'"
+        )
+        let identity = try record(
+            "import * as first from 'relay'; import * as second from 'relay'; first.raise(); first === second && first.value + first.alias + first.sourceValues.value"
+        )
+        let graph = try context.makeModuleGraph(records: [
+            "source": source, "relay": relay, "entry": identity,
+        ]) {
+            _,
+            request in request
+        }
+        #expect(try graph.evaluate("entry").description == "6")
+
+        let readonly = try record("import * as values from 'source'; values.value = 2")
+        let readonlyGraph = try context.makeModuleGraph(records: ["source": source, "entry": readonly]) {
+            _,
+            request in request
+        }
+        #expect(throws: (any Error).self) { try readonlyGraph.evaluate("entry") }
+
+        let left = try record("export * from 'right'; export const left = 1")
+        let right = try record("export * from 'left'; export const right = 2")
+        let cycleEntry = try record("import * as values from 'left'; values.left + values.right")
+        let cycle = try context.makeModuleGraph(records: ["left": left, "right": right, "entry": cycleEntry])
+        {
+            _,
+            request in request
+        }
+        #expect(try cycle.evaluate("entry").description == "3")
+
+        let first = try record("export const repeated = 1")
+        let second = try record("export const repeated = 2")
+        let ambiguous = try record("export * from 'first'; export * from 'second'")
+        let ambiguousEntry = try record("import { repeated } from 'ambiguous'; repeated")
+        let ambiguousGraph = try context.makeModuleGraph(
+            records: ["first": first, "second": second, "ambiguous": ambiguous, "entry": ambiguousEntry]
+        ) { _, request in request }
+        #expect(throws: (any Error).self) { try ambiguousGraph.evaluate("entry") }
+    }
+
     @Test("Sloppy block functions retain the Annex B declaration extension")
     func sloppyBlockFunctionsRemainValid() throws {
         try JSContext().checkSyntax("{ function value() {} function value() {} }")
