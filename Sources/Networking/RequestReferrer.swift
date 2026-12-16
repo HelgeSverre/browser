@@ -1,6 +1,6 @@
 import Foundation
 
-package enum ReferrerPolicy: String, Sendable {
+public enum ReferrerPolicy: String, Sendable {
     case noReferrer = "no-referrer"
     case noReferrerWhenDowngrade = "no-referrer-when-downgrade"
     case origin
@@ -19,7 +19,7 @@ package enum ReferrerPolicy: String, Sendable {
 
 /// Each redirect starts from the referrer that actually left on the previous
 /// hop. A looser response policy cannot restore a stripped path or query.
-package struct ScriptReferrer: Sendable {
+package struct RequestReferrer: Sendable {
     private var source: URL?
     var policy: ReferrerPolicy
 

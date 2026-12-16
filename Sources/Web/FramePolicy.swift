@@ -26,18 +26,24 @@ struct FrameSandbox: Equatable, Sendable {
 struct FramePolicy: Sendable {
     let embedderURL: URL
     let ancestorURLs: [URL]
+    let topLevelURL: URL
     let sandbox: FrameSandbox?
+    let referrerPolicy: ReferrerPolicy
     private let sourceLists: [CSPSourceList]
 
     init(
         embedderURL: URL,
         ancestorURLs: [URL] = [],
         policyHeaders: [String] = [],
-        sandbox: String? = nil
+        sandbox: String? = nil,
+        topLevelURL: URL? = nil,
+        referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin
     ) {
         self.embedderURL = embedderURL
         self.ancestorURLs = ancestorURLs
+        self.topLevelURL = topLevelURL ?? ancestorURLs.last ?? embedderURL
         self.sandbox = FrameSandbox.parse(sandbox)
+        self.referrerPolicy = referrerPolicy
         sourceLists = policyHeaders.flatMap(splitCSPPolicies).compactMap { policy in
             let directives = cspDirectives(in: policy)
             return (directives["frame-src"] ?? directives["child-src"] ?? directives["default-src"])
@@ -47,7 +53,14 @@ struct FramePolicy: Sendable {
 
     func load(_ url: URL, using session: BrowserSession) async throws -> Response {
         guard sandbox != nil else { throw FrameLoadError.unsupportedSandbox }
-        return try await session.fetch(url, topLevel: embedderURL, requestPolicy: requestPolicy)
+        return try await session.fetch(
+            url,
+            topLevel: topLevelURL,
+            requestPolicy: requestPolicy,
+            referrer: embedderURL,
+            referrerPolicy: referrerPolicy,
+            secureContext: embedderURL
+        )
     }
 
     var requestPolicy: ResourceRequestPolicy {
