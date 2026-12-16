@@ -27,7 +27,23 @@ struct ViewportInput {
 
 extension Frame {
     func hit(at point: CGPoint) -> HitRegion? {
-        hitRegions.last { $0.contains(point) }
+        let cssPoint = request.zoom.cssPoint(for: point)
+        return hitRegions.last { $0.contains(cssPoint) }
+    }
+
+    /// Keep the cached pointer in view points so a stationary pointer can be
+    /// hit-tested again after zooming. Send the page the displayed frame's coordinates.
+    func documentInput(for action: DocumentInput.Action) -> DocumentInput {
+        guard case .pointer(let phase, let target, let focus, var mouse) = action else {
+            return DocumentInput(documentID: documentID, action: action)
+        }
+        let point = request.zoom.cssPoint(for: CGPoint(x: mouse.clientX, y: mouse.clientY))
+        mouse.clientX = point.x
+        mouse.clientY = point.y
+        return DocumentInput(
+            documentID: documentID,
+            action: .pointer(phase, target: target, focus: focus, mouse: mouse)
+        )
     }
 }
 

@@ -518,7 +518,7 @@ extension ViewportTests {
         let show = try #require(menu.item(withTitle: "History"))
         let clear = try #require(menu.item(withTitle: "Clear History…"))
         #expect(show.keyEquivalent == "y")
-        #expect(MenuCommands.actionsMenu().item(withTitle: "History")?.action == show.action)
+        #expect(MenuCommands.actionsMenu(in: window).item(withTitle: "History")?.action == show.action)
         #expect(!window.validateMenuItem(clear))
 
         let history = browser.profile.history

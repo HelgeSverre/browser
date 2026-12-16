@@ -243,7 +243,7 @@ final class BrowserTab: Hashable {
         load = .loading
         title = "Loading…"
         addressText = url.absoluteString
-        let width = viewport.bounds.width
+        let width = viewport.cssSize.width
         loading = Task { [weak self, content = viewport.content] in
             do {
                 let page = try await content.navigate(to: url, action: action, viewportWidth: width)
