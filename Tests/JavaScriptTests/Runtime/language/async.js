@@ -120,4 +120,64 @@ describe("async functions", () => {
             error => expect(error.name).toBe("ReferenceError")
         );
     });
+
+    test("conditionally suspended loops stay iterative and honor abrupt completion", () => {
+        async function conditionalLoop() {
+            let count = 0;
+            while (count < 2048) {
+                if (false) await Promise.resolve();
+                count++;
+            }
+            return count;
+        }
+        async function doBreak() {
+            let count = 0;
+            do {
+                if (false) await Promise.resolve();
+                count++;
+                break;
+            } while (true);
+            return count;
+        }
+        async function initialized() {
+            for (let count = await Promise.resolve(0); count < 2; count++) {
+                if (false) await Promise.resolve();
+            }
+            return "done";
+        }
+        return conditionalLoop()
+            .then(value => {
+                expect(value).toBe(2048);
+                return doBreak();
+            })
+            .then(value => {
+                expect(value).toBe(1);
+                return initialized();
+            })
+            .then(value => expect(value).toBe("done"));
+    });
+
+    test("flat values before a late await resume without recursive growth", () => {
+        const prefix = "0,".repeat(512);
+        const sequence = eval("(async function () { return (" + prefix + "await Promise.resolve(7)); })()");
+        const array = eval("(async function () { return [" + prefix + "await Promise.resolve(9)]; })()");
+        const arguments = eval("(async function () { function last() { return arguments[arguments.length - 1]; } return last(" + prefix + "await Promise.resolve(11)); })()");
+        return Promise.all([sequence, array, arguments]).then(values => {
+            expect(values[0]).toBe(7);
+            expect(values[1][512]).toBe(9);
+            expect(values[2]).toBe(11);
+        });
+    });
+
+    test("strict assignments after suspension reject consistently", () => {
+        async function assignProperty() {
+            "use strict";
+            const object = Object.freeze({ value: 1 });
+            object.value = await Promise.resolve(2);
+        }
+        return assignProperty().then(
+            () => { throw new Error("expected rejection"); },
+            error => expect(error.name).toBe("TypeError")
+        );
+    });
 });
