@@ -463,18 +463,18 @@ extension JSInterpreter {
 
     // MARK: String
 
-    private func thisString(_ value: JSValue, _ operation: String) throws -> String {
+    func thisString(_ value: JSValue, _ operation: String) throws -> String {
         if JSInterpreter.isNullish(value) {
             throw JSError.type("\(operation) called on \(value.description)")
         }
         return try toString(value)
     }
 
-    private static func text(_ units: some Sequence<UInt16>) -> JSValue {
+    static func text(_ units: some Sequence<UInt16>) -> JSValue {
         .string(String(decoding: Array(units), as: UTF16.self))
     }
 
-    private static func firstIndex(of needle: [UInt16], in units: [UInt16], from start: Int) -> Int? {
+    static func firstIndex(of needle: [UInt16], in units: [UInt16], from start: Int) -> Int? {
         guard start >= 0, start + needle.count <= units.count else { return nil }
         if needle.isEmpty { return start }
         var index = start
@@ -547,12 +547,18 @@ extension JSInterpreter {
         }
         method(stringPrototype, "includes", 1) { interpreter, this, arguments, _ in
             let units = Array(try interpreter.thisString(this, "String.prototype.includes").utf16)
+            guard try !interpreter.isRegExp(arguments.at(0)) else {
+                throw JSError.type("String.prototype.includes does not accept a regular expression")
+            }
             let needle = Array(try interpreter.toString(arguments.at(0)).utf16)
             let start = min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), Double(units.count))
             return .boolean(JSInterpreter.firstIndex(of: needle, in: units, from: Int(start)) != nil)
         }
         method(stringPrototype, "startsWith", 1) { interpreter, this, arguments, _ in
             let units = Array(try interpreter.thisString(this, "String.prototype.startsWith").utf16)
+            guard try !interpreter.isRegExp(arguments.at(0)) else {
+                throw JSError.type("String.prototype.startsWith does not accept a regular expression")
+            }
             let needle = Array(try interpreter.toString(arguments.at(0)).utf16)
             let start = Int(
                 min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), Double(units.count)))
@@ -560,6 +566,9 @@ extension JSInterpreter {
         }
         method(stringPrototype, "endsWith", 1) { interpreter, this, arguments, _ in
             let units = Array(try interpreter.thisString(this, "String.prototype.endsWith").utf16)
+            guard try !interpreter.isRegExp(arguments.at(0)) else {
+                throw JSError.type("String.prototype.endsWith does not accept a regular expression")
+            }
             let needle = Array(try interpreter.toString(arguments.at(0)).utf16)
             let count = Double(units.count)
             let end = Int(try interpreter.relativeEnd(arguments.at(1), count: count))
@@ -589,12 +598,6 @@ extension JSInterpreter {
                 length = min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), count - start)
             }
             return length > 0 ? JSInterpreter.text(units[Int(start)..<Int(start + length)]) : .string("")
-        }
-        method(stringPrototype, "toLowerCase", 0) { interpreter, this, _, _ in
-            .string(try interpreter.thisString(this, "String.prototype.toLowerCase").lowercased())
-        }
-        method(stringPrototype, "toUpperCase", 0) { interpreter, this, _, _ in
-            .string(try interpreter.thisString(this, "String.prototype.toUpperCase").uppercased())
         }
         let trims: [(String, Bool, Bool)] = [
             ("trim", true, true), ("trimStart", true, false), ("trimEnd", false, true),
@@ -629,73 +632,7 @@ extension JSInterpreter {
             }
             return .string(String(repeating: text, count: Int(count)))
         }
-        method(stringPrototype, "split", 2) { interpreter, this, arguments, _ in
-            let text = try interpreter.thisString(this, "String.prototype.split")
-            var limit = 4_294_967_295.0
-            if case .undefined = arguments.at(1) {
-            } else {
-                limit = Double(try interpreter.toUint32(arguments.at(1)))
-            }
-            if limit == 0 { return .object(interpreter.makeArray()) }
-            guard case .undefined = arguments.at(0) else {
-                let units = Array(text.utf16)
-                let separator = Array(try interpreter.toString(arguments.at(0)).utf16)
-                var parts: [JSValue] = []
-                if separator.isEmpty {
-                    for unit in units.prefix(Int(min(limit, Double(units.count)))) {
-                        try interpreter.step()
-                        parts.append(JSInterpreter.text([unit]))
-                    }
-                    return .object(interpreter.makeArray(parts))
-                }
-                var start = 0
-                while let match = JSInterpreter.firstIndex(of: separator, in: units, from: start) {
-                    try interpreter.step()
-                    parts.append(JSInterpreter.text(units[start..<match]))
-                    if Double(parts.count) >= limit { return .object(interpreter.makeArray(parts)) }
-                    start = match + separator.count
-                }
-                parts.append(JSInterpreter.text(units[start...]))
-                return .object(interpreter.makeArray(parts))
-            }
-            return .object(interpreter.makeArray([.string(text)]))
-        }
-        method(stringPrototype, "replace", 2) { interpreter, this, arguments, _ in
-            let text = try interpreter.thisString(this, "String.prototype.replace")
-            let units = Array(text.utf16)
-            let pattern = Array(try interpreter.toString(arguments.at(0)).utf16)
-            let replacer = arguments.at(1)
-            let template = JSInterpreter.isCallable(replacer) ? "" : try interpreter.toString(replacer)
-            guard let match = JSInterpreter.firstIndex(of: pattern, in: units, from: 0) else {
-                return .string(text)
-            }
-            let matched = String(decoding: pattern, as: UTF16.self)
-            var replacement: [UInt16]
-            if JSInterpreter.isCallable(replacer) {
-                let result = try interpreter.call(
-                    replacer, this: .undefined, [.string(matched), .number(Double(match)), .string(text)])
-                replacement = Array(try interpreter.toString(result).utf16)
-            } else {
-                replacement = []
-                let source = Array(template.utf16)
-                var index = 0
-                while index < source.count {
-                    let unit = source[index]
-                    let next = index + 1 < source.count ? source[index + 1] : 0
-                    index += 2
-                    switch (unit, next) {
-                    case (0x24, 0x24): replacement.append(0x24)
-                    case (0x24, 0x26): replacement.append(contentsOf: pattern)
-                    case (0x24, 0x60): replacement.append(contentsOf: units[..<match])
-                    case (0x24, 0x27): replacement.append(contentsOf: units[(match + pattern.count)...])
-                    default:
-                        replacement.append(unit)
-                        index -= 1
-                    }
-                }
-            }
-            return JSInterpreter.text(units[..<match] + replacement + units[(match + pattern.count)...])
-        }
+        installStringText(string)
     }
 
     /// Clamps an optional end position argument to `0...count`. `undefined` means `count`.

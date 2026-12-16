@@ -1576,6 +1576,9 @@ final class JSParser {
         case .template(let raw):
             advance()
             return try template(raw)
+        case .regularExpression(let pattern, let flags):
+            advance()
+            return .regExp(pattern, try JSInterpreter.compileRegExp(pattern, flags))
         case .identifier(let name):
             try checkIdentifier(name, token: token)
             if name == "arguments", state.forbidsArguments {

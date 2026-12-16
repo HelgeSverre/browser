@@ -1,0 +1,794 @@
+import Foundation
+
+/// The internal slots of a regular expression object.
+final class JSRegExpState {
+    var source: String
+    var program: JSRegExpProgram
+
+    init(source: String, program: JSRegExpProgram) {
+        self.source = source
+        self.program = program
+    }
+}
+
+/// The state of a `RegExp String Iterator`.
+final class JSRegExpIteration {
+    let matcher: JSObject
+    let text: String
+    let isGlobal: Bool
+    let isUnicode: Bool
+    var isDone = false
+
+    init(matcher: JSObject, text: String, isGlobal: Bool, isUnicode: Bool) {
+        self.matcher = matcher
+        self.text = text
+        self.isGlobal = isGlobal
+        self.isUnicode = isUnicode
+    }
+}
+
+private final class JSObjectBox {
+    weak var object: JSObject?
+}
+
+extension JSInterpreter {
+    // MARK: Abstract operations
+
+    private func setOrThrow(_ object: JSObject, _ key: String, _ value: JSValue) throws {
+        guard try set(object, key, value, receiver: .object(object)) else {
+            throw JSError.type("cannot assign to read-only property '\(key)'")
+        }
+    }
+
+    static func compileRegExp(_ source: String, _ flagText: String) throws -> JSRegExpProgram {
+        guard let flags = JSRegExpFlags(parsing: flagText) else {
+            throw JSSyntaxFailure("invalid regular expression flags '\(flagText)'")
+        }
+        return try JSRegExpProgram(source: source, flags: flags)
+    }
+
+    /// `RegExpInitialize`.
+    private func initializeRegExp(_ object: JSObject, _ pattern: JSValue, _ flags: JSValue) throws {
+        var source = ""
+        if case .undefined = pattern {} else { source = try toString(pattern) }
+        var flagText = ""
+        if case .undefined = flags {} else { flagText = try toString(flags) }
+        do {
+            let program = try JSInterpreter.compileRegExp(source, flagText)
+            object.regExp = JSRegExpState(source: source, program: program)
+        } catch let failure as JSSyntaxFailure {
+            throw JSError.syntax(failure.message)
+        }
+        try setOrThrow(object, "lastIndex", .number(0))
+    }
+
+    /// `RegExpAlloc`.
+    private func allocateRegExp(prototype: JSObject) -> JSObject {
+        let object = makeObject(prototype: prototype, kind: .regExp)
+        object.defineOwn(
+            "lastIndex", JSProperty(slot: .data(.number(0)), enumerable: false, configurable: false))
+        return object
+    }
+
+    /// `RegExpCreate`. Also creates the object of a regular expression literal.
+    func makeRegExp(_ pattern: JSValue, _ flags: JSValue) throws -> JSObject {
+        let object = allocateRegExp(prototype: regExpPrototype)
+        try initializeRegExp(object, pattern, flags)
+        return object
+    }
+
+    func makeRegExp(source: String, program: JSRegExpProgram) -> JSObject {
+        let object = allocateRegExp(prototype: regExpPrototype)
+        object.regExp = JSRegExpState(source: source, program: program)
+        return object
+    }
+
+    /// `IsRegExp`.
+    func isRegExp(_ value: JSValue) throws -> Bool {
+        guard case .object(let object) = value else { return false }
+        let matcher = try get(object, .symbol(symbols.match))
+        if case .undefined = matcher { return object.regExp != nil }
+        return JSInterpreter.toBoolean(matcher)
+    }
+
+    /// `SpeciesConstructor`.
+    func speciesConstructor(_ object: JSObject, default fallback: JSObject) throws -> JSObject {
+        let constructor = try get(object, "constructor")
+        if case .undefined = constructor { return fallback }
+        guard case .object(let constructorObject) = constructor else {
+            throw JSError.type("the 'constructor' property is not an object")
+        }
+        let species = try get(constructorObject, .symbol(symbols.species))
+        if JSInterpreter.isNullish(species) { return fallback }
+        guard case .object(let speciesObject) = species, JSInterpreter.isConstructor(speciesObject) else {
+            throw JSError.type("Symbol.species is not a constructor")
+        }
+        return speciesObject
+    }
+
+    static func advanceStringIndex(_ units: [UInt16], _ index: Int, unicode: Bool) -> Int {
+        guard unicode, index + 1 < units.count, UTF16.isLeadSurrogate(units[index]),
+            UTF16.isTrailSurrogate(units[index + 1])
+        else { return index + 1 }
+        return index + 2
+    }
+
+    /// `ToLength` of a `lastIndex` value, as a position that may lie past the end of any string.
+    private func lastIndex(of object: JSObject) throws -> Int {
+        Int(min(try toLength(try get(object, "lastIndex")), Double(Int32.max)))
+    }
+
+    /// Moves `lastIndex` past an empty match. The index may lie beyond the string.
+    private func advanceLastIndex(of object: JSObject, in units: [UInt16], unicode: Bool) throws {
+        let index = try toLength(try get(object, "lastIndex"))
+        var next = index + 1
+        if index < Double(units.count) {
+            next = Double(JSInterpreter.advanceStringIndex(units, Int(index), unicode: unicode))
+        }
+        try setOrThrow(object, "lastIndex", .number(next))
+    }
+
+    /// `RegExpBuiltinExec`.
+    private func builtinExec(_ object: JSObject, _ state: JSRegExpState, _ text: String) throws -> JSValue {
+        var index = try lastIndex(of: object)
+        let program = state.program
+        let flags = program.flags
+        let isGlobal = flags.contains(.global)
+        let isSticky = flags.contains(.sticky)
+        if !isGlobal, !isSticky { index = 0 }
+        let units = Array(text.utf16)
+        var captures: [Int]?
+        while true {
+            guard index <= units.count else {
+                if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
+                return .null
+            }
+            captures = try program.match(units, at: index) { [unowned self] in try self.step() }
+            if captures != nil { break }
+            if isSticky {
+                try setOrThrow(object, "lastIndex", .number(0))
+                return .null
+            }
+            index = JSInterpreter.advanceStringIndex(units, index, unicode: flags.isUnicode)
+        }
+        guard let captures else { return .null }
+        if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(Double(captures[1]))) }
+
+        func range(_ group: Int) -> Range<Int>? {
+            captures[group * 2] >= 0 && captures[group * 2 + 1] >= 0
+                ? captures[group * 2]..<captures[group * 2 + 1] : nil
+        }
+        var values: [JSValue] = []
+        var pairs: [JSValue] = []
+        for group in 0...program.groupCount {
+            if let range = range(group) {
+                values.append(.string(String(decoding: units[range], as: UTF16.self)))
+                pairs.append(
+                    .object(
+                        makeArray([.number(Double(range.lowerBound)), .number(Double(range.upperBound))])))
+            } else {
+                values.append(.undefined)
+                pairs.append(.undefined)
+            }
+        }
+        let result = makeArray(values)
+        try createDataProperty(result, "index", .number(Double(captures[0])))
+        try createDataProperty(result, "input", .string(text))
+
+        // A name that several groups share stands for the one that took part in the match.
+        var names: [String] = []
+        for case let name? in program.groupNames where !names.contains(name) { names.append(name) }
+        func namedGroups(_ source: [JSValue]) throws -> JSValue {
+            guard !names.isEmpty else { return .undefined }
+            let groups = makeObject(prototype: nil)
+            for name in names {
+                var value = JSValue.undefined
+                for group in program.groupNames.indices where program.groupNames[group] == name {
+                    if case .undefined = source[group] { continue }
+                    value = source[group]
+                }
+                try createDataProperty(groups, name, value)
+            }
+            return .object(groups)
+        }
+        try createDataProperty(result, "groups", try namedGroups(values))
+        if flags.contains(.hasIndices) {
+            let indices = makeArray(pairs)
+            try createDataProperty(indices, "groups", try namedGroups(pairs))
+            try createDataProperty(result, "indices", .object(indices))
+        }
+        return .object(result)
+    }
+
+    /// `RegExpExec`.
+    func regExpExec(_ object: JSObject, _ text: String) throws -> JSValue {
+        let exec = try get(object, "exec")
+        if JSInterpreter.isCallable(exec) {
+            let result = try call(exec, this: .object(object), [.string(text)])
+            switch result {
+            case .object, .null: return result
+            default: throw JSError.type("the result of a regular expression's exec must be an object or null")
+            }
+        }
+        guard let state = object.regExp else { throw JSError.type("exec requires a regular expression") }
+        return try builtinExec(object, state, text)
+    }
+
+    /// `GetSubstitution`.
+    func substitution(
+        matched: [UInt16], text: [UInt16], position: Int, captures: [JSValue], namedCaptures: JSValue,
+        template: [UInt16]
+    ) throws -> [UInt16] {
+        var result: [UInt16] = []
+        var index = 0
+        let tail = min(position + matched.count, text.count)
+        while index < template.count {
+            try step()
+            let unit = template[index]
+            guard unit == 0x24, index + 1 < template.count else {
+                result.append(unit)
+                index += 1
+                continue
+            }
+            let next = template[index + 1]
+            switch next {
+            case 0x24:
+                result.append(0x24)
+                index += 2
+            case 0x26:
+                result += matched
+                index += 2
+            case 0x60:
+                result += text[..<position]
+                index += 2
+            case 0x27:
+                result += text[tail...]
+                index += 2
+            case 0x30...0x39:
+                var digits = 1
+                var number = Int(next - 0x30)
+                if index + 2 < template.count, (0x30...0x39).contains(template[index + 2]) {
+                    let two = number * 10 + Int(template[index + 2] - 0x30)
+                    if two >= 1, two <= captures.count {
+                        number = two
+                        digits = 2
+                    }
+                }
+                guard number >= 1, number <= captures.count else {
+                    result.append(unit)
+                    index += 1
+                    continue
+                }
+                if case .string(let capture) = captures[number - 1] { result += Array(capture.utf16) }
+                index += 1 + digits
+            case 0x3C:
+                guard case .object(let groups) = namedCaptures,
+                    let close = template[(index + 2)...].firstIndex(of: 0x3E)
+                else {
+                    result.append(unit)
+                    index += 1
+                    continue
+                }
+                let name = String(decoding: template[(index + 2)..<close], as: UTF16.self)
+                let capture = try get(groups, name)
+                if case .undefined = capture {} else { result += Array(try toString(capture).utf16) }
+                index = close + 1
+            default:
+                result.append(unit)
+                index += 1
+            }
+        }
+        return result
+    }
+
+    // MARK: RegExp
+
+    func installRegExp() {
+        let prototype = regExpPrototype
+        let box = JSObjectBox()
+        let constructor = constructor("RegExp", 2, prototype: prototype) {
+            interpreter, _, arguments, newTarget in
+            let pattern = arguments.at(0)
+            let flags = arguments.at(1)
+            let patternIsRegExp = try interpreter.isRegExp(pattern)
+            if newTarget == nil, patternIsRegExp, case .undefined = flags, case .object(let object) = pattern,
+                case .object(let other) = try interpreter.get(object, "constructor"), other === box.object
+            {
+                return pattern
+            }
+            var source = pattern
+            var flagValue = flags
+            if case .object(let object) = pattern, let state = object.regExp {
+                source = .string(state.source)
+                if case .undefined = flags { flagValue = .string(state.program.flags.text) }
+            } else if patternIsRegExp, case .object(let object) = pattern {
+                source = try interpreter.get(object, "source")
+                if case .undefined = flags { flagValue = try interpreter.get(object, "flags") }
+            }
+            let target = newTarget ?? box.object
+            let object = interpreter.allocateRegExp(
+                prototype: try interpreter.prototype(forNew: target, default: prototype))
+            try interpreter.initializeRegExp(object, source, flagValue)
+            return .object(object)
+        }
+        box.object = constructor
+        let species = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
+        constructor.defineOwn(
+            .symbol(symbols.species),
+            JSProperty(slot: .accessor(getter: species, setter: nil), writable: false, enumerable: false))
+
+        func regExp(_ this: JSValue, _ name: String) throws -> JSObject {
+            guard case .object(let object) = this else {
+                throw JSError.type("RegExp.prototype.\(name) requires an object")
+            }
+            return object
+        }
+        func accessor(_ name: String, _ body: @escaping JSBuiltinBody) {
+            prototype.defineOwn(
+                name,
+                JSProperty(
+                    slot: .accessor(getter: getter(prototype, name, body), setter: nil), writable: false,
+                    enumerable: false))
+        }
+        func symbolMethod(_ symbol: JSSymbol, _ name: String, _ length: Int, _ body: @escaping JSBuiltinBody)
+        {
+            prototype.defineOwn(
+                .symbol(symbol), .hidden(.object(makeBuiltin("[Symbol.\(name)]", length, body))))
+        }
+
+        method(prototype, "exec", 1) { interpreter, this, arguments, _ in
+            guard case .object(let object) = this, let state = object.regExp else {
+                throw JSError.type("RegExp.prototype.exec requires a regular expression")
+            }
+            return try interpreter.builtinExec(object, state, try interpreter.toString(arguments.at(0)))
+        }
+        method(prototype, "test", 1) { interpreter, this, arguments, _ in
+            let object = try regExp(this, "test")
+            let result = try interpreter.regExpExec(object, try interpreter.toString(arguments.at(0)))
+            if case .null = result { return .boolean(false) }
+            return .boolean(true)
+        }
+        method(prototype, "toString", 0) { interpreter, this, _, _ in
+            let object = try regExp(this, "toString")
+            let source = try interpreter.toString(try interpreter.get(object, "source"))
+            return .string("/\(source)/\(try interpreter.toString(try interpreter.get(object, "flags")))")
+        }
+        method(prototype, "compile", 2) { interpreter, this, arguments, _ in
+            guard case .object(let object) = this, object.regExp != nil else {
+                throw JSError.type("RegExp.prototype.compile requires a regular expression")
+            }
+            var source = arguments.at(0)
+            var flags = arguments.at(1)
+            if case .object(let other) = source, let state = other.regExp {
+                guard case .undefined = flags else {
+                    throw JSError.type("flags cannot be given when compiling from a regular expression")
+                }
+                source = .string(state.source)
+                flags = .string(state.program.flags.text)
+            }
+            try interpreter.initializeRegExp(object, source, flags)
+            return this
+        }
+
+        accessor("flags") { interpreter, this, _, _ in
+            let object = try regExp(this, "flags")
+            var text = ""
+            let names: [(String, Character)] = [
+                ("hasIndices", "d"), ("global", "g"), ("ignoreCase", "i"), ("multiline", "m"),
+                ("dotAll", "s"),
+                ("unicode", "u"), ("unicodeSets", "v"), ("sticky", "y"),
+            ]
+            for (name, letter) in names where JSInterpreter.toBoolean(try interpreter.get(object, name)) {
+                text.append(letter)
+            }
+            return .string(text)
+        }
+        let flagNames: [(String, JSRegExpFlags)] = [
+            ("hasIndices", .hasIndices), ("global", .global), ("ignoreCase", .ignoreCase),
+            ("multiline", .multiline), ("dotAll", .dotAll), ("unicode", .unicode),
+            ("unicodeSets", .unicodeSets), ("sticky", .sticky),
+        ]
+        for (name, flag) in flagNames {
+            accessor(name) { _, this, _, _ in
+                let object = try regExp(this, name)
+                if let state = object.regExp { return .boolean(state.program.flags.contains(flag)) }
+                if object === prototype { return .undefined }
+                throw JSError.type("RegExp.prototype.\(name) requires a regular expression")
+            }
+        }
+        accessor("source") { _, this, _, _ in
+            let object = try regExp(this, "source")
+            if let state = object.regExp { return .string(JSInterpreter.escapedSource(state.source)) }
+            if object === prototype { return .string("(?:)") }
+            throw JSError.type("RegExp.prototype.source requires a regular expression")
+        }
+
+        symbolMethod(symbols.match, "match", 1) { interpreter, this, arguments, _ in
+            let object = try regExp(this, "[Symbol.match]")
+            let text = try interpreter.toString(arguments.at(0))
+            let flags = try interpreter.toString(try interpreter.get(object, "flags"))
+            guard flags.contains("g") else { return try interpreter.regExpExec(object, text) }
+            let isUnicode = flags.contains("u") || flags.contains("v")
+            try interpreter.setOrThrow(object, "lastIndex", .number(0))
+            let units = Array(text.utf16)
+            var matches: [JSValue] = []
+            while case .object(let result) = try interpreter.regExpExec(object, text) {
+                try interpreter.step()
+                let matched = try interpreter.toString(try interpreter.get(result, "0"))
+                matches.append(.string(matched))
+                if matched.isEmpty {
+                    try interpreter.advanceLastIndex(of: object, in: units, unicode: isUnicode)
+                }
+            }
+            return matches.isEmpty ? .null : .object(interpreter.makeArray(matches))
+        }
+
+        let iteratorPrototype = makeObject(
+            prototype: self.prototype(of: arrayIteratorPrototypeObject) ?? objectPrototype)
+        method(iteratorPrototype, "next", 0) { interpreter, this, _, _ in
+            guard case .object(let object) = this, let state = object.regExpIteration else {
+                throw JSError.type("next requires a RegExp String Iterator")
+            }
+            if state.isDone { return interpreter.iteratorResult(.undefined, done: true) }
+            guard case .object(let result) = try interpreter.regExpExec(state.matcher, state.text) else {
+                state.isDone = true
+                return interpreter.iteratorResult(.undefined, done: true)
+            }
+            guard state.isGlobal else {
+                state.isDone = true
+                return interpreter.iteratorResult(.object(result), done: false)
+            }
+            if try interpreter.toString(try interpreter.get(result, "0")).isEmpty {
+                try interpreter.advanceLastIndex(
+                    of: state.matcher, in: Array(state.text.utf16), unicode: state.isUnicode)
+            }
+            return interpreter.iteratorResult(.object(result), done: false)
+        }
+        defineTag(iteratorPrototype, "RegExp String Iterator")
+
+        symbolMethod(symbols.matchAll, "matchAll", 1) { interpreter, this, arguments, _ in
+            let object = try regExp(this, "[Symbol.matchAll]")
+            let text = try interpreter.toString(arguments.at(0))
+            let species = try interpreter.speciesConstructor(object, default: constructor)
+            let flags = try interpreter.toString(try interpreter.get(object, "flags"))
+            guard case .object(let matcher) = try interpreter.construct(species, [this, .string(flags)])
+            else {
+                throw JSError.type("the species constructor did not return an object")
+            }
+            let index = try interpreter.toLength(try interpreter.get(object, "lastIndex"))
+            try interpreter.setOrThrow(matcher, "lastIndex", .number(index))
+            let iterator = interpreter.makeObject(prototype: iteratorPrototype)
+            iterator.regExpIteration = JSRegExpIteration(
+                matcher: matcher, text: text, isGlobal: flags.contains("g"),
+                isUnicode: flags.contains("u") || flags.contains("v"))
+            return .object(iterator)
+        }
+
+        symbolMethod(symbols.replace, "replace", 2) { interpreter, this, arguments, _ in
+            let object = try regExp(this, "[Symbol.replace]")
+            let text = try interpreter.toString(arguments.at(0))
+            let units = Array(text.utf16)
+            var replaceValue = arguments.at(1)
+            let isFunctional = JSInterpreter.isCallable(replaceValue)
+            if !isFunctional { replaceValue = .string(try interpreter.toString(replaceValue)) }
+            let flags = try interpreter.toString(try interpreter.get(object, "flags"))
+            let isGlobal = flags.contains("g")
+            let isUnicode = flags.contains("u") || flags.contains("v")
+            if isGlobal { try interpreter.setOrThrow(object, "lastIndex", .number(0)) }
+            var results: [JSObject] = []
+            while case .object(let result) = try interpreter.regExpExec(object, text) {
+                try interpreter.step()
+                results.append(result)
+                guard isGlobal else { break }
+                if try interpreter.toString(try interpreter.get(result, "0")).isEmpty {
+                    try interpreter.advanceLastIndex(of: object, in: units, unicode: isUnicode)
+                }
+            }
+            var accumulated: [UInt16] = []
+            var nextPosition = 0
+            for result in results {
+                let count = max(try interpreter.lengthOfArrayLike(result) - 1, 0)
+                let matched = Array(try interpreter.toString(try interpreter.get(result, "0")).utf16)
+                let rawPosition = try interpreter.toIntegerOrInfinity(try interpreter.get(result, "index"))
+                let position = Int(max(min(rawPosition, Double(units.count)), 0))
+                var captures: [JSValue] = []
+                for group in stride(from: 1.0, through: count, by: 1) {
+                    try interpreter.step()
+                    let capture = try interpreter.get(result, JSNumber.string(from: group))
+                    if case .undefined = capture {
+                        captures.append(.undefined)
+                    } else {
+                        captures.append(.string(try interpreter.toString(capture)))
+                    }
+                }
+                var namedCaptures = try interpreter.get(result, "groups")
+                let replacement: [UInt16]
+                if isFunctional {
+                    var callArguments = [JSValue.string(String(decoding: matched, as: UTF16.self))] + captures
+                    callArguments += [.number(Double(position)), .string(text)]
+                    if case .undefined = namedCaptures {} else { callArguments.append(namedCaptures) }
+                    let value = try interpreter.call(replaceValue, this: .undefined, callArguments)
+                    replacement = Array(try interpreter.toString(value).utf16)
+                } else {
+                    if case .undefined = namedCaptures {
+                    } else {
+                        namedCaptures = .object(try interpreter.toObject(namedCaptures))
+                    }
+                    guard case .string(let template) = replaceValue else { continue }
+                    replacement = try interpreter.substitution(
+                        matched: matched, text: units, position: position, captures: captures,
+                        namedCaptures: namedCaptures, template: Array(template.utf16))
+                }
+                if position >= nextPosition {
+                    accumulated += units[nextPosition..<position]
+                    accumulated += replacement
+                    nextPosition = position + matched.count
+                }
+            }
+            if nextPosition < units.count { accumulated += units[nextPosition...] }
+            return .string(String(decoding: accumulated, as: UTF16.self))
+        }
+
+        symbolMethod(symbols.search, "search", 1) { interpreter, this, arguments, _ in
+            let object = try regExp(this, "[Symbol.search]")
+            let text = try interpreter.toString(arguments.at(0))
+            let previous = try interpreter.get(object, "lastIndex")
+            if !JSInterpreter.sameValue(previous, .number(0)) {
+                try interpreter.setOrThrow(object, "lastIndex", .number(0))
+            }
+            let result = try interpreter.regExpExec(object, text)
+            let current = try interpreter.get(object, "lastIndex")
+            if !JSInterpreter.sameValue(current, previous) {
+                try interpreter.setOrThrow(object, "lastIndex", previous)
+            }
+            guard case .object(let match) = result else { return .number(-1) }
+            return try interpreter.get(match, "index")
+        }
+
+        symbolMethod(symbols.split, "split", 2) { interpreter, this, arguments, _ in
+            let object = try regExp(this, "[Symbol.split]")
+            let text = try interpreter.toString(arguments.at(0))
+            let units = Array(text.utf16)
+            let species = try interpreter.speciesConstructor(object, default: constructor)
+            let flags = try interpreter.toString(try interpreter.get(object, "flags"))
+            let isUnicode = flags.contains("u") || flags.contains("v")
+            let newFlags = flags.contains("y") ? flags : flags + "y"
+            guard case .object(let splitter) = try interpreter.construct(species, [this, .string(newFlags)])
+            else { throw JSError.type("the species constructor did not return an object") }
+            var limit = 4_294_967_295.0
+            if case .undefined = arguments.at(1) {
+            } else {
+                limit = Double(try interpreter.toUint32(arguments.at(1)))
+            }
+            if limit == 0 { return .object(interpreter.makeArray()) }
+            if units.isEmpty {
+                if case .null = try interpreter.regExpExec(splitter, text) {
+                    return .object(interpreter.makeArray([.string(text)]))
+                }
+                return .object(interpreter.makeArray())
+            }
+            var parts: [JSValue] = []
+            var start = 0
+            var cursor = 0
+            while cursor < units.count {
+                try interpreter.step()
+                try interpreter.setOrThrow(splitter, "lastIndex", .number(Double(cursor)))
+                guard case .object(let match) = try interpreter.regExpExec(splitter, text) else {
+                    cursor = JSInterpreter.advanceStringIndex(units, cursor, unicode: isUnicode)
+                    continue
+                }
+                let end = min(try interpreter.lastIndex(of: splitter), units.count)
+                if end == start {
+                    cursor = JSInterpreter.advanceStringIndex(units, cursor, unicode: isUnicode)
+                    continue
+                }
+                parts.append(.string(String(decoding: units[start..<cursor], as: UTF16.self)))
+                if Double(parts.count) == limit { return .object(interpreter.makeArray(parts)) }
+                start = end
+                let count = max(try interpreter.lengthOfArrayLike(match) - 1, 0)
+                for group in stride(from: 1.0, through: count, by: 1) {
+                    parts.append(try interpreter.get(match, JSNumber.string(from: group)))
+                    if Double(parts.count) == limit { return .object(interpreter.makeArray(parts)) }
+                }
+                cursor = start
+            }
+            parts.append(.string(String(decoding: units[start...], as: UTF16.self)))
+            return .object(interpreter.makeArray(parts))
+        }
+
+        installStringPatternMethods()
+    }
+
+    /// `EscapeRegExpPattern`: a source that reads back as the same pattern between slashes.
+    static func escapedSource(_ source: String) -> String {
+        guard !source.isEmpty else { return "(?:)" }
+        var result = ""
+        var inClass = false
+        var isEscaped = false
+        for scalar in source.unicodeScalars {
+            if isEscaped {
+                isEscaped = false
+                switch scalar {
+                case "\n": result += "n"
+                case "\r": result += "r"
+                case "\u{2028}": result += "u2028"
+                case "\u{2029}": result += "u2029"
+                default: result.unicodeScalars.append(scalar)
+                }
+                continue
+            }
+            switch scalar {
+            case "\\":
+                isEscaped = true
+                result += "\\"
+            case "[":
+                inClass = true
+                result += "["
+            case "]":
+                inClass = false
+                result += "]"
+            case "/": result += inClass ? "/" : "\\/"
+            case "\n": result += "\\n"
+            case "\r": result += "\\r"
+            case "\u{2028}": result += "\\u2028"
+            case "\u{2029}": result += "\\u2029"
+            default: result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+
+    // MARK: String methods that take a pattern
+
+    private func installStringPatternMethods() {
+        let stringPrototype = stringPrototype
+
+        func coercible(_ this: JSValue, _ name: String) throws {
+            if JSInterpreter.isNullish(this) {
+                throw JSError.type("String.prototype.\(name) called on \(this.description)")
+            }
+        }
+        /// The method of a pattern argument for a well-known symbol, if the argument is an object.
+        func patternMethod(_ pattern: JSValue, _ symbol: JSSymbol) throws -> JSValue? {
+            guard case .object(let object) = pattern else { return nil }
+            let method = try self.get(object, .symbol(symbol))
+            if JSInterpreter.isNullish(method) { return nil }
+            guard JSInterpreter.isCallable(method) else {
+                throw JSError.type("the pattern method is not a function")
+            }
+            return method
+        }
+        func invoke(_ object: JSObject, _ symbol: JSSymbol, _ arguments: [JSValue]) throws -> JSValue {
+            try self.call(try self.get(object, .symbol(symbol)), this: .object(object), arguments)
+        }
+        /// Rejects a regular expression without the `g` flag.
+        func requireGlobal(_ pattern: JSValue, _ name: String) throws {
+            guard try self.isRegExp(pattern), case .object(let object) = pattern else { return }
+            let flags = try self.get(object, "flags")
+            if JSInterpreter.isNullish(flags) {
+                throw JSError.type("String.prototype.\(name) requires flags")
+            }
+            guard try self.toString(flags).contains("g") else {
+                throw JSError.type("String.prototype.\(name) requires a global regular expression")
+            }
+        }
+
+        method(stringPrototype, "match", 1) { interpreter, this, arguments, _ in
+            try coercible(this, "match")
+            if let matcher = try patternMethod(arguments.at(0), interpreter.symbols.match) {
+                return try interpreter.call(matcher, this: arguments.at(0), [this])
+            }
+            let text = try interpreter.toString(this)
+            let pattern = try interpreter.makeRegExp(arguments.at(0), .undefined)
+            return try invoke(pattern, interpreter.symbols.match, [.string(text)])
+        }
+        method(stringPrototype, "matchAll", 1) { interpreter, this, arguments, _ in
+            try coercible(this, "matchAll")
+            if !JSInterpreter.isNullish(arguments.at(0)) {
+                try requireGlobal(arguments.at(0), "matchAll")
+                if let matcher = try patternMethod(arguments.at(0), interpreter.symbols.matchAll) {
+                    return try interpreter.call(matcher, this: arguments.at(0), [this])
+                }
+            }
+            let text = try interpreter.toString(this)
+            let pattern = try interpreter.makeRegExp(arguments.at(0), .string("g"))
+            return try invoke(pattern, interpreter.symbols.matchAll, [.string(text)])
+        }
+        method(stringPrototype, "search", 1) { interpreter, this, arguments, _ in
+            try coercible(this, "search")
+            if let searcher = try patternMethod(arguments.at(0), interpreter.symbols.search) {
+                return try interpreter.call(searcher, this: arguments.at(0), [this])
+            }
+            let text = try interpreter.toString(this)
+            let pattern = try interpreter.makeRegExp(arguments.at(0), .undefined)
+            return try invoke(pattern, interpreter.symbols.search, [.string(text)])
+        }
+
+        func replace(_ name: String, all: Bool) {
+            method(stringPrototype, name, 2) { interpreter, this, arguments, _ in
+                try coercible(this, name)
+                let searchValue = arguments.at(0)
+                var replaceValue = arguments.at(1)
+                if !JSInterpreter.isNullish(searchValue) {
+                    if all { try requireGlobal(searchValue, name) }
+                    if let replacer = try patternMethod(searchValue, interpreter.symbols.replace) {
+                        return try interpreter.call(replacer, this: searchValue, [this, replaceValue])
+                    }
+                }
+                let text = try interpreter.toString(this)
+                let units = Array(text.utf16)
+                let search = Array(try interpreter.toString(searchValue).utf16)
+                let isFunctional = JSInterpreter.isCallable(replaceValue)
+                if !isFunctional { replaceValue = .string(try interpreter.toString(replaceValue)) }
+                var positions: [Int] = []
+                var from = 0
+                while let found = JSInterpreter.firstIndex(of: search, in: units, from: from) {
+                    try interpreter.step()
+                    positions.append(found)
+                    guard all else { break }
+                    from = found + max(search.count, 1)
+                }
+                var result: [UInt16] = []
+                var end = 0
+                for position in positions {
+                    let replacement: [UInt16]
+                    if isFunctional {
+                        let value = try interpreter.call(
+                            replaceValue, this: .undefined,
+                            [
+                                .string(String(decoding: search, as: UTF16.self)), .number(Double(position)),
+                                .string(text),
+                            ])
+                        replacement = Array(try interpreter.toString(value).utf16)
+                    } else {
+                        guard case .string(let template) = replaceValue else { continue }
+                        replacement = try interpreter.substitution(
+                            matched: search, text: units, position: position, captures: [],
+                            namedCaptures: .undefined, template: Array(template.utf16))
+                    }
+                    result += units[end..<position]
+                    result += replacement
+                    end = position + search.count
+                }
+                result += units[end...]
+                return .string(String(decoding: result, as: UTF16.self))
+            }
+        }
+        replace("replace", all: false)
+        replace("replaceAll", all: true)
+
+        method(stringPrototype, "split", 2) { interpreter, this, arguments, _ in
+            try coercible(this, "split")
+            if let splitter = try patternMethod(arguments.at(0), interpreter.symbols.split) {
+                return try interpreter.call(splitter, this: arguments.at(0), [this, arguments.at(1)])
+            }
+            let text = try interpreter.toString(this)
+            var limit = 4_294_967_295.0
+            if case .undefined = arguments.at(1) {
+            } else {
+                limit = Double(try interpreter.toUint32(arguments.at(1)))
+            }
+            let separator = Array(try interpreter.toString(arguments.at(0)).utf16)
+            if limit == 0 { return .object(interpreter.makeArray()) }
+            if case .undefined = arguments.at(0) { return .object(interpreter.makeArray([.string(text)])) }
+            let units = Array(text.utf16)
+            var parts: [JSValue] = []
+            if separator.isEmpty {
+                for unit in units.prefix(Int(min(limit, Double(units.count)))) {
+                    try interpreter.step()
+                    parts.append(.string(String(decoding: [unit], as: UTF16.self)))
+                }
+                return .object(interpreter.makeArray(parts))
+            }
+            var start = 0
+            while let match = JSInterpreter.firstIndex(of: separator, in: units, from: start) {
+                try interpreter.step()
+                parts.append(.string(String(decoding: units[start..<match], as: UTF16.self)))
+                if Double(parts.count) >= limit { return .object(interpreter.makeArray(parts)) }
+                start = match + separator.count
+            }
+            parts.append(.string(String(decoding: units[start...], as: UTF16.self)))
+            return .object(interpreter.makeArray(parts))
+        }
+    }
+}
