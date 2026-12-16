@@ -18,6 +18,7 @@ public struct LayoutResult {
     public var contentHeight: Double
     public var links: [LinkRegion]
     public internal(set) var focusTargets: [FocusTarget] = []
+    package var overridesNativeFocus = Set<ObjectIdentifier>()
     package var hitRegions: [HitRegion] = []
     package var programmaticFocusTargets: [FocusTarget] = []
 }

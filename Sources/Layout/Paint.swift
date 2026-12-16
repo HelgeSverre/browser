@@ -45,6 +45,7 @@ extension Engine {
                                   contentHeight: root.frame.height, links: [])
         var commands: [DrawCommand] = []
         var interactions = InteractionGeometry()
+        var outlines = OutlineCollector()
         let html = root.children.first { $0.node.tag == "html" }
         let canvasSource = html?.hasBackground != true
             ? html?.children.first { $0.node.tag == "body" } : html
@@ -63,6 +64,7 @@ extension Engine {
             }
             let rect = space.map(local)
             let bounds = space.snapped(local)
+            if !box.isGenerated { outlines.register(box, rect: bounds, scale: scale) }
             if !box.isGenerated { result.frames[ObjectIdentifier(box.node)] = rect }
             let cursor = box["cursor"].isEmpty ? inheritedCursor : box["cursor"]
             let pointerEvents = box["pointer-events"].isEmpty ? inheritedPointerEvents : box["pointer-events"]
@@ -110,6 +112,7 @@ extension Engine {
             for (fragment, target) in box.interactionFragments {
                 let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                 interactions.record(target, fragment: rect)
+                outlines.record(rect, for: target)
                 interactions.recordHit(target, bounds: rect, clippingTo: contentClip, cursor: cursor, pointerEvents: pointerEvents)
             }
             if clip { commands.append(.clip(bounds, radius: radius)) }
@@ -172,6 +175,8 @@ extension Engine {
             paintBackground(source, rect: rootRect, in: viewportSpace, radius: 0, root: html, commands: &commands)
         }
         visit(root, at: CGPoint(x: 0, y: -scroll), in: viewportSpace)
+        outlines.append(to: &commands, scale: scale)
+        result.overridesNativeFocus = outlines.overridesNativeFocus
         interactions.apply(to: &result, candidates: candidates)
         result.displayList.commands = commands
         return result

@@ -599,6 +599,17 @@ private struct CSSParser {
             ]
         }
         switch name {
+        case "outline":
+            if value.lowercased().contains("var(") {
+                return ["outline-width", "outline-style", "outline-color"].map {
+                    Declaration(name: $0, value: value, important: important, pendingShorthand: name)
+                }
+            }
+            let cssWide = ["inherit", "initial", "unset", "revert", "revert-layer"]
+            if cssWide.contains(value.lowercased()) {
+                return ["outline-width", "outline-style", "outline-color"].map { declaration($0, value) }
+            }
+            return outline(values: values, make: declaration)
         case "text-wrap", "white-space":
             return wrapping(name, values: values, make: declaration)
         case "margin", "padding": return quad(name)
@@ -847,6 +858,35 @@ private func border(prefix: String, values: [String], make: (String, String) -> 
     if !hasWidth { output.append(make("\(prefix)-width", "medium")) }
     if !hasStyle { output.append(make("\(prefix)-style", "none")) }
     if !hasColor { output.append(make("\(prefix)-color", "currentcolor")) }
+    return output
+}
+
+private func outline(values: [String], make: (String, String) -> Declaration) -> [Declaration] {
+    let styles: Set<String> = [
+        "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset", "auto",
+    ]
+    var output: [Declaration] = []
+    var hasWidth = false
+    var hasStyle = false
+    var hasColor = false
+    for value in values {
+        if styles.contains(value.lowercased()) {
+            output.append(make("outline-style", value))
+            hasStyle = true
+        } else if ["thin", "medium", "thick"].contains(value.lowercased())
+            || lengthComponent(value).map({ $0.number >= 0 && $0.unit != "%" }) == true
+        {
+            output.append(make("outline-width", value))
+            hasWidth = true
+        } else {
+            output.append(make("outline-color", value))
+            hasColor = true
+        }
+    }
+    guard !output.isEmpty else { return [] }
+    if !hasWidth { output.append(make("outline-width", "medium")) }
+    if !hasStyle { output.append(make("outline-style", "none")) }
+    if !hasColor { output.append(make("outline-color", "currentcolor")) }
     return output
 }
 

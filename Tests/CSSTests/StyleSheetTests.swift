@@ -110,6 +110,27 @@ struct StyleSheetTests {
     #expect(style["right"] == "9px")
   }
 
+  @Test("outline shorthand expands and CSS-wide keywords clear its longhands")
+  func outlineShorthand() {
+    let node = Node(tag: "button")
+    let styled = StyleSheet("button { outline: thin solid currentColor; outline-offset: 2px }", viewportWidth: 400)
+    let style = styled.style(for: node)
+    #expect(style["outline-width"] == "thin")
+    #expect(style["outline-style"] == "solid")
+    #expect(style["outline-color"] == "currentColor")
+    #expect(style["outline-offset"] == "2px")
+
+    let variable = StyleSheet("button { --ring: 2px solid blue; outline: var(--ring) }", viewportWidth: 400)
+    #expect(variable.style(for: node)["outline-style"] == "solid")
+    #expect(variable.style(for: node)["outline-width"] == "2px")
+    #expect(variable.style(for: node)["outline-color"] == "blue")
+
+    let reset = StyleSheet("button { outline: solid red } button { outline: initial }", viewportWidth: 400)
+    #expect(reset.style(for: node)["outline-style"] == nil)
+    #expect(reset.style(for: node)["outline-width"] == nil)
+    #expect(reset.style(for: node)["outline-color"] == nil)
+  }
+
   @Test("Layer order follows first declaration and reverses for important declarations")
   func layerOrder() {
     let sheet = StyleSheet(
