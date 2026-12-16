@@ -14,7 +14,7 @@ extension JSExecutionLimits {
 final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
 
-    let context = JSContext(limits: .webContent)
+    let context = JSContext(limits: .webContent, redactThrownValues: true)
     lazy var modules = DocumentModuleLoader(context: context) { [weak self] in
         self?.policy.referrerPolicy ?? .noReferrer
     }
@@ -47,7 +47,7 @@ final class ScriptBridge {
     var eventListeners: ScriptEventListeners { events.listeners }
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
-    var reportException: () -> Void = {}
+    var reportException: (Error) -> Void = { _ in }
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
@@ -95,7 +95,7 @@ final class ScriptBridge {
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
-        events.reportException = { [weak self] _ in self?.reportException() }
+        events.reportException = { [weak self] in self?.reportException($0) }
         context.installGlobalInterface("Window", inheriting: events.targetPrototype)
         let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
         document.documentWindow = windowTarget
@@ -225,7 +225,7 @@ final class ScriptBridge {
         guard !context.isExecuting else { return }
         do {
             let result = try context.performMicrotaskCheckpoint()
-            if !result.uncaughtErrors.isEmpty { reportException() }
+            for error in result.uncaughtErrors { reportException(error) }
             if result.pendingJobs == 0 {
                 continuation = nil
             } else if continuation == nil {
@@ -235,7 +235,7 @@ final class ScriptBridge {
             }
         } catch {
             continuation = nil
-            reportException()
+            reportException(error)
         }
     }
 
@@ -270,7 +270,7 @@ final class ScriptBridge {
             do {
                 try list.target.dispatchEvent(event)
             } catch {
-                reportException()
+                reportException(error)
             }
         }
         let requiresLayout = wasDirty || needsLayout
