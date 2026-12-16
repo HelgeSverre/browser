@@ -100,6 +100,102 @@ import Web
         )
     }
 
+    @Test func documentFragmentsHaveIndependentLiveChildrenAndScopedQueries() async throws {
+        try await check(
+            "<i id=key></i>",
+            """
+            const fragment = new DocumentFragment(), other = document.createDocumentFragment();
+            check(fragment !== other && fragment instanceof DocumentFragment && other instanceof Node &&
+              other.constructor === DocumentFragment && Object.getPrototypeOf(DocumentFragment) === Node &&
+              fragment.ownerDocument === document && fragment.nodeName === "#document-fragment" &&
+              fragment.nodeType === 11 && fragment.nodeType === Node.DOCUMENT_FRAGMENT_NODE, "identity");
+            check(!(fragment instanceof Element) && fragment.tagName === undefined &&
+              fragment.getElementsByTagName === undefined && fragment.matches === undefined &&
+              fragment.remove === undefined && fragment.attributes === undefined, "fragment interface");
+            check(rejects("TypeError", () => DocumentFragment()) &&
+              rejects("TypeError", () => DocumentFragment.prototype.append.call(root, "wrong")) &&
+              rejects("TypeError", () => document.createDocumentFragment.call(fragment)), "receiver");
+            const children = fragment.children, list = fragment.childNodes;
+            const a = document.createElement("i"), b = document.createElement("b");
+            b.id = "key";
+            a.append(b);
+            fragment.append("start", a);
+            const found = fragment.querySelectorAll("i > b");
+            check(children === fragment.children && children[0] === a && fragment.childElementCount === 1 &&
+              list[0].nodeType === 3 && fragment.textContent === "start" && b.getRootNode() === fragment &&
+              fragment.getElementById("key") === b && document.getElementById("key") === root.firstChild &&
+              fragment.querySelector("#key") === b && found[0] === b, "scoped query");
+            check(other.appendChild(fragment) === fragment && !children.length && !list.length &&
+              fragment.getElementById("key") === null && found[0] === b &&
+              other.firstElementChild === a && b.getRootNode() === other, "moving a fragment");
+            """
+        )
+    }
+
+    @Test func insertingAFragmentGroupsRemovalAndAdditionWithSiblingBoundaries() async throws {
+        try await check(
+            "<i></i><b></b>",
+            """
+            const f = document.createDocumentFragment(), left = root.firstChild, right = root.lastChild;
+            const item = document.createElement("em");
+            f.append(item, "text");
+            const text = f.lastChild;
+            const observer = new MutationObserver(() => {});
+            observer.observe(f, { childList: true, subtree: true, attributes: true });
+            observer.observe(root, { childList: true });
+            check(root.insertBefore(f, right) === f && f.parentNode === null && !f.firstChild &&
+              left.nextSibling === item && item.nextSibling === text && right.previousSibling === text, "move");
+            item.id = "moved";
+            const records = observer.takeRecords(), removed = records[0], added = records[1];
+            check(records.length === 3 && removed.target === f && removed.removedNodes.length === 2 &&
+              removed.removedNodes[0] === item && removed.removedNodes[1] === text &&
+              removed.previousSibling === null && removed.nextSibling === null &&
+              added.target === root && added.addedNodes.length === 2 && added.addedNodes[0] === item &&
+              added.addedNodes[1] === text && added.previousSibling === left && added.nextSibling === right &&
+              records[2].target === item && records[2].type === "attributes", "grouped records");
+            check(root.appendChild(f) === f && !observer.takeRecords().length, "empty fragment");
+            f.append(item, text);
+            root.replaceChildren(text, f, left, f);
+            check(root.childNodes.length === 3 && root.firstChild === text && text.nextSibling === item &&
+              root.lastChild === left && !f.firstChild, "repeated fragment and direct child");
+            """
+        )
+    }
+
+    @Test func invalidFragmentInsertionDoesNotDetachAnyChildren() async throws {
+        try await check(
+            "<i></i>",
+            """
+            const f = new DocumentFragment(), a = document.createElement("aside");
+            const b = document.createElement("b"), nested = document.createElement("span");
+            a.append(nested);
+            f.append(a, b);
+            const observer = new MutationObserver(() => {});
+            observer.observe(f, { childList: true, subtree: true });
+            observer.observe(document, { childList: true, subtree: true });
+            const html = document.documentElement;
+            check(rejects("HierarchyRequestError", () => document.replaceChildren(f)) &&
+              rejects("HierarchyRequestError", () => nested.appendChild(f)) &&
+              rejects("HierarchyRequestError", () => f.appendChild(f)) &&
+              rejects("NotFoundError", () => root.insertBefore(f, a)) &&
+              rejects("HierarchyRequestError", () => document.append(root.firstChild, f)), "invalid tree");
+            check(f.firstChild === a && a.nextSibling === b && nested.parentNode === a &&
+              document.documentElement === html && root.firstChild && !observer.takeRecords().length, "atomic");
+            f.replaceChildren("text");
+            check(rejects("HierarchyRequestError", () => document.replaceChildren(f)) &&
+              rejects("HierarchyRequestError", () => f.firstChild.appendChild(new DocumentFragment())) &&
+              f.textContent === "text", "character data");
+            f.replaceChildren(a);
+            check(rejects("HierarchyRequestError", () => document.appendChild(f)) && f.firstChild === a,
+              "existing document element");
+            document.replaceChildren(f);
+            const moved = document.documentElement === a && !f.firstChild;
+            document.replaceChildren(html);
+            check(moved, "valid replacement");
+            """
+        )
+    }
+
     @Test func replacingChildrenMovesNodesAndGroupsTheDestinationMutation() async throws {
         try await check(
             "<i></i><div>old<b></b></div>",

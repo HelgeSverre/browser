@@ -19,7 +19,7 @@ extension ScriptBridge {
             .boolean(!(node?.children.isEmpty ?? true))
         }
 
-        if node.isElement || node.tag == "#document" {
+        if node.isParentNode {
             let children = makeCollection { [weak node] in node?.elementChildren ?? [] }
             object.defineAccessor("children", getter: { children })
             relation("firstElementChild", \.firstElementChild)

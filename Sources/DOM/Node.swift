@@ -94,31 +94,58 @@ public final class Node: DOMEventTarget {
         return data
     }
 
+    package static func documentFragment() -> Node { Node(tag: "#document-fragment") }
+    package var isDocumentFragment: Bool { tag == "#document-fragment" }
+    package var isParentNode: Bool { isElement || tag == "#document" || isDocumentFragment }
+
     package enum InsertionError: Error {
         case hierarchyRequest
         case notFound
     }
 
-    /// DOM §4.2.6. Multiple arguments form a temporary fragment. Repeated
-    /// nodes move to their last position, with removals in argument order.
+    /// DOM §4.2.6. Plan the contents of the temporary fragment without
+    /// moving anything. A fragment contributes its children only once and
+    /// excludes any that earlier arguments already moved out of it.
+    private static func insertionNodes(_ nodes: [Node]) -> [Node] {
+        guard nodes.count > 1 else {
+            if let first = nodes.first, first.isDocumentFragment { return first.children }
+            return nodes
+        }
+        var moved = Set<ObjectIdentifier>()
+        var additions: [Node] = []
+        var repeated = false
+        for node in nodes {
+            let first = moved.insert(ObjectIdentifier(node)).inserted
+            if node.isDocumentFragment {
+                guard first else { continue }
+                for child in node.children where moved.insert(ObjectIdentifier(child)).inserted {
+                    additions.append(child)
+                }
+            } else {
+                if !first { repeated = true }
+                additions.append(node)
+            }
+        }
+        // A repeated node finishes at the position of its last occurrence.
+        guard repeated else { return additions }
+        moved.removeAll(keepingCapacity: true)
+        return additions.reversed().filter { moved.insert(ObjectIdentifier($0)).inserted }.reversed()
+    }
+
     package func insertChildren(_ nodes: [Node], before reference: Node? = nil, replacingAll: Bool = false)
         throws(InsertionError)
     {
-        guard isElement || tag == "#document" else { throw .hierarchyRequest }
-        var additions = nodes
-        if nodes.count > 1 {
-            var seen = Set<ObjectIdentifier>()
-            additions = nodes.reversed().filter { seen.insert(ObjectIdentifier($0)).inserted }.reversed()
-        }
+        guard isParentNode else { throw .hierarchyRequest }
         // DOM §4.2.3 checks cycles before the reference child's parentage.
         var remaining = Self.maximumTreeDepth
         var ancestor: Node? = self
         while let current = ancestor {
-            if additions.contains(where: { $0 === current }) { throw .hierarchyRequest }
+            if nodes.contains(where: { $0 === current }) { throw .hierarchyRequest }
             remaining -= 1
             ancestor = current.parent
         }
         if let reference, reference.parent !== self { throw .notFound }
+        let additions = Self.insertionNodes(nodes)
         guard additions.allSatisfy({ $0.tag != "#document" && $0.fits(depth: remaining) }) else {
             throw .hierarchyRequest
         }
@@ -130,8 +157,12 @@ public final class Node: DOMEventTarget {
         }
         // Inserting a node before itself still removes and reinserts it.
         let next = reference === nodes.first ? reference?.nextSibling : reference
-        if nodes.count > 1 {
-            for child in nodes { child.parent?.remove(child) }
+        for child in nodes {
+            if child.isDocumentFragment {
+                child.updateChildren(adding: [], replacingAll: true)
+            } else if nodes.count > 1 {
+                child.parent?.remove(child)
+            }
         }
         updateChildren(adding: additions, replacingAll: replacingAll, before: next)
     }
@@ -144,6 +175,14 @@ public final class Node: DOMEventTarget {
     /// Returns false when the operation would introduce a tree cycle.
     @discardableResult
     public func append(_ child: Node) -> Bool {
+        if child.isDocumentFragment || isDocumentFragment {
+            do {
+                try insertChildren([child])
+                return true
+            } catch {
+                return false
+            }
+        }
         // A node cannot become its own descendant. Rejecting the mutation keeps
         // traversal, layout and lifetime management finite even for callers
         // outside the parser.
