@@ -19,7 +19,7 @@ COPYFILE_DISABLE=1 tar -czf agent/output/sites.tar.gz -C agent/output/sites home
 shasum -a 256 agent/output/sites.tar.gz
 ```
 
-Keep the archive in approved private storage. Set the Actions secret `ACCEPTANCE_FIXTURES_URL` to a private HTTPS download URL and the Actions variable `ACCEPTANCE_FIXTURES_SHA256` to the lowercase archive digest. The runner checks the archive digest before extraction. Only visual results and the Acid report are uploaded as diagnostic artifacts. A manual dispatch runs verification without signing or publishing. With both settings absent, manual dispatch runs the self-contained checks and tags fail the site gate.
+Keep the archive in approved private storage. Set the Actions secret `ACCEPTANCE_FIXTURES_URL` to a private HTTPS download URL and the Actions variable `ACCEPTANCE_FIXTURES_SHA256` to the lowercase archive digest. The runner checks the archive digest before extraction. Only visual results and the Acid report are uploaded as diagnostic artifacts. A manual dispatch runs verification, then signs and notarizes the tested executable as a trial. It uploads the ZIP and checksums as the `signed` workflow artifact and publishes nothing. With both settings absent, manual dispatch runs the self-contained checks and tags fail the site gate.
 
 Push a tag matching `v` plus VERSION on main only when ready to distribute. The workflow checks ancestry, packages the tested executable and signs that artifact in a separate job. The publication job alone receives contents write access. Target Apple Silicon and bundle identifier `no.helgesverre.browser`. The signing identity is Developer ID Application for Liseth Solutions AS, team 9Z2L5FBZS3.
 
@@ -33,4 +33,17 @@ Use the same repository secret names as the Terminal and Launcher workflows. Sup
 | APPLE_NOTARY_KEY_ID | Key ID |
 | APPLE_NOTARY_ISSUER_ID | Issuer ID |
 
-A local Keychain profile is local to the Mac. GitHub-hosted runners use a temporary signing keychain and the API key. Never commit signing material. Confirm notarization acceptance, stapling, Gatekeeper assessment and archive SHA-256 before distribution. Track first-run proof in [issue 11](https://github.com/HelgeSverre/browser/issues/11).
+GitHub-hosted runners import the certificate and a notary profile into a temporary keychain, which the job deletes afterward. Recovery copies of the certificate and API key are in the Personal 1Password vault, under Sourcefour Release Signing and Terminal Release Signing. Never commit signing material. Confirm notarization acceptance, stapling, Gatekeeper assessment and archive SHA-256 before distribution. Track first-run proof in [issue 11](https://github.com/HelgeSverre/browser/issues/11).
+
+## Signing locally and in CI
+
+[Tools/release.sh](../Tools/release.sh) signs a copy of `dist/Browser.app` with the hardened runtime, submits it to Apple, staples the ticket, checks it with Gatekeeper and writes the ZIP and `SHA256SUMS` in `dist/release/`. The workflow and the local recipes run the same script.
+
+```sh
+just release-status  # Show the Developer ID identity and recent notary submissions
+just package         # Build and sign, without notarization
+just release         # Build, sign, notarize, staple and check with Gatekeeper
+gh workflow run release.yml --ref main  # The same in CI, without publishing
+```
+
+The script picks the only Developer ID Application identity in the keychain, or `APPLE_APPLICATION_SIGNING_IDENTITY`. The notary profile comes from `APPLE_NOTARY_PROFILE`, or `notaryProfile` in `~/.config/terminal/release.json`, which the Terminal and Launcher releases also use. `APPLE_SIGNING_KEYCHAIN` selects another keychain. Create a profile on a new Mac using `xcrun notarytool store-credentials`.
