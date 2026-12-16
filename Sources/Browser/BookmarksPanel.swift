@@ -328,6 +328,7 @@ final class BookmarksPanel: NSView {
         if !scroller.isHidden { window?.makeFirstResponder(tree) }
     }
 
+    /// A right click or a control-click, which the window hands here from the tree too.
     override func rightMouseDown(with event: NSEvent) {
         let id = bookmark(at: convert(event.locationInWindow, from: nil))
         // The row the menu is about shows as selected while the menu is open.
@@ -360,3 +361,5 @@ final class BookmarksPanel: NSView {
         override var isFlipped: Bool { true }
     }
 }
+
+extension BookmarksPanel: ContextMenuHost {}

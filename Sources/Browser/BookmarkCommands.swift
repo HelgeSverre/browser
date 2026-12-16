@@ -364,6 +364,28 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         return tree.moveWithinParent(id, by: offset)
     }
 
+    /// A bookmark and a folder it can be moved to, as a "Move to" item carries them.
+    struct MoveTarget: Hashable {
+        let bookmark: BookmarkID
+        let folder: BookmarkID
+    }
+
+    /// Move a bookmark, with everything a folder holds, to the end of another folder. The panel opens
+    /// the folder first, so the row stays in view and stays selected.
+    func move(_ id: BookmarkID, to folder: BookmarkID) {
+        guard canMove(MoveTarget(bookmark: id, folder: folder)) else { return }
+        panel.expand(folder)
+        try? store.update { tree in try tree.move(id, to: folder, at: tree.children(of: folder).count) }
+    }
+
+    /// Whether the move changes the bookmark's folder. The roots, a folder's own subtree and the folder
+    /// it is in already are refused.
+    private func canMove(_ move: MoveTarget) -> Bool {
+        var tree = store.value
+        guard tree.parent(of: move.bookmark) != move.folder else { return false }
+        return (try? tree.move(move.bookmark, to: move.folder, at: 0)) != nil
+    }
+
     // MARK: Menus
 
     private func item(_ title: String, _ action: Selector, _ id: BookmarkID?) -> NSMenuItem {
@@ -400,10 +422,35 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
             .separator(),
             item("Move Up", #selector(moveUpFromMenu(_:)), id),
             item("Move Down", #selector(moveDownFromMenu(_:)), id),
+            moveItem(for: id, in: tree),
             .separator(),
             item("New Folder…", #selector(newFolderFromMenu(_:)), id),
         ]
         return items
+    }
+
+    /// "Move to" with the folders a bookmark can go to: the bar, the other root and every folder, as
+    /// an indented tree. A folder's own subtree is left out. The folder the bookmark is in is checked
+    /// and cannot be chosen.
+    private func moveItem(for id: BookmarkID, in tree: BookmarkTree) -> NSMenuItem {
+        let entry = NSMenuItem(title: "Move to", action: nil, keyEquivalent: "")
+        let targets = NSMenu(title: entry.title)
+        let current = tree.parent(of: id)
+        func add(_ folder: BookmarkID, title: String, depth: Int) {
+            guard folder != id else { return }
+            let target = item(title, #selector(moveToFromMenu(_:)), nil)
+            target.representedObject = MoveTarget(bookmark: id, folder: folder)
+            target.indentationLevel = min(depth, 15)
+            target.state = folder == current ? .on : .off
+            targets.addItem(target)
+            for child in tree.children(of: folder) where child.isFolder {
+                add(child.id, title: BookmarkLook.title(of: child), depth: depth + 1)
+            }
+        }
+        add(tree.bar, title: "Bookmarks bar", depth: 0)
+        add(tree.other, title: "Other bookmarks", depth: 0)
+        entry.submenu = targets
+        return entry
     }
 
     /// The menu for a right click on a bookmark, or on empty bar without one.
@@ -474,6 +521,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if let move = item.representedObject as? MoveTarget { return canMove(move) }
         guard let id = item.representedObject as? BookmarkID else { return true }
         switch item.action {
         case #selector(moveUpFromMenu(_:)): return canMove(id, by: -1)
@@ -515,6 +563,10 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
 
     @objc private func moveDownFromMenu(_ item: NSMenuItem) {
         if let id = item.representedObject as? BookmarkID { move(id, by: 1) }
+    }
+
+    @objc private func moveToFromMenu(_ item: NSMenuItem) {
+        if let move = item.representedObject as? MoveTarget { self.move(move.bookmark, to: move.folder) }
     }
 
     @objc private func newFolderFromMenu(_ item: NSMenuItem) {
