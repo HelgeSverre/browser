@@ -150,6 +150,7 @@ final class JSParser {
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
     var moduleRequests: [String] = []
+    var topLevelAwaitTokenIndex: Int?
     let privateNames: PrivateNames
 
     /// What the code around a direct `eval` allows the evaluated source to refer to.
@@ -236,6 +237,11 @@ final class JSParser {
             var seen = Set<String>()
             program.moduleRequests = moduleRequests.filter { seen.insert($0).inserted }
             try validateModule(program)
+            if let topLevelAwaitTokenIndex {
+                var failure = JSSyntaxFailure.unsupported("top-level await")
+                failure.tokenIndex = topLevelAwaitTokenIndex
+                throw failure
+            }
         }
         return program
     }
@@ -340,7 +346,6 @@ final class JSParser {
             throw JSSyntaxFailure("the reserved word '\(name)' cannot be spelled with an escape")
         }
         if goal == .module, name == "await" {
-            if !state.isFunction { throw JSSyntaxFailure.unsupported("top-level await") }
             throw JSSyntaxFailure("'await' is reserved in modules")
         }
         if state.isAsync, name == "await" {
