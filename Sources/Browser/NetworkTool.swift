@@ -1,5 +1,6 @@
 import AppKit
 import Interface
+import Workspace
 
 /// A layer-backed shell view that sets its colours in `refresh()` and again when the theme changes.
 @MainActor
@@ -704,19 +705,13 @@ final class NetworkToolView: ThemedView {
     }
 }
 
-/// The Network tool of one window: it follows the requests of the tab in front and records them
-/// for a tab from the first time the tool is shown for it until the panel is closed, so a tab whose
-/// requests nobody looks at pays nothing.
+/// The Network tool follows the tab in front. A tab starts recording when inspected and
+/// keeps recording in the background until it leaves this window or the panel closes.
 @MainActor
 final class NetworkToolController {
-    private struct Recorded {
-        weak var tab: BrowserTab?
-    }
-
     let model = NetworkModel()
     let view: NetworkToolView
-    /// The tabs this window has turned recording on for.
-    private var recorded: [Recorded] = []
+    private var recorded: [TabID: NetworkFeed] = [:]
     private weak var tab: BrowserTab?
 
     /// Whether the tool is in front in an open panel.
@@ -743,15 +738,22 @@ final class NetworkToolController {
     /// Start recording for the tab in front while the tool shows.
     private func record() {
         guard isShowing, let tab, let feed = tab.network else { return }
-        recorded.removeAll { $0.tab == nil || $0.tab === tab }
-        recorded.append(Recorded(tab: tab))
+        if let previous = recorded.updateValue(feed, forKey: tab.id), previous.identity != feed.identity {
+            previous.recording.set(false)
+        }
         if !feed.recording.get() { feed.recording.set(true) }
+    }
+
+    /// A receiving window decides independently whether to record this tab.
+    func detach(_ tab: BrowserTab) {
+        recorded.removeValue(forKey: tab.id)?.recording.set(false)
+        if self.tab === tab { follow(nil) }
     }
 
     /// Stop recording for every tab. The panel calls this when it closes.
     func stopRecording() {
-        for entry in recorded { entry.tab?.networkFeed.recording.set(false) }
-        recorded = []
+        for feed in recorded.values { feed.recording.set(false) }
+        recorded.removeAll()
     }
 
     func clear() { model.clear() }
