@@ -32,6 +32,7 @@ final class ScriptBridge {
         case deferred(ContinuousClock.Instant)
     }
     private var continuation: JobContinuation?
+    private var rejections = JSPendingRejections<PageConsole.Rejection>(limit: 256)
     var cachedNames: [String: [Node]]?
     var needsLayout = false {
         didSet {
@@ -106,6 +107,12 @@ final class ScriptBridge {
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
         events.reportException = { [weak self] in self?.reportException($0) }
+        context.promiseRejectionTracker = { [weak self] event in
+            guard let self else { return }
+            rejections.track(event) { reason in
+                PageConsole.Rejection(reason, frames: context.rejectionFrames)
+            }
+        }
         context.installGlobalInterface("Window", inheriting: events.targetPrototype)
         let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
         document.documentWindow = windowTarget
@@ -233,6 +240,7 @@ final class ScriptBridge {
             let result = try context.performMicrotaskCheckpoint { reportException($0) }
             if result.pendingJobs == 0 {
                 continuation = nil
+                for rejection in rejections.drain() { reportException(rejection) }
             } else if continuation == nil {
                 continuation = .ready
             } else {
@@ -250,6 +258,8 @@ final class ScriptBridge {
         mediaEvents.removeAll()
         if document.documentWindow === windowTarget { document.documentWindow = nil }
         continuation = nil
+        context.promiseRejectionTracker = nil
+        _ = rejections.drain()
         timers.cancelAll()
         messages.cancelAll()
         fetches.cancelAll()

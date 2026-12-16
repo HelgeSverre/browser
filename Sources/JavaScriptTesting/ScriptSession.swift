@@ -4,23 +4,13 @@ import JavaScript
 /// ends each turn and reports any rejection that still has no handler.
 package final class ScriptSession {
     package let context: JSContext
-    private var rejections: [(promise: JSObject, reason: JSValue)] = []
-    private var overflowed = false
+    private var rejections: JSPendingRejections<JSValue>
 
     package init(limits: JSExecutionLimits = .init()) {
         context = JSContext(limits: limits)
+        rejections = JSPendingRejections(limit: limits.maximumQueuedJobs)
         context.promiseRejectionTracker = { [weak self] event in
-            guard let self else { return }
-            switch event {
-            case .rejected(let promise, let reason):
-                guard rejections.count < limits.maximumQueuedJobs else {
-                    overflowed = true
-                    return
-                }
-                rejections.append((promise, reason))
-            case .handled(let promise):
-                rejections.removeAll { $0.promise === promise }
-            }
+            self?.rejections.track(event) { $0 }
         }
     }
 
@@ -31,14 +21,12 @@ package final class ScriptSession {
         guard jobs.pendingJobs == 0 else {
             throw JSError.budgetExceeded("microtask checkpoint limit reached")
         }
-        defer {
-            rejections.removeAll(keepingCapacity: true)
-            overflowed = false
-        }
+        let overflowed = rejections.overflowed
+        let pending = rejections.drain()
         guard !overflowed else { throw JSError.budgetExceeded("too many pending Promise rejections") }
         if let error = jobs.uncaughtErrors.first { throw error }
-        if let first = rejections.first {
-            throw JSError.host("Unhandled Promise rejection: \(first.reason.inspectedDescription)")
+        if let first = pending.first {
+            throw JSError.host("Unhandled Promise rejection: \(first.inspectedDescription)")
         }
     }
 }

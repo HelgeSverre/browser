@@ -72,6 +72,22 @@ struct JavaScriptTests {
     @Test("step and recursion limits terminate untrusted programs")
     func budgets() throws {
         let limited = JSContext(limits: .init(maximumSteps: 100, maximumCallDepth: 8))
+        let limit = JSError.budgetExceeded("maximumSteps reached")
+        #expect(throws: limit) {
+            try limited.evaluate("async function early() { while (true) {} } early()")
+        }
+        try limited.evaluate(
+            """
+            let caught = false;
+            async function later() { await 0; while (true) {} }
+            const result = later();
+            """
+        )
+        let jobs = try limited.performMicrotaskCheckpoint()
+        #expect(jobs.uncaughtErrors == [limit])
+        try limited.evaluate("result.catch(() => { caught = true; })")
+        try limited.performMicrotaskCheckpoint()
+        #expect(try limited.evaluate("caught").description == "false")
         #expect(throws: JSError.self) { try limited.evaluate("while (true) { }") }
         #expect(throws: JSError.self) {
             try limited.evaluate("function recurse() { return recurse(); } recurse()")
