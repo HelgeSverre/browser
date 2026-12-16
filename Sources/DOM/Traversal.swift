@@ -186,13 +186,23 @@ extension Node {
         }
     }
 
+    package var isElement: Bool { !tag.hasPrefix("#") }
+    package var elementChildren: [Node] { children.filter(\.isElement) }
+    package var firstElementChild: Node? { children.first(where: \.isElement) }
+    package var lastElementChild: Node? { children.last(where: \.isElement) }
+    package var childElementCount: Int { children.count(where: \.isElement) }
+
     package var previousSibling: Node? { sibling(forward: false) }
     package var nextSibling: Node? { sibling(forward: true) }
+    package var previousElementSibling: Node? { sibling(forward: false, where: \.isElement) }
+    package var nextElementSibling: Node? { sibling(forward: true, where: \.isElement) }
 
-    fileprivate func sibling(forward: Bool) -> Node? {
-        guard let parent, let index = parent.children.firstIndex(where: { $0 === self }) else { return nil }
-        let adjacent = index + (forward ? 1 : -1)
-        return parent.children.indices.contains(adjacent) ? parent.children[adjacent] : nil
+    fileprivate func sibling(forward: Bool, where matches: (Node) -> Bool = { _ in true }) -> Node? {
+        guard let siblings = parent?.children, let index = siblings.firstIndex(where: { $0 === self }) else {
+            return nil
+        }
+        return forward
+            ? siblings[(index + 1)...].first(where: matches) : siblings[..<index].last(where: matches)
     }
 
     fileprivate func child(forward: Bool) -> Node? {

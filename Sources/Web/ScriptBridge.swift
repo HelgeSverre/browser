@@ -163,7 +163,7 @@ final class ScriptBridge {
         host.defineAccessor(
             "documentElement",
             getter: { [weak self] in
-                self?.wrap(document.children.first { !$0.tag.hasPrefix("#") }) ?? .null
+                self?.wrap(document.firstElementChild) ?? .null
             }
         )
         for name in ["head", "body"] {

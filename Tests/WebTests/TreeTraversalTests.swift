@@ -23,6 +23,33 @@ import Web
         #expect(page.title == "passed")
     }
 
+    @Test func elementNavigationTracksDirectChildrenAcrossMovesAndRemovals() async throws {
+        try await check(
+            "start<i id=one><b></b></i>text<!--note--><svg></svg>end",
+            """
+            const html = document.documentElement, elements = root.children;
+            const first = root.querySelector('i'), last = root.querySelector('svg');
+            const text = first.nextSibling, note = last.previousSibling;
+            check(document.firstElementChild === html && document.lastElementChild === html &&
+              document.childElementCount === 1 && document.children[0] === html, "document");
+            check(document.nextElementSibling === undefined && document.previousElementSibling === undefined &&
+              text.children === undefined && text.firstElementChild === undefined &&
+              note.lastElementChild === undefined && note.childElementCount === undefined, "receivers");
+            check(root.firstElementChild === first && root.lastElementChild === last && root.childElementCount === 2 &&
+              elements === root.children && elements.namedItem('one') === first && elements.item(1) === last, "children");
+            check(first.previousElementSibling === null && first.nextElementSibling === last &&
+              last.previousElementSibling === first && last.nextElementSibling === null, "siblings");
+            check(text.nextElementSibling === last && note.previousElementSibling === first, "character data");
+            first.append(last);
+            check(elements.length === 1 && root.lastElementChild === first && first.lastElementChild === last &&
+              first.nextElementSibling === null && last.previousElementSibling === first.firstChild, "move");
+            first.remove();
+            check(elements.length === 0 && root.childElementCount === 0 && root.firstElementChild === null &&
+              root.lastElementChild === null && note.previousElementSibling === null, "removal");
+            """
+        )
+    }
+
     @Test func walkerSkipsWrappersAndPrunesRejectedSubtreesInBothDirections() async throws {
         try await check(
             "<i><b></b></i><s><u></u></s><em></em>",
