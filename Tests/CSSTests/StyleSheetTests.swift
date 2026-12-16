@@ -4,6 +4,16 @@ import Testing
 
 @Suite("CSS cascade")
 struct StyleSheetTests {
+    @Test func invalidQualifiedRuleDoesNotConsumeFollowingEscapedSelector() {
+        let node = Node(tag: "p", attributes: ["class": "active active:state"])
+        let sheet = StyleSheet(
+            "; .active { color: red !important } .active\\:state { color: green }",
+            viewportWidth: 320
+        )
+
+        #expect(sheet.style(for: node)["color"] == "green")
+    }
+
     @Test func invalidFilterListsLeaveThePreviousDeclarationInTheCascade() {
         let sheet = StyleSheet(
             "p { filter: contrast(2); filter: invert(.25) opacity(-5%) }",

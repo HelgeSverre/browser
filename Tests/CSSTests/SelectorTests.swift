@@ -127,6 +127,14 @@ import Testing
         #expect(!ElementSelector("article > span b").matches(d))
     }
 
+    @Test func universalSelectorDoesNotMatchTheDocumentAncestor() {
+        let document = Node(tag: "#document")
+        let root = Node(tag: "html")
+        document.append(root)
+
+        #expect(!ElementSelector("* > html").matches(root))
+    }
+
     @Test func attributesAndMalformedInput() {
         let node = Node(tag: "a", attributes: ["href": "/path/page.HTML", "rel": "preload stylesheet"])
         for source in [
