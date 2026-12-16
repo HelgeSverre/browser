@@ -51,6 +51,18 @@ struct Resources: Sendable {
         return result
     }
 
+    func audio(_ source: String, policy: ResourceRequestPolicy) async throws -> Data {
+        guard !source.isEmpty, source.utf8.count <= 12_582_912,
+            let url = URL(string: source, relativeTo: base)?.absoluteURL, policy.allows(url)
+        else { throw BrowserSessionError.policyRejected }
+        if url.scheme?.lowercased() == "data" {
+            let response = try dataResponse(url, audio: true)
+            guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
+            return response.data
+        }
+        return try await load(url, policy: policy).data
+    }
+
     mutating func script(_ path: String, kind: ScriptKind, policy: ScriptPolicy) async throws -> Response {
         guard !path.isEmpty, let url = URL(string: path, relativeTo: base)?.absoluteURL else {
             throw URLError(.badURL)
@@ -113,17 +125,22 @@ struct Resources: Sendable {
             guard url.isFileURL, url.host == base.host, file.path.hasPrefix(root.path + "/"),
                 try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
             else { throw URLError(.noPermissionsToReadFile) }
-            return Response(data: try Data(contentsOf: file), url: file, status: 200, mimeType: nil)
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            let bytes = try handle.read(upToCount: 8_388_609) ?? Data()
+            return Response(data: bytes, url: file, status: 200, mimeType: nil)
         }
         return try await session.fetch(url, topLevel: base, requestPolicy: policy)
     }
 
-    private func dataResponse(_ url: URL) throws -> Response {
+    private func dataResponse(_ url: URL, audio: Bool = false) throws -> Response {
         let input = url.absoluteString.dropFirst(5).prefix { $0 != "#" }
         guard let comma = input.firstIndex(of: ",") else { throw URLError(.badURL) }
         let metadata = input[..<comma].lowercased().split(separator: ";")
         guard let type = metadata.first,
-            type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
+            audio
+                ? type.hasPrefix("audio/")
+                : type == "text/css" || type.hasPrefix("image/") || type.hasPrefix("font/")
         else {
             throw URLError(.unsupportedURL)
         }

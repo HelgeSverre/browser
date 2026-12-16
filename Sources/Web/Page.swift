@@ -15,6 +15,7 @@ public final class Page {
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
+    let audio = DocumentAudio()
     private var scripts: ScriptBridge?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
@@ -113,6 +114,7 @@ public final class Page {
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
+        audio.close()
         scripts?.close()
         scripts = nil
         closeInlineFrames()
@@ -261,6 +263,7 @@ public final class Page {
                 policy: policy,
                 now: now,
                 focus: interaction.focus,
+                audio: audio,
                 viewportWidth: viewportWidth,
                 computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] }
             )
@@ -378,7 +381,8 @@ public final class Page {
     {
         guard let scripts else { return (nil, false) }
         scripts.fetches.observe(wake)
-        return (scripts.nextTaskDeadline, scripts.fetches.hasPending)
+        let hasAudio = audio.observeTasks(wake)
+        return (scripts.nextTaskDeadline, scripts.fetches.hasPending || hasAudio)
     }
 
     /// User input and timers share the cookie view and microtask checkpoint.
@@ -404,9 +408,11 @@ public final class Page {
             bridge.titleChanged = false
             let writes = performTask(using: bridge, cookies: cookies) {
                 if let input {
+                    audio.activated = input.action.activatesMedia
+                    defer { audio.activated = false }
                     outcome = try interaction.handle(input.action)
                 } else {
-                    try bridge.runNextTask()
+                    try bridge.runNextTask(session: session)
                 }
             }
             focus = interaction.focus.takeChange()

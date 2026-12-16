@@ -1,7 +1,6 @@
 import Foundation
 import JavaScript
 import Networking
-import Synchronization
 
 /// Promise capabilities stay on the document executor. Only plain requests
 /// and responses cross the boundary to the network session.
@@ -17,26 +16,9 @@ final class DocumentFetches {
     private struct Reply: Sendable {
         let id: Int
         let response: Response?
-        let ready: ContinuousClock.Instant
     }
 
-    private final class Inbox: Sendable {
-        struct State {
-            var replies: [Reply] = []
-            var wake: AsyncStream<Void>.Continuation?
-        }
-        let state = Mutex(State())
-
-        func post(_ reply: Reply) {
-            let wake = state.withLock {
-                $0.replies.append(reply)
-                return $0.wake
-            }
-            wake?.yield()
-        }
-    }
-
-    private let inbox = Inbox()
+    private let inbox = DocumentInbox<Reply>()
     private var pending: [Request] = []
     private var active: [Int: Task<Void, Never>] = [:]
     private var promises: [Int: JSHostPromise] = [:]
@@ -47,11 +29,11 @@ final class DocumentFetches {
     var hasPending: Bool { !promises.isEmpty }
     var nextDeadline: ContinuousClock.Instant? {
         guard hasPending else { return nil }
-        return inbox.state.withLock { $0.replies.first?.ready }
+        return inbox.nextDeadline
     }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
-        if hasPending { inbox.state.withLock { $0.wake = wake } }
+        if hasPending { inbox.observe(wake) }
     }
 
     func installResponse(in context: JSContext) {
@@ -85,19 +67,15 @@ final class DocumentFetches {
                     requestPolicy: request.policy
                 )
                 guard !Task.isCancelled else { return }
-                inbox.post(Reply(id: request.id, response: response, ready: now()))
+                inbox.post(Reply(id: request.id, response: response), at: now())
             }
         }
     }
 
     func deliver(before timer: ContinuousClock.Instant?, in context: JSContext) throws -> Bool {
         guard hasPending else { return false }
-        let reply = inbox.state.withLock { state -> Reply? in
-            guard let first = state.replies.first else { return nil }
-            if let timer, timer < first.ready { return nil }
-            return state.replies.removeFirst()
-        }
-        guard let reply, let promise = promises.removeValue(forKey: reply.id) else { return false }
+        guard let reply = inbox.take(before: timer), let promise = promises.removeValue(forKey: reply.id)
+        else { return false }
         active.removeValue(forKey: reply.id)
         if let result = reply.response, result.data.count <= remainingBytes, let response {
             remainingBytes -= result.data.count
@@ -113,6 +91,6 @@ final class DocumentFetches {
         active.removeAll()
         pending.removeAll()
         promises.removeAll()
-        inbox.state.withLock { $0 = Inbox.State() }
+        inbox.reset()
     }
 }

@@ -24,6 +24,7 @@ final class ScriptBridge {
     let document: Node
     let authorSheets: DocumentStyleSheets
     let timers: DocumentTimers
+    let audio: DocumentAudio
     let fetches = DocumentFetches()
     var policy: ScriptPolicy
     private enum JobContinuation {
@@ -73,6 +74,7 @@ final class ScriptBridge {
         policy: ScriptPolicy,
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         focus: DocumentFocus,
+        audio: DocumentAudio,
         viewportWidth: Double,
         computedStyle: @escaping (Node) -> [String: String]
     ) {
@@ -81,6 +83,7 @@ final class ScriptBridge {
         self.document = document
         self.authorSheets = authorSheets
         self.focus = focus
+        self.audio = audio
         self.viewportWidth = viewportWidth
         self.computedStyle = computedStyle
         location = DocumentLocation(url: url)
@@ -162,6 +165,7 @@ final class ScriptBridge {
     var nextTaskDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         switch continuation {
         case .none: return deadline
         case .ready: return timers.now()
@@ -173,11 +177,15 @@ final class ScriptBridge {
         nextTaskDeadline.map { $0 <= timers.now() } ?? false
     }
 
-    func runNextTask() throws {
+    func runNextTask(session: BrowserSession) throws {
         // The host performs a checkpoint after each task. An immediate continuation
         // takes that turn before a timer, while a sustained chain lets timers run.
         if case .ready = continuation { return }
-        if try !fetches.deliver(before: timers.nextDeadline, in: context) {
+        if let event = audio.nextDeadline, event <= timers.now(),
+            event <= (timers.nextDeadline ?? event), event <= (fetches.nextDeadline ?? event)
+        {
+            try audio.deliver(in: self, session: session)
+        } else if try !fetches.deliver(before: timers.nextDeadline, in: context) {
             try timers.runNext(in: context, window: window)
         }
     }
@@ -187,6 +195,7 @@ final class ScriptBridge {
     func checkpoint() {
         guard !context.isExecuting else { return }
         do {
+            if needsLayout { try audio.reconcile(in: context) }
             let result = try context.performMicrotaskCheckpoint()
             if !result.uncaughtErrors.isEmpty { reportException() }
             if result.pendingJobs == 0 {
@@ -282,6 +291,7 @@ final class ScriptBridge {
             object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
             installStyleSheet(on: object, node: node)
         }
+        if node.namespace == .html, node.tag == "audio" { installAudio(on: object, node: node) }
         installElementStyle(on: object, node: node)
         installElementFocus(on: object, node: node)
         for (key, attribute) in [("id", "id"), ("className", "class")] {
