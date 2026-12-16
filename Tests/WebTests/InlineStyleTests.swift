@@ -1,0 +1,64 @@
+import Foundation
+import Networking
+import Testing
+import Web
+
+@Suite struct InlineStyleTests {
+    private let origin = URL(string: "https://example.test/")!
+
+    @Test func inlineStyleReflectsAttributeAndUpdatesTheCascade() async throws {
+        let page = Page(
+            html: """
+                <style>.sample { color: green; }</style><p id=target class=sample></p>
+                <script>
+                  const element = document.getElementById('target');
+                  const style = element.style;
+                  style.cssText = 'color: red; --Tone: quiet; margin-top: 2px !important';
+                  const first = style === element.style && style.color === 'red' &&
+                    style.getPropertyValue('--Tone') === 'quiet' &&
+                    style.getPropertyPriority('margin-top') === 'important';
+                  const removed = style.removeProperty('color');
+                  style.backgroundColor = 'blue';
+                  const direct = style.backgroundColor === 'blue' &&
+                    element.getAttribute('style') ===
+                    '--Tone: quiet; margin-top: 2px !important; background-color: blue;';
+                  element.style = 'color: purple; --Tone: bright';
+                  if (first && direct && removed === 'red' && element.getAttribute('style') ===
+                    'color: purple; --Tone: bright;' && style === element.style &&
+                    style.color === 'purple' && style.backgroundColor === '' &&
+                    style.getPropertyValue('--Tone') === 'bright' &&
+                    getComputedStyle(element).color === 'rgb(128, 0, 128)') document.title = 'ok';
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func inlineStyleRetainsCustomPropertyCaseAndRejectsInvalidPriorities() async throws {
+        let page = Page(
+            html: """
+                <i id=target></i><script>
+                  const style = document.getElementById('target').style;
+                  style.setProperty('--tone', 'calm');
+                  style.setProperty('--Tone', 'sharp', 'IMPORTANT');
+                  style.setProperty('color', 'red', 'urgent');
+                  if (style.length === 2 && style.getPropertyValue('--tone') === 'calm' &&
+                    style.getPropertyValue('--Tone') === 'sharp' &&
+                    style.getPropertyValue('color') === '' &&
+                    style.getPropertyPriority('--Tone') === 'important') document.title = 'ok';
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+}

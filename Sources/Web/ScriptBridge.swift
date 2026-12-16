@@ -50,6 +50,8 @@ final class ScriptBridge {
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     var styleSheetObjects: [ObjectIdentifier: (source: String, object: JSObject)] = [:]
+    var inlineStyleObjects: [ObjectIdentifier: JSObject] = [:]
+    var styleDeclarationBindings: [ObjectIdentifier: StyleDeclarationBinding] = [:]
     let location: DocumentLocation
     let focus: DocumentFocus
     var viewportWidth: Double
@@ -211,6 +213,8 @@ final class ScriptBridge {
         objects.removeAll()
         nodes.removeAll()
         styleSheetObjects.removeAll()
+        inlineStyleObjects.removeAll()
+        styleDeclarationBindings.removeAll()
     }
 
     func viewportDidResize(to width: Double) -> Bool {
@@ -268,6 +272,7 @@ final class ScriptBridge {
         )
         guard !node.tag.hasPrefix("#") else { return .object(object) }
         if node.tag == "style" { installStyleSheet(on: object, node: node) }
+        installElementStyle(on: object, node: node)
         installElementFocus(on: object, node: node)
         for (key, attribute) in [("id", "id"), ("className", "class")] {
             object.defineAccessor(

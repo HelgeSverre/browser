@@ -13,7 +13,7 @@ package struct CSSSpecifiedDeclaration: Sendable {
     package let important: Bool
 }
 
-/// Read-only specified declaration values for CSSOM consumers.
+/// Specified declaration values shared by style rules and inline styles.
 package struct CSSStyleDeclaration: Sendable {
     private let declarations: [CSSSpecifiedDeclaration]
 
@@ -37,8 +37,32 @@ package struct CSSStyleDeclaration: Sendable {
         selectedDeclaration(for: property)?.important == true ? "important" : ""
     }
 
+    package var cssText: String {
+        declarations.map { declaration in
+            declaration.name + ": " + declaration.value + (declaration.important ? " !important" : "") + ";"
+        }.joined(separator: " ")
+    }
+
+    /// Returns a declaration with the same CSS property replaced. A property
+    /// with an empty value is removed by the CSSOM setter before reaching here.
+    package func setting(
+        property: String,
+        value: String,
+        important: Bool
+    ) -> CSSStyleDeclaration {
+        let name = normalizedProperty(property)
+        var updated = declarations.filter { $0.name != name }
+        updated.append(CSSSpecifiedDeclaration(name: name, value: value, important: important))
+        return CSSStyleDeclaration(updated)
+    }
+
+    package func removing(property: String) -> CSSStyleDeclaration {
+        let name = normalizedProperty(property)
+        return CSSStyleDeclaration(declarations.filter { $0.name != name })
+    }
+
     private func selectedDeclaration(for property: String) -> CSSSpecifiedDeclaration? {
-        let name = property.hasPrefix("--") ? property : property.lowercased()
+        let name = normalizedProperty(property)
         var selected: CSSSpecifiedDeclaration?
         for declaration in declarations where declaration.name == name {
             if selected?.important != true || declaration.important {
@@ -46,5 +70,9 @@ package struct CSSStyleDeclaration: Sendable {
             }
         }
         return selected
+    }
+
+    private func normalizedProperty(_ property: String) -> String {
+        property.hasPrefix("--") ? property : property.lowercased()
     }
 }

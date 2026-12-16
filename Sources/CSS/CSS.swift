@@ -63,6 +63,13 @@ public struct StyleSheet: Sendable {
         CSSParser(source, viewportWidth: viewportWidth, purpose: .cssOM).parse().styleRules
     }
 
+    /// Parses the declarations represented by an element's `style` attribute.
+    /// It retains specified values for script access while the cascade separately
+    /// expands properties suitable for layout.
+    package static func inlineStyle(_ source: String) -> CSSStyleDeclaration {
+        CSSStyleDeclaration(CSSParser.specifiedDeclarations(CSSParser.stripComments(source)))
+    }
+
     /// Returns computed textual values. Custom properties are included so a caller can inherit them.
     public func style(for node: Node, inheriting parent: [String: String] = [:]) -> [String: String] {
         style(for: match(node), inheriting: parent)
