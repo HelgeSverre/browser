@@ -228,12 +228,15 @@ struct FloatLayoutTests {
         #expect(after.minY - container.minY == floated.maxY - container.minY)
     }
 
-    @Test("automatic-width floats use the shrink-to-fit width of their contents")
-    func autoWidthFloat() {
+    @Test(
+        "automatic-width floats use the shrink-to-fit width of their contents",
+        arguments: ["display:block", "display:inline;float:right"]
+    )
+    func autoWidthFloat(childStyle: String) {
         let fixture = fixture(
             [
                 ("float", "float:left"),
-                ("inner", "width:70px; height:8px"),
+                ("inner", "\(childStyle); width:70px; height:8px"),
             ],
             structure: [("float", ["inner"])]
         )

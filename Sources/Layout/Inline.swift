@@ -4,24 +4,66 @@ import Foundation
 import Graphics
 
 extension Engine {
-    func flexTextWidth(_ box: Box) -> Double {
-        let string = textTransform(box.node.data, style: box["text-transform"])
-        if whitespaceMode(of: box).collapses {
-            return textWidth(
-                string.split(whereSeparator: { " \t\r\n\u{c}".contains($0) }).joined(separator: " "),
-                box: box
-            )
+    /// Max-content measurement takes forced breaks only. Defer a collapsed
+    /// space until the next run, including across inline element boundaries.
+    func preferredInlineWidth(of box: Box, width: Double, percentagesAreAuto: Bool) -> Double {
+        var maximum = 0.0
+        var line = 0.0
+        var pendingSpace: Box?
+
+        func finishLine() {
+            maximum = max(maximum, line)
+            line = 0
+            pendingSpace = nil
         }
-        return textWidth(string, box: box)
+        func append(_ advance: Double) {
+            if let pendingSpace { line += textWidth(" ", box: pendingSpace) }
+            pendingSpace = nil
+            line += advance
+        }
+        func visit(_ item: Box) {
+            if item.node.tag == "#text" {
+                for piece in inlinePieces(item, mode: whitespaceMode(of: item)) {
+                    switch piece {
+                    case .break: finishLine()
+                    case .space:
+                        if line > 0, pendingSpace == nil { pendingSpace = item }
+                    case .word(let word): append(textWidth(word, box: item))
+                    }
+                }
+            } else if item.node.tag == "br" {
+                finishLine()
+            } else if item.isInlineContainer, floatSide(of: item) == nil {
+                prepare(item, width: width)
+                let edges = item.extras.width + item.margin.horizontal
+                if edges != 0 { append(edges) }
+                for child in item.children where !child.outOfFlow { visit(child) }
+            } else {
+                let advance =
+                    intrinsic(item, width: width, percentagesAreAuto: percentagesAreAuto)
+                    + item.margin.horizontal
+                if item.display.hasPrefix("inline") {
+                    append(advance)
+                } else {
+                    finishLine()
+                    maximum = max(maximum, advance)
+                }
+            }
+        }
+        if box.node.tag == "#text" {
+            visit(box)
+        } else {
+            for child in box.children where !child.outOfFlow { visit(child) }
+        }
+        return max(maximum, line)
     }
 
     /// Use the same text transformation and break opportunities as line layout.
     func minimumTextWidth(_ box: Box) -> Double {
         let mode = whitespaceMode(of: box)
-        guard mode.wraps else { return flexTextWidth(box) }
-        let text = textTransform(box.node.data, style: box["text-transform"])
+        guard mode.wraps else { return preferredInlineWidth(of: box, width: 0, percentagesAreAuto: true) }
         var width = 0.0
-        for piece in inlinePieces(text, mode: mode) {
+        for piece in inlinePieces(box, mode: mode) {
             if case .word(let word) = piece { width = max(width, textWidth(word, box: box)) }
         }
         return width
@@ -67,12 +109,9 @@ extension Engine {
         )
         var collapsingSpace = true
 
-        func addText(_ text: String, from box: Box, context: InlineContext?) {
+        func addText(_ box: Box, context: InlineContext?) {
             let mode = whitespaceMode(of: box)
-            let transformed = textTransform(text, style: box["text-transform"])
-            let pieces = inlinePieces(transformed, mode: mode)
-
-            for piece in pieces {
+            for piece in inlinePieces(box, mode: mode) {
                 switch piece {
                 case .break:
                     output.flush(.forced)
@@ -97,7 +136,7 @@ extension Engine {
 
         for (item, context) in children {
             if item.node.tag == "#text" {
-                addText(item.node.data, from: item, context: context)
+                addText(item, context: context)
             } else if item.node.tag == "br" {
                 output.flush(.forced)
                 collapsingSpace = true
@@ -129,7 +168,8 @@ extension Engine {
         }
     }
 
-    private func inlinePieces(_ input: String, mode: InlineWhitespace) -> [InlinePiece] {
+    private func inlinePieces(_ box: Box, mode: InlineWhitespace) -> [InlinePiece] {
+        let input = textTransform(box.node.data, style: box["text-transform"])
         var result: [InlinePiece] = []
         var word = ""
         var space = ""
@@ -173,6 +213,10 @@ extension Engine {
 }
 
 extension Box {
+    var isInlineContainer: Bool {
+        display == "inline" && !isReplaced && !isTable && node.tag != "#text" && node.tag != "br"
+    }
+
     var isCollapsibleWhitespace: Bool {
         guard node.tag == "#text",
             node.data.utf8.allSatisfy({ $0 == 32 || $0 == 9 || $0 == 10 || $0 == 13 || $0 == 12 })

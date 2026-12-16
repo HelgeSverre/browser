@@ -512,7 +512,9 @@ final class Engine {
     func intrinsic(_ box: Box, width: Double, percentagesAreAuto: Bool = false) -> Double {
         prepare(box, width: width)
         if let size = box.dimension("width", width, percentagesAreAuto: percentagesAreAuto) { return size }
-        if box.node.tag == "#text" { return textWidth(box.node.data, box: box) }
+        if box.node.tag == "#text" {
+            return preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
+        }
         let avail = max(0, width - box.extras.width)
         var preferred = 0.0
         if let ratio = box.preferredRatio, let height = box.dimension("height", 0, percentagesAreAuto: true) {
@@ -525,35 +527,10 @@ final class Engine {
             preferred = size.width
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
+        } else if box.display.contains("flex") {
+            preferred = preferredFlexWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
         } else {
-            let isFlex = box.display.contains("flex")
-            var row = 0.0
-            var pendingSpace: Box?
-            for item in box.children where !item.outOfFlow {
-                // A collapsed space contributes once between inline boxes,
-                // never at a block boundary or as a whitespace-only flex item.
-                if item.isCollapsibleWhitespace {
-                    if !isFlex, row > 0 { pendingSpace = item }
-                    continue
-                }
-                let childWidth =
-                    isFlex && item.node.tag == "#text"
-                    ? flexTextWidth(item)
-                    : intrinsic(item, width: avail, percentagesAreAuto: percentagesAreAuto)
-                        + item.margin.horizontal
-                if item.node.tag == "br" || (!item.display.hasPrefix("inline") && !isFlex) {
-                    preferred = max(preferred, row, childWidth)
-                    row = 0
-                } else {
-                    if let pendingSpace { row += textWidth(" ", box: pendingSpace) }
-                    row += childWidth
-                }
-                pendingSpace = nil
-            }
-            preferred = max(preferred, row)
-            if isFlex {
-                preferred += (box.value("column-gap", avail) ?? 0) * Double(max(0, box.flow.count - 1))
-            }
+            preferred = preferredInlineWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
         }
         return max(
             box.dimension("min-width", width) ?? 0,

@@ -1,6 +1,7 @@
 import CoreGraphics
 import DOM
 import Graphics
+import HTML
 import Testing
 
 @testable import CSS
@@ -212,6 +213,31 @@ struct FlexTests {
         #expect(tailFrame.minY - nestedFrame.maxY == 7)
         #expect(outerFrame.height == nestedFrame.height + tailFrame.height + 7)
         #expect(followingFrame.minY == outerFrame.maxY)
+    }
+
+    @Test("A shrink-to-fit flex column takes the width of its widest transformed item")
+    func intrinsicColumnWidth() throws {
+        let document = HTMLParser.parse(
+            """
+            <div><span style="text-transform:uppercase">mix   ink</span><i></i></div>
+            <div><span>MIX INK</span></div>
+            <div style="flex-direction:row"><span>MIX INK</span><i></i></div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                div { display:inline-flex; flex-direction:column; gap:7px; align-items:center;
+                      font:20px/24px Arial; letter-spacing:1px }
+                i { width:10px; height:8px }
+                """,
+            viewport: CGSize(width: 600, height: 140)
+        )
+        let frames = document.descendants.filter { $0.tag == "div" }.map { frame(of: $0, in: result) }
+        try #require(frames.count == 3)
+        #expect(frames[0].width == frames[1].width)
+        #expect(frames[0].height == 39)
+        #expect(frames[2].width == frames[1].width + 7 + 10)
     }
 
     @Test("align-items center aligns cross-axis boxes")

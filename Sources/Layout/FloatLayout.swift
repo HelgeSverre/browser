@@ -52,9 +52,7 @@ extension Engine {
             // CSS 2 §9.2.1.1: an in-flow block splits the surrounding inline
             // ancestors. Keep the original tree for painting and positioning,
             // and carry the inline context only for the runs on either side.
-            if child.display == "inline", !child.isReplaced, !child.isTable,
-                child.node.tag != "#text", child.node.tag != "br"
-            {
+            if child.isInlineContainer {
                 let inlineParent = InlineContext(child, parent: inlineContext)
                 for item in child.children where !item.outOfFlow { visit(item, inlineContext: inlineParent) }
                 return

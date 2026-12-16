@@ -7,10 +7,22 @@ import DOM
 /// layout. This extension deliberately keeps flex-specific state ephemeral so
 /// that a box can be laid out again after a style or viewport change.
 extension Engine {
+    func preferredFlexWidth(of box: Box, width: Double, percentagesAreAuto: Bool) -> Double {
+        let isColumn = flexDirection(of: box).isColumn
+        let items = box.flow
+        let gap = isColumn ? 0 : flexGap(box, vertical: false, basis: width)
+        var preferred = gap * Double(max(0, items.count - 1))
+        for item in items {
+            let contribution =
+                intrinsic(item, width: width, percentagesAreAuto: percentagesAreAuto)
+                + item.margin.horizontal
+            preferred = isColumn ? max(preferred, contribution) : preferred + contribution
+        }
+        return preferred
+    }
+
     func flex(_ box: Box, width: Double, height: Double?) -> Double {
-        let direction = normalizedFlexDirection(box["flex-direction"])
-        let isColumn = direction == "column" || direction == "column-reverse"
-        let isReverse = direction == "row-reverse" || direction == "column-reverse"
+        let (isColumn, isReverse) = flexDirection(of: box)
         let mainIsDefinite = !isColumn || height != nil
         let availableMain = max(0, isColumn ? (height ?? 0) : width)
         let availableCross = max(0, isColumn ? width : (height ?? 0))
@@ -208,10 +220,12 @@ extension Engine {
         }
     }
 
-    fileprivate func normalizedFlexDirection(_ value: String) -> String {
-        switch value.lowercased() {
-        case "row-reverse", "column", "column-reverse": return value.lowercased()
-        default: return "row"
+    private func flexDirection(of box: Box) -> (isColumn: Bool, isReverse: Bool) {
+        switch box["flex-direction"].lowercased() {
+        case "column": (true, false)
+        case "column-reverse": (true, true)
+        case "row-reverse": (false, true)
+        default: (false, false)
         }
     }
 
@@ -278,7 +292,6 @@ extension Engine {
             layout(box, width: max(0, cross))
             return max(0, Double(box.frame.height))
         }
-        if box.node.tag == "#text" { return flexTextWidth(box) }
         return max(0, intrinsic(box, width: availableMain))
     }
 
