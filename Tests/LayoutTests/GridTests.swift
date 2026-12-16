@@ -53,6 +53,62 @@ struct GridTests {
         #expect(children[2].frame.minY == 25)
     }
 
+    @Test("automatic placement continues across implicit rows")
+    func automaticPlacementContinuesAcrossImplicitRows() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "repeat(3, 16px)",
+                "grid-auto-rows": "16px",
+            ],
+            engine: engine
+        )
+        let children = (0..<7).map { _ in box("div", engine: engine, parent: grid) }
+        grid.children = children
+
+        let height = engine.grid(grid, width: 48, height: nil)
+
+        #expect(
+            children.map { $0.frame.origin } == [
+                CGPoint(x: 0, y: 0), CGPoint(x: 16, y: 0), CGPoint(x: 32, y: 0),
+                CGPoint(x: 0, y: 16), CGPoint(x: 16, y: 16), CGPoint(x: 32, y: 16),
+                CGPoint(x: 0, y: 32),
+            ]
+        )
+        #expect(height == 48)
+    }
+
+    @Test("automatic placement skips occupied cells while advancing rows")
+    func automaticPlacementSkipsOccupiedCells() {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "repeat(3, 16px)",
+                "grid-auto-rows": "16px",
+            ],
+            engine: engine
+        )
+        let first = box("div", engine: engine, parent: grid)
+        let fixed = box(
+            "div",
+            style: ["grid-column": "3", "grid-row": "1"],
+            engine: engine,
+            parent: grid
+        )
+        let next = box("div", engine: engine, parent: grid)
+        let last = box("div", engine: engine, parent: grid)
+        grid.children = [first, fixed, next, last]
+
+        _ = engine.grid(grid, width: 48, height: nil)
+
+        #expect(first.frame.origin == CGPoint(x: 0, y: 0))
+        #expect(fixed.frame.origin == CGPoint(x: 32, y: 0))
+        #expect(next.frame.origin == CGPoint(x: 0, y: 16))
+        #expect(last.frame.origin == CGPoint(x: 16, y: 16))
+    }
+
     @Test("spans reserve all selected tracks", arguments: ["1 / span 2", "1 / -2", "-2 / 1", "span 2 / -2"])
     func honorsSpanningPlacement(_ lines: String) {
         let engine = makeEngine()
