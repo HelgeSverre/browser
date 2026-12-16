@@ -34,7 +34,7 @@ extension ScriptBridge {
         }
     }
 
-    private func add(
+    func add(
         _ listener: Listener, to target: DOMEventTarget, options: DOMEventListenerOptions
     ) throws {
         guard listeners[listener] == nil else { return }
@@ -51,6 +51,33 @@ extension ScriptBridge {
             }
         }
         listeners[listener] = (target, token)
+    }
+
+    func installEventHandler(_ name: String, on object: JSObject, target: DOMEventTarget, type: String) {
+        let handler = EventHandler(object: ObjectIdentifier(object), type: type)
+        object.defineAccessor(
+            name,
+            getter: { [weak self] in self?.eventHandlers[handler]?.value ?? .null },
+            setter: { [weak self, weak object, weak target] value in
+                guard let self, let object, let target else { return }
+                let handler = EventHandler(object: ObjectIdentifier(object), type: type)
+                if let existing = eventHandlers.removeValue(forKey: handler) {
+                    existing.target.removeEventListener(type, token: existing.token)
+                }
+                guard case .object = value,
+                    let callback = try? context.callback(from: value)
+                else { return }
+                let token = target.addEventListener(type) { [weak self, weak object] event in
+                    guard let self, let object else { return }
+                    defer { checkpoint() }
+                    do {
+                        try context.invoke(callback, this: .object(object), arguments: [.object(wrap(event))])
+                    } catch {
+                        reportException()
+                    }
+                }
+                eventHandlers[handler] = (target, token, value)
+            })
     }
 
     /// All listeners see one object. A retained event reads live DOM state,
@@ -71,6 +98,10 @@ extension ScriptBridge {
             object.defineAccessor("key", getter: { .string(keyboard.key) })
             object.defineAccessor("code", getter: { .string(keyboard.code) })
             object.defineAccessor("repeat", getter: { .boolean(keyboard.isRepeat) })
+        }
+        if let media = mediaEvents[ObjectIdentifier(event)] {
+            object.defineAccessor("media", getter: { .string(media.media) })
+            object.defineAccessor("matches", getter: { .boolean(media.matches) })
         }
         if let modifiers = event.mouse?.modifiers ?? event.keyboard?.modifiers {
             object.defineAccessor("metaKey", getter: { .boolean(modifiers.metaKey) })

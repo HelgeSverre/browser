@@ -76,7 +76,7 @@ public final class Page {
     public func makeLayout(
         viewport: CGSize, scale: Double = 1, scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutEngine {
-        viewportWidth = viewport.width
+        _ = viewportDidResize(to: viewport.width)
         return LayoutEngine(
             document, sheet: styleSheet, viewport: viewport, images: images, fonts: fonts,
             scale: scale, scrollbarStyle: scrollbarStyle)
@@ -162,7 +162,10 @@ public final class Page {
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(documentURL: url, headerValues: policyHeaders, embedderPolicy: embedderPolicy)
         let bridge = scripting && scriptingEnabled
-            ? ScriptBridge(document: document, url: url, policy: policy, now: now, focus: interaction.focus) : nil
+            ? ScriptBridge(
+                document: document, url: url, policy: policy, now: now, focus: interaction.focus,
+                viewportWidth: viewportWidth)
+            : nil
         scripts = bridge
         bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
         var deferred: [(Node, ScriptPolicy)] = []
@@ -247,6 +250,14 @@ public final class Page {
     }
 
     package var hasScripts: Bool { scripts != nil }
+
+    /// The embedding surface calls this before reflow so queries and their
+    /// listeners observe the same viewport used for the following paint.
+    package func viewportDidResize(to width: Double) -> Bool {
+        guard viewportWidth != width else { return false }
+        viewportWidth = width
+        return scripts?.viewportDidResize(to: width) ?? false
+    }
 
     package func takeFocusChange() -> FocusChange? {
         interaction.focus.takeChange()

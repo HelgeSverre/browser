@@ -40,6 +40,58 @@ import Web
         #expect(await session.documentCookie(for: origin) == "theme=dark")
     }
 
+    @Test func mediaQueriesReportOnlyMatchingStateTransitions() async throws {
+        let page = Page(html: """
+            <title>unset</title><script>
+              const query = matchMedia(' (min-width: 500px) ');
+              const hover = matchMedia('(hover: hover)');
+              const pointer = matchMedia('(pointer: fine)');
+              function removed() { document.title += ':removed'; }
+              function changed(event) {
+                document.title += ':' + event.matches + ':' + event.media + ':' +
+                  (event.target === query) + ':' + (event.currentTarget === query);
+                query.removeEventListener('change', changed);
+                query.onchange = null;
+              }
+              query.addEventListener('change', changed);
+              query.addListener(removed);
+              query.removeListener(removed);
+              document.title = query.matches && hover.matches && pointer.matches &&
+                query.media === '(min-width: 500px)' ? 'initial' : 'wrong';
+            </script>
+            """, url: origin)
+        _ = page.viewportDidResize(to: 600)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "initial")
+
+        #expect(page.viewportDidResize(to: 400) == false)
+        #expect(page.title == "initial:false:(min-width: 500px):true:true")
+        #expect(page.viewportDidResize(to: 300) == false)
+        #expect(page.title == "initial:false:(min-width: 500px):true:true")
+        #expect(page.viewportDidResize(to: 600) == false)
+        #expect(page.title == "initial:false:(min-width: 500px):true:true")
+
+        page.close()
+        #expect(page.viewportDidResize(to: 400) == false)
+        #expect(page.title == "initial:false:(min-width: 500px):true:true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func mediaQueryChangesReportLayoutMutations() async throws {
+        let page = Page(html: """
+            <p id=target>before</p><script>
+              const target = document.getElementById('target');
+              matchMedia('(min-width: 500px)').addEventListener('change', event => {
+                if (!event.matches) target.textContent = 'after';
+              });
+            </script>
+            """, url: origin)
+        _ = page.viewportDidResize(to: 600)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.viewportDidResize(to: 400))
+        #expect(page.document.descendants.first { $0["id"] == "target" }?.textContent == "after")
+    }
+
     @Test func selectorsUseDocumentOrderScopeAndStableNodeIdentity() async throws {
         let page = Page(html: """
             <section id=scope><p id=first class=pick>first</p><div><p id=second class=pick>second</p></div></section>

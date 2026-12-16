@@ -8,6 +8,11 @@ import Networking
 final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
 
+    struct EventHandler: Hashable {
+        let object: ObjectIdentifier
+        let type: String
+    }
+
     let context = JSContext()
     let document: Node
     let timers: DocumentTimers
@@ -24,6 +29,9 @@ final class ScriptBridge {
     let window = JSObject()
     var readyState: ReadyState = .loading
     var listeners: [Listener: (target: DOMEventTarget, token: DOMEventListenerToken)] = [:]
+    var eventHandlers: [EventHandler: (target: DOMEventTarget, token: DOMEventListenerToken, value: JSValue)] = [:]
+    var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
+    private var mediaQueryLists: [ScriptMediaQueryList] = []
     var reportException: () -> Void = {}
     let eventObjects = NSMapTable<DOMEvent, JSObject>(
         keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .weakMemory)
@@ -31,17 +39,19 @@ final class ScriptBridge {
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     let location: DocumentLocation
     let focus: DocumentFocus
+    let viewportWidth: Double
     var cookies: CookieView?
     var writes: [String] = []
 
     init(
         document: Node, url: URL, policy: ScriptPolicy, now: @escaping @Sendable () -> ContinuousClock.Instant,
-        focus: DocumentFocus
+        focus: DocumentFocus, viewportWidth: Double
     ) {
         self.policy = policy
         timers = DocumentTimers(now: now)
         self.document = document
         self.focus = focus
+        self.viewportWidth = viewportWidth
         location = DocumentLocation(url: url)
         let host = JSObject()
         document.documentWindow = windowTarget
@@ -56,6 +66,7 @@ final class ScriptBridge {
         installNodeOperations(on: host, node: document)
         installDocumentFocus(on: host)
         installListeners(on: window, target: windowTarget)
+        installMediaQueries()
         installTimers()
         installFetch()
         defineMethod("queueMicrotask", on: window) { [weak self] arguments in
@@ -155,6 +166,12 @@ final class ScriptBridge {
             registration.target.removeEventListener(listener.type, token: registration.token)
         }
         listeners.removeAll()
+        for (handler, registration) in eventHandlers {
+            registration.target.removeEventListener(handler.type, token: registration.token)
+        }
+        eventHandlers.removeAll()
+        mediaQueryLists.removeAll()
+        mediaEvents.removeAll()
         if document.documentWindow === windowTarget { document.documentWindow = nil }
         continuation = nil
         timers.cancelAll()
@@ -163,6 +180,28 @@ final class ScriptBridge {
         eventObjects.removeAllObjects()
         objects.removeAll()
         nodes.removeAll()
+    }
+
+    func viewportDidResize(to width: Double) -> Bool {
+        for list in mediaQueryLists where list.update(width: width) {
+            let event = DOMEvent(type: "change")
+            mediaEvents[ObjectIdentifier(event)] = (list.media, list.matches)
+            defer { mediaEvents.removeValue(forKey: ObjectIdentifier(event)) }
+            do {
+                try list.target.dispatchEvent(event)
+            } catch {
+                reportException()
+            }
+        }
+        return needsLayout
+    }
+
+    func appendMediaQueryList(_ list: ScriptMediaQueryList) {
+        mediaQueryLists.append(list)
+    }
+
+    func register(_ object: JSObject, for target: DOMEventTarget) {
+        objects[ObjectIdentifier(target)] = object
     }
 
     func wrap(_ target: DOMEventTarget?) -> JSValue {

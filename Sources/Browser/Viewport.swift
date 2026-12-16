@@ -102,7 +102,9 @@ actor Content {
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
         try Task.checkCancellation()
         guard let page else { return nil }
-        page.viewportWidth = request.size.width
+        if page.viewportDidResize(to: request.size.width) {
+            layout = nil
+        }
         if let layout {
             layout.resize(to: request.size, scale: request.scale, scrollbarStyle: request.scrollbarStyle)
         } else {
