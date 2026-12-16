@@ -8,7 +8,10 @@ struct JavaScriptRuntimeTests {
 
     @Test("Language behavior", arguments: try JavaScriptTestRunner.files(in: [root]))
     func script(_ file: URL) throws {
-        let cases = try JavaScriptTestRunner.run(String(contentsOf: file, encoding: .utf8))
+        let cases = try JavaScriptTestRunner.run(
+            String(contentsOf: file, encoding: .utf8),
+            sourceName: file.path
+        )
         for result in cases {
             if let failure = result.failure {
                 Issue.record("\(file.lastPathComponent) / \(result.name) — \(failure)")

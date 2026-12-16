@@ -6,6 +6,12 @@ import Testing
 struct LanguageSemanticsTests {
     @Test("uncaught JavaScript errors are translated at the embedding boundary")
     func uncaughtErrors() throws {
+        #expect(throws: JSError.syntax("unexpected character '@' at source offset 1")) {
+            try JSContext().evaluate(" @")
+        }
+        #expect(throws: JSError.syntax("expected identifier")) {
+            try JSContext().evaluate("eval('const =')", sourceName: "outer.js")
+        }
         #expect(throws: JSError.type("boom")) { try JSContext().evaluate("throw new TypeError('boom')") }
         #expect(throws: JSError.host("uncaught JavaScript throw: 5")) { try JSContext().evaluate("throw 5") }
     }

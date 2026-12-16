@@ -185,8 +185,9 @@ final class JSParser {
         let program = JSProgramNode()
         do {
             program.body = try statementList(directives: true) { $0 == .eof }
-        } catch var failure as JSSyntaxFailure where current.kind == .eof && !failure.unsupported {
-            failure.atEndOfInput = true
+        } catch var failure as JSSyntaxFailure {
+            if failure.tokenIndex == nil { failure.tokenIndex = index }
+            if current.kind == .eof && !failure.unsupported { failure.atEndOfInput = true }
             throw failure
         }
         try checkDeferredErrors()
@@ -205,7 +206,11 @@ final class JSParser {
     }
 
     private func checkDeferredErrors() throws {
-        if let first = deferredErrors.first { throw JSSyntaxFailure(first.message) }
+        if let first = deferredErrors.first {
+            var failure = JSSyntaxFailure(first.message)
+            failure.tokenIndex = first.index
+            throw failure
+        }
     }
 
     // MARK: Cursor
@@ -1536,8 +1541,7 @@ final class JSParser {
                 } else if isPunctuator("?.") {
                     throw JSSyntaxFailure("an optional chain cannot be the callee of 'new'")
                 } else if case .template(let raw) = current.kind {
-                    advance()
-                    let (parts, expressions) = try templateParts(raw, tagged: true)
+                    let (parts, expressions) = try consumeLiteral { try templateParts(raw, tagged: true) }
                     callee = .taggedTemplate(
                         callee,
                         JSTemplateSite(cooked: parts.strings, raw: parts.raw),
@@ -1597,8 +1601,7 @@ final class JSParser {
                     throw JSSyntaxFailure("a template cannot follow an optional chain")
                 }
                 guard case .template(let raw) = current.kind else { break }
-                advance()
-                let (parts, expressions) = try templateParts(raw, tagged: true)
+                let (parts, expressions) = try consumeLiteral { try templateParts(raw, tagged: true) }
                 value = .taggedTemplate(
                     value,
                     JSTemplateSite(cooked: parts.strings, raw: parts.raw),
@@ -1701,11 +1704,9 @@ final class JSParser {
             advance()
             return .literal(.string(value))
         case .template(let raw):
-            advance()
-            return try template(raw)
+            return try consumeLiteral { try template(raw) }
         case .regularExpression(let pattern, let flags):
-            advance()
-            return .regExp(pattern, try JSInterpreter.compileRegExp(pattern, flags))
+            return try consumeLiteral { .regExp(pattern, try JSInterpreter.compileRegExp(pattern, flags)) }
         case .identifier(let name):
             try checkIdentifier(name, token: token)
             if name == "arguments", state.forbidsArguments {
@@ -1825,6 +1826,17 @@ final class JSParser {
             try expect("]")
             return (.computed(value), nil)
         default: throw JSSyntaxFailure("expected property name")
+        }
+    }
+
+    /// Nested parsers work on fragments. Anchor their failures to the literal in this script,
+    /// keeping the outer cursor after the token for incomplete-input detection.
+    private func consumeLiteral<T>(_ operation: () throws -> T) throws -> T {
+        let start = index
+        advance()
+        do { return try operation() } catch var failure as JSSyntaxFailure {
+            failure.tokenIndex = start
+            throw failure
         }
     }
 
