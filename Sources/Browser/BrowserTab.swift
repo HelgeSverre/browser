@@ -142,10 +142,26 @@ final class BrowserTab: Hashable {
         }
     }
 
+    /// The address a link in the tab's document opens.
+    func destination(of href: String) -> URL? {
+        current.flatMap { Self.destination(of: href, from: $0) }
+    }
+
+    /// The address a link opens from a document at `base`. Spaces and control characters around the
+    /// link's address are ignored, and an empty one is the document itself without its fragment, as
+    /// the URL standard parses them.
+    nonisolated static func destination(of href: String, from base: URL) -> URL? {
+        let trimmed = href.trimmingCharacters(in: CharacterSet(charactersIn: "\u{0}"..."\u{20}"))
+        guard !trimmed.isEmpty else {
+            var components = URLComponents(url: base, resolvingAgainstBaseURL: true)
+            components?.fragment = nil
+            return components?.url
+        }
+        return URL(string: trimmed, relativeTo: base)?.absoluteURL
+    }
+
     private func follow(_ href: String, disposition: Viewport.LinkDisposition) {
-        guard let current, let url = URL(string: href, relativeTo: current)?.absoluteURL,
-            url.isWebAddress
-        else { return }
+        guard let current, let url = destination(of: href), url.isWebAddress else { return }
         switch disposition {
         case .currentTab: navigate(url, action: .initiatedBy(current))
         case .newTab, .backgroundTab:

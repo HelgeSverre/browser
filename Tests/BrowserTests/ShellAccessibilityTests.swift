@@ -49,13 +49,15 @@ enum WindowState: Hashable, Sendable, CaseIterable, CustomTestStringConvertible 
     case bookmarkEditor
     case tooltip
     case dragPreview
+    /// The address of a hovered link over a web page.
+    case linkStatus
     case settings(InternalPage.SettingsSection)
 
     static var allCases: [WindowState] {
         [
             .tabs, .folderLists, .overflow, .emptyProfile, .panel, .emptyPanel, .suggestions, .tabSearch,
             .tabMenu, .groupMenu, .bookmarkMenu, .windowMenu, .groupEditor, .bookmarkEditor, .tooltip,
-            .dragPreview,
+            .dragPreview, .linkStatus,
         ] + InternalPage.SettingsSection.allCases.map(WindowState.settings)
     }
 
@@ -211,6 +213,16 @@ extension ViewportTests {
                 ),
                 over: window.window
             )
+        case .linkStatus:
+            // A page too short to scroll, so it shows no scroll bar.
+            let web = window.openTab()
+            web.addressText = "https://example.test/links"
+            web.go()
+            await web.loading?.value
+            await web.viewport.drawing?.value
+            let link = try #require(web.viewport.frameData?.links.first)
+            web.viewport.mouseMoved(with: try mouse(.mouseMoved, in: web.viewport, at: link.rect))
+            #expect(window.linkStatus.phase == .shown)
         case .settings(let section):
             window.showSettings()
             try #require(window.selectedTab).show(.settings(section))
@@ -268,6 +280,7 @@ extension ViewportTests {
             }
             if decoration.contains(where: { $0 === object }) || object is DotGridView
                 || object is BookmarkDropIndicator || object is Separator || object is GroupLine
+                || object is StatusPill
             {
                 faults.append("\(shown): decoration in the tree")
             }

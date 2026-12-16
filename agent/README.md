@@ -27,7 +27,7 @@ UI automation finds the shell by accessibility identifier. Every element a windo
 * **Menus:** `tab-menu`, `tab-group-menu`, `bookmark-menu`, `favorite-menu` and `window-menu`, each holding `<menu>.list`. An item is `<menu>.<title in lower case with dashes>`, with `-2` added for a second item of the same title. The submenu of item `I` is `I.menu` holding `I.menu.list`, and its items continue from `I`.
 * **Start page:** `start-page` holds `start-search`, `favorites` (tiles `favorite-N`) or `start-empty` (holding `start-import`), `start-groups` (chips `start-group-N`) and `start-customize`.
 * **Settings:** `settings-page` holds `settings-nav` (items `settings-nav-<section>`) and `settings-content`. The content holds `settings-title`, then per group `settings-group-<title>-heading` and `settings-group-<title>`. A row is `<control>-row` around its control, such as `setting-color-mode`. Kit parts take the control's name with a suffix: segments `.0`, `.1`, …; swatches `.<hue>`; and a dropdown's `.panel`, `.list` and `.option.N`.
-* **Not in the tree:** the dragged tab's picture, the start page's dot grids, drop indicators, rules and group lines.
+* **Not in the tree:** the dragged tab's picture, the address of a hovered link at the bottom of the page, the start page's dot grids, drop indicators, rules and group lines.
 
 ## Website sequence
 

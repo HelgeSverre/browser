@@ -180,7 +180,7 @@ struct BookmarkTreeDropTests {
 
 /// Delays that end when a test says so.
 @MainActor
-private final class ManualDelays: DelayScheduler {
+final class ManualDelays: DelayScheduler {
     private var waiting: [(id: Int, delay: TimeInterval, work: @MainActor () -> Void)] = []
     private var made = 0
 

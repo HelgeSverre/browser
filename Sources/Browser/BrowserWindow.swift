@@ -21,13 +21,25 @@ final class PageContainer: NSView {
     override func accessibilityLabel() -> String? { "Page" }
     override func isAccessibilityEnabled() -> Bool { true }
 
+    /// A view laid over every page, such as the address of a hovered link. Pages are added below it.
+    var overlay: NSView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let overlay { addSubview(overlay) }
+        }
+    }
+
     /// Add a tab's viewport or internal page view, hidden and filling the page.
     func add(_ content: NSView) {
         content.translatesAutoresizingMaskIntoConstraints = true
         content.autoresizingMask = [.width, .height]
         content.frame = bounds
         content.isHidden = true
-        addSubview(content)
+        if let overlay {
+            addSubview(content, positioned: .below, relativeTo: overlay)
+        } else {
+            addSubview(content)
+        }
     }
 }
 
@@ -73,6 +85,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     let toolbar = ToolbarView()
     var address: AddressField { toolbar.address }
     private let pages = PageContainer()
+    /// The address of the link under the pointer, laid over the page area.
+    let linkStatus = LinkStatus()
     /// How the user learns that the selected tab refused an address.
     var onRejectedInput: () -> Void = { NSSound.beep() }
     /// How groups are drawn and where a tab opened from a grouped tab goes.
@@ -272,6 +286,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             panel: bookmarks.panel
         )
         self.chrome = chrome
+        pages.overlay = linkStatus.pill
         placeBookmarks()
         chrome.frame = root.bounds
         chrome.autoresizingMask = [.width, .height]
@@ -391,6 +406,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         // Every viewport but the shown one is hidden with its page focus suspended.
         tab.viewport.suspendFocus()
         pages.add(tab.viewport)
+        showLinkAddresses(of: tab)
         showContent(of: tab)
     }
 
@@ -450,6 +466,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         } else if address.isEditing {
             tab.focus = .address
         }
+        linkStatus.hide()
         tab.viewport.suspendFocus()
         tab.viewport.windowDidResignKey()
         tab.viewport.isHidden = true
@@ -531,6 +548,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         if change == .page { showContent(of: tab) }
         if change == .title || change == .history { browser?.windowSession.record(self) }
         guard tab === shown else { return }
+        // A navigation or an internal page takes away the page under a hovered link's address.
+        if change == .load || change == .history || change == .page { linkStatus.hide() }
         switch change {
         case .title: window?.title = tab.title
         case .address:
