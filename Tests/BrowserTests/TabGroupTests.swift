@@ -275,6 +275,8 @@ extension ViewportTests {
         #expect(open.line.minX == first.minX && open.line.maxX == second.maxX)
         #expect(strip.line(for: reading)?.frame == open.line)
         // A press where the chip was now lands on the tab there.
+        var pending: [NSEvent] = []
+        strip.nextPointerEvent = { pending.isEmpty ? nil : pending.removeFirst() }
         window.select(tabs[2])
         strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: CGPoint(x: 8, y: first.midY)))
         #expect(window.strip.selected == tabs[0].id)
@@ -296,8 +298,7 @@ extension ViewportTests {
         let folded = try #require(strip.arrangement.groups.first?.chip)
         #expect(folded.minX == 0 && folded.width == chip.intrinsicContentSize.width && chip.frame == folded)
         let point = CGPoint(x: folded.midX, y: folded.midY)
-        var pending = [try press(.leftMouseUp, in: strip, at: point)]
-        strip.nextPointerEvent = { pending.isEmpty ? nil : pending.removeFirst() }
+        pending = [try press(.leftMouseUp, in: strip, at: point)]
         strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: point))
         #expect(try !group(reading, in: window).isCollapsed)
         #expect(chip.isHidden)

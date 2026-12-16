@@ -132,7 +132,7 @@ struct TabStripLayoutTests {
             chipWidths: [open: 50, folded: 60]
         )
         #expect(layout.order == Array(ids.prefix(3)))
-        #expect(layout.groups.map(\.id) == [open, folded])
+        try #require(layout.groups.map(\.id) == [open, folded])
         let first = try #require(layout.tabs[ids[0]])
         let group = layout.groups[0]
         let chip = try #require(group.chip)
@@ -179,6 +179,7 @@ struct TabStripLayoutTests {
             chipWidths: [open: 50, folded: 24],
             showsGroupLabels: false
         )
+        try #require(layout.groups.map(\.id) == [open, folded])
         let first = try #require(layout.tabs[ids[0]])
         let second = try #require(layout.tabs[ids[1]])
         let third = try #require(layout.tabs[ids[2]])
