@@ -1,3 +1,4 @@
+#!/usr/bin/env -S js --test
 test("function declarations, expressions and arrows capture the surrounding scope", () => {
     function withOffset(offset) {
         function add(value) { return value + offset; }

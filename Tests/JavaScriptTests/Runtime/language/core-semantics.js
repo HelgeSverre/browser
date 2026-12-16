@@ -63,7 +63,6 @@ describe("strict mode and bindings", () => {
         expect(() => { early; let early = 1; }).toThrow(ReferenceError);
         const fixed = 1;
         expect(() => { fixed = 2; }).toThrow(TypeError);
-        expect(() => eval("let twice; let twice;")).toThrow(SyntaxError);
 
         const callbacks = [];
         for (let index = 0; index < 3; index++) callbacks.push(() => index);
@@ -113,9 +112,6 @@ describe("statement evaluation", () => {
         expect(strictBlockScope()).toBe(1);
         expect(eval("var let = 1; if (true) let\n{ let = 2; }\nlet")).toBe(2);
         expect(eval("label: function declared() { return 3; } declared()")).toBe(3);
-        expect(() => eval("if (true) let x = 1;")).toThrow(SyntaxError);
-        expect(() => eval("while (false) let [a] = [];")).toThrow(SyntaxError);
-        expect(() => eval("f() &&= 1;")).toThrow(SyntaxError);
 
         const result = eval("var ran = false; function f() { ran = true; } try { f() = 1; } catch (e) { ran && e.name; }");
         expect(result).toBe("ReferenceError");

@@ -29,14 +29,19 @@ describe("regular expressions", () => {
         const sticky = /o/y;
         const digitMatches = "a1b2".matchAll(/\d/g);
         sticky.lastIndex = 1;
-        expect([date.index, date[1], date.groups.month, /^a.+?c$/m.test("x\nabbc"),
-            "aBc".replace(/b/i, "[$&]"), "a1b22c".split(/\d+/).join(),
-            "x-y_z".replace(/[-_](\w)/g, (all, character) => character.toUpperCase()),
-            /(?<=\$)\d+(?!\d)/.exec("cost $42")[0], /(.)\1/.exec("hello")[0],
-            sticky.test("foo"), sticky.lastIndex, /\u{1F600}/u.test("\u{1F600}"),
-            /[\q{ab}c]/v.exec("xab")[0], digitMatches.next().value[0] + digitMatches.next().value[0]])
-            .toEqual([3, "2024", "05", true, "a[B]c", "a,b,c", "xYZ", "42", "ll",
-                true, 2, true, "ab", "12"]);
+        expect([date.index, date[1], date.groups.month]).toEqual([3, "2024", "05"]);
+        expect(/^a.+?c$/m.test("x\nabbc")).toBe(true);
+        expect("aBc".replace(/b/i, "[$&]")).toBe("a[B]c");
+        expect("a1b22c".split(/\d+/)).toEqual(["a", "b", "c"]);
+        expect("x-y_z".replace(/[-_](\w)/g, (all, character) => character.toUpperCase())).toBe("xYZ");
+        expect(/(?<=\$)\d+(?!\d)/.exec("cost $42")[0]).toBe("42");
+        expect(/(.)\1/.exec("hello")[0]).toBe("ll");
+        expect(sticky.test("foo")).toBe(true);
+        expect(sticky.lastIndex).toBe(2);
+        expect(/\u{1F600}/u.test("\u{1F600}")).toBe(true);
+        expect(/[\q{ab}c]/v.exec("xab")[0]).toBe("ab");
+        expect([digitMatches.next().value[0], digitMatches.next().value[0]]).toEqual(["1", "2"]);
+        expect(() => new RegExp("[")).toThrow(SyntaxError);
         expect(/(a)|(b)/.exec("b")[1]).toBe(undefined);
         expect("aaa".lastIndexOf("a")).toBe(2);
         expect("a,b".match(/[^,]+/g).length).toBe(2);
@@ -67,9 +72,13 @@ describe("templates, Reflect, and JSON", () => {
             Reflect.has(object, "a"), Reflect.ownKeys(object).length, Reflect.apply(Math.max, null, [1, 3])];
         const constructed = Reflect.construct(function () { this.target = new.target; }, [], Array);
         const parsed = JSON.parse("[1,2,3]", (key, value) => typeof value === "number" ? value * 2 : value);
-        expect([reflected, JSON.stringify({ a: [1, "x", null, undefined], b: { toJSON() { return 2; } } }),
-            parsed, (() => { const cycle = {}; cycle.self = cycle; try { JSON.stringify(cycle); } catch (error) { return error.name; } })()])
-            .toEqual([[true, false, true, 1, 3], '{"a":[1,"x",null,null],"b":2}', [2, 4, 6], "TypeError"]);
+        expect(reflected).toEqual([true, false, true, 1, 3]);
+        const record = { a: [1, "x", null, undefined], b: { toJSON() { return 2; } } };
+        expect(JSON.stringify(record)).toBe('{"a":[1,"x",null,null],"b":2}');
+        expect(parsed).toEqual([2, 4, 6]);
+        const cycle = {};
+        cycle.self = cycle;
+        expect(() => JSON.stringify(cycle)).toThrow(TypeError);
         expect(constructed.target).toBe(Array);
         expect(JSON.stringify([1, { a: 2 }], null, 1)).toBe("[\n 1,\n {\n  \"a\": 2\n }\n]");
         expect(() => JSON.parse("{a:1}")).toThrow(SyntaxError);
