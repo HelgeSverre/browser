@@ -109,8 +109,20 @@ struct JavaScriptTests {
         #expect(
             try context.evaluate("let b = []; b['9223372036854775807'] = 1; b.length").description
                 == "0")
-        let deeplyNested = String(repeating: "(", count: 513) + "1" + String(repeating: ")", count: 513)
-        #expect(throws: JSError.self) { try context.evaluate(deeplyNested) }
+    }
+
+    @Test("parser accepts ordinary nested expressions within its safety limit")
+    func practicalParserNesting() throws {
+        let context = JSContext()
+        func grouped(_ depth: Int) -> String {
+            String(repeating: "(", count: depth) + "1" + String(repeating: ")", count: depth)
+        }
+        #expect(try context.evaluate(grouped(32)).description == "1")
+        let calls = String(repeating: "id((", count: 22) + "7" + String(repeating: "))", count: 22)
+        #expect(try context.evaluate("function id(value) { return value } " + calls).description == "7")
+        #expect(throws: JSError.self) { try context.evaluate(grouped(513)) }
+        let operators = String(repeating: "!", count: 256)
+        #expect(throws: JSError.self) { try context.evaluate("false && " + operators + "1") }
     }
 
     @Test("hostile source is bounded before it can exhaust the process")

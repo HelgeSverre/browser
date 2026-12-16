@@ -127,12 +127,12 @@ final class JSParser {
     private let maximumTokens: Int
     private var index = 0
     private var state: FunctionState
-    // This recursive-descent parser rejects deep nesting before it can exhaust the small stacks used by
-    // parallel Swift Testing jobs. Replace it with an explicit parser stack before increasing these limits.
+    // Depth limits bound the grammar independently of the native stack.
     private var nesting: Int
-    private let maximumNesting = 16
+    private let maximumNesting = 32
     private var recursion: Int
     private let maximumRecursion = 96
+    private let stackLimit: UInt
     private var lastParenthesized = (start: -1, end: -1)
     /// Errors in an object literal that do not apply if the literal turns out to be an assignment pattern.
     private var deferredErrors: [(index: Int, message: String)] = []
@@ -150,6 +150,11 @@ final class JSParser {
     }
 
     init(tokens: [JSToken], maximumTokens: Int, strict: Bool = false, context: EvalContext = EvalContext()) {
+        let thread = pthread_self()
+        let stackTop = UInt(bitPattern: pthread_get_stackaddr_np(thread))
+        // A script can run on a small worker stack or inside an existing eval.
+        // Reserve room for the next production, diagnostics and unwinding.
+        self.stackLimit = stackTop - UInt(pthread_get_stacksize_np(thread)) + 96 * 1024
         self.tokens = tokens
         self.maximumTokens = maximumTokens
         self.state = FunctionState(strict: strict, isFunction: false)
@@ -166,6 +171,7 @@ final class JSParser {
     private init(tokens: [JSToken], parent: JSParser) {
         self.tokens = tokens
         self.maximumTokens = parent.maximumTokens
+        self.stackLimit = parent.stackLimit
         self.state = parent.state
         self.privateNames = parent.privateNames
         self.nesting = parent.nesting
@@ -233,15 +239,22 @@ final class JSParser {
         throw JSSyntaxFailure("expected ';'")
     }
 
+    private func checkDepth(_ depth: Int, limit: Int) throws {
+        var marker: UInt8 = 0
+        guard depth < limit, withUnsafePointer(to: &marker, { UInt(bitPattern: $0) > stackLimit }) else {
+            throw JSError.range("parser nesting is too deep")
+        }
+    }
+
     private func nested<T>(_ operation: () throws -> T) throws -> T {
-        guard nesting < maximumNesting else { throw JSError.range("parser nesting is too deep") }
+        try checkDepth(nesting, limit: maximumNesting)
         nesting += 1
         defer { nesting -= 1 }
         return try operation()
     }
 
     private func recursing<T>(_ operation: () throws -> T) throws -> T {
-        guard recursion < maximumRecursion else { throw JSError.range("parser nesting is too deep") }
+        try checkDepth(recursion, limit: maximumRecursion)
         recursion += 1
         defer { recursion -= 1 }
         return try operation()
@@ -398,49 +411,23 @@ final class JSParser {
         case .punctuator("{"):
             advance()
             return .block(try block())
-        case .keyword("var"):
-            advance()
-            let declarators = try variableDeclarations(.var, allowIn: true)
-            try consumeSemicolon()
-            return .variable(.var, declarators)
+        case .keyword("var"): return try variableStatement(.var)
         case .keyword("const"):
             guard position == .list else { throw JSSyntaxFailure("a declaration cannot be a statement body") }
-            advance()
-            let declarators = try variableDeclarations(.const, allowIn: true)
-            try consumeSemicolon()
-            return .variable(.const, declarators)
+            return try variableStatement(.const)
         case .identifier("let") where position == .list && isLetDeclaration():
-            advance()
-            let declarators = try variableDeclarations(.let, allowIn: true)
-            try consumeSemicolon()
-            return .variable(.let, declarators)
+            return try variableStatement(.let)
         case .identifier("let") where peek() == .punctuator("["):
             // An expression statement cannot start with `let [`.
             throw JSSyntaxFailure("a declaration cannot be a statement body")
         case .keyword("function"): return try functionDeclaration(position)
         case .keyword("class"):
             guard position == .list else { throw JSSyntaxFailure("a declaration cannot be a statement body") }
-            advance()
-            guard case .identifier(let name) = current.kind else {
-                throw JSSyntaxFailure("expected class name")
-            }
-            let node = try classDefinition(name: try classBindingName(name))
-            try declareLexical(name, isConstant: false)
-            return .classDeclaration(node)
+            return try classDeclaration()
         case .keyword("import"), .keyword("export"): throw JSSyntaxFailure.unsupported("module syntax")
         case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
             throw JSSyntaxFailure.unsupported("an async function")
-        case .keyword("return"):
-            guard state.isFunction, !state.isStaticBlock else {
-                throw JSSyntaxFailure("'return' outside a function")
-            }
-            advance()
-            var value: JSExpression?
-            if !isPunctuator(";"), !isPunctuator("}"), current.kind != .eof, !current.newlineBefore {
-                value = try expression()
-            }
-            try consumeSemicolon()
-            return .return(value)
+        case .keyword("return"): return try returnStatement()
         case .keyword("if"): return try ifStatement()
         case .keyword("while"):
             advance()
@@ -498,6 +485,26 @@ final class JSParser {
         }
     }
 
+    private func returnStatement() throws -> JSStatement {
+        guard state.isFunction, !state.isStaticBlock else {
+            throw JSSyntaxFailure("'return' outside a function")
+        }
+        advance()
+        var value: JSExpression?
+        if !isPunctuator(";"), !isPunctuator("}"), current.kind != .eof, !current.newlineBefore {
+            value = try expression()
+        }
+        try consumeSemicolon()
+        return .return(value)
+    }
+
+    private func variableStatement(_ kind: JSVariableKind) throws -> JSStatement {
+        advance()
+        let declarators = try variableDeclarations(kind, allowIn: true)
+        try consumeSemicolon()
+        return .variable(kind, declarators)
+    }
+
     private func variableDeclarations(_ kind: JSVariableKind, allowIn: Bool, inForHead: Bool = false) throws
         -> [JSVariableDeclarator]
     {
@@ -515,12 +522,7 @@ final class JSParser {
             var initializer: JSExpression?
             if consume("=") {
                 initializer = try assignment(allowIn: allowIn)
-                if case .function(let node) = initializer, node.name == nil, !name.isEmpty {
-                    node.inferredName = name
-                }
-                if case .class(let node) = initializer, node.name == nil, !name.isEmpty {
-                    node.inferredName = name
-                }
+                if !name.isEmpty { initializer?.inferName(name) }
             } else if kind == .const || name.isEmpty, !inForHead {
                 throw JSSyntaxFailure("missing initializer in a declaration")
             }
@@ -577,12 +579,7 @@ final class JSParser {
                         var initializer: JSExpression?
                         if consume("=") {
                             initializer = try assignment()
-                            if case .function(let node) = initializer, node.name == nil {
-                                node.inferredName = name
-                            }
-                            if case .class(let node) = initializer, node.name == nil {
-                                node.inferredName = name
-                            }
+                            initializer?.inferName(name)
                         }
                         properties.append(
                             JSPatternProperty(
@@ -605,16 +602,7 @@ final class JSParser {
         var initializer: JSExpression?
         if consume("=") {
             initializer = try assignment()
-            if case .target(.identifier(let name)) = pattern, case .function(let node) = initializer,
-                node.name == nil
-            {
-                node.inferredName = name
-            }
-            if case .target(.identifier(let name)) = pattern, case .class(let node) = initializer,
-                node.name == nil
-            {
-                node.inferredName = name
-            }
+            if case .target(.identifier(let name)) = pattern { initializer?.inferName(name) }
         }
         return JSPatternElement(pattern: pattern, initializer: initializer)
     }
@@ -1026,6 +1014,16 @@ final class JSParser {
 
     // MARK: Classes
 
+    private func classDeclaration() throws -> JSStatement {
+        advance()
+        guard case .identifier(let name) = current.kind else {
+            throw JSSyntaxFailure("expected class name")
+        }
+        let node = try classDefinition(name: try classBindingName(name))
+        try declareLexical(name, isConstant: false)
+        return .classDeclaration(node)
+    }
+
     private func classBindingName(_ name: String) throws -> String {
         let wasStrict = state.strict
         state.strict = true
@@ -1122,12 +1120,7 @@ final class JSParser {
                         let inferredName = privateName.map { "#" + $0 } ?? fixedName
                         initializer = try classElementFunction(isStaticBlock: false) {
                             let value = try assignment()
-                            if case .function(let node) = value, node.name == nil {
-                                node.inferredName = inferredName
-                            }
-                            if case .class(let node) = value, node.name == nil {
-                                node.inferredName = inferredName
-                            }
+                            value.inferName(inferredName)
                             return [.return(value)]
                         }
                     }
@@ -1217,6 +1210,14 @@ final class JSParser {
 
     /// Recognises `name =>` and `(...) =>` without consuming anything.
     private func arrowHead() throws -> ArrowHead? {
+        if case .identifier("async") = current.kind,
+            !tokens[min(index + 1, tokens.count - 1)].newlineBefore
+        {
+            if peek() == .keyword("function") { throw JSSyntaxFailure.unsupported("an async function") }
+            if case .identifier = peek(), peek(2) == .punctuator("=>") {
+                throw JSSyntaxFailure.unsupported("an async arrow function")
+            }
+        }
         if case .identifier(let name) = current.kind, peek() == .punctuator("=>") {
             try checkIdentifier(name, token: current)
             return .identifier(name)
@@ -1292,47 +1293,38 @@ final class JSParser {
 
     private func assignment(allowIn: Bool = true) throws -> JSExpression {
         try recursing {
-            if case .identifier("async") = current.kind,
-                !tokens[min(index + 1, tokens.count - 1)].newlineBefore
-            {
-                if peek() == .keyword("function") { throw JSSyntaxFailure.unsupported("an async function") }
-                if case .identifier = peek(), peek(2) == .punctuator("=>") {
-                    throw JSSyntaxFailure.unsupported("an async arrow function")
-                }
-            }
             if let head = try arrowHead() { return try arrowFunction(head, allowIn: allowIn) }
-            // A parenthesized target gives no name to an anonymous function assigned to it.
-            let namesFunction = !isPunctuator("(")
             let start = index
             let left = try conditional(allowIn: allowIn)
-            if isPunctuator("=>") { throw JSSyntaxFailure("invalid arrow function parameter list") }
-            guard case .punctuator(let operation) = current.kind,
-                JSParser.assignmentOperators.contains(operation)
-            else { return left }
-            if operation == "=" {
-                switch left {
-                case .array, .object:
-                    let pattern = try assignmentPattern(left, from: start)
-                    advance()
-                    return .destructure(pattern, try assignment(allowIn: allowIn))
-                default: break
-                }
-            }
-            try checkTarget(left, operation: operation)
-            advance()
-            let right = try assignment(allowIn: allowIn)
-            if namesFunction, case .function(let node) = right, node.name == nil,
-                case .identifier(let name) = left, ["=", "&&=", "||=", "??="].contains(operation)
-            {
-                node.inferredName = name
-            }
-            if namesFunction, case .class(let node) = right, node.name == nil,
-                case .identifier(let name) = left, ["=", "&&=", "||=", "??="].contains(operation)
-            {
-                node.inferredName = name
-            }
-            return .assignment(left, operation, right)
+            return try assignmentTail(left, from: start, allowIn: allowIn)
         }
+    }
+
+    private func assignmentTail(
+        _ left: JSExpression, from start: Int, allowIn: Bool
+    ) throws -> JSExpression {
+        if isPunctuator("=>") { throw JSSyntaxFailure("invalid arrow function parameter list") }
+        guard case .punctuator(let operation) = current.kind,
+            JSParser.assignmentOperators.contains(operation)
+        else { return left }
+        // Parenthesized targets give no name to an anonymous function assigned to them.
+        let namesFunction = tokens[start].kind != .punctuator("(")
+        if operation == "=" {
+            switch left {
+            case .array, .object:
+                let pattern = try assignmentPattern(left, from: start)
+                advance()
+                return .destructure(pattern, try assignment(allowIn: allowIn))
+            default: break
+            }
+        }
+        try checkTarget(left, operation: operation)
+        advance()
+        let right = try assignment(allowIn: allowIn)
+        if namesFunction, case .identifier(let name) = left, ["=", "&&=", "||=", "??="].contains(operation) {
+            right.inferName(name)
+        }
+        return .assignment(left, operation, right)
     }
 
     private func checkTarget(_ target: JSExpression, operation: String) throws {
@@ -1379,33 +1371,15 @@ final class JSParser {
     }
 
     private func binary(minimumPrecedence: Int, allowIn: Bool) throws -> JSExpression {
-        let leftStart = index
-        let startsWithUnaryOperator: Bool
-        switch current.kind {
-        case .punctuator(let text): startsWithUnaryOperator = ["+", "-", "~", "!"].contains(text)
-        case .keyword(let text): startsWithUnaryOperator = ["delete", "void", "typeof"].contains(text)
-        default: startsWithUnaryOperator = false
+        let start = index
+        var left = try binaryOperand(minimumPrecedence: minimumPrecedence, allowIn: allowIn)
+        if isPunctuator("**"), Self.unaryOperator(tokens[start].kind) != nil {
+            throw JSSyntaxFailure("a unary expression cannot be the base of '**'")
         }
-        var left: JSExpression
-        if case .privateName(let name) = current.kind {
-            guard allowIn, peek() == .keyword("in"), minimumPrecedence <= 8 else {
-                throw JSSyntaxFailure("unexpected private name '#\(name)'")
-            }
-            try privateNames.use(name)
-            advance()
-            advance()
-            left = .privateIn(name, try recursing { try binary(minimumPrecedence: 9, allowIn: allowIn) })
-        } else {
-            left = try unary()
-        }
-        var leftIsBare = true
-        var leftParenthesized = isParenthesized(from: leftStart)
+        var leftParenthesized = isParenthesized(from: start)
         while let operation = binaryOperator(allowIn: allowIn),
             let precedence = JSParser.binaryPrecedence[operation], precedence >= minimumPrecedence
         {
-            if operation == "**", leftIsBare, startsWithUnaryOperator {
-                throw JSSyntaxFailure("a unary expression cannot be the base of '**'")
-            }
             advance()
             let rightStart = index
             let right = try recursing {
@@ -1421,24 +1395,41 @@ final class JSParser {
                 }
             }
             left = .binary(left, operation, right)
-            leftIsBare = false
             leftParenthesized = false
         }
         return left
     }
 
+    private func binaryOperand(minimumPrecedence: Int, allowIn: Bool) throws -> JSExpression {
+        if case .privateName(let name) = current.kind {
+            guard allowIn, peek() == .keyword("in"), minimumPrecedence <= 8 else {
+                throw JSSyntaxFailure("unexpected private name '#\(name)'")
+            }
+            try privateNames.use(name)
+            advance()
+            advance()
+            return .privateIn(name, try recursing { try binary(minimumPrecedence: 9, allowIn: allowIn) })
+        }
+        return try unary()
+    }
+
+    private static func unaryOperator(_ kind: JSToken.Kind) -> String? {
+        switch kind {
+        case .punctuator(let text) where ["+", "-", "~", "!"].contains(text): text
+        case .keyword(let text) where ["delete", "void", "typeof"].contains(text): text
+        default: nil
+        }
+    }
+
     private func unary() throws -> JSExpression {
-        switch current.kind {
-        case .punctuator("++"), .punctuator("--"):
+        if isPunctuator("++") || isPunctuator("--") {
             let delta: Double = isPunctuator("++") ? 1 : -1
             advance()
             let operand = try recursing { try unary() }
             try checkTarget(operand, operation: "++")
             return .update(operand, delta: delta, prefix: true)
-        case .punctuator(let operation) where ["!", "-", "+", "~"].contains(operation):
-            advance()
-            return .unary(operation, try recursing { try unary() })
-        case .keyword(let operation) where ["typeof", "void", "delete"].contains(operation):
+        }
+        if let operation = Self.unaryOperator(current.kind) {
             advance()
             let operand = try recursing { try unary() }
             if operation == "delete", state.strict, case .identifier = operand {
@@ -1454,12 +1445,11 @@ final class JSParser {
                 }
             }
             return .unary(operation, operand)
-        default: return try postfix()
         }
+        return try postfix(leftHandSide())
     }
 
-    private func postfix() throws -> JSExpression {
-        let value = try leftHandSide()
+    private func postfix(_ value: JSExpression) throws -> JSExpression {
         guard isPunctuator("++") || isPunctuator("--"), !current.newlineBefore else { return value }
         try checkTarget(value, operation: "++")
         let delta: Double = isPunctuator("++") ? 1 : -1
@@ -1522,7 +1512,12 @@ final class JSParser {
     }
 
     private func leftHandSide() throws -> JSExpression {
-        var value = isKeyword("new") ? try newExpression() : try primary()
+        let base = isKeyword("new") ? try newExpression() : try primary()
+        return try memberAndCallChain(base)
+    }
+
+    private func memberAndCallChain(_ base: JSExpression) throws -> JSExpression {
+        var value = base
         var isOptionalChain = false
         while true {
             if consume(".") {
@@ -1563,6 +1558,84 @@ final class JSParser {
     }
 
     private func primary() throws -> JSExpression {
+        switch current.kind {
+        case .keyword("function"): return try functionExpression()
+        case .keyword("class"): return try classExpression()
+        case .keyword("super"): return try superExpression()
+        case .keyword("import"): throw JSSyntaxFailure.unsupported("module syntax")
+        case .punctuator("("):
+            let start = index
+            advance()
+            return try nested {
+                let value = try expression()
+                try expect(")")
+                lastParenthesized = (start, index)
+                return value
+            }
+        case .punctuator("["):
+            advance()
+            return try nested {
+                var values: [JSExpression?] = []
+                while !consume("]") {
+                    if consume(",") {
+                        values.append(nil)
+                        continue
+                    }
+                    if consume("...") {
+                        values.append(.spread(try assignment()))
+                        if isPunctuator(",") { spreadsBeforeComma.append(index) }
+                    } else {
+                        values.append(try assignment())
+                    }
+                    if !isPunctuator("]") { try expect(",") }
+                }
+                return .array(values)
+            }
+        case .punctuator("{"):
+            advance()
+            return try nested { try objectLiteral() }
+        default: return try primaryValue()
+        }
+    }
+
+    private func functionExpression() throws -> JSExpression {
+        advance()
+        if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator function") }
+        var name: String?
+        if case .identifier(let value) = current.kind {
+            try checkIdentifier(value, token: current)
+            name = value
+            advance()
+        }
+        let node = try function(name: name, isMethod: false)
+        node.bindsOwnName = name != nil
+        return .function(node)
+    }
+
+    private func classExpression() throws -> JSExpression {
+        advance()
+        var name: String?
+        if case .identifier(let value) = current.kind { name = try classBindingName(value) }
+        return .class(try classDefinition(name: name))
+    }
+
+    private func superExpression() throws -> JSExpression {
+        advance()
+        if consume("(") {
+            guard state.allowsSuperCall else {
+                throw JSSyntaxFailure("'super' call outside a derived constructor")
+            }
+            return .superCall(try arguments())
+        }
+        guard state.allowsSuperProperty else { throw JSSyntaxFailure("'super' outside a method") }
+        if consume(".") { return .superMember(.literal(.string(try propertyName()))) }
+        guard consume("[") else { throw JSSyntaxFailure("expected a property after 'super'") }
+        let key = try expression()
+        try expect("]")
+        return .superMember(key)
+    }
+
+    private func primaryValue() throws -> JSExpression {
         let token = current
         switch token.kind {
         case .number(let value):
@@ -1600,69 +1673,6 @@ final class JSParser {
         case .keyword("this"):
             advance()
             return .this
-        case .keyword("function"):
-            advance()
-            if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator function") }
-            var name: String?
-            if case .identifier(let value) = current.kind {
-                try checkIdentifier(value, token: current)
-                name = value
-                advance()
-            }
-            let node = try function(name: name, isMethod: false)
-            node.bindsOwnName = name != nil
-            return .function(node)
-        case .keyword("class"):
-            advance()
-            var name: String?
-            if case .identifier(let value) = current.kind { name = try classBindingName(value) }
-            return .class(try classDefinition(name: name))
-        case .keyword("super"):
-            advance()
-            if consume("(") {
-                guard state.allowsSuperCall else {
-                    throw JSSyntaxFailure("'super' call outside a derived constructor")
-                }
-                return .superCall(try arguments())
-            }
-            guard state.allowsSuperProperty else { throw JSSyntaxFailure("'super' outside a method") }
-            if consume(".") { return .superMember(.literal(.string(try propertyName()))) }
-            guard consume("[") else { throw JSSyntaxFailure("expected a property after 'super'") }
-            let key = try expression()
-            try expect("]")
-            return .superMember(key)
-        case .keyword("import"): throw JSSyntaxFailure.unsupported("module syntax")
-        case .punctuator("("):
-            let start = index
-            advance()
-            return try nested {
-                let value = try expression()
-                try expect(")")
-                lastParenthesized = (start, index)
-                return value
-            }
-        case .punctuator("["):
-            advance()
-            return try nested {
-                var values: [JSExpression?] = []
-                while !consume("]") {
-                    if consume(",") {
-                        values.append(nil)
-                        continue
-                    }
-                    if consume("...") {
-                        values.append(.spread(try assignment()))
-                        if isPunctuator(",") { spreadsBeforeComma.append(index) }
-                    } else {
-                        values.append(try assignment())
-                    }
-                    if !isPunctuator("]") { try expect(",") }
-                }
-                return .array(values)
-            }
-        case .punctuator("{"):
-            advance()
-            return try nested { try objectLiteral() }
         default: throw JSSyntaxFailure("expected expression")
         }
     }
@@ -1708,19 +1718,12 @@ final class JSParser {
                 properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
             } else if consume(":") {
                 let value = try assignment()
-                let setsPrototype: Bool
-                if case .fixed("__proto__") = key { setsPrototype = true } else { setsPrototype = false }
-                if case .function(let node) = value, node.name == nil, !setsPrototype {
-                    node.inferredName = fixedName
-                }
-                if case .class(let node) = value, node.name == nil, !setsPrototype {
-                    node.inferredName = fixedName
-                }
-                if setsPrototype {
+                if case .fixed("__proto__") = key {
                     if hasPrototype { deferredErrors.append((index - 1, "duplicate __proto__ property")) }
                     hasPrototype = true
                     properties.append(JSPropertyNode(key: key, kind: .prototype, value: value))
                 } else {
+                    value.inferName(fixedName)
                     properties.append(JSPropertyNode(key: key, kind: .value, value: value))
                 }
             } else {
@@ -1735,8 +1738,7 @@ final class JSParser {
                     deferredErrors.append((index, "invalid shorthand property initializer"))
                     advance()
                     let initializer = try assignment()
-                    if case .function(let node) = initializer, node.name == nil { node.inferredName = name }
-                    if case .class(let node) = initializer, node.name == nil { node.inferredName = name }
+                    initializer.inferName(name)
                     value = .assignment(value, "=", initializer)
                 }
                 properties.append(JSPropertyNode(key: key, kind: .value, value: value))
@@ -1792,5 +1794,15 @@ final class JSParser {
             expressions.append(value)
         }
         return (parts, expressions)
+    }
+}
+
+private extension JSExpression {
+    func inferName(_ name: String?) {
+        switch self {
+        case .function(let node) where node.name == nil: node.inferredName = name
+        case .class(let node) where node.name == nil: node.inferredName = name
+        default: break
+        }
     }
 }
