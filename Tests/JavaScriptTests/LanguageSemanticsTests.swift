@@ -342,6 +342,29 @@ struct LanguageSemanticsTests {
             try JSContext(limits: JSExecutionLimits(maximumSteps: 10_000)).evaluate(
                 "/^(a+)+$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab')")
         }
+        #expect(
+            try value(#"/(𐐀)\1/iu.test('𐐀𐐨') && /(𐐀)\1/iv.test('𐐀𐐨')"#) == "true")
+        #expect(try value(#"/(?<=(𐐀)\1)x/iu.test('𐐀𐐨x')"#) == "true")
+    }
+
+    @Test("regular expression compilation and searching observe execution limits")
+    func regularExpressionLimits() throws {
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try JSContext(limits: .init(maximumSteps: 64)).evaluate(
+                "/z/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")
+        }
+
+        let limited = JSContext(limits: .init(maximumSourceLength: 32))
+        limited.setGlobal("pattern", value: .string(String(repeating: "a", count: 64)))
+        #expect(throws: JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")) {
+            try limited.evaluate("new RegExp(pattern)")
+        }
+
+        let captureLimited = JSContext(limits: .init(maximumTokens: 16))
+        captureLimited.setGlobal("pattern", value: .string(String(repeating: "()", count: 17)))
+        #expect(throws: JSError.budgetExceeded("regular expression has too many capture groups")) {
+            try captureLimited.evaluate("new RegExp(pattern)")
+        }
     }
 
     @Test("class fields, private names and static blocks")

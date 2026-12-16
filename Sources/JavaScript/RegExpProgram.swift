@@ -36,83 +36,103 @@ struct JSRegExpProgram: Sendable {
     let groupCount: Int
     let groupNames: [String?]
     let flags: JSRegExpFlags
+    private let maximumInstructions: Int
 
-    init(source: String, flags: JSRegExpFlags) throws {
-        let pattern = try JSRegExpParser.parse(source, flags: flags)
+    init(source: String, flags: JSRegExpFlags, limits: JSExecutionLimits = JSExecutionLimits()) throws {
+        let maximumSourceLength = min(max(0, limits.maximumSourceLength), 1_000_000)
+        let maximumTokens = min(max(0, limits.maximumTokens), 1_000_000)
+        let maximumGroups = min(65_536, maximumSourceLength / 2, maximumTokens)
+        maximumInstructions = min(1_000_000, max(64, maximumTokens * 8))
+        let pattern = try JSRegExpParser.parse(
+            source, flags: flags, maximumSourceLength: maximumSourceLength, maximumGroups: maximumGroups)
         self.flags = flags
         groupCount = pattern.groupCount
         groupNames = pattern.groupNames
-        instructions.append(.save(0))
-        compile(pattern.node, flags: flags, backward: false)
-        instructions.append(.save(1))
-        instructions.append(.accept)
+        try append(.save(0))
+        try compile(pattern.node, flags: flags, backward: false)
+        try append(.save(1))
+        try append(.accept)
     }
 
     // MARK: Compilation
 
-    private mutating func compile(_ node: JSRegExpNode, flags: JSRegExpFlags, backward: Bool) {
+    private mutating func append(_ instruction: Instruction) throws {
+        guard instructions.count < maximumInstructions else {
+            throw JSError.budgetExceeded("regular expression program is too large")
+        }
+        instructions.append(instruction)
+    }
+
+    private mutating func appendSet(_ members: JSRegExpClass) throws -> Int {
+        guard sets.count < maximumInstructions else {
+            throw JSError.budgetExceeded("regular expression program is too large")
+        }
+        sets.append(members)
+        return sets.count - 1
+    }
+
+    private mutating func compile(_ node: JSRegExpNode, flags: JSRegExpFlags, backward: Bool) throws {
         let ignoreCase = flags.contains(.ignoreCase)
         switch node {
         case .empty: break
         case .character(let value):
             let stored = ignoreCase ? JSRegExpProgram.canonicalize(value, unicode: flags.isUnicode) : value
-            instructions.append(.character(stored, ignoreCase: ignoreCase, backward: backward))
-        case .any: instructions.append(.any(dotAll: flags.contains(.dotAll), backward: backward))
+            try append(.character(stored, ignoreCase: ignoreCase, backward: backward))
+        case .any: try append(.any(dotAll: flags.contains(.dotAll), backward: backward))
         case .set(let members, let negated):
-            sets.append(members)
-            instructions.append(
-                .set(sets.count - 1, negated: negated, ignoreCase: ignoreCase, backward: backward))
+            let index = try appendSet(members)
+            try append(.set(index, negated: negated, ignoreCase: ignoreCase, backward: backward))
         case .sequence(let nodes):
             for node in backward ? nodes.reversed() : nodes {
-                compile(node, flags: flags, backward: backward)
+                try compile(node, flags: flags, backward: backward)
             }
         case .alternation(let branches):
             var exits: [Int] = []
             for (position, branch) in branches.enumerated() {
                 if position == branches.count - 1 {
-                    compile(branch, flags: flags, backward: backward)
+                    try compile(branch, flags: flags, backward: backward)
                     break
                 }
                 let split = instructions.count
-                instructions.append(.split(split + 1, 0))
-                compile(branch, flags: flags, backward: backward)
+                try append(.split(split + 1, 0))
+                try compile(branch, flags: flags, backward: backward)
                 exits.append(instructions.count)
-                instructions.append(.jump(0))
+                try append(.jump(0))
                 instructions[split] = .split(split + 1, instructions.count)
             }
             for exit in exits { instructions[exit] = .jump(instructions.count) }
         case .group(let inner, let index):
-            instructions.append(.save(backward ? index * 2 + 1 : index * 2))
-            compile(inner, flags: flags, backward: backward)
-            instructions.append(.save(backward ? index * 2 : index * 2 + 1))
+            try append(.save(backward ? index * 2 + 1 : index * 2))
+            try compile(inner, flags: flags, backward: backward)
+            try append(.save(backward ? index * 2 : index * 2 + 1))
         case .modifiers(let inner, let add, let remove):
-            compile(inner, flags: flags.union(add).subtracting(remove), backward: backward)
+            try compile(inner, flags: flags.union(add).subtracting(remove), backward: backward)
         case .quantified(let inner, let min, let max, let greedy, let groups):
             let counter = counters
             let mark = marks
             counters += 1
             marks += 1
-            instructions.append(.counterStart(counter))
+            try append(.counterStart(counter))
             let head = instructions.count
-            instructions.append(.loop(counter: counter, min: min, max: max, greedy: greedy, exit: 0))
-            instructions.append(.mark(mark))
-            if !groups.isEmpty { instructions.append(.clear(groups)) }
-            compile(inner, flags: flags, backward: backward)
-            instructions.append(.next(counter: counter, min: min, mark: mark, head: head))
+            try append(.loop(counter: counter, min: min, max: max, greedy: greedy, exit: 0))
+            try append(.mark(mark))
+            if !groups.isEmpty { try append(.clear(groups)) }
+            try compile(inner, flags: flags, backward: backward)
+            try append(.next(counter: counter, min: min, mark: mark, head: head))
             instructions[head] = .loop(
                 counter: counter, min: min, max: max, greedy: greedy, exit: instructions.count)
-        case .lineStart: instructions.append(.lineStart(multiline: flags.contains(.multiline)))
-        case .lineEnd: instructions.append(.lineEnd(multiline: flags.contains(.multiline)))
+        case .lineStart: try append(.lineStart(multiline: flags.contains(.multiline)))
+        case .lineEnd: try append(.lineEnd(multiline: flags.contains(.multiline)))
         case .wordBoundary(let negated):
-            instructions.append(.wordBoundary(negated: negated, ignoreCase: ignoreCase && flags.isUnicode))
+            try append(.wordBoundary(negated: negated, ignoreCase: ignoreCase && flags.isUnicode))
         case .look(let inner, let behind, let negated):
             let start = instructions.count
-            instructions.append(.look(negated: negated, end: 0))
-            compile(inner, flags: flags, backward: behind)
-            instructions.append(.accept)
+            try append(.look(negated: negated, end: 0))
+            try compile(inner, flags: flags, backward: behind)
+            try append(.accept)
             instructions[start] = .look(negated: negated, end: instructions.count)
         case .backreference(let groups):
-            instructions.append(.backreference(groups, ignoreCase: ignoreCase, backward: backward))
+            try append(.backreference(groups, ignoreCase: ignoreCase, backward: backward))
         case .namedBackreference: break
         }
     }
@@ -273,9 +293,48 @@ struct JSRegExpProgram: Sendable {
             return ignoreCase && (unit == 0x17F || unit == 0x212A)
         }
 
-        mutating func setCapture(_ slot: Int, _ value: Int) {
-            stack.append(.capture(slot, captures[slot]))
+        mutating func push(_ choice: Choice) throws {
+            guard stack.count < Machine.maximumStack else {
+                throw JSError.budgetExceeded("regular expression backtracking is too deep")
+            }
+            stack.append(choice)
+        }
+
+        mutating func push(contentsOf choices: [Choice]) throws {
+            guard choices.count <= Machine.maximumStack - stack.count else {
+                throw JSError.budgetExceeded("regular expression backtracking is too deep")
+            }
+            stack.append(contentsOf: choices)
+        }
+
+        mutating func setCapture(_ slot: Int, _ value: Int) throws {
+            try push(.capture(slot, captures[slot]))
             captures[slot] = value
+        }
+
+        mutating func reset() {
+            for index in captures.indices { captures[index] = -1 }
+            for index in counters.indices { counters[index] = 0 }
+            for index in marks.indices { marks[index] = -1 }
+            stack.removeAll(keepingCapacity: true)
+            executed = 0
+        }
+
+        func foldedBackreference(
+            _ range: Range<Int>, at position: Int, backward isBackward: Bool
+        ) -> Int? {
+            var capturePosition = isBackward ? range.upperBound : range.lowerBound
+            var inputPosition = position
+            while isBackward ? capturePosition > range.lowerBound : capturePosition < range.upperBound {
+                guard let captured = read(capturePosition, backward: isBackward),
+                    let candidate = read(inputPosition, backward: isBackward),
+                    JSRegExpProgram.canonicalize(captured.value, unicode: true)
+                        == JSRegExpProgram.canonicalize(candidate.value, unicode: true)
+                else { return nil }
+                capturePosition += isBackward ? -captured.length : captured.length
+                inputPosition += isBackward ? -candidate.length : candidate.length
+            }
+            return inputPosition
         }
 
         /// Undoes work down to the nearest choice point above `base`. Returns where to resume.
@@ -300,9 +359,6 @@ struct JSRegExpProgram: Sendable {
                 executed += 1
                 if executed & 15 == 0 {
                     try tick()
-                    guard stack.count < Machine.maximumStack else {
-                        throw JSError.budgetExceeded("regular expression backtracking is too deep")
-                    }
                 }
                 var matched = true
                 switch program.instructions[pc] {
@@ -350,19 +406,19 @@ struct JSRegExpProgram: Sendable {
                     matched = isBoundary != negated
                     pc += 1
                 case .split(let first, let second):
-                    stack.append(.branch(pc: second, position: position))
+                    try push(.branch(pc: second, position: position))
                     pc = first
                 case .jump(let target): pc = target
                 case .save(let slot):
-                    setCapture(slot, position)
+                    try setCapture(slot, position)
                     pc += 1
                 case .clear(let groups):
                     for slot in (groups.lowerBound * 2)..<(groups.upperBound * 2) where captures[slot] != -1 {
-                        setCapture(slot, -1)
+                        try setCapture(slot, -1)
                     }
                     pc += 1
                 case .counterStart(let counter):
-                    stack.append(.counter(counter, counters[counter]))
+                    try push(.counter(counter, counters[counter]))
                     counters[counter] = 0
                     pc += 1
                 case .loop(let counter, let min, let max, let greedy, let exit):
@@ -372,21 +428,21 @@ struct JSRegExpProgram: Sendable {
                     } else if let max, count >= max {
                         pc = exit
                     } else if greedy {
-                        stack.append(.branch(pc: exit, position: position))
+                        try push(.branch(pc: exit, position: position))
                         pc += 1
                     } else {
-                        stack.append(.branch(pc: pc + 1, position: position))
+                        try push(.branch(pc: pc + 1, position: position))
                         pc = exit
                     }
                 case .mark(let mark):
-                    stack.append(.mark(mark, marks[mark]))
+                    try push(.mark(mark, marks[mark]))
                     marks[mark] = position
                     pc += 1
                 case .next(let counter, let min, let mark, let head):
                     if counters[counter] >= min, marks[mark] == position {
                         matched = false
                     } else {
-                        stack.append(.counter(counter, counters[counter]))
+                        try push(.counter(counter, counters[counter]))
                         counters[counter] += 1
                         pc = head
                     }
@@ -398,25 +454,33 @@ struct JSRegExpProgram: Sendable {
                     }
                     pc += 1
                     guard let range, !range.isEmpty else { break }
-                    let start = isBackward ? position - range.count : position
-                    guard start >= 0, start + range.count <= input.count else {
-                        matched = false
-                        break
-                    }
-                    for offset in 0..<range.count {
-                        let left = UInt32(input[range.lowerBound + offset])
-                        let right = UInt32(input[start + offset])
-                        guard
-                            left == right
-                                || (ignoreCase
-                                    && JSRegExpProgram.canonicalize(left, unicode: unicode)
-                                        == JSRegExpProgram.canonicalize(right, unicode: unicode))
-                        else {
+                    if unicode, ignoreCase {
+                        guard let end = foldedBackreference(range, at: position, backward: isBackward) else {
                             matched = false
                             break
                         }
+                        position = end
+                    } else {
+                        let start = isBackward ? position - range.count : position
+                        guard start >= 0, start + range.count <= input.count else {
+                            matched = false
+                            break
+                        }
+                        for offset in 0..<range.count {
+                            let left = UInt32(input[range.lowerBound + offset])
+                            let right = UInt32(input[start + offset])
+                            guard
+                                left == right
+                                    || (ignoreCase
+                                        && JSRegExpProgram.canonicalize(left, unicode: unicode)
+                                            == JSRegExpProgram.canonicalize(right, unicode: unicode))
+                            else {
+                                matched = false
+                                break
+                            }
+                        }
+                        if matched { position = isBackward ? start : start + range.count }
                     }
-                    if matched { position = isBackward ? start : start + range.count }
                 case .look(let negated, let end):
                     let height = stack.count
                     let found = try run(from: pc + 1, at: position) != nil
@@ -428,7 +492,7 @@ struct JSRegExpProgram: Sendable {
                             kept.append(choice)
                         }
                         stack.removeSubrange(height...)
-                        stack.append(contentsOf: kept)
+                        try push(contentsOf: kept)
                     } else {
                         _ = drain(to: height)
                     }
@@ -451,14 +515,26 @@ struct JSRegExpProgram: Sendable {
         }
     }
 
-    /// Matches at `start` only. Returns the capture slots: two per group, -1 where a group took no part.
-    func match(_ input: [UInt16], at start: Int, tick: @escaping () throws -> Void) throws -> [Int]? {
-        var machine = Machine(
-            program: self, input: input, unicode: flags.isUnicode,
-            captures: Array(repeating: -1, count: (groupCount + 1) * 2),
-            counters: Array(repeating: 0, count: counters), marks: Array(repeating: -1, count: marks),
-            tick: tick)
-        guard try machine.run(from: 0, at: start) != nil else { return nil }
-        return machine.captures
+    struct Matcher {
+        private var machine: Machine
+
+        init(_ program: JSRegExpProgram, input: [UInt16], tick: @escaping () throws -> Void) {
+            machine = Machine(
+                program: program, input: input, unicode: program.flags.isUnicode,
+                captures: Array(repeating: -1, count: (program.groupCount + 1) * 2),
+                counters: Array(repeating: 0, count: program.counters),
+                marks: Array(repeating: -1, count: program.marks), tick: tick)
+        }
+
+        /// Matches at `start` only. Returns the capture slots: two per group, -1 where a group took no part.
+        mutating func match(at start: Int) throws -> [Int]? {
+            machine.reset()
+            guard try machine.run(from: 0, at: start) != nil else { return nil }
+            return machine.captures
+        }
+    }
+
+    func matcher(_ input: [UInt16], tick: @escaping () throws -> Void) -> Matcher {
+        Matcher(self, input: input, tick: tick)
     }
 }

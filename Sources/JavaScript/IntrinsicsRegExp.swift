@@ -40,11 +40,13 @@ extension JSInterpreter {
         }
     }
 
-    static func compileRegExp(_ source: String, _ flagText: String) throws -> JSRegExpProgram {
+    static func compileRegExp(
+        _ source: String, _ flagText: String, limits: JSExecutionLimits = JSExecutionLimits()
+    ) throws -> JSRegExpProgram {
         guard let flags = JSRegExpFlags(parsing: flagText) else {
             throw JSSyntaxFailure("invalid regular expression flags '\(flagText)'")
         }
-        return try JSRegExpProgram(source: source, flags: flags)
+        return try JSRegExpProgram(source: source, flags: flags, limits: limits)
     }
 
     /// `RegExpInitialize`.
@@ -54,7 +56,7 @@ extension JSInterpreter {
         var flagText = ""
         if case .undefined = flags {} else { flagText = try toString(flags) }
         do {
-            let program = try JSInterpreter.compileRegExp(source, flagText)
+            let program = try JSInterpreter.compileRegExp(source, flagText, limits: limits)
             object.regExp = JSRegExpState(source: source, program: program)
         } catch let failure as JSSyntaxFailure {
             throw JSError.syntax(failure.message)
@@ -138,12 +140,16 @@ extension JSInterpreter {
         if !isGlobal, !isSticky { index = 0 }
         let units = Array(text.utf16)
         var captures: [Int]?
+        var matcher = program.matcher(units) { [unowned self] in try self.step() }
         while true {
             guard index <= units.count else {
                 if isGlobal || isSticky { try setOrThrow(object, "lastIndex", .number(0)) }
                 return .null
             }
-            captures = try program.match(units, at: index) { [unowned self] in try self.step() }
+            // A failed attempt may execute fewer than the machine's periodic ticks. Charge every
+            // candidate so an ordinary unanchored search cannot bypass the shared execution budget.
+            try step()
+            captures = try matcher.match(at: index)
             if captures != nil { break }
             if isSticky {
                 try setOrThrow(object, "lastIndex", .number(0))

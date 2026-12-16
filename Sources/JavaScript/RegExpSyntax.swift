@@ -142,20 +142,27 @@ final class JSRegExpParser {
     private var hasNamedReferences = false
     private var depth = 0
     private let maximumDepth = 96
+    private let maximumGroups: Int
     /// Whether case is ignored at the current position, which modifier groups change.
     private var ignoresCase: Bool
 
-    private init(_ source: String, _ flags: JSRegExpFlags) {
+    private init(_ source: String, _ flags: JSRegExpFlags, maximumGroups: Int) {
         self.flags = flags
         isUnicode = flags.isUnicode
         isSets = flags.contains(.unicodeSets)
         ignoresCase = flags.contains(.ignoreCase)
+        self.maximumGroups = maximumGroups
         units = isUnicode ? source.unicodeScalars.map(\.value) : source.utf16.map(UInt32.init)
     }
 
-    static func parse(_ source: String, flags: JSRegExpFlags) throws -> JSRegExpPattern {
-        let parser = JSRegExpParser(source, flags)
-        parser.scanGroups()
+    static func parse(
+        _ source: String, flags: JSRegExpFlags, maximumSourceLength: Int, maximumGroups: Int
+    ) throws -> JSRegExpPattern {
+        guard source.utf8.count <= maximumSourceLength else {
+            throw JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")
+        }
+        let parser = JSRegExpParser(source, flags, maximumGroups: maximumGroups)
+        try parser.scanGroups()
         var node = try parser.disjunction()
         guard parser.index == parser.units.count else {
             throw JSSyntaxFailure(
@@ -196,7 +203,7 @@ final class JSRegExpParser {
     }
 
     /// Counts the capturing groups, which decides how `\1` and `\k` read without the `u` flag.
-    private func scanGroups() {
+    private func scanGroups() throws {
         var position = 0
         var inClass = false
         while position < units.count {
@@ -214,15 +221,22 @@ final class JSRegExpParser {
                     if position + 3 < units.count, units[position + 2] == 60, units[position + 3] != 61,
                         units[position + 3] != 33
                     {
-                        totalGroups += 1
+                        try countGroup()
                         hasNamedGroups = true
                     }
                 } else {
-                    totalGroups += 1
+                    try countGroup()
                 }
             }
             position += 1
         }
+    }
+
+    private func countGroup() throws {
+        guard totalGroups < maximumGroups else {
+            throw JSError.budgetExceeded("regular expression has too many capture groups")
+        }
+        totalGroups += 1
     }
 
     // MARK: Disjunction and terms
@@ -377,6 +391,9 @@ final class JSRegExpParser {
     }
 
     private func openGroup(name: String?) throws -> Int {
+        guard groupCount < maximumGroups else {
+            throw JSError.budgetExceeded("regular expression has too many capture groups")
+        }
         groupCount += 1
         groupNames.append(name)
         if let name {
