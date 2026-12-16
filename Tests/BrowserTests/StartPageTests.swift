@@ -487,14 +487,14 @@ extension ViewportTests {
         #expect(window.strip.tabs.count == 3)
     }
 
-    @Test func tabFromTheAddressFieldGoesThroughTheControlsInReadingOrderAndRoundAgain() async throws {
+    @Test func tabFromTheToolbarGoesThroughTheControlsInReadingOrderAndRoundAgain() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
         let start = browser.openTab()
         let window = try #require(start.host as? BrowserWindow)
         let host = try #require(window.window)
         let page = try startPage(of: start)
-        /// Where Tab goes from the address field, then from each control until it comes round.
+        /// Where Tab goes from the toolbar, then from each control until it comes round.
         func visited(backward: Bool = false) throws -> [String] {
             // The controls take the keyboard with full keyboard access; the test does not depend on
             // the system setting.
@@ -503,10 +503,7 @@ extension ViewportTests {
             }
             page.layoutSubtreeIfNeeded()
             window.openLocation(nil)
-            let editor = try #require(host.firstResponder as? NSTextView)
-            editor.doCommand(
-                by: backward ? #selector(NSResponder.insertBacktab(_:)) : #selector(NSResponder.insertTab(_:))
-            )
+            try #require(window.toolbar.onLeave(backward ? .backward : .forward))
             var names: [String] = []
             while let view = host.firstResponder as? NSView, !names.contains(view.accessibilityIdentifier()),
                 names.count < 10
