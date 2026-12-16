@@ -18,6 +18,7 @@ public final class Page {
     private(set) var scripts: ScriptBridge?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
+    package private(set) var console = PageConsole()
     private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
     let authorSheets: DocumentStyleSheets
     public var styles: String { authorSheets.current.text }
@@ -126,6 +127,7 @@ public final class Page {
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
+        console.close()
         scripts?.close()
         scripts = nil
         closeInlineFrames()
@@ -251,6 +253,7 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
+        console = PageConsole()
         framePolicyHeaders = policyHeaders
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
@@ -288,6 +291,7 @@ public final class Page {
             )
             : nil
         scripts = bridge
+        if let bridge { try console.install(in: bridge.context) }
         bridge?.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
         var deferred: [(DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
@@ -743,10 +747,12 @@ public final class Page {
     private func recordRuntimeFailure(_ error: Error) {
         record(.scriptRuntimeFailure)
         let failure = PageDiagnostic.RuntimeFailure(error)
+        console.record(failure)
         if !runtimeFailures.contains(failure) { runtimeFailures.append(failure) }
     }
 
     private func record(_ diagnostic: PageDiagnostic) {
+        if diagnostic != .scriptRuntimeFailure { console.record(diagnostic) }
         // Retain the first occurrence of each category, in encounter order.
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }
