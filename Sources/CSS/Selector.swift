@@ -49,7 +49,7 @@ public struct ElementSelector: Sendable {
     }
 
     public func matches(_ node: Node, scope: Node? = nil) -> Bool {
-        !node.tag.hasPrefix("#") && selectors.contains { $0.matches(node, scope: scope) }
+        node.isElement && selectors.contains { $0.matches(node, scope: scope) }
     }
 }
 
@@ -279,7 +279,7 @@ struct Selector: Sendable {
             return matches(parent, index: index - 1, context: &context)
         case "+", "~":
             guard let i = parent.children.firstIndex(where: { $0 === node }) else { return false }
-            for sibling in parent.children[..<i].reversed() where !sibling.tag.hasPrefix("#") {
+            for sibling in parent.children[..<i].reversed() where sibling.isElement {
                 if matches(sibling, index: index - 1, context: &context) { return true }
                 if component.relation == "+" || context.remaining == 0 { return false }
             }
@@ -304,7 +304,7 @@ struct Selector: Sendable {
         func check(_ node: Node) -> Bool {
             guard context.remaining > 0 else { return false }
             context.remaining -= 1
-            guard !node.tag.hasPrefix("#"), component.matches(node, context: &context) else { return false }
+            guard component.matches(node, context: &context) else { return false }
             return index + 1 == components.count
                 || matchesRelative(to: node, index: index + 1, context: &context)
         }
@@ -316,7 +316,7 @@ struct Selector: Sendable {
             else { return false }
             for sibling in siblings[(position + 1)...] {
                 if check(sibling) { return true }
-                if context.remaining == 0 || (component.relation == "+" && !sibling.tag.hasPrefix("#")) {
+                if context.remaining == 0 || (component.relation == "+" && sibling.isElement) {
                     break
                 }
             }
@@ -365,7 +365,7 @@ private struct Compound: Sendable {
     }
 
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
-        guard !node.tag.hasPrefix("#") else { return false }
+        guard node.isElement else { return false }
         guard !requiresNullNamespace else { return false }
         if let type, type != node.tag { return false }
         if let id, id != node["id"] { return false }
@@ -378,6 +378,29 @@ private struct Compound: Sendable {
             if !condition.matches(node, context: &context) { return false }
         }
         return true
+    }
+}
+
+extension Node {
+    fileprivate func hasSameType(as other: Node) -> Bool {
+        namespace == other.namespace && tag == other.tag
+    }
+
+    /// Selectors §14.3–4 counts inclusive siblings from the requested end.
+    fileprivate func siblingPosition(reversed: Bool, sameType: Bool, limit: Int64) -> Int64? {
+        guard let parent else { return 1 }
+        func position(in siblings: some Sequence<Node>) -> Int64? {
+            var index: Int64 = 1
+            for sibling in siblings {
+                if sibling === self { return index }
+                if sameType ? sibling.hasSameType(as: self) : sibling.isElement {
+                    if index >= limit { return nil }
+                    index += 1
+                }
+            }
+            return nil
+        }
+        return reversed ? position(in: parent.children.reversed()) : position(in: parent.children)
     }
 }
 
@@ -414,16 +437,9 @@ private enum Condition: Sendable {
         case .has(let selectors):
             return selectors.contains { $0.matchesRelative(to: node, context: &context) }
         case .nth(let a, let b, let reversed, let sameType):
-            guard let parent = node.parent else { return false }
-            var count = 0
-            var position = 0
-            for child in parent.children
-            where !child.tag.hasPrefix("#") && (!sameType || child.tag == node.tag) {
-                count += 1
-                if child === node { position = count }
-            }
-            guard position > 0 else { return false }
-            let n = Int64(reversed ? count - position + 1 : position)
+            guard
+                let n = node.siblingPosition(reversed: reversed, sameType: sameType, limit: a <= 0 ? b : .max)
+            else { return false }
             if a == 0 { return n == b }
             let magnitude = a.magnitude
             guard magnitude <= Int64.max.magnitude else { return false }
@@ -439,9 +455,9 @@ private enum Condition: Sendable {
             case "link", "any-link": return (node.tag == "a" || node.tag == "area") && node["href"] != nil
             case "empty": return !node.children.contains { $0.tag != "#comment" }
             case "only-child":
-                return node.parent?.children.allSatisfy { $0 === node || $0.tag.hasPrefix("#") } == true
+                return node.parent?.children.allSatisfy { $0 === node || !$0.isElement } ?? true
             case "only-of-type":
-                return node.parent?.children.allSatisfy { $0 === node || $0.tag != node.tag } == true
+                return node.parent?.children.allSatisfy { $0 === node || !$0.hasSameType(as: node) } ?? true
             case "checked": return node["checked"] != nil || (node.tag == "option" && node["selected"] != nil)
             case "disabled", "enabled":
                 return ["button", "input", "select", "textarea", "option", "optgroup", "fieldset"].contains(

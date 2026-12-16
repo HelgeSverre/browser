@@ -17,6 +17,7 @@ public final class Node: DOMEventTarget {
 
     public let tag: String
     public let namespace: NodeNamespace
+    package let isElement: Bool
     package var attributeList: AttributeList
     public var attributes: [String: String] {
         get { attributeList.values }
@@ -62,6 +63,7 @@ public final class Node: DOMEventTarget {
     ) {
         self.tag = tag
         self.namespace = namespace
+        self.isElement = !tag.hasPrefix("#")
         self.attributeList = attributes
         self.children = []
         self.data = data
