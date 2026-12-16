@@ -31,14 +31,30 @@ package struct DocumentInput: Sendable {
 /// A painted input target translated into the embedding viewport. The owning
 /// document remains an opaque identity to the window process.
 package struct DocumentHitRegion: Sendable {
+    struct Boundary: Sendable {
+        let region: HitRegion
+        let origin: CGPoint
+
+        func contains(_ point: CGPoint) -> Bool {
+            region.contains(CGPoint(x: point.x - origin.x, y: point.y - origin.y))
+        }
+    }
+
     package let documentID: ObjectIdentifier
     package let nodeID: ObjectIdentifier?
     package let focusID: ObjectIdentifier?
     package let rect: CGRect
     package let viewportOrigin: CGPoint
-    package let cursor: String
+    let boundary: Boundary?
+    let containingFrameBoundaries: [Boundary]
 
-    package func contains(_ point: CGPoint) -> Bool { rect.contains(point) }
+    package var cursor: String { boundary?.region.cursor ?? "auto" }
+
+    package func contains(_ point: CGPoint) -> Bool {
+        rect.contains(point)
+            && (boundary?.contains(point) ?? true)
+            && containingFrameBoundaries.allSatisfy { $0.contains(point) }
+    }
 
     package func mouse(_ mouse: MouseEventDetails) -> MouseEventDetails {
         var result = mouse

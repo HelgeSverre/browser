@@ -96,10 +96,27 @@ extension NSEvent {
 }
 
 extension NSCursor {
+    @MainActor private static let invisible = NSCursor(
+        image: NSImage(size: CGSize(width: 1, height: 1), flipped: false) { _ in true },
+        hotSpot: .zero
+    )
+    @MainActor private static let help = symbolCursor("questionmark.circle")
+    @MainActor private static let progress = symbolCursor("cursorarrow.rays")
+    @MainActor private static let wait = symbolCursor("hourglass")
+    @MainActor private static let move = symbolCursor("arrow.up.and.down.and.arrow.left.and.right")
+
+    @MainActor
+    private static func symbolCursor(_ name: String) -> NSCursor {
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
+            return .arrow
+        }
+        return NSCursor(image: image, hotSpot: CGPoint(x: image.size.width / 2, y: image.size.height / 2))
+    }
+
     @MainActor
     static func forCSS(_ value: String?) -> NSCursor {
-        let keyword = value?.split(separator: ",").last?.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch keyword?.lowercased() {
+        switch value {
+        case "none": return .invisible
         case "pointer": return .pointingHand
         case "text": return .iBeam
         case "vertical-text": return .iBeamCursorForVerticalLayout
@@ -110,10 +127,24 @@ extension NSCursor {
         case "copy": return .dragCopy
         case "alias": return .dragLink
         case "context-menu": return .contextualMenu
+        case "help": return .help
+        case "progress": return .progress
+        case "wait": return .wait
+        case "move", "all-scroll": return .move
         case "zoom-in": return .zoomIn
         case "zoom-out": return .zoomOut
-        case "ew-resize", "e-resize", "w-resize", "col-resize": return .columnResize
-        case "ns-resize", "n-resize", "s-resize", "row-resize": return .rowResize
+        case "ew-resize", "col-resize": return .columnResize
+        case "ns-resize", "row-resize": return .rowResize
+        case "e-resize": return .columnResize(directions: .right)
+        case "w-resize": return .columnResize(directions: .left)
+        case "n-resize": return .rowResize(directions: .up)
+        case "s-resize": return .rowResize(directions: .down)
+        case "ne-resize": return .frameResize(position: .topRight, directions: .outward)
+        case "nw-resize": return .frameResize(position: .topLeft, directions: .outward)
+        case "se-resize": return .frameResize(position: .bottomRight, directions: .outward)
+        case "sw-resize": return .frameResize(position: .bottomLeft, directions: .outward)
+        case "nesw-resize": return .frameResize(position: .topRight, directions: .all)
+        case "nwse-resize": return .frameResize(position: .topLeft, directions: .all)
         default: return .arrow
         }
     }
