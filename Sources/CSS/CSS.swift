@@ -127,38 +127,16 @@ public struct StyleSheet: Sendable {
         for (name, choices) in candidates {
             guard let winner = choices.max(by: { $0.precedes($1) }) else { continue }
             let keyword = winner.declaration.value.lowercased()
-            if name.hasPrefix("--"), let registration = registeredProperties[name] {
-                switch keyword {
-                case "inherit":
-                    setCustomProperty(name, to: parent[name] ?? registration.initialValue, in: &result)
-                case "initial":
-                    setCustomProperty(name, to: registration.initialValue, in: &result)
-                case "unset":
-                    let value =
-                        registration.inherits
-                        ? parent[name] ?? registration.initialValue : registration.initialValue
-                    setCustomProperty(name, to: value, in: &result)
-                default:
-                    result[name] = winner.declaration.value
-                    if keyword.contains("var(") { deferred.append(winner.declaration) }
-                }
-                continue
-            }
             switch keyword {
             case "inherit":
-                if let inherited = parent[name] {
-                    result[name] = inherited
-                } else {
-                    result.removeValue(forKey: name)
-                }
+                result[name] = parent[name] ?? registeredProperties[name]?.initialValue
             case "initial":
-                result.removeValue(forKey: name)
+                result[name] = registeredProperties[name]?.initialValue
             case "unset":
-                if name.hasPrefix("--") || inheritedProperties.contains(name), let inherited = parent[name] {
-                    result[name] = inherited
-                } else {
-                    result.removeValue(forKey: name)
-                }
+                let registration = registeredProperties[name]
+                let inherits =
+                    registration?.inherits ?? (name.hasPrefix("--") || inheritedProperties.contains(name))
+                result[name] = (inherits ? parent[name] : nil) ?? registration?.initialValue
             default:
                 result[name] = winner.declaration.value
                 if keyword.contains("var(") { deferred.append(winner.declaration) }
@@ -247,14 +225,6 @@ public struct StyleSheet: Sendable {
         }
         keys.append("t:\(node.tag.lowercased())")
         return keys.flatMap { rulesByKey[$0] ?? [] }.sorted { $0.sourceOrder < $1.sourceOrder }
-    }
-}
-
-private func setCustomProperty(_ name: String, to value: String?, in values: inout [String: String]) {
-    if let value {
-        values[name] = value
-    } else {
-        values.removeValue(forKey: name)
     }
 }
 
