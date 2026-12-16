@@ -379,7 +379,18 @@ public final class Page {
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
         if let input {
-            guard input.documentID == ObjectIdentifier(document) else { return nil }
+            guard input.documentID == ObjectIdentifier(document) else {
+                for child in inlineFrames.values {
+                    if let update = try await child.page.runDueTask(
+                        session: session,
+                        input: input,
+                        isolation: isolation
+                    ) {
+                        return update
+                    }
+                }
+                return nil
+            }
         } else if scripts?.hasDueTask != true {
             return nil
         }

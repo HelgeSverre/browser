@@ -162,7 +162,9 @@ extension Engine {
             }
             let content = box.contentBox(in: local)
             if box.node.tag == "iframe", !box.isGenerated {
-                result.embeddedViewports[ObjectIdentifier(box.node)] = space.map(content)
+                let id = ObjectIdentifier(box.node)
+                result.embeddedViewports[id] = space.map(content)
+                result.embeddedViewportOrder.append(id)
             }
             let origin = space.map(content).origin
             let clip = box.clipsContents || box.isReplaced && radii != .zero

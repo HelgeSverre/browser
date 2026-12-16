@@ -18,8 +18,11 @@ struct Frame: Sendable {
     let links: [LinkRegion]
     let focusTargets: [FocusTarget]
     let programmaticFocusTargets: [FocusTarget]
+    let focusDocuments: [ObjectIdentifier: ObjectIdentifier]
     let overridesNativeFocus: Set<ObjectIdentifier>
     let hitRegions: [HitRegion]
+    let inputRegions: [DocumentHitRegion]
+    let documentViewports: [DocumentViewport]
     let documentID: ObjectIdentifier
     let hasScripts: Bool
     let focus: FocusChange?
@@ -100,6 +103,10 @@ actor Content {
         return update
     }
 
+    func scrollInlineDocument(_ documentID: ObjectIdentifier, by delta: Double) -> Bool {
+        page?.scrollInlineDocument(documentID, by: delta) ?? false
+    }
+
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
         try Task.checkCancellation()
         guard let page else { return nil }
@@ -118,6 +125,12 @@ actor Content {
         let offset = range.clamped(desired)
         pendingFragment = nil
         let result = layout.paint(scroll: offset)
+        let focusTargets = page.compositedFocusTargets(in: result)
+        let focusDocuments = Dictionary(
+            uniqueKeysWithValues: focusTargets.programmatic.compactMap { target in
+                page.documentID(forFocusTarget: target.id).map { (target.id, $0) }
+            }
+        )
         let image: CGImage?
         if let target {
             let gpu = try renderer ?? MetalRenderer(displaying: target)
@@ -132,10 +145,13 @@ actor Content {
         return Frame(
             image: image,
             links: result.links,
-            focusTargets: result.focusTargets,
-            programmaticFocusTargets: result.programmaticFocusTargets,
+            focusTargets: focusTargets.focus,
+            programmaticFocusTargets: focusTargets.programmatic,
+            focusDocuments: focusDocuments,
             overridesNativeFocus: result.overridesNativeFocus,
             hitRegions: result.hitRegions,
+            inputRegions: page.inputRegions(in: result),
+            documentViewports: page.documentViewports(in: result),
             documentID: ObjectIdentifier(page.document),
             hasScripts: page.hasScripts,
             focus: page.takeFocusChange(),
@@ -189,10 +205,13 @@ final class Viewport: NSView {
     private var active: FrameRequest?
     private var scroll = 0.0
     private(set) var focusedTargetID: ObjectIdentifier?
+    private var focusedDocumentID: ObjectIdentifier?
     private var focusVisible = false
     private var revealFocus = false
     private var pointer: MouseEventDetails?
     private var hoveredTargetID: ObjectIdentifier?
+    private var pressedDocumentID: ObjectIdentifier?
+    private var pressedViewportOrigin = CGPoint.zero
     private var retargetedPointer = false
     private var hasPage = false
 
@@ -249,6 +268,8 @@ final class Viewport: NSView {
         scroller.synchronize(in: bounds, range: scrollRange, offset: 0)
         clearFocus()
         hoveredTargetID = nil
+        pressedDocumentID = nil
+        pressedViewportOrigin = .zero
         pointer = nil
         retargetedPointer = false
     }
@@ -292,7 +313,7 @@ final class Viewport: NSView {
                     guard !Task.isCancelled else { return }
                     guard let update else { continue }
                     if let change = update.focus, !inputs.contains(where: \.changesFocus) {
-                        applyFocus(change)
+                        applyFocus(change, documentID: event?.input.documentID)
                         if !update.needsLayout, let frame = frameData { updateFocusOverlay(in: frame) }
                     }
                     if update.needsLayout {
@@ -376,17 +397,31 @@ final class Viewport: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        scroll(by: -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 28))
+        let delta = -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 28)
+        let point = convert(event.locationInWindow, from: nil)
+        guard let viewport = frameData?.viewport(at: point) else {
+            scroll(by: delta)
+            return
+        }
+        Task { [weak self, content] in
+            guard let self else { return }
+            if await content.scrollInlineDocument(viewport.documentID, by: delta) {
+                self.requestFrame()
+            } else {
+                self.scroll(by: delta)
+            }
+        }
     }
 
     private func enqueue(
         _ action: DocumentInput.Action,
+        documentID: ObjectIdentifier? = nil,
         key: NSEvent? = nil,
         disposition: LinkDisposition? = nil
     ) {
         guard hasPage, !inputPaused, let frame = frameData else { return }
         let event = ViewportInput(
-            input: DocumentInput(documentID: frame.documentID, action: action),
+            input: DocumentInput(documentID: documentID ?? frame.documentID, action: action),
             key: key,
             disposition: disposition
         )
@@ -414,7 +449,17 @@ final class Viewport: NSView {
         mouse.buttons = 0
         pointer = nil
         hoveredTargetID = nil
-        enqueue(.pointer(.cancel, target: nil, focus: nil, mouse: mouse))
+        enqueue(
+            .pointer(
+                .cancel,
+                target: nil,
+                focus: nil,
+                mouse: translatedMouse(mouse, in: pressedViewportOrigin)
+            ),
+            documentID: pressedDocumentID
+        )
+        pressedDocumentID = nil
+        pressedViewportOrigin = .zero
     }
 
     func windowDidBecomeKey() {
@@ -478,6 +523,22 @@ final class Viewport: NSView {
         retargetedPointer = false
         guard let frame = frameData else { return }
         let hit = pointer == nil ? nil : frame.hit(at: point)
+        let hitDocumentID = hit?.documentID ?? frame.documentID
+        if phase == .down {
+            pressedDocumentID = hitDocumentID
+            pressedViewportOrigin = hit?.viewportOrigin ?? .zero
+        }
+        let documentID: ObjectIdentifier?
+        switch phase {
+        case .up, .cancel: documentID = pressedDocumentID ?? hitDocumentID
+        default: documentID = hitDocumentID
+        }
+        let target = documentID == hitDocumentID ? hit?.nodeID : nil
+        let focus = documentID == hitDocumentID ? hit?.focusID : nil
+        let routedMouse =
+            documentID == hitDocumentID
+            ? hit.map { $0.mouse(mouse) } ?? mouse
+            : translatedMouse(mouse, in: pressedViewportOrigin)
         if pointer != nil { NSCursor.forCSS(hit?.cursor).set() }
         if phase == .move, !frame.hasScripts, hoveredTargetID == hit?.nodeID { return }
         hoveredTargetID = hit?.nodeID
@@ -485,9 +546,19 @@ final class Viewport: NSView {
             mouse.modifiers.metaKey || mouse.button == 1
             ? (mouse.modifiers.shiftKey ? .newTab : .backgroundTab) : nil
         enqueue(
-            .pointer(phase, target: hit?.nodeID, focus: hit?.focusID, mouse: mouse),
+            .pointer(
+                phase,
+                target: target,
+                focus: focus,
+                mouse: routedMouse
+            ),
+            documentID: documentID,
             disposition: disposition
         )
+        if phase == .up || phase == .cancel {
+            pressedDocumentID = nil
+            pressedViewportOrigin = .zero
+        }
     }
 
     private func updatePointer(in frame: Frame, previous: FrameRequest?) {
@@ -503,7 +574,23 @@ final class Viewport: NSView {
         guard !retargetedPointer, hit?.nodeID != hoveredTargetID else { return }
         hoveredTargetID = hit?.nodeID
         retargetedPointer = true
-        enqueue(.pointer(.boundary, target: hit?.nodeID, focus: nil, mouse: pointer))
+        enqueue(
+            .pointer(
+                .boundary,
+                target: hit?.nodeID,
+                focus: nil,
+                mouse: hit.map { $0.mouse(pointer) } ?? pointer
+            ),
+            documentID: hit?.documentID
+        )
+    }
+
+    private func translatedMouse(_ mouse: MouseEventDetails, in viewportOrigin: CGPoint) -> MouseEventDetails
+    {
+        var result = mouse
+        result.clientX -= viewportOrigin.x
+        result.clientY -= viewportOrigin.y
+        return result
     }
 
     private func followLink(_ href: String, target: String?, disposition: LinkDisposition?) {
@@ -640,15 +727,17 @@ final class Viewport: NSView {
     }
 
     private func clearFocus() {
-        if focusedTargetID != nil { enqueue(.focus(nil)) }
+        if focusedTargetID != nil { enqueue(.focus(nil), documentID: focusedDocumentID) }
         focusedTargetID = nil
+        focusedDocumentID = nil
         focusVisible = false
         revealFocus = false
         focusOverlay.isHidden = true
     }
 
-    private func applyFocus(_ change: FocusChange) {
+    private func applyFocus(_ change: FocusChange, documentID: ObjectIdentifier? = nil) {
         focusedTargetID = change.id
+        focusedDocumentID = documentID
         focusVisible = change.visible
         revealFocus = !change.preventScroll
     }
@@ -667,10 +756,11 @@ final class Viewport: NSView {
             return
         }
         focusedTargetID = target.id
+        focusedDocumentID = frame.documentID(forFocusTarget: target.id)
         focusVisible = true
         revealFocus = true
         updateFocusOverlay(in: frame)
-        enqueue(.focus(target.id))
+        enqueue(.focus(target.id), documentID: focusedDocumentID)
     }
 
     private func updateFocusOverlay(in frame: Frame) {
