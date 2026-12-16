@@ -65,6 +65,7 @@ final class JSInterpreter {
     let realm = JSRealm()
     var stepsRemaining = 0
     var interruptionRequested: (@Sendable () -> Bool)?
+    var redactThrownValues = false
     var activations = 0
     private var stackLimit = JSStackLimit()
     var callDepth = 0
@@ -181,6 +182,7 @@ final class JSInterpreter {
 
     func makeError(_ type: String, _ message: String) -> JSObject {
         let error = makeObject(prototype: nativeErrorPrototypes[type] ?? errorPrototype, kind: .error)
+        error.nativeError = JSObject.NativeError(rawValue: type)
         error.defineOwn("message", .hidden(.string(message)))
         return error
     }
@@ -293,6 +295,17 @@ final class JSInterpreter {
     func hostError(for error: Error) -> Error {
         if let failure = error as? JSSyntaxFailure { return JSError.syntax(failure.message) }
         guard let thrown = error as? JSThrow else { return error }
+        if redactThrownValues {
+            // No conversion, reflection, or prototype lookup on an uncaught value.
+            guard case .object(let object) = thrown.value else { return JSError.host("") }
+            switch object.nativeError {
+            case .syntax: return JSError.syntax("")
+            case .reference: return JSError.reference("")
+            case .type: return JSError.type("")
+            case .range: return JSError.range("")
+            case nil: return JSError.host("")
+            }
+        }
         if case .object(let object) = thrown.value, object.kind == .error,
             case .string(let name)? = try? get(object, "name"),
             case .string(let message)? = try? get(object, "message")

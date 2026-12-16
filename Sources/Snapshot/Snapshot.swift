@@ -50,7 +50,7 @@ enum Snapshot {
             scripting: options.scripts,
             viewportWidth: Double(options.width)
         )
-        if options.diagnostics, let summary = page.diagnosticSummary { write(summary + "\n") }
+        if options.diagnostics, let summary = page.detailedDiagnosticSummary { write(summary + "\n") }
         let viewport = CGSize(width: options.width, height: options.height)
         let scrollbarStyle: ScrollbarStyle = options.classicScrollbars ? .classic : .overlay
         let result: LayoutResult

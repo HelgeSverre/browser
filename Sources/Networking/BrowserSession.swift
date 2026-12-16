@@ -163,14 +163,19 @@ public actor BrowserSession {
     public func fetch(
         _ url: URL,
         topLevel: URL? = nil,
-        requestPolicy: ResourceRequestPolicy? = nil
+        requestPolicy: ResourceRequestPolicy? = nil,
+        referrer: URL? = nil,
+        referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin,
+        secureContext: URL? = nil
     ) async throws -> Response {
         try await request(
             url,
             site: topLevel ?? url,
+            secureContext: secureContext ?? topLevel,
             initialContext: .sameSite,
             kind: topLevel == nil ? .navigation : .subresource,
-            requestPolicy: requestPolicy
+            requestPolicy: requestPolicy,
+            referrer: referrer.map { RequestReferrer($0, policy: referrerPolicy) }
         )
     }
 
@@ -189,6 +194,7 @@ public actor BrowserSession {
         return try await request(
             url,
             site: provenance.site,
+            secureContext: nil,
             initialContext: provenance.context,
             kind: .navigation,
             requestPolicy: requestPolicy
@@ -218,13 +224,14 @@ public actor BrowserSession {
         _ url: URL,
         from owner: URL,
         credentials: ScriptCredentials,
-        referrer: ScriptReferrer?,
+        referrer: RequestReferrer?,
         requestPolicy: ResourceRequestPolicy?,
         opaqueImport: Bool = false
     ) async throws -> Response {
         try await request(
             url,
             site: owner,
+            secureContext: owner,
             initialContext: .sameSite,
             kind: .subresource,
             requestPolicy: requestPolicy,
@@ -237,15 +244,16 @@ public actor BrowserSession {
     private func request(
         _ url: URL,
         site: URL?,
+        secureContext: URL?,
         initialContext: CookieContext,
         kind: RequestKind,
         requestPolicy: ResourceRequestPolicy?,
         script: ScriptRequest? = nil,
-        referrer: ScriptReferrer? = nil,
+        referrer: RequestReferrer? = nil,
         opaqueImport: Bool = false
     ) async throws -> Response {
         let cookieSite = site.flatMap(schemefulSite)
-        let requiresHTTPS = kind == .subresource && site?.scheme?.lowercased() == "https"
+        let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
         var current = url
         var cookieContext = initialContext
         var redirects = 0
@@ -285,7 +293,6 @@ public actor BrowserSession {
             var fields = responseHeaders(http)
             let cookies = fields.removeValue(forKey: "set-cookie") ?? []
             fields.removeValue(forKey: "set-cookie2")
-            if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
             var response = Response(
                 data: data,
                 url: current,
@@ -295,6 +302,7 @@ public actor BrowserSession {
                 navigationContext: cookieContext.navigationContext
             )
             guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
+            if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
             if let script, !opaqueImport {
                 response.headers = try script.exposedHeaders(fields)
                 response.isCORS = script.originHeader != nil

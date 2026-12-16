@@ -66,7 +66,7 @@ struct Resources: Sendable {
             request.url,
             kind: .module(parent.credentials),
             policy: policy,
-            referrer: ScriptReferrer(parent.base, policy: parent.policy)
+            referrer: RequestReferrer(parent.base, policy: parent.policy)
         )
     }
 
@@ -74,7 +74,7 @@ struct Resources: Sendable {
         _ url: URL,
         kind: ScriptKind,
         policy: ScriptPolicy,
-        referrer: ScriptReferrer? = nil
+        referrer: RequestReferrer? = nil
     ) async throws -> Response {
         let boundary = policy.externalScriptRequestPolicy(for: kind)
         guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
@@ -91,7 +91,7 @@ struct Resources: Sendable {
         _ url: URL,
         policy: ResourceRequestPolicy? = nil,
         credentials: ScriptCredentials? = nil,
-        referrer: ScriptReferrer? = nil
+        referrer: RequestReferrer? = nil
     ) async throws -> Response {
         let response: Response
         if let credentials, !base.isFileURL {

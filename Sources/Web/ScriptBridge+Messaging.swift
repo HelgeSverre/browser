@@ -43,20 +43,7 @@ final class ScriptMessageQueue {
         let sourceOrigin: HTTPOrigin?
     }
 
-    private struct MessageEvent {
-        let data: JSValue
-        let origin: String
-        let source: JSObject
-    }
-
     private var pending: [Pending] = []
-    private var events: [ObjectIdentifier: MessageEvent] = [:]
-
-    let prototype: JSObject
-
-    init(context: JSContext) {
-        prototype = context.installHostInterface("MessageEvent")
-    }
 
     var hasPending: Bool { !pending.isEmpty }
 
@@ -78,7 +65,7 @@ final class ScriptMessageQueue {
 
     func deliver(
         in context: JSContext,
-        target: DOMEventTarget,
+        events: EventInterfaces,
         source: JSObject,
         at url: URL
     ) throws {
@@ -91,21 +78,15 @@ final class ScriptMessageQueue {
             return
         }
         let event = DOMEvent(type: "message")
-        events[ObjectIdentifier(event)] = MessageEvent(data: data, origin: pending.origin, source: source)
-        defer { events.removeValue(forKey: ObjectIdentifier(event)) }
-        try target.dispatchEvent(event)
-    }
-
-    func installProperties(on object: JSObject, for event: DOMEvent) {
-        guard let message = events[ObjectIdentifier(event)] else { return }
-        object.defineAccessor("data", getter: { message.data })
-        object.defineAccessor("origin", getter: { .string(message.origin) })
-        object.defineAccessor("source", getter: { .object(message.source) })
+        try events.dispatchMessage(event, on: source) { object in
+            object.defineAccessor("data", getter: { data })
+            object.defineAccessor("origin", getter: { .string(pending.origin) })
+            object.defineAccessor("source", getter: { .object(source) })
+        }
     }
 
     func cancelAll() {
         pending.removeAll()
-        events.removeAll()
     }
 }
 
@@ -172,7 +153,4 @@ extension ScriptBridge {
         eventListeners.installHandler("message", on: window, target: windowTarget)
     }
 
-    func installMessageEventProperties(on object: JSObject, for event: DOMEvent) {
-        messages.installProperties(on: object, for: event)
-    }
 }

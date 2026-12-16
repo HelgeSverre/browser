@@ -43,6 +43,16 @@ package final class JSHostInterface {
 }
 
 extension JSContext {
+    /// Web IDL LegacyUnforgeable attributes use the same accessor on every instance.
+    package func unforgeableGetter(
+        _ name: String,
+        _ body: @escaping (JSValue) throws -> JSValue
+    ) -> (JSObject) -> Void {
+        let getter = interpreter.makeBuiltin("get \(name)", 0) { _, receiver, _, _ in try body(receiver) }
+        let property = JSProperty(slot: .accessor(getter: getter, setter: nil), configurable: false)
+        return { $0.defineOwn(name, property) }
+    }
+
     /// Register a host interface whose instances are supplied by the embedder.
     /// Its intrinsic prototype remains valid if script replaces the global.
     package func installHostInterface(
@@ -76,13 +86,14 @@ extension JSContext {
     package func installHostInterface(
         _ name: String,
         length: Int,
+        inheriting parent: JSObject? = nil,
         on namespace: JSObject? = nil,
         tag: String? = nil,
         initialize: @escaping (JSObject, [JSValue]) throws -> Void
     ) -> JSHostInterface {
-        let prototype = interpreter.makeObject(prototype: interpreter.objectPrototype)
+        let prototype = interpreter.makeObject(prototype: parent ?? interpreter.objectPrototype)
         interpreter.defineTag(prototype, tag ?? name)
-        interpreter.constructor(name, length, prototype: prototype, on: namespace) {
+        let constructor = interpreter.constructor(name, length, prototype: prototype, on: namespace) {
             interpreter,
             _,
             arguments,
@@ -98,6 +109,9 @@ extension JSContext {
                 },
                 arguments: arguments
             )
+        }
+        if case .object(let inherited) = parent?["constructor"] {
+            constructor.prototype = inherited
         }
         return JSHostInterface(prototype: prototype, interpreter: interpreter)
     }
@@ -157,4 +171,22 @@ extension JSContext {
         return interpreter.makeObject()
     }
 
+}
+
+/// A script value held privately by a host wrapper. Like a private field,
+/// the reference participates in cycle collection even when it points back to the wrapper.
+package struct JSHostSlot {
+    private let key: JSPrivateName
+
+    package init(_ name: String) {
+        key = JSPrivateName(name)
+    }
+
+    package subscript(_ object: JSObject) -> JSValue? {
+        get {
+            guard case .data(let value) = object.privateElements[key]?.slot else { return nil }
+            return value
+        }
+        nonmutating set { object.privateElements[key] = newValue.map(JSProperty.constant) }
+    }
 }

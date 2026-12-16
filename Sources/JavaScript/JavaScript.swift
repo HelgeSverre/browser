@@ -149,6 +149,13 @@ public final class JSContext {
         self.interpreter = JSInterpreter(limits: limits)
     }
 
+    /// Embedders that only need exception classes can avoid evaluating any
+    /// script to describe a thrown value at the host boundary.
+    package convenience init(limits: JSExecutionLimits, redactThrownValues: Bool) {
+        self.init(limits: limits)
+        interpreter.redactThrownValues = redactThrownValues
+    }
+
     /// Evaluates a script using the context's persistent global scope.
     @discardableResult
     public func evaluate(_ source: String) throws -> JSValue {

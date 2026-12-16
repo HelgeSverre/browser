@@ -152,6 +152,15 @@ public final class JSObject: CustomStringConvertible {
     }
 
     var kind: Kind
+    /// Assigned by native constructors. A script can change both the prototype
+    /// and the name of an error without changing its original class.
+    enum NativeError: String {
+        case syntax = "SyntaxError"
+        case reference = "ReferenceError"
+        case type = "TypeError"
+        case range = "RangeError"
+    }
+    var nativeError: NativeError?
     var realm: JSRealm?
     var prototype: JSObject?
     private var hostProperties: HostProperties?

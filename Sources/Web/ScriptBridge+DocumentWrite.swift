@@ -4,20 +4,22 @@ import HTML
 import JavaScript
 import Networking
 
-extension ScriptBridge {
-    func applyParserPolicy(_ node: Node) {
+extension ScriptPolicy {
+    mutating func applyParserPolicy(_ node: Node) {
         if node["name"]?.lowercased() == "referrer", let content = node["content"],
             let referrer = ReferrerPolicy(rawValue: content.trimmingCharacters(in: .whitespaces).lowercased())
         {
-            policy.referrerPolicy = referrer
+            referrerPolicy = referrer
         }
         if node.parent?.tag == "head", node["http-equiv"]?.lowercased() == "content-security-policy",
             let content = node["content"]
         {
-            policy.enforce(meta: content)
+            enforce(meta: content)
         }
     }
+}
 
+extension ScriptBridge {
     func installDocumentWrites(on documentObject: JSObject) {
         for (name, lineFeed) in [("write", false), ("writeln", true)] {
             documentObject.defineHostFunction(name) { [weak self] arguments in

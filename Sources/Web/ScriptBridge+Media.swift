@@ -6,10 +6,11 @@ final class ScriptMediaQueryList {
     let query: MediaQuery
     let media: String
     let target = DOMEventTarget()
-    let object = JSObject()
+    let object: JSObject
     private(set) var matches: Bool
 
-    init(source: String, viewportWidth: Double) {
+    init(source: String, viewportWidth: Double, object: JSObject) {
+        self.object = object
         media = source.trimmingCharacters(in: .whitespacesAndNewlines)
         query = MediaQuery(source)
         matches = query.matches(viewportWidth: viewportWidth)
@@ -24,13 +25,18 @@ final class ScriptMediaQueryList {
 
 extension ScriptBridge {
     func installMediaQueries() {
+        let prototype = context.installHostInterface("MediaQueryList", inheriting: events.targetPrototype)
         window.defineHostFunction("matchMedia") { [weak self] arguments in
             guard let self else { return .undefined }
             let source = try context.string(arguments.first ?? .undefined)
-            let list = ScriptMediaQueryList(source: source, viewportWidth: viewportWidth)
+            let list = ScriptMediaQueryList(
+                source: source,
+                viewportWidth: viewportWidth,
+                object: context.makeHostObject(prototype: prototype)
+            )
             appendMediaQueryList(list)
             register(list.object, for: list.target)
-            eventListeners.install(on: list.object, target: list.target)
+            list.object.hostState = list.target
             eventListeners.installHandler("change", on: list.object, target: list.target)
             list.object.defineAccessor("media", getter: { [weak list] in .string(list?.media ?? "") })
             list.object.defineAccessor("matches", getter: { [weak list] in .boolean(list?.matches ?? false) })

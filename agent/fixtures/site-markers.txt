@@ -3,6 +3,7 @@ helgesverre
 helge sverre
 crescat
 hubspot
+jt4000
 sema-lang
 sema.run
 acidtests.org

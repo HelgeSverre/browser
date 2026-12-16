@@ -10,7 +10,7 @@ final class ScriptFetches {
         let id: Int
         let url: URL
         let client: URL
-        let referrer: ScriptReferrer?
+        let referrer: RequestReferrer?
         let credentials: ScriptCredentials
         let policy: ResourceRequestPolicy
     }
@@ -67,7 +67,7 @@ final class ScriptFetches {
         _ promise: JSHostPromise,
         url: URL,
         client: URL,
-        referrer: ScriptReferrer?,
+        referrer: RequestReferrer?,
         credentials: ScriptCredentials,
         policy: ResourceRequestPolicy
     ) throws {

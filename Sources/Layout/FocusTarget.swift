@@ -31,14 +31,31 @@ public struct FocusTarget: Sendable, Identifiable, Equatable {
 /// Retain only curved boundaries in addition to the rectangular intersection.
 struct HitClip: Sendable {
     var bounds: CGRect
-    var curves: [(rect: CGRect, radii: CornerRadii)] = []
+    private var curves: [RoundedHitBoundary] = []
+
+    init(bounds: CGRect) { self.bounds = bounds }
 
     func intersecting(_ rect: CGRect, radii: CornerRadii) -> Self {
         var result = self
         result.bounds = bounds.intersection(rect)
-        if radii != .zero, !result.bounds.isEmpty { result.curves.append((rect, radii)) }
+        if radii != .zero, !result.bounds.isEmpty {
+            result.curves.append(RoundedHitBoundary(rect: rect, radii: radii))
+        }
         return result
     }
+
+    func contains(_ point: CGPoint) -> Bool {
+        bounds.contains(point) && curves.allSatisfy { $0.contains(point) }
+    }
+}
+
+private struct RoundedHitBoundary: @unchecked Sendable {
+    // The path is created here and only exposed through read-only hit testing.
+    private let path: CGPath
+
+    init(rect: CGRect, radii: CornerRadii) { path = radii.path(in: rect) }
+
+    func contains(_ point: CGPoint) -> Bool { path.contains(point) }
 }
 
 /// A painted element area used for pointer targeting.
@@ -47,13 +64,12 @@ package struct HitRegion: Sendable {
     let clip: HitClip
     package var rect: CGRect { clip.bounds }
 
-    package func contains(_ point: CGPoint) -> Bool {
-        rect.contains(point) && clip.curves.allSatisfy { $0.radii.path(in: $0.rect).contains(point) }
-    }
+    package func contains(_ point: CGPoint) -> Bool { clip.contains(point) }
 
     package let linkID: ObjectIdentifier?
     package let focusID: ObjectIdentifier?
     package let cursor: String
+    package let containsEmbeddedContent: Bool
 }
 
 /// Keep inline fragments associated with the element that owns them, even
@@ -82,6 +98,8 @@ struct InteractionGeometry {
         let clip: HitClip
         let cursor: String
         let pointerEvents: String
+        let selectableText: Bool?
+        let containsEmbeddedContent: Bool
     }
 
     private var fragments: [ObjectIdentifier: [CGRect]] = [:]
@@ -131,12 +149,23 @@ struct InteractionGeometry {
         clippingTo clip: HitClip,
         radii: CornerRadii = .zero,
         cursor: String,
-        pointerEvents: String
+        pointerEvents: String,
+        selectableText: Bool? = nil,
+        containsEmbeddedContent: Bool = false
     ) {
         guard !node.tag.hasPrefix("#") else { return }
         let region = clip.intersecting(bounds, radii: radii)
         guard !region.bounds.isEmpty else { return }
-        hits.append(RecordedHit(node: node, clip: region, cursor: cursor, pointerEvents: pointerEvents))
+        hits.append(
+            RecordedHit(
+                node: node,
+                clip: region,
+                cursor: cursor,
+                pointerEvents: pointerEvents,
+                selectableText: selectableText,
+                containsEmbeddedContent: containsEmbeddedContent
+            )
+        )
     }
 
     func apply(to result: inout LayoutResult, candidates: [Node]) {
@@ -167,17 +196,32 @@ struct InteractionGeometry {
         }
         result.hitRegions = hits.compactMap { hit in
             let id = ObjectIdentifier(hit.node)
-            let style = styles[id]
+            // Inline text has the computed style of its originating box, which
+            // may differ from the element when the text belongs to a pseudo-element.
+            let style = hit.selectableText == nil ? styles[id] : nil
             guard !isHidden(hit.node), (style?.pointerEvents ?? hit.pointerEvents).lowercased() != "none"
             else { return nil }
             guard let action = action(for: hit.node) else { return nil }
-            let cursor = style?.cursor ?? hit.cursor
+            let value = style?.cursor ?? hit.cursor
+            let start = value.lastIndex(of: ",").map { value.index(after: $0) } ?? value.startIndex
+            let fallback = value[start...].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let cursor =
+                if !fallback.isEmpty, fallback != "auto" {
+                    fallback
+                } else if action.linkID != nil {
+                    "pointer"
+                } else if hit.selectableText == true {
+                    "text"
+                } else {
+                    "auto"
+                }
             return HitRegion(
                 nodeID: id,
                 clip: hit.clip,
                 linkID: action.linkID,
                 focusID: action.focusID,
-                cursor: cursor.isEmpty ? (action.linkID == nil ? "auto" : "pointer") : cursor
+                cursor: cursor,
+                containsEmbeddedContent: hit.containsEmbeddedContent
             )
         }
         // HTML §6.6.3. Positive tabindex groups come before ordinarily

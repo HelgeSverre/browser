@@ -877,12 +877,101 @@ import Web
         #expect(invalid.diagnostics == [.resourceLoadFailure])
     }
 
+    @Test func consoleWorksBeforeSubscriptionAndAcrossCallbacks() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>start</title>
+                <script>
+                  console.info('ready', 2);
+                  setTimeout(() => { console.warn('later'); document.title += '!'; }, 0);
+                  missingCall();
+                </script>
+                <script>console.log('continued'); document.title += 'ed';</script>
+                <script>let malformed = ;</script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "started")
+        let console = page.console
+        var first = console.updates().makeAsyncIterator()
+        var second = console.updates().makeAsyncIterator()
+        #expect(await first.next() != nil)
+        let startup = console.snapshot
+        #expect(startup.map(\.text) == ["ready 2", "ReferenceError", "continued", "Script syntax failure"])
+        #expect(startup.map(\.origin) == [.console, .exception, .console, .diagnostic])
+        #expect(startup.map(\.level) == [.info, .error, .log, .error])
+        console.clear()
+        #expect(console.snapshot.isEmpty)
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "started!")
+        #expect(await first.next() != nil)
+        let later = try #require(console.snapshot.first)
+        #expect(later.level == .warn && later.text == "later")
+        let last = try #require(startup.last)
+        #expect(later.id > last.id)
+        try await page.prepare(session: session)
+        #expect(page.console !== console)
+        #expect(console.snapshot.isEmpty)
+        #expect(await first.next() == nil)
+        // A late reader receives one buffered signal, even after multiple changes.
+        #expect(await second.next() != nil)
+        #expect(await second.next() == nil)
+    }
+
+    @Test func consoleDoesNotInspectObjectsOrMixDocuments() async throws {
+        let page = Page(
+            html: """
+                <title>safe</title><script>
+                  function trap() { document.title = 'read'; throw 1; }
+                  console.info('old');
+                  console.clear();
+                  console.log();
+                  console.assert(true, 'ignored');
+                  console.assert(false, 'failed', 5);
+                  console.debug({ get name() { trap(); }, toString: trap }, new Proxy({}, { get: trap }));
+                  console.error(null, undefined, true);
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        #expect(page.title == "safe")
+        #expect(page.diagnostics.isEmpty)
+        let entries = page.console.snapshot
+        #expect(entries.map(\.level) == [.error, .debug, .error])
+        #expect(
+            entries.map(\.text) == ["Assertion failed: failed 5", "[Object] [Object]", "null undefined true"]
+        )
+
+        let another = Page(
+            html: """
+                <script>
+                  for (let i = 0; i < 256; i++) console.log(i);
+                  console.log('a'.repeat(2047) + '🌿', 'tail');
+                </script>
+                """,
+            url: origin
+        )
+        try await another.prepare(session: session)
+        let recent = another.console.snapshot
+        #expect(recent.count == 256)
+        #expect(recent.first?.text == "1")
+        #expect(recent.last?.text == String(repeating: "a", count: 2047))
+        #expect(page.console.snapshot == entries)
+    }
+
     @Test func diagnosticsUseRedactedCategoriesAndAllowLaterScripts() async throws {
         let page = Page(
             html: """
                 <script type='module'>import 'missing-module'; document.title='unreachable'</script>
                 <script>let malformed = ;</script>
                 <script>missingCall()</script>
+                <script>null.privateProperty</script>
+                <script>throw {name: "RangeError", message: "secret"}</script>
+                <script>missingAgain()</script>
                 <script type=" TEXT/JAVASCRIPT ">document.title='finished'</script>
                 """,
             url: URL(string: "https://user:secret@example.org/path?token=value#private")!
@@ -890,10 +979,45 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "finished")
         #expect(page.diagnostics == [.scriptSyntaxFailure, .scriptRuntimeFailure, .resourceLoadFailure])
-        let summary = try #require(page.diagnosticSummary)
-        #expect(!summary.contains("secret"))
-        #expect(!summary.contains("token"))
-        #expect(!summary.contains("malformed"))
+        #expect(
+            page.diagnosticSummary == "Script syntax failure, Script runtime failure, Resource load failure"
+        )
+        #expect(
+            page.detailedDiagnosticSummary
+                == "Script syntax failure, Script runtime failure (ReferenceError, TypeError, other exception), Resource load failure"
+        )
+    }
+
+    @Test func uncaughtExceptionsUseNativeBrandsWithoutInvokingScript() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>safe</title><script>
+                  try { missing(); } catch (e) {}
+                  function trap() { document.title = 'leak'; throw 1; }
+                  const failure = new RangeError('private');
+                  Object.defineProperty(failure, 'name', { get: trap });
+                  Object.defineProperty(failure, 'message', { get: trap });
+                  queueMicrotask(() => { throw failure; });
+                  queueMicrotask(() => { throw { toString: trap }; });
+                  addEventListener('load', () => { throw Object.assign(new Error(), {name: 'TypeError'}); });
+                  setTimeout(() => {
+                    location.href = '/next';
+                    try { null.value; } catch (e) { e.name = 'RangeError'; throw e; }
+                  }, 0);
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "safe")
+        #expect(page.detailedDiagnosticSummary == "Script runtime failure (RangeError, other exception)")
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.navigation == .navigate(URL(string: "https://example.org/next")!))
+        #expect(
+            page.detailedDiagnosticSummary
+                == "Script runtime failure (RangeError, other exception, TypeError)"
+        )
     }
 
     @Test func failedResourcesAreBoundedAndDoNotRevealTheirPaths() async throws {
@@ -1003,9 +1127,10 @@ import Web
         try await syntax.prepare(session: BrowserSession())
         #expect(syntax.diagnostics == [.scriptSyntaxFailure])
 
-        let runtime = Page(html: "<body onload='throw new Error()'>", url: origin)
+        let runtime = Page(html: "<body onload='throw new SyntaxError()'>", url: origin)
         try await runtime.prepare(session: BrowserSession())
         #expect(runtime.diagnostics == [.scriptRuntimeFailure])
+        #expect(runtime.detailedDiagnosticSummary == "Script runtime failure (SyntaxError)")
     }
 
     @Test func microtasksShareThePromiseQueueBeforeTheNextScriptAndLoad() async throws {
@@ -1566,5 +1691,53 @@ import Web
         _ = page.layout(viewport: CGSize(width: 80, height: 80))
 
         #expect(page.inlineFrameCount == 32)
+    }
+
+    @Test func inlineFrameRoutesInputScrollAndSequentialFocusWithoutRetainingRemovedDocuments() async throws {
+        let page = Page(
+            html: """
+                <style>body{margin:0}iframe{display:block;width:80px;height:12px;border:0}</style>
+                <a href="/before">Before</a>
+                <iframe srcdoc='<style>body{margin:0}div{height:30px}a{display:block;height:12px}</style><a href="/inside">Inside</a><div></div><a href="/after-scroll">After</a>'></iframe>
+                <a href="/after">After</a>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let viewport = CGSize(width: 120, height: 80)
+        let first = page.layout(viewport: viewport)
+        let focus = page.compositedFocusTargets(in: first).focus
+        #expect(focus.count == 4)
+        #expect(focus.map(\.href) == ["/before", "/inside", "/after-scroll", "/after"])
+
+        let inside = try #require(page.inputRegions(in: first).last { $0.nodeID != nil && $0.rect.minY < 20 })
+        var mouse = MouseEventDetails()
+        mouse.clientX = inside.rect.midX
+        mouse.clientY = inside.rect.midY
+        let down = DocumentInput(
+            documentID: inside.documentID,
+            action: .pointer(.down, target: inside.nodeID, focus: inside.focusID, mouse: inside.mouse(mouse))
+        )
+        let up = DocumentInput(
+            documentID: inside.documentID,
+            action: .pointer(.up, target: inside.nodeID, focus: inside.focusID, mouse: inside.mouse(mouse))
+        )
+        _ = try await page.runDueTask(session: BrowserSession(), input: down)
+        #expect(try await page.runDueTask(session: BrowserSession(), input: up)?.link?.href == "/inside")
+
+        let child = try #require(page.documentViewports(in: first).first)
+        #expect(page.scrollInlineDocument(child.documentID, by: 30))
+        let scrolled = page.layout(viewport: viewport)
+        #expect(
+            page.inputRegions(in: scrolled).contains {
+                $0.nodeID != nil
+                    && $0.rect.intersects(try! #require(page.documentViewports(in: scrolled).first).rect)
+            }
+        )
+
+        let iframe = try #require(page.document.descendants.first { $0.tag == "iframe" })
+        #expect(iframe.parent?.remove(iframe) == true)
+        _ = page.layout(viewport: viewport)
+        #expect(try await page.runDueTask(session: BrowserSession(), input: up) == nil)
     }
 }

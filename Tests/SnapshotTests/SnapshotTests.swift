@@ -125,5 +125,14 @@ struct SnapshotTests {
         let quiet = await run([file("missing.html"), file("missing.png"), "8", "8", "--diagnostics"])
         #expect(quiet.status == 1)
         #expect(quiet.errors == "Snapshot failed\n")
+
+        let html = "<title>private</title><script>missingBinding()</script><script>throw 'secret'</script>"
+        try Data(html.utf8).write(to: folder.appending(path: "script.html"))
+        let report = await run([
+            file("script.html"), file("script.png"), "8", "8", "--scripts", "--diagnostics", "--trace",
+        ])
+        #expect(report.status == 0)
+        #expect(report.errors.isEmpty)
+        #expect(report.output == "Script runtime failure (ReferenceError, other exception)\n")
     }
 }

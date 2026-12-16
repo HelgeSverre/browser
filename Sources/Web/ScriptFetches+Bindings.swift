@@ -26,7 +26,7 @@ extension ScriptFetches {
                     url: url,
                     client: client,
                     referrer: (options.referrerPolicy ?? referrerPolicy).map {
-                        ScriptReferrer(client, policy: $0)
+                        RequestReferrer(client, policy: $0)
                     },
                     credentials: options.credentials,
                     policy: policy.connectionPolicy(sameOriginOnly: options.sameOriginOnly)

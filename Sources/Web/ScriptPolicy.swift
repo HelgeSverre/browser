@@ -13,6 +13,7 @@ struct ScriptPolicy: Sendable {
     private var attributeLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
     private var workerLists: [CSPSourceList] = []
+    private(set) var frameSources: [CSPSourceList] = []
     var referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin
     private let embedderPolicy: String?
 
@@ -25,6 +26,9 @@ struct ScriptPolicy: Sendable {
 
     mutating func enforce(meta value: String) {
         let directives = cspDirectives(in: value)
+        if let frames = directives["frame-src"] ?? directives["child-src"] ?? directives["default-src"] {
+            frameSources.append(CSPSourceList(tokens: frames))
+        }
         if let workers = directives["worker-src"] ?? directives["child-src"]
             ?? directives["script-src"] ?? directives["default-src"]
         {

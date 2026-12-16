@@ -825,6 +825,7 @@ extension JSInterpreter {
         parent: JSObject?,
         on namespace: JSObject? = nil
     ) -> JSObject {
+        let nativeError = JSObject.NativeError(rawValue: name)
         let function = constructor(name, 1, prototype: prototype, on: namespace) {
             interpreter,
             _,
@@ -834,6 +835,7 @@ extension JSInterpreter {
                 prototype: try interpreter.prototype(forNew: newTarget, default: prototype),
                 kind: .error
             )
+            error.nativeError = nativeError
             if case .undefined = arguments.at(0) {
             } else {
                 error.defineOwn("message", .hidden(.string(try interpreter.toString(arguments.at(0)))))

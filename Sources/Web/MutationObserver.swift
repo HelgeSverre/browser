@@ -180,7 +180,7 @@ final class MutationObserverInstaller {
             do {
                 try observer.deliver()
             } catch {
-                bridge?.reportException()
+                bridge?.reportException(error)
             }
         }
     }
