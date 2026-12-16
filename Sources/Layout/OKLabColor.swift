@@ -1,3 +1,4 @@
+import CSS
 import Foundation
 import Graphics
 import simd
@@ -6,7 +7,7 @@ import simd
 /// gamma-encoded sRGB color representation.
 func parseOKLab(_ body: String) -> Color? {
     guard let arguments = parseOKLabArguments(body),
-        let lightness = oklabLightness(arguments.components[0]),
+        let lightness = oklabUnitInterval(arguments.components[0]),
         let a = oklabOpponent(arguments.components[1]),
         let b = oklabOpponent(arguments.components[2])
     else { return nil }
@@ -18,7 +19,7 @@ func parseOKLab(_ body: String) -> Color? {
 /// the rectangular OKLab components used by the conversion matrices.
 func parseOKLCH(_ body: String) -> Color? {
     guard let arguments = parseOKLabArguments(body),
-        let lightness = oklabLightness(arguments.components[0]),
+        let lightness = oklabUnitInterval(arguments.components[0]),
         let chroma = oklabChroma(arguments.components[1]),
         let hue = oklabHue(arguments.components[2])
     else { return nil }
@@ -41,22 +42,22 @@ private func parseOKLabArguments(_ body: String) -> OKLabArguments? {
     // CSS Color 4's OKLab functions use space-separated components. Commas
     // are intentionally rejected because these functions have no legacy form.
     guard !body.contains(",") else { return nil }
-    let tokens = body
+    let tokens =
+        body
         .replacingOccurrences(of: "/", with: " / ")
         .split(whereSeparator: { $0.isWhitespace })
         .map(String.init)
 
-    let slashIndices = tokens.indices.filter { tokens[$0] == "/" }
-    guard slashIndices.count <= 1 else { return nil }
-    if let slash = slashIndices.first {
-        guard slash == 3, tokens.count == 5, let alpha = oklabAlpha(tokens[4]) else { return nil }
-        return OKLabArguments(components: Array(tokens[..<slash]), alpha: alpha)
+    switch tokens.count {
+    case 3: return OKLabArguments(components: tokens, alpha: 1)
+    case 5 where tokens[3] == "/":
+        guard let alpha = oklabUnitInterval(tokens[4]) else { return nil }
+        return OKLabArguments(components: Array(tokens.prefix(3)), alpha: alpha)
+    default: return nil
     }
-    guard tokens.count == 3 else { return nil }
-    return OKLabArguments(components: tokens, alpha: 1)
 }
 
-private func oklabLightness(_ text: String) -> Double? {
+private func oklabUnitInterval(_ text: String) -> Double? {
     guard let value = oklabComponent(text, percentageScale: 0.01) else { return nil }
     return min(1, max(0, value))
 }
@@ -71,18 +72,14 @@ private func oklabChroma(_ text: String) -> Double? {
 }
 
 private func oklabHue(_ text: String) -> Double? {
-    text == "none" ? 0 : cssAngle(text)
-}
-
-private func oklabAlpha(_ text: String) -> Double? {
-    text == "none" ? 0 : normalizedComponent(text)
+    text == "none" ? 0 : cssAngle(text, allowingUnitless: true)
 }
 
 private func oklabComponent(_ text: String, percentageScale: Double) -> Double? {
     if text == "none" { return 0 }
     let isPercentage = text.hasSuffix("%")
     let number = isPercentage ? text.dropLast() : text[...]
-    guard let value = Double(number), value.isFinite else { return nil }
+    guard let value = cssNumber(String(number)) else { return nil }
     return isPercentage ? value * percentageScale : value
 }
 
@@ -98,7 +95,9 @@ private func gamutMappedSRGB(for source: SIMD3<Double>) -> SIMD3<Double> {
         return SIMD3(repeating: source.x <= 0 ? 0 : 1)
     }
 
-    let chroma = sqrt(source.y * source.y + source.z * source.z)
+    // All sRGB colors have OKLCH chroma below 1. Bound the bisection
+    // interval even when a finite CSS component is too large to square.
+    let chroma = min(1, hypot(source.y, source.z))
     guard chroma > 0 else { return clippedEncodedSRGB(original) }
     let hue = atan2(source.z, source.y)
     let initialClipped = clippedEncodedSRGB(original)
@@ -170,8 +169,7 @@ private func isInSRGBGamut(_ linear: SIMD3<Double>) -> Bool {
 }
 
 private func deltaEOK(_ lhs: SIMD3<Double>, _ rhs: SIMD3<Double>) -> Double {
-    let difference = lhs - rhs
-    return sqrt(difference.x * difference.x + difference.y * difference.y + difference.z * difference.z)
+    simd_distance(lhs, rhs)
 }
 
 private func encodedSRGB(_ linear: SIMD3<Double>) -> SIMD3<Double> {

@@ -49,16 +49,16 @@ import Testing
         #expect(parseColor("color(srgb 100% 0 0 / .5)") == Color(1, 0, 0, 0.5))
     }
 
-    @Test func convertsOklabAndOklchToSRGB() {
+    @Test func convertsOklabAndOklchToSRGB() throws {
         #expect(color(parseColor("oklab(0 0 0)"), is: Color(0, 0, 0, 1)))
         #expect(color(parseColor("oklab(100% 0 0 / 25%)"), is: Color(1, 1, 1, 0.25)))
         #expect(color(parseColor("oklab(.62795536 .22486306 .1258463)"), is: Color(1, 0, 0, 1)))
         #expect(color(parseColor("oklch(62.795536% 0.2576833 29.2339deg)"), is: Color(1, 0, 0, 1)))
-        guard let clipped = parseColor("oklab(.7 .5 0)") else {
-            Issue.record("Expected an out-of-gamut OKLab color to parse")
-            return
+        #expect(parseColor("oklch(.7 .08 90)") == parseColor("oklch(.7 .08 0.25turn)"))
+        for value in ["oklab(.7 .5 0)", "oklch(.7 1e200 75deg)"] {
+            let clipped = try #require(parseColor(value))
+            #expect([clipped.x, clipped.y, clipped.z].allSatisfy { (0...1).contains($0) })
         }
-        #expect([clipped.x, clipped.y, clipped.z].allSatisfy { (0...1).contains($0) })
     }
 
     @Test func normalizesOklabComponentRanges() {
@@ -71,7 +71,8 @@ import Testing
 
     @Test func rejectsMalformedOklabAndOklchComponents() {
         for source in [
-            "oklab(.5 0)", "oklab(50% 0 0 / .5 .4)", "oklab(nan 0 0)",
+            "oklab(.5 0x1 0)", "oklab(.5 0 0 / 0x1)", "oklab(.5 0)", "oklab(50% 0 0 / .5 .4)",
+            "oklab(nan 0 0)",
             "oklch(50% .2 1px)", "oklch(50% .2)", "oklch(50% .2 infinity)",
         ] {
             #expect(parseColor(source) == nil)
@@ -80,7 +81,10 @@ import Testing
 
     private func color(_ actual: Color?, is expected: Color, accuracy: Float = 0.0001) -> Bool {
         guard let actual else { return false }
-        return zip([actual.x, actual.y, actual.z, actual.w], [expected.x, expected.y, expected.z, expected.w])
-            .allSatisfy { abs($0 - $1) <= accuracy }
+        return zip(
+            [actual.x, actual.y, actual.z, actual.w],
+            [expected.x, expected.y, expected.z, expected.w]
+        )
+        .allSatisfy { abs($0 - $1) <= accuracy }
     }
 }
