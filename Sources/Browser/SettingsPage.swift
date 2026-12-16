@@ -84,6 +84,7 @@ extension InternalPage.SettingsSection {
         case .appearance: .appearance
         case .tabs: .tabs
         case .bookmarks: .bookmark
+        case .history: .history
         }
     }
 }
@@ -104,11 +105,13 @@ final class SettingsPage: NSView {
     /// Shows a stored value in each control.
     private var updates: [(Settings) -> Void] = []
     private var observation: Profile.Observation?
+    private var historyObservation: Profile.Observation?
 
     /// - Parameter show: Shows another internal page in the tab, as choosing a section does.
     init(
         section: InternalPage.SettingsSection,
         settings: Store<Settings>,
+        history: HistoryController,
         show: @escaping @MainActor (InternalPage) -> Void
     ) {
         self.section = section
@@ -133,7 +136,7 @@ final class SettingsPage: NSView {
         scroll.setAccessibilityLabel(section.title)
         addSubview(scroll)
 
-        groups = groups(of: section).map { name, rows in
+        groups = groups(of: section, history: history).map { name, rows in
             let card = Card(rows: rows)
             card.label = name
             return (SectionHeader(name), card)
@@ -165,7 +168,9 @@ final class SettingsPage: NSView {
     }
 
     /// The groups of a section, each a header over a card, in the order the page shows them.
-    private func groups(of section: InternalPage.SettingsSection) -> [(String, [SettingsRow])] {
+    private func groups(of section: InternalPage.SettingsSection, history: HistoryController) -> [(
+        String, [SettingsRow]
+    )] {
         switch section {
         case .appearance:
             [
@@ -243,7 +248,36 @@ final class SettingsPage: NSView {
                     ]
                 )
             ]
+        case .history:
+            [("Saved visits", [historyRow(history)])]
         }
+    }
+
+    private func historyRow(_ history: HistoryController) -> SettingsRow {
+        let button = Button("Clear History…", kind: .destructive)
+        button.keyboardFocus = .always
+        button.automationIdentifier = "setting-clear-history"
+        button.onPress = { [weak button] in
+            if let window = button?.window { history.askToClear(in: window) }
+        }
+        controls.append(button)
+        let row = SettingsRow("Browsing history", accessory: button)
+        let update = { [weak row, weak button, weak history] in
+            guard let row, let button, let history else { return }
+            button.isEnabled = history.canClear
+            let count = history.store.value.visits.count
+            let visits = count == 1 ? "1 visit" : "\(count) visits"
+            row.help =
+                history.store.isReadOnly
+                ? "\(visits) in this read-only profile."
+                : "\(visits) saved. Only the latest \(BrowsingHistory.limit.formatted()) visits are kept."
+        }
+        update()
+        historyObservation = history.store.observe { [weak self] _, _ in
+            update()
+            self?.needsLayout = true
+        }
+        return row
     }
 
     /// A row whose control Tab reaches, and that shows the stored value through `update`.

@@ -41,6 +41,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private weak var browser: Browser?
     private let session: BrowserSession
     let profile: UserProfile
+    private(set) lazy var history = HistoryController(store: profile.history)
+    private var historyObservation: Profile.Observation?
     private var settingsObservation: Profile.Observation?
     /// Where the profile wants the bookmarks, limited to the places the window can show them.
     private(set) var bookmarksPosition: ChromeLayout.Position {
@@ -222,6 +224,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         }
         address.onLeave = { [weak self] direction in self?.moveFocusIntoPage(direction) ?? false }
         connectSuggestions(among: { [weak self] in self?.browser?.windows ?? [] }, profile: profile)
+        historyObservation = profile.history.observe { [weak self] _, history in
+            if history.visits.isEmpty { self?.address.suggestions.close() }
+        }
         tabStrip.onSelect = { [weak self] id in self?.update { $0.select(id) } }
         tabStrip.onClose = { [weak self] id in
             if let tab = self?.tabs[id] { self?.close(tab) }
@@ -278,7 +283,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         selected: Bool = true,
         showing page: InternalPage? = .start
     ) -> BrowserTab {
-        let tab = BrowserTab(session: session, settings: profile.settings)
+        let tab = BrowserTab(session: session, profile: profile)
         if let page { tab.show(page) }
         install(tab)
         update {
@@ -339,7 +344,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private func showContent(of tab: BrowserTab) {
         internalViews.removeValue(forKey: tab.id)?.removeFromSuperview()
         if let page = tab.page {
-            let view = InternalPageView.make(page, settings: profile.settings) { [weak tab] in tab?.show($0) }
+            let view = InternalPageView.make(page, settings: profile.settings, history: history) {
+                [weak tab] in tab?.show($0)
+            }
             internalViews[tab.id] = view
             pages.add(view)
         }
@@ -541,11 +548,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     @objc func newTab(_ sender: Any?) { openTab(beside: shown) }
 
     /// Select this window's settings tab, opening one when it has none.
-    func showSettings() {
+    func showSettings(section: InternalPage.SettingsSection? = nil) {
         if let open = strip.tabs.lazy.compactMap({ self.tabs[$0.id] }).first(where: \.showsSettings) {
             select(open)
+            if let section, open.page != .settings(section) { open.show(.settings(section)) }
         } else {
-            openTab(beside: shown, showing: .settings(.appearance))
+            openTab(beside: shown, showing: .settings(section ?? .appearance))
         }
         window?.makeKeyAndOrderFront(nil)
     }

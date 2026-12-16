@@ -28,6 +28,39 @@ let noteMigrations: [Migration] = [
         try? FileManager.default.removeItem(at: directory)
     }
 
+    @Test func historyOnlyKeepsWebVisitsUpToTheLimitInCommitOrder() {
+        let history = UserProfile().history
+        history.record(url: URL(string: "about:start")!, title: "Start")
+        history.record(url: URL(string: "https://name:pass@example.test/")!, title: "Private")
+        #expect(history.value.visits.isEmpty)
+        for index in 0...BrowsingHistory.limit {
+            history.record(url: page("read"), title: "Visit \(index)", at: day)
+        }
+        #expect(history.value.visits.count == BrowsingHistory.limit)
+        #expect(history.value.visits.first?.title == "Visit \(BrowsingHistory.limit)")
+        #expect(history.value.visits.last?.title == "Visit 1")
+    }
+
+    @Test func historyIsReadOnlyUnderALockAndClearingCannotBeUndoneByAQueuedWrite() throws {
+        let profile = launch()
+        let history = profile.history
+        history.record(url: page("one"), title: "One", at: day)
+        profile.flush()
+        let other = launch().history
+        #expect(other.isReadOnly)
+        other.record(url: page("two"), title: "Two")
+        other.clearHistory()
+        #expect(other.value.visits == [.init(time: day, title: "One", url: page("one"))])
+
+        history.record(url: page("three"), title: "Three")
+        let late = scheduler.takePending()
+        history.clearHistory()
+        for write in late { write() }
+        #expect(history.value.visits.isEmpty)
+        #expect(try stored(BrowsingHistory.self, in: "history.json").visits.isEmpty)
+        #expect(!exists("history.json.bak"))
+    }
+
     // MARK: Writing
 
     @Test func threeUpdatesCoalesceIntoOneWrite() throws {

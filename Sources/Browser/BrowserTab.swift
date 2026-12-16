@@ -37,7 +37,7 @@ final class BrowserTab: Hashable {
     let id: TabID
     let viewport: Viewport
     weak var host: (any TabHost)?
-    private let settings: Store<Settings>
+    private let profile: UserProfile
     private var history = NavigationHistory()
     private(set) var loading: Task<Void, Never>?
     private(set) var diagnostics: String?
@@ -63,9 +63,9 @@ final class BrowserTab: Hashable {
         didSet { if page != oldValue { host?.tab(self, changed: .page) } }
     }
 
-    init(id: TabID = TabID(), session: BrowserSession, settings: Store<Settings>) {
+    init(id: TabID = TabID(), session: BrowserSession, profile: UserProfile) {
         self.id = id
-        self.settings = settings
+        self.profile = profile
         viewport = Viewport(session: session)
         // A document that was unloaded for an internal page may still report; it no longer owns the tab.
         viewport.onError = { [weak self] error in
@@ -148,7 +148,7 @@ final class BrowserTab: Hashable {
     func go() {
         let input = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
-        switch AddressInput.resolve(input, searchTemplate: settings.value.searchTemplate) {
+        switch AddressInput.resolve(input, searchTemplate: profile.settings.value.searchTemplate) {
         case .internal(let page): show(page)
         case .web(let url), .search(let url): navigate(url)
         case .invalid: host?.tabRejectedInput(self)
@@ -236,6 +236,7 @@ final class BrowserTab: Hashable {
                 host?.tab(self, changed: .history)
                 load = .idle
                 title = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
+                profile.history.record(url: page.url, title: title)
                 if addressText == url.absoluteString { addressText = page.url.absoluteString }
                 viewport.startPage()
             } catch {

@@ -164,7 +164,10 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     /// The most important problem among the profile's stores: read-only states first.
     var profileProblem: StoreFailure? {
-        let failures = [profile.settings.failure, profile.bookmarks.failure, profile.favorites.failure]
+        let failures = [
+            profile.settings.failure, profile.bookmarks.failure, profile.favorites.failure,
+            profile.history.failure,
+        ]
         let order: [StoreFailure] = [.locked, .newerVersion, .write, .corrupt]
         return order.first { failures.contains($0) }
     }
