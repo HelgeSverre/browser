@@ -105,6 +105,134 @@ struct JavaScriptTests {
         )
     }
 
+    @Test("ArrayBuffer validates byte lengths, copies slices, and releases detached storage")
+    func arrayBuffers() throws {
+        let context = JSContext()
+        #expect(try context.evaluate("new ArrayBuffer().byteLength").description == "0")
+        #expect(try context.evaluate("new ArrayBuffer(3.9).byteLength").description == "3")
+        #expect(
+            try context.evaluate("Object.prototype.toString.call(new ArrayBuffer(1))").description
+                == "[object ArrayBuffer]"
+        )
+        #expect(try context.evaluate("ArrayBuffer.isView(new ArrayBuffer(1))").description == "false")
+        #expect(throws: JSError.self) { try context.evaluate("ArrayBuffer(1)") }
+        #expect(throws: JSError.self) { try context.evaluate("new ArrayBuffer(-1)") }
+        #expect(throws: JSError.self) { try context.evaluate("new ArrayBuffer(Infinity)") }
+        #expect(throws: JSError.self) { try context.evaluate("new ArrayBuffer(2 ** 53)") }
+
+        let source = try context.interpreter.makeArrayBuffer(copying: [1, 2, 3, 4])
+        context.setGlobal("source", value: .object(source))
+        guard case .object(let sliced) = try context.evaluate("source.slice(1, -1)") else {
+            Issue.record("ArrayBuffer.prototype.slice did not return an object")
+            return
+        }
+        try context.interpreter.replaceArrayBufferBytes(.object(source), with: [9], at: 1)
+        #expect(try context.interpreter.copiedArrayBufferBytes(.object(sliced)) == [2, 3])
+
+        try context.interpreter.detachArrayBuffer(.object(source))
+        #expect(try context.evaluate("source.byteLength").description == "0")
+        #expect(try context.evaluate("source.detached").description == "true")
+        #expect(throws: JSError.self) { try context.evaluate("source.slice(0)") }
+        #expect(throws: JSError.self) {
+            try context.interpreter.copiedArrayBufferBytes(.object(source))
+        }
+    }
+
+    @Test("ArrayBuffer slices use the receiving realm and invalidate released source storage")
+    func arrayBufferCrossRealmLifetime() throws {
+        let source = JSContext()
+        let target = JSContext()
+        let buffer = try source.evaluate("new ArrayBuffer(4)")
+        target.setGlobal("buffer", value: buffer)
+        #expect(
+            try target.evaluate("ArrayBuffer.prototype.slice.call(buffer, 1).byteLength").description == "3"
+        )
+        source.invalidate()
+        #expect(throws: JSError.self) {
+            try target.evaluate("ArrayBuffer.prototype.slice.call(buffer, 0)")
+        }
+    }
+
+    @Test("typed views share backing bytes, preserve overlaps, and validate detached ranges")
+    func typedViews() throws {
+        let context = JSContext()
+        let output = try context.evaluate(
+            """
+                const values = new Uint8Array([1, 2, 3, 4]);
+                values.set(values.subarray(0, 3), 1);
+                const bytes = new ArrayBuffer(12);
+                const view = new Uint8Array(bytes, 2, 4);
+                view[0] = 258;
+                view[1] = -1;
+                const data = new DataView(bytes);
+                data.setInt16(2, -2, true);
+                data.setFloat32(4, 1.5, true);
+                data.setUint32(8, 0x01020304);
+                values[0] + ',' + values[1] + ',' + values[2] + ',' + values[3] + ';' +
+                    view[0] + ',' + view[1] + ',' + view[2] + ',' + view[3] + ';' +
+                    data.getFloat32(4, true) + ',' + data.getUint32(8) + ';' +
+                    (view.buffer === bytes) + ',' + view.byteOffset + ',' + view.byteLength + ',' +
+                    view.length + ',' + ArrayBuffer.isView(view) + ',' + ArrayBuffer.isView(data)
+            """
+        )
+        #expect(output.description == "1,1,2,3;254,255,0,0;1.5,16909060;true,2,4,4,true,true")
+        let byteSource = try context.interpreter.bufferSource(
+            of: try context.evaluate("view"),
+            operation: "test"
+        )
+        #expect(try byteSource.copiedBytes() == [254, 255, 0, 0])
+        try byteSource.replaceBytes([7], at: 2)
+        #expect(try context.evaluate("view[2]").description == "7")
+        #expect(
+            try context.evaluate("data.setUint16(1, 0x1234); data.getUint16(1)").description == "4660"
+        )
+        #expect(try context.evaluate("data.setInt32(0, -1); data.getInt32(0)").description == "-1")
+        #expect(throws: JSError.self) { try context.evaluate("data.getFloat64(5)") }
+        #expect(try context.evaluate("Object.keys(new Uint8Array(2)).join(',')").description == "0,1")
+        #expect(
+            try context.evaluate("let outside = new Uint8Array(1); outside[1] = 9; outside[1]").description
+                == "undefined"
+        )
+        #expect(
+            try context.evaluate(
+                "let indexed = new Uint8Array(1); indexed[-1] = 9; indexed['01'] = 4; indexed[-1] === undefined && indexed['01'] === 4"
+            ).description == "true"
+        )
+        #expect(throws: JSError.self) { try context.evaluate("new Uint8Array(new ArrayBuffer(2), 3)") }
+        #expect(throws: JSError.self) { try context.evaluate("new DataView(new ArrayBuffer(2), 1, 2)") }
+
+        let backing = try context.evaluate(
+            "const detached = new ArrayBuffer(2); const detachedTyped = new Uint8Array(detached); const detachedData = new DataView(detached); detached"
+        )
+        try context.interpreter.detachArrayBuffer(backing)
+        #expect(
+            try context.evaluate("detachedTyped[0] === undefined && detachedTyped.length === 0").description
+                == "true"
+        )
+        #expect(throws: JSError.self) { try context.evaluate("detachedData.getUint8(0)") }
+    }
+
+    @Test("host buffer-source bridges preserve view ranges and reject detached storage")
+    func hostBufferSources() throws {
+        let context = JSContext()
+        let view = try context.evaluate("const bytes = new Uint8Array([0, 65, 66, 0]); bytes.subarray(1, 3)")
+
+        #expect(try context.bufferSourceBytes(view, operation: "test") == [65, 66])
+        #expect(try context.uint8ArrayByteLength(view, operation: "test") == 2)
+        try context.replaceUint8ArrayBytes([67], in: view, at: 1, operation: "test")
+        #expect(try context.bufferSourceBytes(view, operation: "test") == [65, 67])
+        #expect(throws: JSError.self) {
+            try context.replaceUint8ArrayBytes([68], in: view, at: 2, operation: "test")
+        }
+
+        let backing = try context.evaluate("bytes.buffer")
+        try context.interpreter.detachArrayBuffer(backing)
+        #expect(throws: JSError.self) { try context.bufferSourceBytes(view, operation: "test") }
+        #expect(throws: JSError.self) {
+            try context.replaceUint8ArrayBytes([65], in: view, at: 0, operation: "test")
+        }
+    }
+
     @Test("parser accepts ordinary nested expressions within its safety limit")
     func practicalParserNesting() throws {
         let context = JSContext()
