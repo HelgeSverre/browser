@@ -597,7 +597,7 @@ extension ViewportTests {
         // Closed, the page has all of its place and the panel is not in the window.
         let place = try #require(chrome.arrangement?.page)
         #expect(pages.frame == place)
-        #expect(panel.superview == nil && !window.toolbar.developer.isOn)
+        #expect(panel.superview == nil && !window.developer.isOpen)
 
         browser.profile.settings.update {
             $0.developerPanelDock = dock
@@ -605,7 +605,7 @@ extension ViewportTests {
         }
         // The bookmarks keep their place; the page and the panel share what the page had.
         #expect(chrome.arrangement?.page == place)
-        #expect(panel.superview === chrome && window.toolbar.developer.isOn)
+        #expect(panel.superview === chrome && window.developer.isOpen)
         let stored = dock == .bottom ? Settings().developerPanelHeight : Settings().developerPanelWidth
         let extent = dock == .bottom ? place.height : place.width
         let size = DeveloperPanelLayout.fitted(CGFloat(stored), dock: dock, extent: extent)
@@ -697,7 +697,7 @@ extension ViewportTests {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
         let (window, first) = try openWindow(browser)
-        let button = window.toolbar.developer
+        let button = window.developer
         let model = window.developer.model
         let view = window.developer.view.console
         // A page the shell draws has no console: the panel says so and its prompt is off.
@@ -708,7 +708,6 @@ extension ViewportTests {
                 == "No console on this page. The start page and settings run no scripts. Open a web page to see its console."
         )
         #expect(view.prompt.disabledReason == "Open a web page to run JavaScript")
-        #expect(button.accessibilityLabel() == "Developer panel")
 
         let one = FakeConsole()
         one.log(.error, "failed") { $0.frames = [.init(functionName: "first")] }
@@ -719,7 +718,6 @@ extension ViewportTests {
         first.console = one.feed(prompt: false)
         // Counts are of rows, as the levels show them: the repeated warning is one.
         #expect(button.errors == 1 && button.warnings == 2)
-        #expect(button.accessibilityLabel() == "Developer panel, 1 error, 2 warnings")
         #expect(view.log.entries.map(\.text) == ["failed", "slow", "slower", "ready"])
         #expect(view.log.entries.map(\.count) == [1, 2, 1, 1])
         #expect(view.levels.options.map(\.count) == ["4", "1", "2", "1"])
@@ -815,7 +813,7 @@ extension ViewportTests {
         #expect(view.log.entries.last?.runs == [LogRun("2", .number)])
         #expect(view.prompt.history.entries == ["1 + 1"] && view.prompt.text.isEmpty)
         #expect(view.levels.options.map(\.count) == ["5", "1", "1", "1"])
-        #expect(window.toolbar.developer.errors == 1)
+        #expect(window.developer.errors == 1)
 
         // ⌘K clears while the keyboard is in the panel, and only then.
         let key = try #require(
@@ -980,17 +978,14 @@ extension ViewportTests {
         #expect(window.validateMenuItem(view.items[0]) && view.items[0].title == "Show Console")
         #expect(window.validateMenuItem(view.items[1]) && view.items[1].title == "Dock Console at the Side")
         #expect(!window.validateMenuItem(view.items[2]))
-        let button = window.toolbar.developer
-        #expect(button.accessibilityValue() as? Int == 0)
-        #expect(button.accessibilityHelp() == "Console, ⌥⌘J")
-        #expect(button.accessibilityPerformPress())
-        #expect(window.developer.isOpen && button.accessibilityValue() as? Int == 1)
+        window.toggleConsole(nil)
+        #expect(window.developer.isOpen)
         window.toggleConsoleDock(nil)
         tab.console = FakeConsole().feed()
         #expect(window.validateMenuItem(view.items[0]) && view.items[0].title == "Hide Console")
         #expect(window.validateMenuItem(view.items[1]) && view.items[1].title == "Dock Console at the Bottom")
         #expect(window.validateMenuItem(view.items[2]))
-        #expect(button.accessibilityPerformPress())
+        window.toggleConsole(nil)
         #expect(!window.developer.isOpen)
     }
 
@@ -1012,7 +1007,7 @@ extension ViewportTests {
         #expect(
             children(of: panel).map(seen) == [
                 Seen(identifier: "developer-tools", role: .tabGroup, label: "Developer tools"),
-                Seen(identifier: "console-clear", role: .button, label: "Clear Console"),
+                Seen(identifier: "developer-panel-clear", role: .button, label: "Clear Console"),
                 Seen(identifier: "developer-panel-dock", role: .button, label: "Dock at the Side"),
                 Seen(identifier: "developer-panel-close", role: .button, label: "Close Developer Panel"),
                 Seen(identifier: "console-filter", role: .textField, label: "Filter messages"),
@@ -1022,7 +1017,7 @@ extension ViewportTests {
                 Seen(identifier: "developer-panel-resize", role: .splitter, label: "Resize developer panel"),
             ]
         )
-        // Only the Console is built: the other tools are there, dimmed, and say when they come.
+        // A page the shell draws makes no requests, and Elements is not built: both are dimmed and say why.
         let tools = children(of: panel.tools)
         #expect(
             tools.map(seen) == [
@@ -1034,7 +1029,7 @@ extension ViewportTests {
         let pills = tools.compactMap { $0 as? PillButton }
         #expect(pills.map { $0.isAccessibilityEnabled() } == [true, false, false])
         #expect(pills.map { $0.isAccessibilitySelected() } == [true, false, false])
-        #expect(pills[1].accessibilityHelp() == "Network comes in a later version")
+        #expect(pills[1].accessibilityHelp() == "This page makes no requests")
         #expect(pills[2].accessibilityHelp() == "Elements comes in a later version")
         panel.tools.select(1)
         #expect(panel.tools.selectedIndex == 0)
@@ -1058,18 +1053,6 @@ extension ViewportTests {
             ]
         )
         #expect(rows.allSatisfy { children(of: $0).isEmpty })
-        // The toolbar button says how many of each there are and whether the panel shows.
-        let button = window.toolbar.developer
-        #expect(
-            seen(button)
-                == Seen(
-                    identifier: "developer-panel-toggle",
-                    role: .button,
-                    label: "Developer panel, 1 error, 1 warning"
-                )
-        )
-        #expect(button.accessibilityValue() as? Int == 1)
-
         // Everything in the panel has a role, a label and an identifier of its own.
         let all = [panel as NSObject] + walk(panel)
         for element in all.map(seen) {

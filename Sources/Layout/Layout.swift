@@ -33,6 +33,7 @@ public enum ScrollbarStyle: Sendable, Equatable {
 }
 
 public final class LayoutEngine {
+    package typealias CanvasProvider = (Node) -> (size: CGSize, bitmap: CGImage?)
     package typealias EmbeddedContentProvider = (ObjectIdentifier, CGSize, Double, ScrollbarStyle) ->
         DisplayList?
 
@@ -103,6 +104,7 @@ public final class LayoutEngine {
         fontSources: [LoadedFont],
         scale: Double,
         scrollbarStyle: ScrollbarStyle,
+        canvasProvider: CanvasProvider? = nil,
         embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
         engine = Engine(
@@ -113,6 +115,7 @@ public final class LayoutEngine {
             scale: scale
         )
         engine.scrollbarStyle = scrollbarStyle
+        engine.canvasProvider = canvasProvider
         self.embeddedContentProvider = embeddedContentProvider
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
@@ -143,13 +146,29 @@ public final class LayoutEngine {
     /// A canvas height extends painting below the viewport, as in a capture of the whole
     /// document. Layout, viewport units and fixed positioning keep using the viewport.
     public func paint(scroll: Double, canvasHeight: Double? = nil) -> LayoutResult {
+        paintFrame(scroll: scroll, canvasHeight: canvasHeight)
+    }
+
+    package func paint(scroll: Double, selection: TextSelection?, palette: SelectionPalette) -> LayoutResult {
+        guard let selection, !selection.isCollapsed else { return paint(scroll: scroll) }
+        let fragments = selectionFragments(for: selection, scroll: scroll)
+        let highlights = fragments.isEmpty ? nil : SelectionPaint(fragments, palette: palette, engine: engine)
+        return paintFrame(scroll: scroll, selection: highlights)
+    }
+
+    private func paintFrame(
+        scroll: Double,
+        canvasHeight: Double? = nil,
+        selection: SelectionPaint? = nil
+    ) -> LayoutResult {
         engine.paint(
             root,
             scroll: scroll,
             canvasHeight: canvasHeight,
             scale: engine.scale,
             candidates: interactionCandidates,
-            embeddedContentProvider: embeddedContentProvider
+            embeddedContentProvider: embeddedContentProvider,
+            selection: selection
         )
     }
 
@@ -266,13 +285,14 @@ final class Box {
     var color: Color
     var image: DecodedImage?
     var select: SelectControl?
-    var isReplaced: Bool { image != nil || node.tag == "svg" || node.tag == "iframe" }
+    private(set) var canvasSize: CGSize?
+    var isReplaced: Bool { image != nil || canvasSize != nil || node.tag == "svg" || node.tag == "iframe" }
     var iframeViewportSize: CGSize? {
         node.tag == "iframe" ? CGSize(width: 300, height: 150) : nil
     }
     private let aspectRatio: CSSAspectRatio
     var naturalSize: CGSize? {
-        return node.tag == "svg" ? SVGImage.intrinsicSize(node) : image?.naturalSize
+        return node.tag == "svg" ? SVGImage.intrinsicSize(node) : canvasSize ?? image?.naturalSize
     }
 
     /// Only a standalone author ratio can use the border box. Natural ratios
@@ -437,6 +457,10 @@ final class Box {
         self.style = computed
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         if let source = node.imageSource { image = engine.images[source] }
+        if node.tag == "canvas", node.namespace == .html, let canvas = engine.canvasProvider?(node) {
+            canvasSize = canvas.size
+            image = canvas.bitmap.map(DecodedImage.init)
+        }
     }
 }
 
@@ -468,12 +492,18 @@ final class Engine {
     var scrollbarStyle: ScrollbarStyle = .overlay
     var sheet: StyleSheet
     let images: [String: DecodedImage]
+    var canvasProvider: LayoutEngine.CanvasProvider?
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
 
     func clearMatches() { matched.removeAll(keepingCapacity: true) }
+
+    func originatingStyle(for node: Node, inheriting parent: [String: String]) -> [String: String] {
+        let rules = matched[ObjectIdentifier(node)] ?? sheet.match(node)
+        return sheet.style(for: rules, inheriting: parent)
+    }
 
     init(
         viewport: CGSize,
@@ -718,8 +748,8 @@ final class Engine {
             preferred = max(0, ratio.width(forHeight: height) - box.extras.width)
         } else if let control = box.select {
             preferred = control.widestLabel
-        } else if let diameter = box.radioDiameter {
-            preferred = diameter
+        } else if let size = box.nativeControlSize {
+            preferred = size.width
         } else if let size = box.naturalSize {
             preferred = size.width
         } else if let iframeViewportSize = box.iframeViewportSize {
@@ -747,7 +777,7 @@ final class Engine {
         prepare(box, width: width)
         if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
         if box.node.tag == "#text" { return minimumTextWidth(box) }
-        if box.isReplaced || box.isTable || box.display.contains("flex") {
+        if box.isReplaced || box.isTable || box.display.contains("flex") || box.usesNativeRange {
             return intrinsic(box, width: width, percentagesAreAuto: true, maxContent: true)
         }
         let available = max(0, width - box.extras.width)
@@ -781,14 +811,16 @@ final class Engine {
         let preferred = box["width"] == "max-content" ? intrinsic(box, width: width, maxContent: true) : nil
         let shrinkToFit =
             box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
-            || box.select != nil || box.node.tag == "img"
+            || box.select != nil || box.node.tag == "img" || box.usesNativeRange
         let ratio = box.preferredRatio
         let specifiedHeight =
             forcedHeight ?? box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
         let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
+        let specifiedWidth = forcedWidth ?? preferred ?? box.dimension("width", width)
+        let useIntrinsicWidth = box.canvasSize != nil || box.usesNativeRange
         var outer =
-            forcedWidth ?? preferred ?? box.dimension("width", width)
-            ?? transferredWidth ?? (shrinkToFit ? intrinsic(box, width: available) : available)
+            specifiedWidth ?? transferredWidth
+            ?? (shrinkToFit ? intrinsic(box, width: available, maxContent: useIntrinsicWidth) : available)
         if forcedWidth == nil {
             outer = max(
                 box.dimension("min-width", width) ?? 0,
@@ -812,9 +844,9 @@ final class Engine {
         if box.node.tag == "#text" {
             natural = inline([(box, nil)], in: box, y: 0, width: w)
         } else if box.isReplaced {
-            natural = h ?? box.iframeViewportSize?.height ?? 0
-        } else if let diameter = box.radioDiameter {
-            natural = diameter
+            natural = h ?? box.iframeViewportSize?.height ?? box.canvasSize?.height ?? 0
+        } else if let size = box.nativeControlSize {
+            natural = size.height
         } else if box.display.contains("grid") {
             natural = grid(box, width: w, height: h)
         } else if box.display.contains("flex") {

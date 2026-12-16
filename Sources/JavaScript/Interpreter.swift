@@ -87,7 +87,7 @@ final class JSInterpreter {
     let regExpPrototype: JSObject
     let arrayBufferPrototype: JSObject
     let typedArrayPrototype: JSObject
-    let uint8ArrayPrototype: JSObject
+    var typedArrayIntrinsics: [JSTypedElementKind: (prototype: JSObject, constructor: JSObject)] = [:]
     let dataViewPrototype: JSObject
     let symbols = JSWellKnownSymbols()
     /// The global symbol registry behind `Symbol.for`.
@@ -132,7 +132,6 @@ final class JSInterpreter {
         regExpPrototype = JSObject(prototype: objectPrototype)
         arrayBufferPrototype = JSObject(prototype: objectPrototype)
         typedArrayPrototype = JSObject(prototype: objectPrototype)
-        uint8ArrayPrototype = JSObject(prototype: typedArrayPrototype)
         dataViewPrototype = JSObject(prototype: objectPrototype)
         errorPrototype = JSObject(prototype: objectPrototype)
         globalObject = JSObject(prototype: objectPrototype)
@@ -148,7 +147,7 @@ final class JSInterpreter {
         for object in [
             objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
             booleanPrototype, symbolPrototype, regExpPrototype, errorPrototype, globalObject,
-            promisePrototype, arrayBufferPrototype, typedArrayPrototype, uint8ArrayPrototype,
+            promisePrototype, arrayBufferPrototype, typedArrayPrototype,
             dataViewPrototype,
         ] {
             realm.register(object)
@@ -299,17 +298,7 @@ final class JSInterpreter {
         sourceStack?.report(error)
         if let failure = error as? JSSyntaxFailure { return JSError.syntax(failure.message) }
         guard let thrown = error as? JSThrow else { return error }
-        if redactThrownValues {
-            // No conversion, reflection, or prototype lookup on an uncaught value.
-            guard case .object(let object) = thrown.value else { return JSError.host("") }
-            switch object.nativeError {
-            case .syntax: return JSError.syntax("")
-            case .reference: return JSError.reference("")
-            case .type: return JSError.type("")
-            case .range: return JSError.range("")
-            case .eval, .uri, .aggregate, nil: return JSError.host("")
-            }
-        }
+        if redactThrownValues { return thrown.value.redactedError }
         if case .object(let object) = thrown.value, object.kind == .error,
             case .string(let name)? = try? get(object, "name"),
             case .string(let message)? = try? get(object, "message")
@@ -427,6 +416,7 @@ final class JSInterpreter {
         var jobsRun = 0
         var uncaughtErrors: [JSError] = []
         while jobsRun < limits.maximumJobsPerCheckpoint, let job = dequeueJob() {
+            sourceStack?.unwinding = nil
             jobsRun += 1
             do {
                 try run(job)
@@ -539,9 +529,22 @@ final class JSInterpreter {
     }
 
     func set(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
-        if let integerIndex = integerIndexedProperty(object, key) {
-            guard case .index(let index) = integerIndex else { return false }
-            return try typedArraySet(object, index: index, value: value)
+        if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
+            if case .object(let target) = receiver, target === object {
+                let number = try toNumber(value)
+                if case .index(let index) = integerIndex { try view.setElement(at: index, to: number) }
+                return true
+            }
+            guard case .index(let index) = integerIndex, !view.isDetached, index < view.length else {
+                return true
+            }
+        }
+        // A host named setter takes precedence over inherited setters only
+        // when invoked on its own receiver.
+        if object.namedOperations != nil, case .string = key, case .object(let target) = receiver,
+            target === object
+        {
+            return try defineOwnProperty(object, key, .data(value))
         }
         var current: JSObject? = object
         search: while let holder = current {
@@ -598,6 +601,10 @@ final class JSInterpreter {
         if let proxy = object.proxy { return try deleteProperty(proxy: proxy, key) }
         guard let property = object.ownProperty(key) else { return true }
         guard property.configurable else { return false }
+        if let operations = object.namedOperations, case .string(let name) = key {
+            operations.remove(name)
+            return true
+        }
         object.removeOwn(key)
         return true
     }
@@ -616,11 +623,22 @@ final class JSInterpreter {
         if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
             guard case .index(let index) = integerIndex else { return false }
             guard !view.isDetached, index < view.length else { return false }
-            guard !descriptor.isAccessor, descriptor.configurable != true, descriptor.enumerable != false,
+            guard !descriptor.isAccessor, descriptor.configurable != false, descriptor.enumerable != false,
                 descriptor.writable != false
             else { return false }
             guard let value = descriptor.value else { return true }
             return try typedArraySet(object, index: index, value: value)
+        }
+        if let operations = object.namedOperations, case .string(let name) = key {
+            guard descriptor.isData else { return false }
+            _ = try callHost(
+                { _ in
+                    try operations.set(name, descriptor.value ?? .undefined)
+                    return .undefined
+                },
+                arguments: []
+            )
+            return true
         }
         if object.kind == .array, case .string(let name) = key {
             if name == "length" { return try defineArrayLength(object, descriptor) }
@@ -1267,7 +1285,7 @@ final class JSInterpreter {
                 arguments,
                 newTarget: nil
             )
-            JSAsyncExecution(
+            try JSAsyncExecution(
                 interpreter: self,
                 statements: node.body,
                 scope: environments.body,
@@ -1275,7 +1293,7 @@ final class JSInterpreter {
                 strict: node.strict
             ).start()
         } catch {
-            let reason = catchValue(for: error) ?? .object(makeError("Error", String(describing: error)))
+            guard let reason = catchValue(for: error) else { throw error }
             try rejectPromise(capability.promise, reason: reason)
         }
         return capability.promise

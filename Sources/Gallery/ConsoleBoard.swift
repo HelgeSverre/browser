@@ -128,17 +128,6 @@ extension Board {
             $0.palette.field
         }
 
-        canvas.section("Count button: closed, with warnings, with both, under the pointer, open")
-        let buttons = (0..<5).map { _ in CountButton(.terminal, label: "Developer panel") }
-        for button in buttons.dropFirst() { button.warnings = 3 }
-        for button in buttons.dropFirst(2) { button.errors = 2 }
-        buttons[3].interactionOverride = .hovered
-        buttons[4].isOn = true
-        for button in buttons where button.interactionOverride == nil { button.interactionOverride = [] }
-        canvas.row(buttons, gap: 16)
-        canvas.probe("count.hovered", buttons[3], at: NSPoint(x: 4, y: 14)) { $0.palette.hover }
-        canvas.probe("count.open", buttons[4], at: NSPoint(x: 4, y: 14)) { $0.palette.surface }
-
         canvas.section("Prompt: resting, focused with text, and one that cannot run anything")
         func prompt() -> PromptField {
             let field = PromptField(

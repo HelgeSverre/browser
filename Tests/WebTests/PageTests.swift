@@ -809,6 +809,7 @@ import Web
                     node.setAttribute('class', 'later');
                     node.appendChild(document.createTextNode('later'));
                     document.body.appendChild(node);
+                    setTimeout(() => document.body.replaceChildren('now'), 0);
                   }, 0);
                 </script>
                 """,
@@ -816,10 +817,20 @@ import Web
         )
         try await page.prepare(session: session)
         #expect(try await page.runDueTask(session: session)?.needsLayout == true)
-        let node = try #require(page.document.descendants.first { $0.textContent == "later" })
+        let node = try #require(page.document.descendants.first { $0.tag == "p" })
+        #expect(node.textContent == "later")
+        let viewport = CGSize(width: 120, height: 80)
+        #expect(page.layout(viewport: viewport).frames[ObjectIdentifier(node)]?.height == 19)
+        #expect(try await page.runDueTask(session: session)?.needsLayout == true)
+        let replaced = page.layout(viewport: viewport)
+        #expect(replaced.frames[ObjectIdentifier(node)] == nil)
         #expect(
-            page.layout(viewport: CGSize(width: 120, height: 80)).frames[ObjectIdentifier(node)]?.height == 19
+            replaced.displayList.commands.contains {
+                if case .text("now", _, _, _, _) = $0 { return true }
+                return false
+            }
         )
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test(arguments: [
@@ -1072,6 +1083,71 @@ import Web
             page.detailedDiagnosticSummary
                 == "Script runtime failure (RangeError, other exception, TypeError)"
         )
+    }
+
+    @Test func unhandledRejectionsAreReportedAfterTheMicrotaskQueueDrains() async throws {
+        let page = Page(
+            html: """
+                <title>safe</title><script>
+                  function trap() { document.title = 'read'; }
+                  Promise.reject('caught').catch(() => {});
+                  const pending = Promise.reject('handled later');
+                  for (let i = 0; i < 300; ++i) queueMicrotask(() => {});
+                  queueMicrotask(() => pending.catch(() => {}));
+                  Promise.reject(new Proxy({}, { get: trap, ownKeys: trap }));
+                  async function fail() {
+                    await 0;
+                    throw new TypeError('bad value');
+                  }
+                  fail();
+                  const hidden = new RangeError();
+                  Object.defineProperty(hidden, 'message', { get: trap });
+                  Promise.reject(hidden);
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "safe")
+        let entries = page.console.snapshot
+        #expect(entries.map(\.errorClass) == ["other exception", "RangeError", "TypeError"])
+        #expect(entries.map(\.position?.line) == [7, 15, 10])
+        #expect(entries.map(\.message) == ["Proxy", nil, "bad value"])
+        #expect(entries.first?.preview?.kind == .proxy)
+        #expect(entries.last?.frames.first?.functionName == "fail")
+        #expect(
+            entries.allSatisfy { $0.category == .js && $0.origin == .exception && $0.preview?.handle == nil }
+        )
+        #expect(
+            page.detailedDiagnosticSummary
+                == "Script runtime failure (other exception, RangeError, TypeError)"
+        )
+        let previous = page.console
+        try await page.prepare(session: BrowserSession())
+        #expect(previous.snapshot.isEmpty)
+        #expect(page.console.snapshot.map(\.errorClass) == entries.map(\.errorClass))
+    }
+
+    @Test func asyncExecutionLimitsAreReportedOnceOutsideThePromiseChain() async throws {
+        let page = Page(
+            html: """
+                <title>safe</title><script>
+                  async function run() {
+                    await 0;
+                    setTimeout(() => {}, 0, ...Array(257));
+                  }
+                  run().catch(() => document.title = 'caught');
+                </script>
+                <script>document.title += '!';</script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "safe!")
+        #expect(page.diagnostics == [.scriptResourceLimit])
+        let entries = page.console.snapshot
+        #expect(entries.map(\.text) == [PageDiagnostic.scriptResourceLimit.summary])
+        #expect(entries.first?.position?.line == 4)
     }
 
     @Test func failedResourcesAreBoundedAndDoNotRevealTheirPaths() async throws {

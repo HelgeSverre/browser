@@ -81,6 +81,25 @@ final class JSArrayBuffer {
         }
     }
 
+    /// Typed arrays use the platform's native byte order.
+    func word(at offset: Int) throws -> UInt32 {
+        try withBytes { bytes in
+            guard offset >= 0, offset <= bytes.count - MemoryLayout<UInt32>.size else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            return bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
+        }
+    }
+
+    func replaceWord(_ word: UInt32, at offset: Int) throws {
+        try withBytes { bytes in
+            guard offset >= 0, offset <= bytes.count - MemoryLayout<UInt32>.size else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            bytes.withUnsafeMutableBytes { $0.storeBytes(of: word, toByteOffset: offset, as: UInt32.self) }
+        }
+    }
+
     func byte(at index: Int) throws -> UInt8 {
         try withBytes { bytes in
             guard bytes.indices.contains(index) else {
@@ -105,6 +124,23 @@ final class JSArrayBuffer {
                 throw JSError.range("ArrayBuffer range is out of bounds")
             }
             bytes[index] = byte
+        }
+    }
+
+    /// Repeat the first encoded element in place, doubling the filled prefix on each copy.
+    func repeatPrefix(of range: Range<Int>, length: Int) throws {
+        try withBytes { bytes in
+            guard range.lowerBound >= 0, range.upperBound <= bytes.count, length > 0, length <= range.count
+            else { throw JSError.range("ArrayBuffer range is out of bounds") }
+            bytes.withUnsafeMutableBufferPointer { buffer in
+                let start = buffer.baseAddress!.advanced(by: range.lowerBound)
+                var filled = length
+                while filled < range.count {
+                    let count = min(filled, range.count - filled)
+                    start.advanced(by: filled).update(from: start, count: count)
+                    filled += count
+                }
+            }
         }
     }
 

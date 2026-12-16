@@ -14,6 +14,7 @@ struct FrameRequest: Sendable, Equatable {
     var revision: UInt64 = 0
     var search = PageSearch(query: "")
     var revealSearch = false
+    var selectionPalette: SelectionPalette = .fallback
 
     var cssSize: CGSize { zoom.cssSize(for: size) }
     var rasterScale: Double { scale * zoom.factor }
@@ -48,6 +49,8 @@ enum NavigationAction: Sendable, Equatable {
 /// Keep the mutable DOM, layout tree and device queue off the window's event loop.
 actor Content {
     private let session: BrowserSession
+    /// The tab's request log, handed to every document it loads. It records nothing until asked.
+    private let networkLog: NetworkLog
     private var page: Page?
     private var layout: LayoutEngine?
     private var paintedLayout: LayoutEngine?
@@ -58,8 +61,9 @@ actor Content {
     private var runsTask = false
     private var taskWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init(session: BrowserSession = BrowserSession()) {
+    init(session: BrowserSession = BrowserSession(), networkLog: NetworkLog = NetworkLog()) {
         self.session = session
+        self.networkLog = networkLog
     }
 
     struct Navigation: Sendable {
@@ -112,6 +116,7 @@ actor Content {
             session: session,
             viewportWidth: viewportWidth,
             downloadFolder: downloadFolder,
+            networkLog: networkLog,
             progress: progress
         )
         try Task.checkCancellation()
@@ -266,7 +271,11 @@ actor Content {
             request.revealSearch
             ? range.revealing(matches.current, from: desired) : range.clamped(desired)
         pendingFragment = nil
-        var result = layout.paint(scroll: offset)
+        var result = layout.paint(
+            scroll: offset,
+            selection: textSelection.range,
+            palette: request.selectionPalette
+        )
         result.highlight(matches, scroll: offset)
         let focusTargets = page.compositedFocusTargets(in: result)
         let focusDocuments = Dictionary(
@@ -322,6 +331,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
     }
     var cssSize: CGSize { zoom.cssSize(for: bounds.size) }
+    /// The requests of the documents this viewport loads. It stays off until the Network tool asks.
+    let networkLog = NetworkLog()
     let surface = CALayer()
     let focusOverlay = CAShapeLayer()
     let scroller = ViewportScroller()
@@ -365,6 +376,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var revision: UInt64 = 0
     private var pending: FrameRequest?
     private var active: FrameRequest?
+    private var selectionPalette: SelectionPalette?
     private var scroll = 0.0
     private(set) var focusedTargetID: ObjectIdentifier?
     private var focusedDocumentID: ObjectIdentifier?
@@ -386,7 +398,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     var onSearchResults: ((PageSearch.Results) -> Void)?
 
     init(frame: NSRect = .zero, session: BrowserSession = BrowserSession()) {
-        content = Content(session: session)
+        content = Content(session: session, networkLog: networkLog)
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
@@ -582,6 +594,12 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        requestFrame()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        selectionPalette = nil
         requestFrame()
     }
 
@@ -940,13 +958,16 @@ final class Viewport: NSView, NSMenuItemValidation {
     private func requestFrame() {
         let size = bounds.size
         guard hasPage, size.width > 0, size.height > 0 else { return }
+        let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
+        selectionPalette = palette
         var request = FrameRequest(
             size: size,
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
             zoom: zoom,
             revision: revision,
-            search: search
+            search: search,
+            selectionPalette: palette
         )
         request.revealSearch = request.shouldRevealSearch(after: frameData)
         if let active {

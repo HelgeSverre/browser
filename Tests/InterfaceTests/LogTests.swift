@@ -104,36 +104,6 @@ struct LogStyleTests {
     }
 
     @Test(arguments: StyleTests.themes)
-    func countButtonStates(theme: Theme) {
-        let palette = theme.palette
-        func look(on: Bool = false, _ interaction: InteractionOverride = []) -> CountButtonAppearance {
-            CountButtonStyle.resolve(CountButtonState(isOn: on, interaction: interaction), theme)
-        }
-        #expect(look() == CountButtonAppearance(fill: .clear, ink: palette.text2, outline: nil, glow: nil))
-        #expect(
-            look(on: true)
-                == CountButtonAppearance(
-                    fill: palette.surface,
-                    ink: palette.text,
-                    outline: palette.border,
-                    glow: nil
-                )
-        )
-        #expect(
-            look(.hovered)
-                == CountButtonAppearance(fill: palette.hover, ink: palette.text, outline: nil, glow: nil)
-        )
-        #expect(look(on: true, .hovered).fill == palette.surface)
-        #expect(look(.pressed).fill != palette.hover && look(.pressed).fill != .clear)
-        #expect(look(.focused).glow == palette.glow)
-        #expect(
-            look(on: true, .disabled)
-                == CountButtonAppearance(fill: .clear, ink: palette.disabled, outline: nil, glow: nil)
-        )
-        #expect(CountButtonStyle.height == 28 && CountButtonStyle.radius == 7)
-    }
-
-    @Test(arguments: StyleTests.themes)
     func promptStates(theme: Theme) {
         let palette = theme.palette
         func look(focused: Bool = false, enabled: Bool = true, embedded: Bool = false)
@@ -405,31 +375,6 @@ struct LogComponentTests {
         #expect(bar.intrinsicContentSize.height == 24)
     }
 
-    @Test func aCountButtonShowsOnlyCountsAboveZero() {
-        let button = CountButton(.terminal, label: "Developer panel", help: "Console", shortcut: "⌥⌘J")
-        let bare = button.intrinsicContentSize
-        #expect(bare == NSSize(width: 32, height: 28))
-        button.warnings = 3
-        let one = button.intrinsicContentSize.width
-        #expect(one > bare.width)
-        button.errors = 12
-        #expect(button.intrinsicContentSize.width > one)
-        button.errors = 0
-        button.warnings = 0
-        #expect(button.intrinsicContentSize == bare)
-
-        var presses = 0
-        button.onPress = { presses += 1 }
-        #expect(button.accessibilityRole() == .button)
-        #expect(button.accessibilityLabel() == "Developer panel")
-        #expect(button.accessibilityValue() as? Int == 0)
-        button.isOn = true
-        #expect(button.accessibilityValue() as? Int == 1)
-        #expect(button.accessibilityHelp() == "Console, ⌥⌘J")
-        #expect(button.accessibilityPerformPress())
-        #expect(presses == 1)
-    }
-
     /// A field in a window that is never shown, with the keyboard in it.
     private func editing(_ field: PromptField) throws -> NSTextView {
         let window = NSWindow(
@@ -656,14 +601,10 @@ struct LogComponentTests {
         log.frame = NSRect(x: 0, y: 160, width: 400, height: 100)
         let pills = PillBar([PillOption("First"), PillOption("Second")], label: "Tools")
         pills.frame = NSRect(x: 10, y: 120, width: 200, height: 24)
-        let open = CountButton(.terminal, label: "Panel")
-        open.isOn = true
-        open.interactionOverride = []
-        open.frame = NSRect(x: 10, y: 80, width: 32, height: 28)
         let prompt = PromptField(placeholder: "Run", label: "Run code")
         prompt.isEmbedded = true
         prompt.frame = NSRect(x: 0, y: 0, width: 400, height: 32)
-        for view in [log, pills, open, prompt] as [NSView] { root.addSubview(view) }
+        for view in [log, pills, prompt] as [NSView] { root.addSubview(view) }
         let bitmap = try #require(Offscreen.bitmap(of: root))
         let palette = root.theme.palette
         func expectClose(_ x: Int, _ y: Int, _ expected: RGBA, _ what: String) throws {
@@ -682,7 +623,6 @@ struct LogComponentTests {
         try expectClose(200, 90, palette.page, "list below its rows")
         // Inside the selected pill's leading padding, and the same place in the resting one.
         try expectClose(14, 128, palette.surface, "selected pill")
-        try expectClose(14, 166, palette.surface, "open count button")
         try expectClose(200, 232, palette.page, "prompt bar")
     }
 }
