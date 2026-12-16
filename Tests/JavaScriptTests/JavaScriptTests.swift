@@ -234,6 +234,15 @@ struct JavaScriptTests {
             try context.replaceUint8ArrayBytes([68], in: view, at: 2, operation: "test")
         }
 
+        let clamped = try context.makeUint8ClampedArray(copying: [0, 1, 2, 3])
+        context.setGlobal("clamped", value: clamped)
+        let part = try context.evaluate("clamped[2] = 300; clamped.subarray(1, 3)")
+        #expect(try context.uint8ClampedArrayBytes(part, operation: "test") == [1, 255])
+        #expect(throws: JSError.self) { try context.uint8ClampedArrayBytes(view, operation: "test") }
+        #expect(throws: JSError.self) { try context.uint8ArrayByteLength(part, operation: "test") }
+        try context.detachArrayBuffer(context.evaluate("clamped.buffer"))
+        #expect(throws: JSError.self) { try context.uint8ClampedArrayBytes(part, operation: "test") }
+
         let backing = try context.evaluate("bytes.buffer")
         try context.interpreter.detachArrayBuffer(backing)
         #expect(throws: JSError.self) { try context.bufferSourceBytes(view, operation: "test") }

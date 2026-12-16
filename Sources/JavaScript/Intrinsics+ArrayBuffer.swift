@@ -81,6 +81,25 @@ final class JSArrayBuffer {
         }
     }
 
+    /// Typed arrays use the platform's native byte order.
+    func word(at offset: Int) throws -> UInt32 {
+        try withBytes { bytes in
+            guard offset >= 0, offset <= bytes.count - MemoryLayout<UInt32>.size else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            return bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
+        }
+    }
+
+    func replaceWord(_ word: UInt32, at offset: Int) throws {
+        try withBytes { bytes in
+            guard offset >= 0, offset <= bytes.count - MemoryLayout<UInt32>.size else {
+                throw JSError.range("ArrayBuffer range is out of bounds")
+            }
+            bytes.withUnsafeMutableBytes { $0.storeBytes(of: word, toByteOffset: offset, as: UInt32.self) }
+        }
+    }
+
     func byte(at index: Int) throws -> UInt8 {
         try withBytes { bytes in
             guard bytes.indices.contains(index) else {

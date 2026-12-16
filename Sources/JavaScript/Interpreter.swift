@@ -85,7 +85,7 @@ final class JSInterpreter {
     let regExpPrototype: JSObject
     let arrayBufferPrototype: JSObject
     let typedArrayPrototype: JSObject
-    let uint8ArrayPrototype: JSObject
+    var typedArrayTypes: [JSTypedElementKind: (prototype: JSObject, constructor: JSObject)] = [:]
     let dataViewPrototype: JSObject
     let symbols = JSWellKnownSymbols()
     /// The global symbol registry behind `Symbol.for`.
@@ -130,7 +130,6 @@ final class JSInterpreter {
         regExpPrototype = JSObject(prototype: objectPrototype)
         arrayBufferPrototype = JSObject(prototype: objectPrototype)
         typedArrayPrototype = JSObject(prototype: objectPrototype)
-        uint8ArrayPrototype = JSObject(prototype: typedArrayPrototype)
         dataViewPrototype = JSObject(prototype: objectPrototype)
         errorPrototype = JSObject(prototype: objectPrototype)
         globalObject = JSObject(prototype: objectPrototype)
@@ -146,7 +145,7 @@ final class JSInterpreter {
         for object in [
             objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
             booleanPrototype, symbolPrototype, regExpPrototype, errorPrototype, globalObject,
-            promisePrototype, arrayBufferPrototype, typedArrayPrototype, uint8ArrayPrototype,
+            promisePrototype, arrayBufferPrototype, typedArrayPrototype,
             dataViewPrototype,
         ] {
             realm.register(object)
@@ -518,9 +517,15 @@ final class JSInterpreter {
     }
 
     func set(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
-        if let integerIndex = integerIndexedProperty(object, key) {
-            guard case .index(let index) = integerIndex else { return false }
-            return try typedArraySet(object, index: index, value: value)
+        if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
+            if case .object(let target) = receiver, target === object {
+                let number = try toNumber(value)
+                if case .index(let index) = integerIndex { try view.setElement(at: index, to: number) }
+                return true
+            }
+            guard case .index(let index) = integerIndex, !view.isDetached, index < view.length else {
+                return true
+            }
         }
         var current: JSObject? = object
         search: while let holder = current {
@@ -595,7 +600,7 @@ final class JSInterpreter {
         if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
             guard case .index(let index) = integerIndex else { return false }
             guard !view.isDetached, index < view.length else { return false }
-            guard !descriptor.isAccessor, descriptor.configurable != true, descriptor.enumerable != false,
+            guard !descriptor.isAccessor, descriptor.configurable != false, descriptor.enumerable != false,
                 descriptor.writable != false
             else { return false }
             guard let value = descriptor.value else { return true }
