@@ -615,6 +615,71 @@ import Web
         #expect(page.diagnostics == [.scriptRuntimeFailure])
     }
 
+    @Test func selfMessagesCloneDataAndRunAfterMicrotasks() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>initial</title><script>
+                  const value = { nested: { count: 1 } };
+                  value.self = value;
+                  let received = '';
+                  addEventListener('message', event => {
+                    received += [event.data !== value, event.data.self === event.data,
+                      event.data.nested.count, event.origin, event.source === window].join('|');
+                    document.title += received;
+                  });
+                  onmessage = event => { document.title += ':' + event.data.nested.count; };
+                  postMessage(value);
+                  value.nested.count = 2;
+                  Promise.resolve().then(() => { document.title = 'microtask:' + received; });
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: session)
+        #expect(page.title == "microtask:")
+        #expect(try await page.runDueTask(session: session) != nil)
+        #expect(page.title == "microtask:true|true|1|https://example.org|true:1")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func selfMessagesFilterOriginsRejectInvalidArgumentsAndStopAtClose() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>initial</title><script>
+                  let result = '';
+                  addEventListener('message', event => { document.title += event.data; });
+                  postMessage('blocked', 'https://elsewhere.example');
+                  postMessage('allowed', 'https://example.org');
+                  postMessage('slash', '/');
+                  postMessage('any', '*');
+                  try { postMessage('bad', 'invalid origin'); }
+                  catch (error) { result += error.name === 'SyntaxError' ? 'S' : 'x'; }
+                  try { postMessage(() => {}); }
+                  catch (error) { result += error.name === 'DataCloneError' ? 'D' : 'x'; }
+                  document.title = result;
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: session)
+        #expect(page.title == "SD")
+        #expect(try await page.runDueTask(session: session) != nil)
+        #expect(page.title == "SD")
+        #expect(try await page.runDueTask(session: session) != nil)
+        #expect(page.title == "SDallowed")
+        #expect(try await page.runDueTask(session: session) != nil)
+        #expect(page.title == "SDallowedslash")
+        #expect(try await page.runDueTask(session: session) != nil)
+        #expect(page.title == "SDallowedslashany")
+        page.close()
+        #expect(try await page.runDueTask(session: session) == nil)
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func timersShareIDsAndRespectDeadlinesCancellationAndDocumentLifetime() async throws {
         let session = BrowserSession()
         let time = Mutex(ContinuousClock.now)
