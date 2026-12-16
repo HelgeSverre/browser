@@ -347,6 +347,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         focusOverlay.lineJoin = .round
         focusOverlay.isHidden = true
         layer?.addSublayer(focusOverlay)
+        scroller.onStep = { [weak self] command in self?.scroll(command) ?? false }
         scroller.target = self
         scroller.action = #selector(scrollFromControl)
         addSubview(scroller)
@@ -802,7 +803,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         switch command {
         case .scroll(let request):
-            scroll(to: scrollRange.offset(for: request, from: scroll))
+            scroll(request)
         case .focus(let direction):
             moveFocus(direction)
         case .back: onBack()
@@ -935,12 +936,18 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     @objc private func scrollFromControl() {
-        let range = scrollRange
         switch scroller.hitPart {
-        case .decrementPage: scroll(to: range.offset(for: .pageUp, from: scroll))
-        case .incrementPage: scroll(to: range.offset(for: .pageDown, from: scroll))
-        default: scroll(to: range.end * scroller.doubleValue)
+        case .decrementPage: scroll(.pageUp)
+        case .incrementPage: scroll(.pageDown)
+        default: scroll(to: scrollRange.end * scroller.doubleValue)
         }
+    }
+
+    @discardableResult
+    private func scroll(_ command: KeyboardNavigation.ScrollCommand) -> Bool {
+        let previous = scroll
+        scroll(to: scrollRange.offset(for: command, from: scroll))
+        return scroll != previous
     }
 
     private func scroll(to offset: Double) {

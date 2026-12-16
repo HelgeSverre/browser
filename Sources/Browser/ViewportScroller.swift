@@ -5,6 +5,7 @@ import AppKit
 @MainActor
 final class ViewportScroller: NSScroller {
     private static let trackWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay)
+    var onStep: ((KeyboardNavigation.ScrollCommand) -> Bool)?
     private var hovering = false
     private var tracking = false
     private var fade: Task<Void, Never>?
@@ -12,6 +13,8 @@ final class ViewportScroller: NSScroller {
     init() {
         let width = Self.trackWidth
         super.init(frame: CGRect(x: 0, y: 0, width: width, height: width * 2))
+        setAccessibilityIdentifier("page-scrollbar")
+        setAccessibilityLabel("Page")
         autoresizingMask = [.minXMargin, .height]
         isHidden = true
         alphaValue = 0
@@ -21,6 +24,11 @@ final class ViewportScroller: NSScroller {
     required init?(coder: NSCoder) { nil }
 
     override var isOpaque: Bool { false }
+
+    // Expose a single adjustable scroll bar. The overlay draws no separate arrow buttons.
+    override func accessibilityChildren() -> [Any]? { [] }
+    override func accessibilityPerformIncrement() -> Bool { onStep?(.lineDown) ?? false }
+    override func accessibilityPerformDecrement() -> Bool { onStep?(.lineUp) ?? false }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         alphaValue > 0 ? super.hitTest(point) : nil
