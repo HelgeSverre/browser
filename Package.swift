@@ -16,6 +16,7 @@ let package = Package(
         .target(name: "HTML", dependencies: ["DOM"]),
         .target(name: "CSS", dependencies: ["DOM"]),
         .target(name: "JavaScript"),
+        .target(name: "WebAssembly"),
         .target(
             name: "JavaScriptTesting",
             dependencies: ["JavaScript"],
@@ -52,6 +53,7 @@ let package = Package(
             dependencies: ["JavaScript", "JavaScriptTesting"],
             exclude: ["Runtime"]
         ),
+        .testTarget(name: "WebAssemblyTests", dependencies: ["WebAssembly"]),
         .testTarget(name: "NetworkingTests", dependencies: ["Networking"]),
         .testTarget(name: "RenderingTests", dependencies: ["Rendering", "Graphics", "Layout", "HTML"]),
         .testTarget(name: "LayoutTests", dependencies: ["Layout", "Graphics", "CSS", "HTML", "DOM"]),
