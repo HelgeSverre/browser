@@ -185,6 +185,39 @@ struct FocusTargetTests {
         )
     }
 
+    @Test(
+        "Paint and pointer order agree for overlapping siblings",
+        arguments: [
+            ("absolute", "relative", true),
+            ("absolute; z-index:0", "relative", true),
+            ("absolute; z-index:2", "relative; z-index:1", false),
+            ("absolute", "static; z-index:5", false),
+            ("absolute; z-index:-1", "static", true),
+        ]
+    )
+    func positionedSiblings(back: String, front: String, laterOnTop: Bool) throws {
+        let document = parse(
+            """
+            <div style="position:\(back);background:red"></div>
+            <div style="position:\(front);background:blue"></div>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0 } div { width:30px; height:30px }",
+            viewport: CGSize(width: 60, height: 50)
+        )
+        let point = CGPoint(x: 10, y: 10)
+        let layers = document.descendants.filter { $0.tag == "div" }
+        let top = result.hitRegions.last { $0.rect.contains(point) }
+        #expect(top?.nodeID == ObjectIdentifier(layers[laterOnTop ? 1 : 0]))
+        let fills = result.displayList.commands.compactMap { command -> Bool? in
+            guard case .fill(let rect, let color, _) = command, rect.contains(point) else { return nil }
+            return color.z > color.x
+        }
+        #expect(fills.last == laterOnTop)
+    }
+
     @Test func hitRegionsRespectPointerEventsInertnessVisibilityAndClipping() throws {
         let document = parse(
             """

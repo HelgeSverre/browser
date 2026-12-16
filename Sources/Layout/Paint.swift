@@ -208,8 +208,7 @@ extension Engine {
                 commands.append(command.offset(origin))
             }
             if clipLabel { commands.append(.restore) }
-            let ordered = box.children.sorted { ($0.paintOrder) < ($1.paintOrder) }
-            for item in ordered {
+            for item in box.childrenInPaintOrder {
                 if item["position"] == "fixed" {
                     visit(
                         item,
@@ -272,8 +271,20 @@ extension Box {
 }
 
 extension Box {
-    fileprivate var paintOrder: Int {
-        Int(self["z-index"]) ?? (outOfFlow ? 1 : 0)
+    fileprivate var childrenInPaintOrder: [Box] {
+        guard children.count > 1 else { return children }
+        let allowsStaticIndex = display.contains("flex") || display.contains("grid")
+        // CSS 2 Appendix E. Positioned siblings at auto and zero share a
+        // level above ordinary flow. Stable sorting preserves their tree order.
+        func order(_ child: Box) -> (level: Int, phase: Int) {
+            let position = child["position"]
+            let positioned = !position.isEmpty && position != "static"
+            if positioned || allowsStaticIndex, let index = Int(child["z-index"]) {
+                return (index, 1)
+            }
+            return (0, positioned ? 1 : 0)
+        }
+        return children.sorted { order($0) < order($1) }
     }
 
     fileprivate func shadows(in rect: CGRect, radius: Double) -> [BoxShadow] {
