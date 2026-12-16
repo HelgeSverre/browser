@@ -39,6 +39,10 @@ struct Test262Runner {
         "regexp-named-groups", "regexp-lookbehind", "regexp-dotall", "regexp-match-indices",
         "regexp-duplicate-named-groups", "regexp-modifiers", "regexp-v-flag", "String.prototype.matchAll",
         "String.prototype.replaceAll",
+        "change-array-by-copy", "Object.hasOwn", "array-find-from-last", "Object.fromEntries",
+        "__getter__", "__setter__", "Array.prototype.flat", "Array.prototype.flatMap", "array-grouping",
+        "Array.prototype.at", "Array.prototype.values", "stable-array-sort", "Reflect.set",
+        "Reflect.setPrototypeOf", "for-in-order", "Symbol.unscopables", "__proto__",
     ]
 
     /// Flags that require host behaviour the engine does not have: module loading, an event loop
