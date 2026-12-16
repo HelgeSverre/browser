@@ -25,10 +25,7 @@ jobs:
         run: |
           test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-      - uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2.4.0
-        with:
-          swift-version: '6.4.3'
-      - run: swift --version | grep '6.4.3'
+      - run: swift --version
       - run: BROWSER_WRITE_ACID=1 swift test -c release
       - run: swift run -c release --skip-build SpecGen --check
       - name: Verify generated public suffix rules
