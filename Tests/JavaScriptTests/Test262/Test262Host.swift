@@ -1,10 +1,34 @@
 @testable import JavaScript
 
+/// Records the single terminal signal required by an asynchronous Test262 scenario.
+final class Test262Completion {
+    enum Result {
+        case pending
+        case success
+        case failure(JSValue)
+        case duplicate
+    }
+
+    private(set) var result: Result = .pending
+
+    func complete(with value: JSValue) {
+        guard case .pending = result else {
+            result = .duplicate
+            return
+        }
+        if case .undefined = value {
+            result = .success
+        } else {
+            result = .failure(value)
+        }
+    }
+}
+
 extension JSInterpreter {
     /// Defines the `$262` host object that INTERPRETING.md requires: `global`, `evalScript` and `gc`, and the global `print`.
     /// `createRealm`, `detachArrayBuffer` and `agent` are absent because the engine has no second
     /// realm, array buffers or agents.
-    func installTest262Host() {
+    func installTest262Host(completion: Test262Completion? = nil) {
         let host = makeObject()
         host.defineOwn("global", .hidden(.object(globalObject)))
         method(host, "evalScript", 1) { interpreter, _, arguments, _ in
@@ -23,5 +47,11 @@ extension JSInterpreter {
         globalObject.defineOwn("$262", .hidden(.object(host)))
         // INTERPRETING.md also requires a global `print`; its output is not inspected.
         method(globalObject, "print", 1) { _, _, _, _ in .undefined }
+        if let completion {
+            method(globalObject, "$DONE", 1) { _, _, arguments, _ in
+                completion.complete(with: arguments.first ?? .undefined)
+                return .undefined
+            }
+        }
     }
 }

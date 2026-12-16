@@ -21,7 +21,9 @@ struct Test262ConformanceTests {
     /// Runs every pinned test in each of its modes. `TEST262_FILTER` restricts the run to paths that
     /// contain its value and prints each outcome.
     private func runCorpus(filter: String?) throws -> [Test262Corpus.Result] {
-        let paths = try corpus.testPaths().filter { filter == nil || $0.contains(filter ?? "") }
+        let paths = try corpus.testPaths().filter {
+            filter == nil || filter?.isEmpty == true || $0.contains(filter ?? "")
+        }
         let collector = ResultCollector()
         let corpus = corpus
         DispatchQueue.concurrentPerform(iterations: paths.count) { index in
@@ -179,5 +181,27 @@ struct Test262ConformanceTests {
         #expect(outcome("includes: [compareArray.js]", "assert.compareArray([1, 2], [1, 2]);") == .pass)
         #expect(category(outcome("flags: [raw]", "assert(true);")) == "exception: ReferenceError")
         #expect(category(outcome("", "while (true) {}")) == "limit")
+    }
+
+    @Test("async scenarios require one successful completion after draining Promise jobs")
+    func asyncCompletion() {
+        let runner = Test262Runner(harnessDirectory: corpus.harnessDirectory)
+        func outcome(_ body: String) -> Test262Outcome {
+            let source = "/*---\nflags: [async]\n---*/\n\(body)"
+            return runner.run(source: source, metadata: Test262Metadata(source: source), mode: .sloppy)
+        }
+        func category(_ outcome: Test262Outcome) -> String? {
+            if case .fail(let category, _) = outcome { return category }
+            return nil
+        }
+
+        #expect(
+            outcome("Promise.resolve(3).then(value => { assert.sameValue(value, 3); $DONE(); });") == .pass
+        )
+        #expect(category(outcome("$DONE(new TypeError('rejected'))")) == "async-failure")
+        #expect(category(outcome("$DONE(); $DONE();")) == "async-duplicate-completion")
+        #expect(category(outcome("Promise.resolve();")) == "async-incomplete")
+        let repeating = "function again() { Promise.resolve().then(again); } again();"
+        #expect(category(outcome(repeating)) == "async-liveness")
     }
 }
