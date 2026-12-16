@@ -29,7 +29,8 @@ package final class JSModuleRecord {
     fileprivate var identity: String?
     fileprivate var state = State.new
 
-    fileprivate enum State { case new, linking, linked, evaluating, evaluated }
+    fileprivate enum State { case new, linking, linked, evaluating, evaluated, failed }
+    fileprivate var failure: Error?
 
     init(
         program: JSProgramNode,
@@ -50,7 +51,7 @@ package final class JSModuleRecord {
 
 /// Links records supplied by an embedding host. Module identities and request resolution stay host-defined.
 package final class JSModuleGraph {
-    private unowned let context: JSContext
+    private let context: JSContext
     private let records: [String: JSModuleRecord]
     private let resolve: (String, String) throws -> String
 
@@ -71,13 +72,19 @@ package final class JSModuleGraph {
     func run(_ identity: String, depth: Int) throws -> JSValue {
         guard depth < 128 else { throw JSError.range("module graph is too deep") }
         let record = try link(identity, depth: depth)
+        if record.state == .failed, let failure = record.failure { throw failure }
         if record.state == .evaluated || record.state == .evaluating { return .undefined }
         record.state = .evaluating
         for request in record.program.moduleRequests {
             _ = try run(resolve(identity, request), depth: depth + 1)
         }
         guard let scope = record.scope else { throw JSError.reference("module environment is unavailable") }
-        let completion = try context.interpreter.executeList(record.program.body, in: scope)
+        let completion: JSCompletion
+        do { completion = try context.interpreter.executeList(record.program.body, in: scope) } catch {
+            record.failure = error
+            record.state = .failed
+            throw error
+        }
         record.state = .evaluated
         if case .normal(let value) = completion { return value ?? .undefined }
         return .undefined
@@ -101,6 +108,9 @@ package final class JSModuleGraph {
         context.interpreter.instantiateModuleDeclarations(of: record.program, in: scope)
         scope.bindings["*default*"] = JSScope.Binding(value: .undefined, initialized: false)
         record.scope = scope
+        for request in record.program.moduleRequests {
+            _ = try link(resolve(identity, request), depth: depth + 1)
+        }
         for entry in record.imports {
             let target = try link(resolve(identity, entry.specifier), depth: depth + 1)
             switch entry.importedName {
@@ -137,6 +147,7 @@ package final class JSModuleGraph {
                 return try resolved(name, from: target, depth: depth + 1)
             }
         }
+        guard name != "default", record.state != .linking else { return nil }
         var candidate: (scope: JSScope, name: String)?
         for case .all(let request) in record.exports {
             let target = try link(resolve(identity, request), depth: depth + 1)
