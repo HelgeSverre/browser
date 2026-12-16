@@ -393,7 +393,9 @@ public final class Page {
         -> (deadline: ContinuousClock.Instant?, fetching: Bool)
     {
         guard let scripts else { return (nil, false) }
-        return (scripts.nextTaskDeadline, scripts.observeTasks(wake))
+        scripts.fetches.observe(wake)
+        scripts.workers?.observe(wake)
+        return (scripts.nextTaskDeadline, scripts.fetches.hasPending || scripts.workers?.hasPending == true)
     }
 
     /// User input and timers share the cookie view and microtask checkpoint.

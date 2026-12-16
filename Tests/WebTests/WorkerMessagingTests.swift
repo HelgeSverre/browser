@@ -13,16 +13,19 @@ struct WorkerMessagingTests {
             base: URL(string: "https://example.invalid/document")!,
             loader: { _ in
                 """
-                postMessage({ kind: 'ready' });
+                const scope = self instanceof DedicatedWorkerGlobalScope && self instanceof WorkerGlobalScope;
+                postMessage({ kind: scope ? 'ready' : 'wrong scope' });
                 const removed = event => postMessage({ value: 'removed' });
                 self.addEventListener('message', removed);
                 self.removeEventListener('message', removed);
-                self.addEventListener('message', event => postMessage({ value: 'listener-' + event.data.value }));
+                self.addEventListener('message', event => {
+                  if (event instanceof MessageEvent && event.target === self)
+                    postMessage({ value: 'listener-' + event.data.value });
+                }, { once: true });
                 self.onmessage = event => postMessage({ value: event.data.value + '!' });
                 """
             }
         )
-        try host.install(on: context.globalObject)
         try context.evaluate(
             """
             let observed = [];
@@ -31,7 +34,10 @@ struct WorkerMessagingTests {
             const removed = event => observed.push('removed');
             worker.addEventListener('message', removed);
             worker.removeEventListener('message', removed);
-            worker.onmessage = event => observed.push(event.data.kind || event.data.value);
+            worker.onmessage = event => {
+                if (event instanceof MessageEvent && event.currentTarget === worker)
+                  observed.push(event.data.kind || event.data.value);
+            };
             worker.postMessage({ value: 'first' });
             worker.postMessage({ value: 'second' });
             """
@@ -42,7 +48,7 @@ struct WorkerMessagingTests {
                 _ = try context.performMicrotaskCheckpoint()
             }
             if try context.evaluate("observed.join(',')").description
-                == "ready,first!,listener-first,second!,listener-second"
+                == "ready,listener-first,first!,second!"
             {
                 break
             }
@@ -51,7 +57,7 @@ struct WorkerMessagingTests {
 
         #expect(
             try context.evaluate("observed.join(',')").description
-                == "ready,first!,listener-first,second!,listener-second"
+                == "ready,listener-first,first!,second!"
         )
         #expect(try context.evaluate("workerIdentity").description == "true")
     }
@@ -63,7 +69,6 @@ struct WorkerMessagingTests {
             base: URL(string: "https://example.invalid/document")!,
             loader: { _ in throw URLError(.fileDoesNotExist) }
         )
-        try host.install(on: context.globalObject)
         try context.evaluate(
             """
             let observed = [];
@@ -91,7 +96,6 @@ struct WorkerMessagingTests {
             base: URL(string: "https://example.invalid/document")!,
             loader: { _ in "postMessage({ value: 'late' });" }
         )
-        try host.install(on: context.globalObject)
         try context.evaluate(
             """
             let observed = [];
@@ -116,7 +120,6 @@ struct WorkerMessagingTests {
             base: URL(string: "https://example.invalid/document")!,
             loader: { _ in "self.onmessage = event => { throw new Error('failed'); };" }
         )
-        try host.install(on: context.globalObject)
         try context.evaluate(
             """
             let observed = [];

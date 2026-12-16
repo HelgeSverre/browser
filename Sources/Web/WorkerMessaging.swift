@@ -1,23 +1,52 @@
+import DOM
 import Foundation
 import JavaScript
 import Synchronization
 
 package typealias WorkerScriptLoader = @Sendable (URL) async throws -> String
 
-private final class WorkerMailbox: @unchecked Sendable {
-    private static let maximumPendingEvents = 64
-
+/// The two realms share only structured clones and the wake signal. Messages
+/// sent before startup are drained under the same lock as later submissions.
+private final class WorkerMailbox: Sendable {
     private struct State {
+        var pending: [JSStructuredClone]? = []
         var events: [DedicatedWorkerEvent] = []
         var wake: AsyncStream<Void>.Continuation?
         var closed = false
     }
 
+    private let capacity: Int
     private let state = Mutex(State())
+
+    init(capacity: Int) {
+        self.capacity = capacity
+    }
+
+    func post(_ clone: JSStructuredClone, to runtime: DedicatedWorkerRuntime) throws {
+        try state.withLock { state in
+            guard !state.closed else { return }
+            if let count = state.pending?.count {
+                guard count < capacity else {
+                    throw JSError.budgetExceeded("Worker startup queue is full")
+                }
+                state.pending?.append(clone)
+            } else {
+                try runtime.post(clone)
+            }
+        }
+    }
+
+    func start(_ runtime: DedicatedWorkerRuntime) throws {
+        try state.withLock { state in
+            guard !state.closed, let pending = state.pending else { return }
+            state.pending = nil
+            for clone in pending { try runtime.post(clone) }
+        }
+    }
 
     func append(_ event: DedicatedWorkerEvent) {
         let wake = state.withLock { state -> AsyncStream<Void>.Continuation? in
-            guard !state.closed, state.events.count < Self.maximumPendingEvents else { return nil }
+            guard !state.closed, state.events.count < capacity else { return nil }
             state.events.append(event)
             return state.wake
         }
@@ -25,120 +54,144 @@ private final class WorkerMailbox: @unchecked Sendable {
     }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
-        state.withLock { state in
-            guard !state.closed else { return }
-            state.wake = wake
-        }
+        state.withLock { if !$0.closed { $0.wake = wake } }
     }
 
     func take() -> DedicatedWorkerEvent? {
-        state.withLock { state in state.closed || state.events.isEmpty ? nil : state.events.removeFirst() }
+        state.withLock { $0.events.isEmpty ? nil : $0.events.removeFirst() }
     }
 
-    var hasEvents: Bool { state.withLock { !$0.closed && !$0.events.isEmpty } }
+    var hasEvents: Bool { state.withLock { !$0.events.isEmpty } }
+    var finished: Bool { state.withLock { $0.closed && $0.events.isEmpty } }
 
-    func close() {
-        state.withLock { state in
-            state.events.removeAll(keepingCapacity: false)
-            state.wake = nil
+    func close(discardEvents: Bool = false) {
+        let wake = state.withLock { state in
+            if discardEvents { state.events.removeAll() }
+            state.pending = nil
             state.closed = true
+            defer { state.wake = nil }
+            return state.wake
         }
+        wake?.yield()
     }
 }
 
-private final class WorkerEndpoint: @unchecked Sendable {
-    private struct Registration {
-        let callback: JSCallback
-        let value: JSValue
+/// One listener registry per worker endpoint, confined to its own JS realm.
+final class WorkerEvents {
+    private let context: JSContext
+    private let object: JSObject
+    private let target = DOMEventTarget()
+    private let messagePrototype: JSObject
+    private var current: JSObject?
+    private var exception: Error?
+    private lazy var listeners = ScriptEventListeners(context: context) { [weak self] callback, _ in
+        guard let self, let current else { return }
+        do {
+            try context.invoke(callback, this: .object(object), arguments: [.object(current)])
+        } catch {
+            if exception == nil { exception = error }
+        }
     }
 
-    let object = JSObject()
-    let mailbox = WorkerMailbox()
-    let runtime: DedicatedWorkerRuntime
-    private struct RuntimeState {
-        var closed = false
-        var initialized = false
-        var pendingMessages: [JSStructuredClone] = []
+    init(context: JSContext, object: JSObject, messagePrototype: JSObject) {
+        self.context = context
+        self.object = object
+        self.messagePrototype = messagePrototype
+        listeners.install(on: object, target: target)
+        for type in ["message", "messageerror", "error"] {
+            listeners.installHandler(type, on: object, target: target)
+        }
     }
-    private let runtimeState = Mutex(RuntimeState())
-    private var handlers: [String: Registration] = [:]
-    private var listeners: [String: [Registration]] = [:]
 
-    init(context: JSContext, source: URL, loader: @escaping WorkerScriptLoader) {
-        runtime = DedicatedWorkerRuntime { [mailbox] event in mailbox.append(event) }
+    func dispatch(_ type: String, data: JSValue) throws {
+        let event = DOMEvent(type: type)
+        let value: JSObject
+        if type == "error" {
+            value = try context.makeObject()
+            value["message"] = data
+        } else {
+            value = context.makeHostObject(prototype: messagePrototype)
+            value["data"] = data
+            value["origin"] = .string("")
+            value["source"] = .null
+        }
+        value["type"] = .string(type)
+        value["target"] = .object(object)
+        value.defineAccessor("currentTarget") { [weak object] in
+            guard let object, event.currentTarget != nil else { return .null }
+            return .object(object)
+        }
+        value.defineHostFunction("stopImmediatePropagation") { _ in
+            event.stopImmediatePropagation()
+            return .undefined
+        }
+        current = value
+        defer {
+            current = nil
+            exception = nil
+        }
+        try target.dispatchEvent(event)
+        if let exception { throw exception }
+    }
+}
+
+private final class WorkerEndpoint {
+    let mailbox: WorkerMailbox
+    private let runtime: DedicatedWorkerRuntime
+    private let events: WorkerEvents
+    private let loading: Task<Void, Never>
+
+    init(
+        context: JSContext,
+        object: JSObject,
+        messagePrototype: JSObject,
+        source: URL,
+        loader: @escaping WorkerScriptLoader
+    ) {
+        let limits = DedicatedWorkerLimits()
+        let mailbox = WorkerMailbox(capacity: limits.maximumPendingTasks)
+        self.mailbox = mailbox
+        let runtime = DedicatedWorkerRuntime(
+            limits: limits,
+            onClose: { mailbox.close() },
+            emit: { mailbox.append($0) }
+        )
+        self.runtime = runtime
+        events = WorkerEvents(context: context, object: object, messagePrototype: messagePrototype)
+        loading = Task {
+            do {
+                let text = try await loader(source)
+                try Task.checkCancellation()
+                switch await runtime.run(text) {
+                case .value: try mailbox.start(runtime)
+                case .failure(let error): throw error
+                case .terminated: return
+                }
+            } catch {
+                if !Task.isCancelled {
+                    mailbox.append(
+                        .scriptError(error as? JSError ?? .host("Worker script could not be loaded"))
+                    )
+                }
+                runtime.terminate()
+            }
+        }
         object.defineHostFunction("postMessage") { [weak self, weak context] arguments in
             guard let self, let context else { return .undefined }
-            do {
-                self.post(try context.serializeStructuredClone(arguments.first ?? .undefined))
-            } catch is JSStructuredCloneError {
-                throw JSHostException("DataCloneError", "Message cannot be cloned")
-            }
+            let clone = try context.cloneMessage(arguments.first ?? .undefined)
+            try self.mailbox.post(clone, to: self.runtime)
             return .undefined
         }
         object.defineHostFunction("terminate") { [weak self] _ in
             self?.terminate()
             return .undefined
         }
-        object.defineHostFunction("addEventListener") { [weak self, weak context] arguments in
-            guard let self, let context, arguments.count >= 2 else { return .undefined }
-            guard let callback = try? context.callback(from: arguments[1]) else { return .undefined }
-            let type = try context.string(arguments[0])
-            if listeners[type, default: []].contains(where: { $0.callback == callback }) { return .undefined }
-            listeners[type, default: []].append(.init(callback: callback, value: arguments[1]))
-            return .undefined
-        }
-        object.defineHostFunction("removeEventListener") { [weak self, weak context] arguments in
-            guard let self, let context, arguments.count >= 2,
-                let callback = try? context.callback(from: arguments[1])
-            else { return .undefined }
-            let type = try context.string(arguments[0])
-            self.listeners[type]?.removeAll { $0.callback == callback }
-            return .undefined
-        }
-        for type in ["message", "error", "messageerror"] {
-            object.defineAccessor(
-                "on" + type,
-                getter: { [weak self] in self?.handlers[type]?.value ?? .null },
-                setter: { [weak self, weak context] value in
-                    guard let self, let context else { return }
-                    guard let callback = try? context.callback(from: value) else {
-                        handlers[type] = nil
-                        return
-                    }
-                    handlers[type] = .init(callback: callback, value: value)
-                }
-            )
-        }
-        Task { [weak self] in
-            do {
-                let text = try await loader(source)
-                guard let self, !self.isClosed else { return }
-                switch await self.runtime.run(text) {
-                case .value:
-                    for clone in self.finishInitialization() { self.runtime.post(clone) }
-                case .failure(let error):
-                    self.failInitialization(error)
-                case .terminated:
-                    break
-                }
-            } catch {
-                self?.failInitialization(.host("worker script could not be loaded"))
-            }
-        }
     }
 
-    func observe(_ wake: AsyncStream<Void>.Continuation) { mailbox.observe(wake) }
-    var hasEvents: Bool { mailbox.hasEvents }
-
     func terminate() {
-        let shouldTerminate = runtimeState.withLock { state in
-            guard !state.closed else { return false }
-            state.closed = true
-            state.pendingMessages.removeAll(keepingCapacity: false)
-            return true
-        }
-        if shouldTerminate { runtime.terminate() }
-        mailbox.close()
+        loading.cancel()
+        mailbox.close(discardEvents: true)
+        runtime.terminate()
     }
 
     func deliver(in context: JSContext) throws {
@@ -146,101 +199,63 @@ private final class WorkerEndpoint: @unchecked Sendable {
         switch event {
         case .message(let clone):
             do {
-                try dispatch("message", data: context.reconstructStructuredClone(clone), in: context)
+                try events.dispatch("message", data: context.reconstructStructuredClone(clone))
             } catch is JSStructuredCloneError {
-                try dispatch("messageerror", data: .undefined, in: context)
+                try events.dispatch("messageerror", data: .undefined)
             }
         case .messageError:
-            try dispatch("messageerror", data: .undefined, in: context)
+            try events.dispatch("messageerror", data: .undefined)
         case .scriptError(let error):
-            try dispatch("error", data: .string(error.description), in: context)
+            try events.dispatch("error", data: .string(error.description))
         }
-    }
-
-    private func dispatch(_ type: String, data: JSValue, in context: JSContext) throws {
-        let event = JSObject()
-        event["data"] = data
-        if type == "error" { event["message"] = data }
-        if let handler = handlers[type] {
-            _ = try context.invoke(handler.callback, this: .object(object), arguments: [.object(event)])
-        }
-        for listener in listeners[type, default: []] {
-            _ = try context.invoke(listener.callback, this: .object(object), arguments: [.object(event)])
-        }
-    }
-
-    private var isClosed: Bool { runtimeState.withLock { $0.closed } }
-
-    private func post(_ clone: JSStructuredClone) {
-        let deliverNow = runtimeState.withLock { state -> Bool in
-            guard !state.closed else { return false }
-            guard state.initialized else {
-                state.pendingMessages.append(clone)
-                return false
-            }
-            return true
-        }
-        if deliverNow { runtime.post(clone) }
-    }
-
-    private func finishInitialization() -> [JSStructuredClone] {
-        runtimeState.withLock { state in
-            guard !state.closed else { return [] }
-            state.initialized = true
-            let pending = state.pendingMessages
-            state.pendingMessages.removeAll(keepingCapacity: false)
-            return pending
-        }
-    }
-
-    private func failInitialization(_ error: JSError) {
-        let shouldEmit = runtimeState.withLock { state -> Bool in
-            guard !state.closed else { return false }
-            state.closed = true
-            state.pendingMessages.removeAll(keepingCapacity: false)
-            return true
-        }
-        guard shouldEmit else { return }
-        mailbox.append(.scriptError(error))
-        runtime.terminate()
     }
 }
 
 final class WorkerHost {
     private let context: JSContext
-    private let base: URL
-    private let loader: WorkerScriptLoader
     private var endpoints: [WorkerEndpoint] = []
 
-    init(context: JSContext, base: URL, loader: @escaping WorkerScriptLoader) {
+    init(
+        context: JSContext,
+        base: URL,
+        messagePrototype: JSObject? = nil,
+        loader: @escaping WorkerScriptLoader
+    ) {
         self.context = context
-        self.base = base
-        self.loader = loader
-    }
-
-    func install(on global: JSObject) throws {
-        global.defineHostFunction("__createWorker") { [weak self] arguments in
-            guard let self, let argument = arguments.first,
-                let text = try? self.context.string(argument),
-                let url = URL(string: text, relativeTo: base)?.absoluteURL
-            else { throw JSHostException("SyntaxError", "Invalid worker URL") }
-            let endpoint = WorkerEndpoint(context: context, source: url, loader: loader)
-            endpoints.append(endpoint)
-            return .object(endpoint.object)
+        let prototype = messagePrototype ?? context.installHostInterface("MessageEvent")
+        _ = context.installHostInterface("Worker", length: 1) { [weak self] object, arguments in
+            guard let self, let argument = arguments.first else {
+                throw JSError.type("Worker requires a URL")
+            }
+            let text = try self.context.string(argument)
+            guard let url = URL(string: text, relativeTo: base)?.absoluteURL else {
+                throw JSHostException("SyntaxError", "Invalid worker URL")
+            }
+            endpoints.removeAll { $0.mailbox.finished }
+            guard endpoints.count < 32 else { throw JSError.budgetExceeded("Too many workers") }
+            endpoints.append(
+                WorkerEndpoint(
+                    context: self.context,
+                    object: object,
+                    messagePrototype: prototype,
+                    source: url,
+                    loader: loader
+                )
+            )
         }
-        try context.evaluate(
-            "function Worker(url) { const worker = __createWorker(url); Object.setPrototypeOf(worker, Worker.prototype); return worker; }"
-        )
     }
 
     func observe(_ wake: AsyncStream<Void>.Continuation) {
-        for endpoint in endpoints { endpoint.observe(wake) }
+        for endpoint in endpoints { endpoint.mailbox.observe(wake) }
     }
 
-    var hasEvents: Bool { endpoints.contains { $0.hasEvents } }
+    var hasPending: Bool { endpoints.contains { !$0.mailbox.finished } }
+    var hasEvents: Bool { endpoints.contains { $0.mailbox.hasEvents } }
 
     func deliverNext() throws -> Bool {
-        guard let endpoint = endpoints.first(where: { $0.hasEvents }) else { return false }
+        guard let index = endpoints.firstIndex(where: { $0.mailbox.hasEvents }) else { return false }
+        let endpoint = endpoints.remove(at: index)
+        endpoints.append(endpoint)
         try endpoint.deliver(in: context)
         return true
     }
@@ -249,4 +264,6 @@ final class WorkerHost {
         for endpoint in endpoints { endpoint.terminate() }
         endpoints.removeAll()
     }
+
+    deinit { close() }
 }

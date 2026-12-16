@@ -43,18 +43,34 @@ struct WorkerMessagingPageTests {
                 """,
             url: URL(string: "https://example.invalid/document")!
         )
+        let gate = AsyncStream.makeStream(of: Void.self)
+        defer { page.close() }
         page.workerScriptLoader = { _ in
-            """
-            postMessage({ ready: true });
-            self.onmessage = event => postMessage({ value: event.data.value + '!' });
-            """
+            for await _ in gate.stream { break }
+            return """
+                const decoder = new TextDecoder();
+                const encoder = new TextEncoder();
+                postMessage({ ready: true });
+                self.onmessage = event => {
+                  const bytes = encoder.encode(event.data.value);
+                  postMessage({ value: decoder.decode(bytes) + '!' });
+                };
+                """
         }
         let session = BrowserSession()
         try await page.prepare(session: session)
 
-        for _ in 0..<200 where page.title != "ready,first!,second!" {
-            _ = try await page.runDueTask(session: session)
-            await Task.yield()
+        let wake = AsyncStream.makeStream(of: Void.self)
+        let pending = page.observeTasks(wake.continuation)
+        #expect(pending.fetching && pending.deadline == nil)
+        gate.continuation.yield()
+        gate.continuation.finish()
+
+        let end = ContinuousClock.now + .seconds(2)
+        while page.title != "ready,first!,second!", ContinuousClock.now < end {
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(1))
+            }
         }
 
         #expect(page.title == "ready,first!,second!")

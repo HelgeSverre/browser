@@ -447,21 +447,6 @@ public final class JSContext {
 
     package var globalObject: JSObject { interpreter.globalObject }
 
-    /// Register a host interface whose instances are supplied by the embedder.
-    /// Its intrinsic prototype remains valid if script replaces the global.
-    package func installHostInterface(_ name: String, inheriting parent: JSObject? = nil) -> JSObject {
-        let prototype = interpreter.makeObject(prototype: parent ?? interpreter.objectPrototype)
-        interpreter.defineTag(prototype, name)
-        interpreter.constructor(name, 0, prototype: prototype) { _, _, _, _ in
-            throw JSError.type("\(name) cannot be constructed directly")
-        }
-        return prototype
-    }
-
-    package func makeHostObject(prototype: JSObject) -> JSObject {
-        interpreter.makeObject(prototype: prototype)
-    }
-
     /// Publish a realm-local error type for native bindings. Treat the constructor
     /// as a public name only. Throwing must never execute script that replaced it.
     package func installHostException(

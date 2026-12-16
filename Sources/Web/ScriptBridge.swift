@@ -14,17 +14,12 @@ extension JSExecutionLimits {
 final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
 
-    struct EventHandler: Hashable {
-        let object: ObjectIdentifier
-        let type: String
-    }
-
     let context = JSContext(limits: .webContent)
     lazy var modules = DocumentModuleLoader(context: context)
     let document: Node
     let authorSheets: DocumentStyleSheets
     let timers: DocumentTimers
-    let messages = ScriptMessageQueue()
+    let messages: ScriptMessageQueue
     let fetches = DocumentFetches()
     var workers: WorkerHost?
     var policy: ScriptPolicy
@@ -46,9 +41,15 @@ final class ScriptBridge {
     let windowTarget = DOMEventTarget()
     var window: JSObject { context.globalObject }
     var readyState: ReadyState = .loading
-    var listeners: [Listener: (target: DOMEventTarget, token: DOMEventListenerToken)] = [:]
-    var eventHandlers:
-        [EventHandler: (target: DOMEventTarget, token: DOMEventListenerToken, value: JSValue)] = [:]
+    lazy var eventListeners = ScriptEventListeners(context: context) { [weak self] callback, event in
+        guard let self else { return }
+        defer { checkpoint() }
+        do {
+            try context.invoke(callback, this: wrap(event.currentTarget), arguments: [.object(wrap(event))])
+        } catch {
+            reportException()
+        }
+    }
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
     var reportException: () -> Void = {}
@@ -96,6 +97,7 @@ final class ScriptBridge {
         location = DocumentLocation(url: url)
         ruleInterfaces = RuleInterfaces(context)
         textEncoding = TextEncodingInstaller(context: context)
+        messages = ScriptMessageQueue(context: context)
         let host = JSObject()
         document.documentWindow = windowTarget
         objects[ObjectIdentifier(document)] = host
@@ -109,22 +111,27 @@ final class ScriptBridge {
         window["opener"] = .null
         installWindowNames()
         location.install(document: host, window: window)
-        installListeners(on: host, target: document)
+        eventListeners.install(on: host, target: document)
         installSelectors(on: host, scope: document)
         installNodeFactory(on: host)
         installNodeOperations(on: host, node: document)
         installDocumentWrites(on: host)
         installDocumentFocus(on: host)
         installStyleSheets(on: host)
-        installListeners(on: window, target: windowTarget)
-        installEventHandler("onload", on: window, target: windowTarget, type: "load")
+        eventListeners.install(on: window, target: windowTarget)
+        eventListeners.installHandler("load", on: window, target: windowTarget)
         installMediaQueries()
         installComputedStyle()
         installTimers()
         installMessaging()
         installFetch()
         if let workerScriptLoader {
-            installWorkers(loader: workerScriptLoader, base: url)
+            workers = WorkerHost(
+                context: context,
+                base: url,
+                messagePrototype: messages.prototype,
+                loader: workerScriptLoader
+            )
         }
         window.defineHostFunction("queueMicrotask") { [weak self] arguments in
             guard let self else { return .undefined }
@@ -200,7 +207,9 @@ final class ScriptBridge {
         if case .ready = continuation { return }
         if messages.hasPending {
             try messages.deliver(in: context, target: windowTarget, source: window, at: location.url)
-        } else if try workers?.deliverNext() != true, try !fetches.deliver(before: timers.nextDeadline, in: context) {
+        } else if try workers?.deliverNext() != true,
+            try !fetches.deliver(before: timers.nextDeadline, in: context)
+        {
             try timers.runNext(in: context, window: window)
         }
     }
@@ -226,14 +235,7 @@ final class ScriptBridge {
     }
 
     func close() {
-        for (listener, registration) in listeners {
-            registration.target.removeEventListener(listener.type, token: registration.token)
-        }
-        listeners.removeAll()
-        for (handler, registration) in eventHandlers {
-            registration.target.removeEventListener(handler.type, token: registration.token)
-        }
-        eventHandlers.removeAll()
+        eventListeners.removeAll()
         mediaQueryLists.removeAll()
         mediaEvents.removeAll()
         if document.documentWindow === windowTarget { document.documentWindow = nil }
@@ -286,7 +288,7 @@ final class ScriptBridge {
         let object = JSObject()
         objects[id] = object
         nodes[ObjectIdentifier(object)] = node
-        installListeners(on: object, target: node)
+        eventListeners.install(on: object, target: node)
         if !node.tag.hasPrefix("#") { installSelectors(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
         let setText: (JSValue) -> Void = { [weak self] value in
