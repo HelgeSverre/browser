@@ -547,6 +547,13 @@ final class JSInterpreter {
                 return true
             }
         }
+        // A host named setter takes precedence over inherited setters only
+        // when invoked on its own receiver.
+        if object.namedOperations != nil, case .string = key, case .object(let target) = receiver,
+            target === object
+        {
+            return try defineOwnProperty(object, key, .data(value))
+        }
         var current: JSObject? = object
         search: while let holder = current {
             if let proxy = holder.proxy { return try set(proxy: proxy, key, value, receiver: receiver) }
@@ -602,6 +609,10 @@ final class JSInterpreter {
         if let proxy = object.proxy { return try deleteProperty(proxy: proxy, key) }
         guard let property = object.ownProperty(key) else { return true }
         guard property.configurable else { return false }
+        if let operations = object.namedOperations, case .string(let name) = key {
+            operations.remove(name)
+            return true
+        }
         object.removeOwn(key)
         return true
     }
@@ -625,6 +636,17 @@ final class JSInterpreter {
             else { return false }
             guard let value = descriptor.value else { return true }
             return try typedArraySet(object, index: index, value: value)
+        }
+        if let operations = object.namedOperations, case .string(let name) = key {
+            guard descriptor.isData else { return false }
+            _ = try callHost(
+                { _ in
+                    try operations.set(name, descriptor.value ?? .undefined)
+                    return .undefined
+                },
+                arguments: []
+            )
+            return true
         }
         if object.kind == .array, case .string(let name) = key {
             if name == "length" { return try defineArrayLength(object, descriptor) }

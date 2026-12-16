@@ -17,7 +17,11 @@ public final class Node: DOMEventTarget {
 
     public let tag: String
     public let namespace: NodeNamespace
-    public var attributes: [String: String]
+    package var attributeList: AttributeList
+    public var attributes: [String: String] {
+        get { attributeList.values }
+        set { attributeList.replace(with: newValue) }
+    }
     public var children: [Node]
     public weak var parent: Node?
     package var mutationRegistrations: [DOMMutationRegistration] = []
@@ -41,15 +45,24 @@ public final class Node: DOMEventTarget {
         }
     }
 
-    public init(
+    public convenience init(
         tag: String,
         namespace: NodeNamespace = .html,
         attributes: [String: String] = [:],
         data: String = ""
     ) {
+        self.init(tag: tag, namespace: namespace, attributes: AttributeList(attributes), data: data)
+    }
+
+    package init(
+        tag: String,
+        namespace: NodeNamespace = .html,
+        attributes: AttributeList,
+        data: String = ""
+    ) {
         self.tag = tag
         self.namespace = namespace
-        self.attributes = attributes
+        self.attributeList = attributes
         self.children = []
         self.data = data
     }
@@ -192,7 +205,7 @@ public final class Node: DOMEventTarget {
         }
         let key = name.asciiLowercased
         let oldValue = attributes[key]
-        attributes[key] = value
+        attributeList[key] = value
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )
@@ -202,7 +215,8 @@ public final class Node: DOMEventTarget {
     @discardableResult
     package func removeAttribute(_ name: String) -> Bool {
         let key = name.asciiLowercased
-        guard let oldValue = attributes.removeValue(forKey: key) else { return false }
+        guard let oldValue = attributes[key] else { return false }
+        attributeList[key] = nil
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )
@@ -260,7 +274,7 @@ public final class Node: DOMEventTarget {
 }
 
 extension String {
-    fileprivate var asciiLowercased: String {
+    package var asciiLowercased: String {
         guard utf8.contains(where: { (65...90).contains($0) }) else { return self }
         return String(decoding: utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
     }
