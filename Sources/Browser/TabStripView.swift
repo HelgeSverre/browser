@@ -47,6 +47,10 @@ final class TabStripView: NSView {
         didSet { for item in items.values { item.isWindowActive = isWindowActive } }
     }
 
+    /// Which button an event is for. Tests replace it, because an event made from scratch carries
+    /// no button number and the system form of one depends on the host's screens.
+    var buttonNumber: (NSEvent) -> Int = { $0.buttonNumber }
+
     /// Where a followed press reads what comes next: its drags, its release and, for a drag that
     /// Escape gives up, the keys. Tests supply their own.
     lazy var nextPointerEvent: () -> NSEvent? = { [weak self] in
@@ -466,7 +470,7 @@ final class TabStripView: NSView {
     /// went down on. On a chip or on empty strip it does nothing.
     override func otherMouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        guard event.buttonNumber == 2, group(at: point) == nil, let id = tab(at: point) else { return }
+        guard buttonNumber(event) == 2, group(at: point) == nil, let id = tab(at: point) else { return }
         while let next = nextPointerEvent() {
             guard next.type == .otherMouseUp else { continue }
             if tab(at: convert(next.locationInWindow, from: nil)) == id { onClose(id) }

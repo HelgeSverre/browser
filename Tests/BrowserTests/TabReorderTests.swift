@@ -367,17 +367,12 @@ extension ViewportTests {
     }
 
     /// A press or release of the middle button at a point of the strip. An event made from scratch
-    /// has no button number, so it is set on the event's system form.
+    /// has no button number, so the strip is told which button these events are for.
     private func middle(_ type: NSEvent.EventType, in strip: TabStripView, at point: CGPoint) throws
         -> NSEvent
     {
-        let source = try #require(try press(type, in: strip, at: point).cgEvent)
-        source.setIntegerValueField(.mouseEventButtonNumber, value: 2)
-        let event = try #require(NSEvent(cgEvent: source))
-        try #require(event.type == type && event.buttonNumber == 2 && event.window === strip.window)
-        let seen = strip.convert(event.locationInWindow, from: nil)
-        try #require(abs(seen.x - point.x) < 0.5 && abs(seen.y - point.y) < 0.5)
-        return event
+        strip.buttonNumber = { $0.type == .otherMouseDown || $0.type == .otherMouseUp ? 2 : $0.buttonNumber }
+        return try press(type, in: strip, at: point)
     }
 
     @Test func aMiddleClickClosesTheTabUnderThePointerAndNothingElse() throws {
