@@ -128,7 +128,7 @@ public struct StyleSheet: Sendable {
         if let end, source.index(after: end) != source.endIndex { return nil }
         if nestingDepth > 0 {
             guard source[open] == "{" else { return nil }
-            let prelude = String(source[..<open]).trimmingCharacters(in: .cssWhitespace)
+            let prelude = source[..<open].trimmingCSSWhitespace()
             let body = String(source[source.index(after: open)..<(end ?? source.endIndex)])
             return CSSParser.declarationRule(prelude: prelude, body: body, depth: nestingDepth)
         }
@@ -578,11 +578,11 @@ private struct CSSParser {
         var index = source.startIndex
         while let boundary = CSSComponentScanner.ruleBoundary(in: source, from: index) {
             var prelude = CSSComponentScanner.strippingComments(String(source[index..<boundary]))
-                .trimmingCharacters(in: .cssWhitespace)
+                .trimmingCSSWhitespace()
             if depth == 0 {
                 while prelude.hasPrefix("<!--") || prelude.hasPrefix("-->") {
                     prelude = prelude.dropFirst(prelude.hasPrefix("<!--") ? 4 : 3)
-                        .trimmingCharacters(in: .cssWhitespace)
+                        .trimmingCSSWhitespace()
                 }
             }
             index = source.index(after: boundary)

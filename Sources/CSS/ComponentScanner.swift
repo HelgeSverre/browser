@@ -32,6 +32,22 @@ extension CharacterSet {
     static let cssWhitespace = CharacterSet(charactersIn: " \t\n\r\u{c}")
 }
 
+extension StringProtocol {
+    /// An odd run of backslashes escapes the next space or tab, making it
+    /// part of the last token instead of whitespace between tokens.
+    func trimmingCSSWhitespace() -> String {
+        let content = drop(while: isCSSWhitespace)
+        var end = content.endIndex
+        while end > content.startIndex {
+            let index = content.index(before: end)
+            guard isCSSWhitespace(content[index]) else { break }
+            if content[..<index].reversed().prefix(while: { $0 == "\\" }).count % 2 == 1 { break }
+            end = index
+        }
+        return String(content[..<end])
+    }
+}
+
 extension String {
     /// Returns the closing slash, or endIndex for an unterminated comment.
     func cssCommentEnd(startingAt start: Index) -> Index? {
@@ -55,7 +71,7 @@ extension String {
 /// escapes. Declaration parsing, selector values, and custom-property
 /// substitution share this small structural layer.
 enum CSSComponentScanner {
-    static func splitTopLevel(_ text: String, separator: Character) -> [String] {
+    static func splitTopLevel(_ text: String, separator: Character, keepEmptyLast: Bool = false) -> [String] {
         var values: [String] = []
         var start = text.startIndex
         var index = text.startIndex
@@ -65,14 +81,14 @@ enum CSSComponentScanner {
             let character = text[index]
             let atTopLevel = state.consume(text, at: index)
             if atTopLevel, character == separator {
-                values.append(String(text[start..<index]).trimmingCharacters(in: .cssWhitespace))
+                values.append(text[start..<index].trimmingCSSWhitespace())
                 start = text.index(after: index)
             }
             index = text.index(after: index)
         }
 
-        let final = String(text[start...]).trimmingCharacters(in: .cssWhitespace)
-        if !final.isEmpty { values.append(final) }
+        let final = text[start...].trimmingCSSWhitespace()
+        if keepEmptyLast || !final.isEmpty { values.append(final) }
         return values
     }
 
@@ -147,8 +163,7 @@ enum CSSComponentScanner {
                     start = text.index(after: index)
                     declaration = false
                 } else if character == "{", !declaration {
-                    let prelude = strippingComments(String(text[start..<index]))
-                        .trimmingCharacters(in: .cssWhitespace)
+                    let prelude = strippingComments(String(text[start..<index])).trimmingCSSWhitespace()
                     // A complete curly block can be the whole value of an
                     // ordinary property. Only custom values may mix it with
                     // other top-level tokens.
@@ -343,9 +358,12 @@ func cssUnescapeIdentifier(_ source: String) -> String? {
 
 /// Consumes a simple or hexadecimal escape and its optional whitespace terminator.
 /// The caller handles newlines and EOF according to the token being consumed.
-func cssEscape(in source: String, at slash: String.Index) -> (character: Character, end: String.Index)? {
+func cssEscape<Input: Collection>(in source: Input, at slash: Input.Index) -> (
+    character: Character, end: Input.Index
+)?
+where Input.Element == Character {
     let start = source.index(after: slash)
-    guard start < source.endIndex, !isCSSNewline(source[start]) else { return nil }
+    guard start != source.endIndex, !isCSSNewline(source[start]) else { return nil }
     guard var value = cssHexValue(source[start]) else {
         return (source[start], source.index(after: start))
     }
