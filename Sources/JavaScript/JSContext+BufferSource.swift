@@ -17,14 +17,35 @@ extension JSContext {
         try perform { .object(try interpreter.makeUint8Array(copying: bytes)) }
     }
 
-    /// Copies the bytes from an attached ArrayBuffer or view.
-    package func bufferSourceBytes(_ value: JSValue, operation: String) throws -> [UInt8] {
-        try perform { try interpreter.bufferSource(of: value, operation: operation).copiedBytes() }
+    /// Check the argument type separately when later conversions may modify the buffer.
+    package func validateBufferSource(_ value: JSValue, operation: String) throws {
+        _ = try perform { try interpreter.bufferSource(of: value, operation: operation) }
     }
 
-    /// Reports the byte capacity of an attached Uint8Array.
-    package func uint8ArrayByteLength(_ value: JSValue, operation: String) throws -> Int {
-        try perform { try interpreter.uint8ArraySource(of: value, operation: operation).byteLength }
+    /// Copy the bytes of an ArrayBuffer or view. Web IDL treats detached sources as empty.
+    package func bufferSourceBytes(
+        _ value: JSValue,
+        operation: String,
+        detachedAsEmpty: Bool = false
+    ) throws -> [UInt8] {
+        try perform {
+            let source = try interpreter.bufferSource(of: value, operation: operation)
+            if detachedAsEmpty && source.buffer.isDetached { return [] }
+            return try source.copiedBytes()
+        }
+    }
+
+    package func uint8ArrayByteLength(
+        _ value: JSValue,
+        operation: String,
+        detachedAsEmpty: Bool = false
+    ) throws -> Int {
+        try perform {
+            let source = try interpreter.uint8ArraySource(of: value, operation: operation)
+            if !source.buffer.isDetached { return source.byteLength }
+            if detachedAsEmpty { return 0 }
+            throw JSError.type("ArrayBuffer is detached")
+        }
     }
 
     /// Replaces a bounded range in an attached Uint8Array.

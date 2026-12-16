@@ -72,6 +72,7 @@ struct JSBufferSource {
     }
 
     func replaceBytes(_ bytes: [UInt8], at offset: Int = 0) throws {
+        guard !buffer.isDetached else { throw JSError.type("ArrayBuffer is detached") }
         guard offset >= 0, offset <= byteLength, bytes.count <= byteLength - offset else {
             throw JSError.range("buffer source range is out of bounds")
         }
@@ -113,12 +114,11 @@ private enum JSDataViewScalar: CaseIterable {
 }
 
 extension JSInterpreter {
-    /// Resolves BufferSource without copying bytes. The returned range remains valid only while its
-    /// buffer stays attached, which callers must check at the point of each read or write.
+    /// Resolve the brand and range before any argument conversion that might detach the
+    /// buffer. JSBufferSource checks attachment when the bytes are actually read or written.
     func bufferSource(of value: JSValue, operation: String) throws -> JSBufferSource {
         let object = try requireObject(value, operation)
         if let buffer = object.arrayBuffer {
-            guard !buffer.isDetached else { throw JSError.type("ArrayBuffer is detached") }
             return JSBufferSource(
                 bufferObject: object,
                 buffer: buffer,
@@ -127,7 +127,6 @@ extension JSInterpreter {
             )
         }
         if let view = object.typedArray {
-            guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
             return JSBufferSource(
                 bufferObject: view.bufferObject,
                 buffer: view.buffer,
@@ -136,7 +135,6 @@ extension JSInterpreter {
             )
         }
         if let view = object.dataView {
-            guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
             return JSBufferSource(
                 bufferObject: view.bufferObject,
                 buffer: view.buffer,
@@ -213,13 +211,7 @@ extension JSInterpreter {
         guard let view = object.typedArray, view.elementKind == .uint8 else {
             throw JSError.type("\(operation) requires a Uint8Array")
         }
-        guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
-        return JSBufferSource(
-            bufferObject: view.bufferObject,
-            buffer: view.buffer,
-            byteOffset: view.byteOffset,
-            byteLength: view.byteLength
-        )
+        return try bufferSource(of: value, operation: operation)
     }
 
     private func typedArray(of value: JSValue, operation: String) throws -> JSTypedArray {

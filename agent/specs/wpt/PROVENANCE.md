@@ -4,7 +4,11 @@ The [upstream checkout](https://github.com/web-platform-tests/wpt/tree/67800dc28
 
 The [MutationObserver pages and helper](tests/dom/nodes) cover callback arguments, re-observation, disconnect, overlapping registrations, option validation and draining records. Their manifest entries use Git blob IDs from the [pinned upstream directory](https://github.com/web-platform-tests/wpt/tree/67800dc28b488f37022d30fcc34dec51121f2398/dom/nodes).
 
-Run `swift test --filter WebPlatformTests` from the browser checkout. The runner serves the selection in memory using an isolated URL session. It supplies the [reporting callback](https://web-platform-tests.org/writing-tests/testharness-api.html#reporting-api) at `/resources/testharnessreport.js`. Reftests use an 800 × 600 viewport at scale 1 and exact RGBA equality. This selection supports single-origin, single-variant pages with no special server behavior and one equality reference per reftest.
+Run `swift test --filter WebPlatformTests` from the browser checkout. The runner serves the selection in memory using an isolated URL session. It supplies the [reporting callback](https://web-platform-tests.org/writing-tests/testharness-api.html#reporting-api) at `/resources/testharnessreport.js`. Reftests use an 800 × 600 viewport at scale 1 and exact RGBA equality. This selection supports single-origin pages with no special server behavior and one equality reference per reftest.
+
+For `.any.js` tests the runner generates the classic window page following [WPT's AnyHtmlHandler](https://github.com/web-platform-tests/wpt/blob/67800dc28b488f37022d30fcc34dec51121f2398/tools/serve/serve.py#L474-L494). The manifest retains the worker URLs. The runner lists those as omitted and counts only the window results. Local `META: script` dependencies run in order. Query variants, modules and special server headers are outside this selection.
+
+The encoding selection checks UTF-8 round trips with valid and unpaired surrogates. The decoder supports UTF-8 only, with [all six labels](https://encoding.spec.whatwg.org/#names-and-labels).
 
 The Swift runner also loads the original [transferable cases](tests/html/webappapis/structured-clone/structured-clone-battery-of-tests-with-transferables.js) with their [battery harness](tests/html/webappapis/structured-clone/structured-clone-battery-of-tests-harness.js). It selects the two fixed-length ArrayBuffer subtests by name and verifies both results for `structuredClone` and both window `postMessage` overloads. This selection excludes other transferable types and resizable buffers.
 
