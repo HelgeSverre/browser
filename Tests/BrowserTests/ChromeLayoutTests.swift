@@ -194,6 +194,116 @@ struct TabStripLayoutTests {
         #expect(layout.newTab.minX == third.maxX + 8 + 24 + 8)
     }
 
+    // Forty tabs at their narrowest take 40 * 72 + 39 * 2 = 2958 of the 928 there is room for.
+    @Test(arguments: [0, 17, 39])
+    func fortyTabsStayAtTheirNarrowestAndTheRowSlidesToTheSelectedOne(selected: Int) throws {
+        let many = (0..<40).map { _ in TabID() }
+        let layout = TabStripLayout.frames(
+            width: 1000,
+            height: 38,
+            runs: [.loose(many)],
+            selected: many[selected]
+        )
+        #expect(layout.order == many && !layout.isCompact)
+        #expect(layout.tabs.values.allSatisfy { $0.width == 72 })
+        #expect(layout.room == 928 && layout.maximumScroll == 2030)
+        #expect(layout.tabArea.width == 928 && layout.newTab.minX == 936)
+        let frame = try #require(layout.tabs[many[selected]])
+        #expect(frame.minX >= 0 && frame.maxX <= 928)
+        #expect((0...2030).contains(layout.scroll))
+        // The row slides as one: every tab is where the offset puts it.
+        for (index, id) in many.enumerated() {
+            #expect(layout.tabs[id]?.minX == CGFloat(index) * 74 - layout.scroll)
+        }
+    }
+
+    @Test func theRowSlidesByWhatIsAskedWithinItsLimitsAndFurtherOnlyToShowTheSelectedTab() throws {
+        let many = (0..<40).map { _ in TabID() }
+        func layout(selected: Int, scroll: CGFloat, reveals: Bool) -> TabStripLayout {
+            TabStripLayout.frames(
+                width: 1000,
+                height: 38,
+                runs: [.loose(many)],
+                selected: many[selected],
+                scroll: scroll,
+                revealsSelected: reveals
+            )
+        }
+        // Left alone, the row goes where it is asked and no further than its ends.
+        #expect(layout(selected: 0, scroll: 500, reveals: false).scroll == 500)
+        #expect(layout(selected: 0, scroll: 500, reveals: false).tabs[many[0]]?.minX == -500)
+        #expect(layout(selected: 0, scroll: 99_999, reveals: false).scroll == 2030)
+        #expect(layout(selected: 0, scroll: -40, reveals: false).scroll == 0)
+        #expect(layout(selected: 0, scroll: 10.4, reveals: false).scroll == 10)
+        // A selected tab that can be seen whole leaves the row where it is: the eleventh tab spans
+        // 740 to 812, inside 500 to 1428.
+        #expect(layout(selected: 10, scroll: 500, reveals: true).scroll == 500)
+        // One cut off at either end brings the row just far enough.
+        #expect(layout(selected: 0, scroll: 500, reveals: true).scroll == 0)
+        #expect(layout(selected: 6, scroll: 500, reveals: true).scroll == 444)
+        // The twenty-first tab ends at 20 * 74 + 72 = 1552, which is 624 past the room.
+        #expect(layout(selected: 20, scroll: 0, reveals: true).scroll == 624)
+        #expect(layout(selected: 20, scroll: 0, reveals: true).tabs[many[20]]?.maxX == 928)
+    }
+
+    @Test func compactTabsDropToTheirMarksOnlyWhenTheNarrowestFullTabsDoNotFit() throws {
+        func layout(_ count: Int, compact: Bool, selected: Int = 0) -> TabStripLayout {
+            TabStripLayout.frames(
+                width: 1000,
+                height: 38,
+                runs: [.loose(Array(ids.prefix(count)))],
+                selected: ids[selected],
+                compact: compact
+            )
+        }
+        // Twelve tabs share (928 - 22) / 12 = 75.5, so they are still full tabs.
+        let roomy = layout(12, compact: true)
+        #expect(!roomy.isCompact && roomy.tabWidth == 75)
+        // Thirteen would get 69.5. Without the setting they stay at 72 and the row slides.
+        let full = layout(13, compact: false)
+        #expect(!full.isCompact && full.tabWidth == 72)
+        // Thirteen tabs of 72 and twelve gaps make 960, which is 32 more than the room.
+        #expect(full.maximumScroll == 32)
+        // With it every tab but the selected one shows only its mark, and the row fits again.
+        let compact = layout(13, compact: true, selected: 4)
+        #expect(compact.isCompact && compact.tabWidth == 34 && compact.maximumScroll == 0)
+        let widths: [CGFloat] = compact.order.compactMap { compact.tabs[$0]?.width }
+        var expected = [CGFloat](repeating: 34, count: 13)
+        expected[4] = 72
+        #expect(widths == expected)
+        // Four marks and their gaps, then the full tab and its gap: 144 + 74.
+        #expect(compact.tabs[ids[5]]?.minX == 218)
+        // Twelve marks, the full tab and twelve gaps: 408 + 72 + 24.
+        #expect(compact.tabArea.width == 504)
+        #expect(compact.newTab.minX == 512)
+    }
+
+    @Test(arguments: [0, 22, 39])
+    func fortyCompactTabsSlideAndKeepTheSelectedOneWholeAndFull(selected: Int) throws {
+        let many = (0..<40).map { _ in TabID() }
+        var strip = TabStrip()
+        for id in many { strip.insert(id, after: nil, select: false, placement: .endOfStrip) }
+        let group = strip.group(Array(many[10..<14]), name: "Group", color: .teal)
+        strip.select(many[selected])
+        let layout = TabStripLayout.frames(
+            width: 1000,
+            height: 38,
+            runs: strip.runs,
+            selected: strip.selected,
+            compact: true,
+            chipWidths: [group: 60]
+        )
+        #expect(layout.isCompact && layout.order == many)
+        // 39 marks (1326), one full tab (72), 37 gaps of 2 (74), two run gaps of 8, a chip of 60
+        // and its gap of 4 make a row of 1552 for a room of 928.
+        #expect(layout.maximumScroll == 624)
+        #expect(layout.tabs.values.allSatisfy { $0.width >= 34 })
+        let frame = try #require(layout.tabs[many[selected]])
+        #expect(frame.width == 72 && frame.minX >= 0 && frame.maxX <= 928)
+        // The chip keeps its width whatever the tabs do.
+        #expect(layout.groups.first?.chip?.width == 60)
+    }
+
     @Test func anEmptyStripStillPlacesItsButtons() {
         let layout = TabStripLayout.frames(width: 300, height: 38, runs: [], selected: nil)
         #expect(layout.order.isEmpty)

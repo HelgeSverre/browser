@@ -7,6 +7,8 @@ struct TabStripLayout: Equatable {
     static let tabHeight: CGFloat = 28
     static let maximumTabWidth: CGFloat = 184
     static let minimumTabWidth: CGFloat = 72
+    /// A compact tab shows only its leading mark.
+    static let compactTabWidth: CGFloat = 34
     static let chipHeight: CGFloat = 22
     static let buttonSide: CGFloat = 28
     /// Between two tabs of one run.
@@ -33,19 +35,32 @@ struct TabStripLayout: Equatable {
     var groups: [Group] = []
     /// What tabs and chips are clipped to. Tabs that do not fit slide out of it.
     var tabArea = CGRect.zero
+    /// The most width the row of tabs and chips may take before it slides.
+    var room: CGFloat = 0
     var newTab = CGRect.zero
     var search = CGRect.zero
+    /// The width of every tab but a selected one among compact tabs, which keeps the narrowest
+    /// full width.
     var tabWidth: CGFloat = 0
+    /// Whether the tabs dropped to their leading marks because the narrowest full tabs did not fit.
+    var isCompact = false
+    /// How far the row is slid towards its start, and the farthest it can be.
+    var scroll: CGFloat = 0
+    var maximumScroll: CGFloat = 0
 
     /// Tabs share the room equally, from the widest a tab may be down to the narrowest. Chips never
-    /// shrink. When the narrowest tabs still do not fit, the row slides so the selected tab stays
-    /// whole; the rest is clipped until the strip can scroll.
+    /// shrink. When the narrowest tabs do not fit and `compact` is set, every tab but the selected
+    /// one drops to its leading mark. When the row still does not fit it slides: by `scroll`, and
+    /// then as much further as it takes to keep the selected tab whole.
     ///
     /// - Parameters:
+    ///   - compact: Whether tabs may drop to their leading marks.
     ///   - chipWidths: The measured width of each group's chip.
-    ///   - compact: Reserved for icon-only tabs; it changes nothing yet.
     ///   - showsGroupLabels: When false, a group that shows its tabs has no chip, only its line.
     ///     A collapsed group keeps a chip, which is all there is to see of it.
+    ///   - scroll: How far the user slid the row. It is limited to what the row allows.
+    ///   - revealsSelected: Whether the row slides further to keep the selected tab whole. It is
+    ///     off while the user scrolls or drags.
     static func frames(
         width: CGFloat,
         height: CGFloat,
@@ -53,7 +68,9 @@ struct TabStripLayout: Equatable {
         selected: TabID?,
         compact: Bool = false,
         chipWidths: [GroupID: CGFloat] = [:],
-        showsGroupLabels: Bool = true
+        showsGroupLabels: Bool = true,
+        scroll: CGFloat = 0,
+        revealsSelected: Bool = true
     ) -> TabStripLayout {
         enum Piece {
             case tab(TabID)
@@ -93,6 +110,7 @@ struct TabStripLayout: Equatable {
             height: buttonSide
         )
         let limit = max(0, layout.search.minX - runGap - buttonSide - runGap)
+        layout.room = limit
         var fixed: CGFloat = 0
         var count: CGFloat = 0
         for entry in pieces {
@@ -104,7 +122,9 @@ struct TabStripLayout: Equatable {
         }
         if count > 0 {
             let share = ((limit - fixed) / count).rounded(.down)
-            layout.tabWidth = min(maximumTabWidth, max(minimumTabWidth, share))
+            layout.isCompact = compact && share < minimumTabWidth
+            layout.tabWidth =
+                layout.isCompact ? compactTabWidth : min(maximumTabWidth, max(minimumTabWidth, share))
         }
 
         let tabY = ((height - tabHeight) / 2).rounded()
@@ -118,9 +138,11 @@ struct TabStripLayout: Equatable {
             if runStart[entry.run] == nil { runStart[entry.run] = x }
             switch entry.piece {
             case .tab(let id):
+                // Among compact tabs the selected one keeps its title and its close mark.
+                let width = layout.isCompact && id == selected ? minimumTabWidth : layout.tabWidth
                 layout.order.append(id)
-                layout.tabs[id] = CGRect(x: x, y: tabY, width: layout.tabWidth, height: tabHeight)
-                x += layout.tabWidth
+                layout.tabs[id] = CGRect(x: x, y: tabY, width: width, height: tabHeight)
+                x += width
             case .chip(let id, let width):
                 chips[id] = CGRect(x: x, y: chipY, width: width, height: chipHeight)
                 x += width
@@ -128,10 +150,14 @@ struct TabStripLayout: Equatable {
             runEnd[entry.run] = x
         }
 
-        var offset: CGFloat = 0
-        if x > limit, let selected, let frame = layout.tabs[selected] {
-            offset = min(max(0, frame.maxX - limit), x - limit)
+        layout.maximumScroll = max(0, x - limit)
+        var offset = min(max(0, scroll.rounded()), layout.maximumScroll)
+        if revealsSelected, let selected, let frame = layout.tabs[selected] {
+            // A tab wider than the room shows its start.
+            offset = min(max(offset, frame.maxX - limit), frame.minX)
+            offset = min(max(0, offset), layout.maximumScroll)
         }
+        layout.scroll = offset
         for id in layout.order { layout.tabs[id]?.origin.x -= offset }
         layout.groups = grouped.compactMap { entry in
             guard let start = runStart[entry.run], let end = runEnd[entry.run] else { return nil }
