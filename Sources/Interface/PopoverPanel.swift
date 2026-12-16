@@ -187,6 +187,16 @@ public final class PopoverPanel: NSObject {
         root.adopt(anchor.interfaceTheme)
     }
 
+    /// The appearance a view below `root` resolves to: the nearest one set between them, else the root's.
+    private static func appearance(of view: NSView, below root: ThemeRoot) -> NSAppearance {
+        var current: NSView? = view
+        while let view = current, view !== root {
+            if let appearance = view.appearance { return appearance }
+            current = view.superview
+        }
+        return root.effectiveAppearance
+    }
+
     // MARK: Dismissal
 
     private func observe(parent: NSWindow, anchor: NSView) {
@@ -220,9 +230,13 @@ public final class PopoverPanel: NSObject {
 
         var ancestor: NSView? = anchor
         while let view = ancestor, !(view is ThemeRoot) { ancestor = view.superview }
-        themeObservation = (ancestor as? ThemeRoot)?.observe { [weak self, weak anchor] _ in
-            guard let self, let anchor, self.isShown else { return }
-            self.adopt(from: anchor)
+        let source = ancestor as? ThemeRoot
+        themeObservation = source?.observe { [weak self, weak anchor, weak source] theme in
+            guard let self, let anchor, let source, self.isShown else { return }
+            // The root tells its new theme before AppKit has updated the views below it, the anchor included.
+            let appearance = Self.appearance(of: anchor, below: source)
+            panel.appearance = appearance
+            root.adopt(Theme.resolve(scheme: Scheme(appearance), accent: theme.accent))
         }
 
         clickMonitor = NSEvent.addLocalMonitorForEvents(

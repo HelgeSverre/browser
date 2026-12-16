@@ -63,7 +63,10 @@ public final class SegmentedControl: KitControl {
     }
 
     public var selectedIndex: Int {
-        didSet { needsDisplay = true }
+        didSet {
+            markSelection()
+            needsDisplay = true
+        }
     }
 
     /// The name of the setting, read by assistive technology.
@@ -94,9 +97,15 @@ public final class SegmentedControl: KitControl {
             addSubview(segment)
             return segment
         }
+        markSelection()
         invalidateIntrinsicContentSize()
         needsLayout = true
         needsDisplay = true
+    }
+
+    /// Assistive technology reads each segment's selection before the control is drawn.
+    private func markSelection() {
+        for (index, segment) in segments.enumerated() { segment.isSelected = index == selectedIndex }
     }
 
     /// Selects a segment as the user would, telling the owner.
@@ -236,6 +245,8 @@ public final class SegmentedControl: KitControl {
         override func accessibilityLabel() -> String? { title }
         override func accessibilityValue() -> Any? { isSelected ? 1 : 0 }
         override func isAccessibilitySelected() -> Bool { isSelected }
+        /// The title is the segment's label, not a child of its own.
+        override func accessibilityChildren() -> [Any]? { [] }
 
         override func accessibilityIdentifier() -> String {
             superview?.automationIdentifier(suffix: "\(index)") ?? ""
