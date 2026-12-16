@@ -706,7 +706,8 @@ final class NetworkToolView: ThemedView {
 }
 
 /// The Network tool follows the tab in front. A tab starts recording when inspected and
-/// keeps recording in the background until it leaves this window or the panel closes.
+/// keeps recording in the background until it returns to a native page, leaves this
+/// window or the panel closes.
 @MainActor
 final class NetworkToolController {
     let model = NetworkModel()
@@ -714,10 +715,12 @@ final class NetworkToolController {
     private var recorded: [TabID: NetworkFeed] = [:]
     private weak var tab: BrowserTab?
 
-    /// Whether the tool is in front in an open panel.
-    var isShowing = false {
-        didSet { if isShowing != oldValue { record() } }
+    /// The user chose Network in an open panel, even when a native page hides it.
+    var isChosen = false {
+        didSet { if isChosen, !oldValue, let tab { updateRecording(for: tab) } }
     }
+
+    var isShowing: Bool { isChosen && isAvailable }
 
     init() {
         view = NetworkToolView(model: model)
@@ -732,21 +735,31 @@ final class NetworkToolController {
     func follow(_ tab: BrowserTab?) {
         self.tab = tab
         model.attach(tab?.network)
-        record()
+        if let tab { updateRecording(for: tab) }
     }
 
-    /// Start recording for the tab in front while the tool shows.
-    private func record() {
-        guard isShowing, let tab, let feed = tab.network else { return }
+    /// Start before the first request, while the native page still occupies the tab.
+    /// A failed or cancelled load can leave it there even after a tab switch.
+    func updateRecording(for tab: BrowserTab) {
+        if tab.page != nil, tab.load != .loading {
+            stopRecording(for: tab)
+            return
+        }
+        guard self.tab === tab, isChosen else { return }
+        let feed = tab.networkFeed
         if let previous = recorded.updateValue(feed, forKey: tab.id), previous.identity != feed.identity {
             previous.recording.set(false)
         }
         if !feed.recording.get() { feed.recording.set(true) }
     }
 
+    private func stopRecording(for tab: BrowserTab) {
+        recorded.removeValue(forKey: tab.id)?.recording.set(false)
+    }
+
     /// A receiving window decides independently whether to record this tab.
     func detach(_ tab: BrowserTab) {
-        recorded.removeValue(forKey: tab.id)?.recording.set(false)
+        stopRecording(for: tab)
         if self.tab === tab { follow(nil) }
     }
 
