@@ -51,13 +51,14 @@ enum WindowState: Hashable, Sendable, CaseIterable, CustomTestStringConvertible 
     case dragPreview
     /// The address of a hovered link over a web page.
     case linkStatus
+    case scrollingPage
     case settings(InternalPage.SettingsSection)
 
     static var allCases: [WindowState] {
         [
             .tabs, .folderLists, .overflow, .emptyProfile, .panel, .emptyPanel, .suggestions, .tabSearch,
             .tabMenu, .groupMenu, .bookmarkMenu, .windowMenu, .groupEditor, .bookmarkEditor, .tooltip,
-            .dragPreview, .linkStatus,
+            .dragPreview, .linkStatus, .scrollingPage,
         ] + InternalPage.SettingsSection.allCases.map(WindowState.settings)
     }
 
@@ -213,13 +214,29 @@ extension ViewportTests {
                 ),
                 over: window.window
             )
-        case .linkStatus:
-            // A page too short to scroll, so it shows no scroll bar.
+        case .linkStatus, .scrollingPage:
             let web = window.openTab()
-            web.addressText = "https://example.test/links"
+            web.addressText = state == .linkStatus ? "https://example.test/links" : "https://example.test/tab"
             web.go()
             await web.loading?.value
             await web.viewport.drawing?.value
+            if state == .scrollingPage {
+                web.viewport.scroll(by: 100)
+                await web.viewport.drawing?.value
+                let scroller = web.viewport.scroller
+                #expect(!scroller.isHidden)
+                #expect(seen(scroller) == Seen(identifier: "page-scrollbar", role: .scrollBar, label: "Page"))
+                #expect(scroller.doubleValue > 0 && scroller.doubleValue < 1)
+                #expect((scroller.accessibilityValue() as? NSNumber)?.doubleValue == scroller.doubleValue)
+                let before = scroller.doubleValue
+                #expect(scroller.accessibilityPerformIncrement())
+                await web.viewport.drawing?.value
+                #expect(scroller.doubleValue > before)
+                #expect(scroller.accessibilityPerformDecrement())
+                await web.viewport.drawing?.value
+                #expect(scroller.doubleValue == before)
+                break
+            }
             let link = try #require(web.viewport.frameData?.links.first)
             web.viewport.mouseMoved(with: try mouse(.mouseMoved, in: web.viewport, at: link.rect))
             #expect(window.linkStatus.phase == .shown)
