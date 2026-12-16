@@ -158,6 +158,25 @@ extension ViewportTests {
         window.showNextTab(nil)
         #expect(window.address.text == "second draft")
 
+        // Option-Command with the left and right arrows runs the same two commands.
+        let items = try #require(
+            MenuCommands.mainMenu().main.items.first { $0.title == "Window" }?.submenu?.items
+        )
+        let arrows = items.filter { $0.keyEquivalentModifierMask == [.command, .option] && $0.isHidden }
+        #expect(
+            arrows.map(\.keyEquivalent) == [
+                String(UnicodeScalar(NSLeftArrowFunctionKey)!),
+                String(UnicodeScalar(NSRightArrowFunctionKey)!),
+            ]
+        )
+        #expect(
+            arrows.map(\.action) == [
+                #selector(BrowserWindow.showPreviousTab(_:)),
+                #selector(BrowserWindow.showNextTab(_:)),
+            ]
+        )
+        #expect(arrows.allSatisfy { $0.allowsKeyEquivalentWhenHidden && window.validateMenuItem($0) })
+
         // Focus the user moved by hand, as a click on the page does, returns with the tab.
         await load("/next", in: second)
         window.openLocation(nil)

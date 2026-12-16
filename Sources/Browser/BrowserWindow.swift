@@ -139,6 +139,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             ),
             MenuCommand(
                 menu: .window,
+                title: "Show Previous Tab",
+                action: #selector(showPreviousTab(_:)),
+                key: String(UnicodeScalar(NSLeftArrowFunctionKey)!),
+                modifiers: [.command, .option],
+                isHiddenAlternate: true,
+                isEnabled: { $0.tabs.count > 1 }
+            ),
+            MenuCommand(
+                menu: .window,
                 title: "Show Next Tab",
                 action: #selector(showNextTab(_:)),
                 key: "\t",
@@ -150,6 +159,15 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
                 title: "Show Next Tab",
                 action: #selector(showNextTab(_:)),
                 key: "}",
+                isHiddenAlternate: true,
+                isEnabled: { $0.tabs.count > 1 }
+            ),
+            MenuCommand(
+                menu: .window,
+                title: "Show Next Tab",
+                action: #selector(showNextTab(_:)),
+                key: String(UnicodeScalar(NSRightArrowFunctionKey)!),
+                modifiers: [.command, .option],
                 isHiddenAlternate: true,
                 isEnabled: { $0.tabs.count > 1 }
             ),
