@@ -214,6 +214,19 @@ struct Test262ConformanceTests {
             try outcome("built-ins/Proxy/preventExtensions/trap-is-undefined-target-is-proxy.js") == .pass
         )
 
+        func negative(_ phase: String, _ source: String) -> Test262Outcome {
+            var metadata = Test262Metadata()
+            metadata.flags = ["module"]
+            metadata.negative = .init(phase: phase, type: "SyntaxError")
+            return runner.run(source: source, metadata: metadata, mode: .strict, path: "entry.js")
+        }
+
+        let missingExport = "import { missing } from './entry.js';"
+        #expect(negative("resolution", missingExport) == .pass)
+        #expect(category(negative("runtime", missingExport)) == "wrong-phase")
+        #expect(category(negative("resolution", "throw new SyntaxError();")) == "missing-resolution-error")
+        #expect(negative("runtime", "throw new SyntaxError();") == .pass)
+
         let escaping = "/*---\nflags: [module]\n---*/\nimport '../../../harness/assert.js';"
         #expect(
             category(

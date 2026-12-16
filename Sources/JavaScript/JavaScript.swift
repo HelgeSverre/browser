@@ -208,13 +208,13 @@ public final class JSContext {
         return JSModuleGraph(context: self, records: records, resolve: resolve)
     }
 
-    func performModuleGraph(_ graph: JSModuleGraph, entry: String) throws -> JSValue {
+    func performModuleOperation<Result>(_ operation: () throws -> Result) throws -> Result {
         try perform {
             try interpreter.withActivation {
                 let savedStrict = interpreter.strict
                 interpreter.strict = true
                 defer { interpreter.strict = savedStrict }
-                return try graph.run(entry, depth: 0)
+                return try operation()
             }
         }
     }

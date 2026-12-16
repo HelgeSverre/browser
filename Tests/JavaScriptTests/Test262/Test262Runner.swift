@@ -181,7 +181,7 @@ struct Test262Runner {
         interpreter: JSInterpreter
     ) -> Test262Outcome {
         guard let testDirectory, let path else { return .skip("module: test path unavailable") }
-        let root = testDirectory.standardizedFileURL
+        let root = testDirectory.standardizedFileURL.resolvingSymlinksInPath()
         let entry: String
         do {
             entry = try moduleIdentity(path, from: nil, root: root)
@@ -213,55 +213,70 @@ struct Test262Runner {
             }
         }
 
-        let entryRecord: JSModuleRecord
-        do {
-            entryRecord = try parse(source, identity: entry)
-        } catch {
+        func outcome(for error: Error, phase: String) -> Test262Outcome {
             if let diagnostic = error as? JSSyntaxDiagnostic, diagnostic.unsupported {
                 return .fail(category: "unsupported-syntax", detail: diagnostic.message)
             }
             let thrown = describe(error, interpreter)
-            if let negative = metadata.negative, negative.phase == "parse" {
-                return thrown.type == negative.type
-                    ? .pass
-                    : .fail(
-                        category: "wrong-error",
-                        detail: "expected \(negative.type), got \(thrown.detail)"
-                    )
+            if thrown.isLimit { return .fail(category: "limit", detail: thrown.detail) }
+            guard let negative = metadata.negative else {
+                let category = thrown.type == "Test262Error" ? "assertion" : "exception: \(thrown.type)"
+                return .fail(category: category, detail: thrown.detail)
             }
-            return failure(for: error, interpreter: interpreter)
+            guard negative.phase == phase else {
+                return .fail(
+                    category: "wrong-phase",
+                    detail: "expected \(negative.phase), got \(phase): \(thrown.detail)"
+                )
+            }
+            guard thrown.type == negative.type else {
+                return .fail(
+                    category: "wrong-error",
+                    detail: "expected \(negative.type), got \(thrown.detail)"
+                )
+            }
+            return .pass
+        }
+
+        let entryRecord: JSModuleRecord
+        do {
+            entryRecord = try parse(source, identity: entry)
+        } catch {
+            return outcome(for: error, phase: "parse")
         }
         if let negative = metadata.negative, negative.phase == "parse" {
             return .fail(category: "missing-early-error", detail: "expected \(negative.type) while parsing")
         }
         records[entry] = entryRecord
 
+        let graph: JSModuleGraph
         do {
             for request in entryRecord.requestedSpecifiers {
                 try load(resolve(request, from: entry))
             }
-            let graph = try context.makeModuleGraph(records: records) { importer, request in
+            graph = try context.makeModuleGraph(records: records) { importer, request in
                 try resolve(request, from: importer)
             }
-            _ = try graph.evaluate(entry)
+            try graph.link(entry)
         } catch {
-            let thrown = describe(error, interpreter)
-            if thrown.isLimit { return .fail(category: "limit", detail: thrown.detail) }
-            if let negative = metadata.negative {
-                return thrown.type == negative.type
-                    ? .pass
-                    : .fail(
-                        category: "wrong-error",
-                        detail: "expected \(negative.type), got \(thrown.detail)"
-                    )
-            }
-            let category = thrown.type == "Test262Error" ? "assertion" : "exception: \(thrown.type)"
-            return .fail(category: category, detail: thrown.detail)
+            return outcome(for: error, phase: "resolution")
+        }
+        if let negative = metadata.negative, negative.phase == "resolution" {
+            return .fail(
+                category: "missing-resolution-error",
+                detail: "expected \(negative.type) during linking"
+            )
+        }
+        do {
+            try graph.evaluate(entry)
+        } catch {
+            return outcome(for: error, phase: "runtime")
         }
         if let negative = metadata.negative {
-            let category =
-                negative.phase == "resolution" ? "missing-resolution-error" : "missing-runtime-error"
-            return .fail(category: category, detail: "expected \(negative.type) to be thrown")
+            return .fail(
+                category: "missing-runtime-error",
+                detail: "expected \(negative.type) during evaluation"
+            )
         }
         return .pass
     }
@@ -277,7 +292,7 @@ struct Test262Runner {
         } else {
             directory = root
         }
-        let candidate = directory.appending(path: request).standardizedFileURL
+        let candidate = directory.appending(path: request).standardizedFileURL.resolvingSymlinksInPath()
         let rootPath = root.path
         guard candidate.path.hasPrefix(rootPath + "/") else {
             throw JSError.syntax("module request escapes the test tree")
