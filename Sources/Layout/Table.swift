@@ -317,7 +317,7 @@ extension Engine {
                 grow(&minimum, toFit: length, at: slot.column, span: slot.columnSpan, spacing: spacing)
                 grow(&maximum, toFit: length, at: slot.column, span: slot.columnSpan, spacing: spacing)
             case .percentage where !fixed, nil where !fixed:
-                let minimumContribution = tableMinimumContribution(of: slot.cell, width: available)
+                let minimumContribution = minimumIntrinsicWidth(of: slot.cell, width: available)
                 let maximumContribution = intrinsic(slot.cell, width: available, percentagesAreAuto: true)
                 grow(
                     &minimum,
@@ -379,25 +379,6 @@ extension Engine {
             }
         }
         return columns
-    }
-
-    /// The smallest outer width at which a cell can lay out without wrapping
-    /// an unbreakable inline segment.
-    fileprivate func tableMinimumContribution(of box: Box, width: Double) -> Double {
-        prepare(box, width: width)
-        if let size = box.dimension("width", width, percentagesAreAuto: true) { return size }
-        if box.node.tag == "#text" { return minimumTextWidth(box) }
-        if box.isReplaced { return intrinsic(box, width: width, percentagesAreAuto: true) }
-
-        let available = max(0, width - box.extras.width)
-        var preferred = 0.0
-        for child in box.children where !child.outOfFlow {
-            let childWidth = tableMinimumContribution(of: child, width: available) + child.margin.horizontal
-            preferred = max(preferred, childWidth)
-        }
-        let constrained = max(preferred + box.extras.width, box.dimension("min-width", width) ?? 0)
-        if let maximum = box.dimension("max-width", width) { return min(constrained, maximum) }
-        return constrained
     }
 
     fileprivate func parseWidthHint(_ box: Box, basis: Double) -> DimensionHint? {

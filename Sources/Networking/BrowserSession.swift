@@ -38,9 +38,13 @@ public struct Response: Sendable {
         self.data = data
         self.url = url
         self.status = status
-        self.mimeType = mimeType
         self.headers = headers.reduce(into: [:]) { fields, entry in
             fields[entry.key.lowercased(), default: []].append(contentsOf: entry.value)
+        }
+        if let types = self.headers["content-type"] {
+            self.mimeType = Self.mediaTypeEssence(types)
+        } else {
+            self.mimeType = mimeType
         }
         self.navigationContext = navigationContext
     }
@@ -243,10 +247,10 @@ public actor BrowserSession {
                 data: data,
                 url: current,
                 status: http.statusCode,
-                mimeType: http.mimeType,
+                mimeType: nil,
+                headers: fields,
                 navigationContext: cookieContext.navigationContext
             )
-            response.headers = fields
             guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
             if let script {
                 response.headers = try script.exposedHeaders(fields)

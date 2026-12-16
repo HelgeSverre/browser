@@ -241,6 +241,7 @@ final class Box {
     var viewport: CGSize
     var hasViewportTypography = false
     var outOfFlow: Bool { ["absolute", "fixed"].contains(self["position"]) }
+    var order: Int { Int(self["order"]) ?? 0 }
     var flow: [Box] {
         children.filter {
             !$0.outOfFlow && !$0.isCollapsibleWhitespace
@@ -321,7 +322,10 @@ final class Box {
         switch lengths.evaluate(line, basis: fontSize) {
         case .number(let factor) where factor >= 0 && factor * fontSize <= 33_554_431:
             // A unitless multiplier is inherited and applied to each element's own font.
-            lineHeight = (factor * fontSize).layoutUnit(scale: engine.scale)
+            // The line box consumes the font size as a layout distance, independent of
+            // CoreText's fractional point size used for shaping.
+            let layoutFontSize = fontSize.layoutUnit(.toNearestOrAwayFromZero)
+            lineHeight = (factor * layoutFontSize).layoutUnit(scale: engine.scale)
         case .length(let pixels) where (0...33_554_431).contains(pixels):
             lineHeight = pixels.layoutUnit(.toNearestOrAwayFromZero, scale: engine.scale)
             computed["line-height"] = "\(lineHeight)px"
@@ -539,7 +543,12 @@ final class Engine {
         box.select?.addInsets(to: &box.padding)
     }
 
-    func intrinsic(_ box: Box, width: Double, percentagesAreAuto: Bool = false) -> Double {
+    func intrinsic(
+        _ box: Box,
+        width: Double,
+        percentagesAreAuto: Bool = false,
+        maxContent: Bool = false
+    ) -> Double {
         prepare(box, width: width)
         if let size = box.dimension("width", width, percentagesAreAuto: percentagesAreAuto) { return size }
         if box.node.tag == "#text" {
@@ -564,10 +573,37 @@ final class Engine {
         } else {
             preferred = preferredInlineWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
         }
-        return max(
-            box.dimension("min-width", width) ?? 0,
-            min(preferred + box.extras.width, box.dimension("max-width", width) ?? width)
-        )
+        let maximum = box.dimension("max-width", width) ?? (maxContent ? .infinity : width)
+        return max(box.dimension("min-width", width) ?? 0, min(preferred + box.extras.width, maximum))
+    }
+
+    /// CSS 2.1 §10.3.7 uses the min- and max-content contributions when an
+    /// absolutely positioned non-replaced box has an automatic width.
+    private func shrinkToFit(_ box: Box, width: Double, available: Double) -> Double {
+        let maximum = intrinsic(box, width: width, maxContent: true)
+        guard available < maximum else { return maximum }
+        return min(max(minimumIntrinsicWidth(of: box, width: width), available), maximum)
+    }
+
+    func minimumIntrinsicWidth(of box: Box, width: Double) -> Double {
+        prepare(box, width: width)
+        if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
+        if box.node.tag == "#text" { return minimumTextWidth(box) }
+        if box.isReplaced || box.isTable || box.display.contains("flex") {
+            return intrinsic(box, width: width, percentagesAreAuto: true, maxContent: true)
+        }
+        let available = max(0, width - box.extras.width)
+        var content = 0.0
+        if box["text-wrap-mode"] == "nowrap" {
+            content = preferredInlineWidth(of: box, width: available, percentagesAreAuto: true)
+        } else {
+            for child in box.children where !child.outOfFlow {
+                let childWidth = minimumIntrinsicWidth(of: child, width: available)
+                content = max(content, childWidth + child.margin.horizontal)
+            }
+        }
+        let maximum = box.dimension("max-width", width) ?? .infinity
+        return max(box.dimension("min-width", width) ?? 0, min(content + box.extras.width, maximum))
     }
 
     func layout(
@@ -583,7 +619,7 @@ final class Engine {
         box.interactionFragments.removeAll(keepingCapacity: true)
         let extra = box.extras
         let available = max(0, width - box.margin.horizontal)
-        let preferred = box["width"] == "max-content" ? intrinsic(box, width: 1_000_000) : nil
+        let preferred = box["width"] == "max-content" ? intrinsic(box, width: width, maxContent: true) : nil
         let shrinkToFit =
             box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
             || box.select != nil || box.node.tag == "img"
@@ -665,7 +701,8 @@ final class Engine {
         let width =
             child.dimension("width", w)
             ?? (left != nil && right != nil
-                ? w - (left ?? 0) - (right ?? 0) - margin.horizontal : intrinsic(child, width: w))
+                ? w - (left ?? 0) - (right ?? 0) - margin.horizontal
+                : shrinkToFit(child, width: w, available: w - (left ?? 0) - (right ?? 0) - margin.horizontal))
         let autoHeight = child["height"].isEmpty || child["height"] == "auto"
         let height =
             top != nil && bottom != nil && autoHeight ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil

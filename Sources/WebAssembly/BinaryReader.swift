@@ -33,6 +33,14 @@ struct BinaryReader {
         )
     }
 
+    mutating func readSignedLEB32(or truncated: WebAssemblyBinaryError) throws -> Int32 {
+        Int32(truncatingIfNeeded: try readSignedLEB(bitWidth: 32, truncated: truncated))
+    }
+
+    mutating func readSignedLEB64(or truncated: WebAssemblyBinaryError) throws -> Int64 {
+        Int64(bitPattern: try readSignedLEB(bitWidth: 64, truncated: truncated))
+    }
+
     private mutating func readUnsignedLEB<T: FixedWidthInteger & UnsignedInteger>(
         truncated: WebAssemblyBinaryError,
         overflow: WebAssemblyBinaryError,
@@ -47,6 +55,42 @@ struct BinaryReader {
             if byte & 0x80 == 0 { return value }
         }
         throw tooLong
+    }
+
+    private mutating func readSignedLEB(bitWidth: Int, truncated: WebAssemblyBinaryError) throws -> UInt64 {
+        let maximumBytes = (bitWidth + 6) / 7
+        var value: UInt64 = 0
+        for index in 0..<maximumBytes {
+            let byte = try readByte(or: truncated)
+            let payload = UInt64(byte & 0x7f)
+            let shift = index * 7
+            let remainingBits = bitWidth - shift
+            if index == maximumBytes - 1 {
+                let significantBits = UInt64(remainingBits)
+                let signBit = UInt64(1) << (significantBits - 1)
+                let unusedMask = UInt64(0x7f) & ~((UInt64(1) << significantBits) - 1)
+                guard payload & unusedMask == (payload & signBit == 0 ? 0 : unusedMask) else {
+                    throw WebAssemblyBinaryError.invalidConstantExpression
+                }
+            }
+            value |= payload << shift
+            if byte & 0x80 != 0 {
+                guard index != maximumBytes - 1 else {
+                    throw WebAssemblyBinaryError.invalidConstantExpression
+                }
+                continue
+            }
+            if index == maximumBytes - 1 {
+                let signBit = UInt64(1) << UInt64(remainingBits - 1)
+                if value & signBit != 0, bitWidth < 64 {
+                    value |= ~UInt64(0) << UInt64(bitWidth)
+                }
+            } else if byte & 0x40 != 0 {
+                value |= ~UInt64(0) << UInt64((index + 1) * 7)
+            }
+            return value
+        }
+        preconditionFailure("The fixed loop always returns or throws")
     }
 
     mutating func readVector<Element>(
@@ -159,12 +203,32 @@ struct BinaryReader {
 
     mutating func readLimits() throws -> WebAssemblyLimits {
         let flags = try readByte(or: .truncatedSectionContents)
-        guard flags == 0 || flags == 1 || flags == 4 || flags == 5 else {
+        guard flags == 0 || flags == 1 else {
             throw WebAssemblyBinaryError.invalidLimitsFlags(flags)
         }
         let minimum = try readUnsignedLEB64(or: .truncatedSectionContents)
         let maximum = flags & 1 == 1 ? try readUnsignedLEB64(or: .truncatedSectionContents) : nil
-        return WebAssemblyLimits(minimum: minimum, maximum: maximum, uses64BitAddresses: flags & 4 == 4)
+        return WebAssemblyLimits(minimum: minimum, maximum: maximum, uses64BitAddresses: false)
+    }
+
+    mutating func readTableType() throws -> WebAssemblyTableType {
+        guard case .reference(let element) = try readValueType() else {
+            throw WebAssemblyBinaryError.invalidTableElementType
+        }
+        return WebAssemblyTableType(element: element, limits: try readLimits())
+    }
+
+    mutating func readMemoryType() throws -> WebAssemblyMemoryType {
+        .init(limits: try readLimits())
+    }
+
+    mutating func readGlobalType() throws -> WebAssemblyGlobalType {
+        let value = try readValueType()
+        let mutability = try readByte(or: .truncatedSectionContents)
+        guard mutability == 0 || mutability == 1 else {
+            throw WebAssemblyBinaryError.invalidMutability(mutability)
+        }
+        return .init(value: value, isMutable: mutability == 1)
     }
 
     mutating func readImport(limits: WebAssemblyDecodingLimits) throws -> WebAssemblyImport {
@@ -174,19 +238,9 @@ struct BinaryReader {
         let descriptor: WebAssemblyImportDescriptor
         switch kind {
         case 0: descriptor = .function(typeIndex: try readUnsignedLEB32(or: .truncatedSectionContents))
-        case 1:
-            guard case .reference(let element) = try readValueType() else {
-                throw WebAssemblyBinaryError.invalidTableElementType
-            }
-            descriptor = .table(.init(element: element, limits: try readLimits()))
-        case 2: descriptor = .memory(.init(limits: try readLimits()))
-        case 3:
-            let value = try readValueType()
-            let mutability = try readByte(or: .truncatedSectionContents)
-            guard mutability == 0 || mutability == 1 else {
-                throw WebAssemblyBinaryError.invalidMutability(mutability)
-            }
-            descriptor = .global(.init(value: value, isMutable: mutability == 1))
+        case 1: descriptor = .table(try readTableType())
+        case 2: descriptor = .memory(try readMemoryType())
+        case 3: descriptor = .global(try readGlobalType())
         case 4:
             let attribute = try readByte(or: .truncatedSectionContents)
             guard attribute == 0 else { throw WebAssemblyBinaryError.invalidTagAttribute(attribute) }

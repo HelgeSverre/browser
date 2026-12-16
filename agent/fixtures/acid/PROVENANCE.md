@@ -22,3 +22,12 @@ The source page identifies Acid tests as historical browser-vendor tests. WPT
 states that they are retained for convenience and should not be used as a
 certification program. The W3C CSS test-suite licensing page grants a
 3-Clause-BSD option for test-driven software development.
+
+## Acid3
+
+On 2026-12-16 we imported the complete [WPT Acid3 directory](https://github.com/web-platform-tests/wpt/tree/67800dc28b488f37022d30fcc34dec51121f2398/acid/acid3)
+and its [Ahem font](https://github.com/web-platform-tests/wpt/tree/67800dc28b488f37022d30fcc34dec51121f2398/fonts)
+with the accompanying response headers. The file paths in [SHA256SUMS](SHA256SUMS)
+map to upstream `acid/acid3/` and `fonts/` respectively. All 26 files retain their
+original bytes. The same WPT license applies. The test transport substitutes
+the local host in the reference template at request time.

@@ -153,6 +153,7 @@ struct NavigationSessionTests {
         "<script type=module>document.title = 'inline'</script>",
         "<script type=module src='https://assets.example.test/allowed.js'></script>",
         "<script type=module src='/plain.js'></script>",
+        "<script type=module src='/multiple-types.js'></script>",
         "<script type=module src='https://blocked.example.test/site.js'></script>",
         "<script type=module crossorigin=use-credentials src='/entry.js'></script>",
     ])
@@ -384,6 +385,13 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             )
         case ("origin.example.test", "/plain.js"):
             result = response(url, 200, ["Content-Type": "text/plain"], Data("document.title='plain'".utf8))
+        case ("origin.example.test", "/multiple-types.js"):
+            result = response(
+                url,
+                200,
+                ["Content-Type": "text/javascript, text/plain; charset=utf-8"],
+                Data("document.title='executed'".utf8)
+            )
         case ("origin.example.test", "/allowed.js"):
             result = response(
                 url,

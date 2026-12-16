@@ -24,6 +24,7 @@ final class ScriptBridge {
     let document: Node
     let authorSheets: DocumentStyleSheets
     let timers: DocumentTimers
+    let messages = ScriptMessageQueue()
     let fetches = DocumentFetches()
     var policy: ScriptPolicy
     private enum JobContinuation {
@@ -65,6 +66,11 @@ final class ScriptBridge {
     let computedStyle: (Node) -> [String: String]
     var cookies: CookieView?
     var writes: [String] = []
+    var parserInsertion: ParserInsertion?
+    var parserWriteDepth = 0
+    var remainingParserWrites = 4096
+    var remainingParserBytes = 1_048_576
+    var remainingWrittenScripts = 128
 
     init(
         document: Node,
@@ -102,12 +108,15 @@ final class ScriptBridge {
         installSelectors(on: host, scope: document)
         installNodeFactory(on: host)
         installNodeOperations(on: host, node: document)
+        installDocumentWrites(on: host)
         installDocumentFocus(on: host)
         installStyleSheets(on: host)
         installListeners(on: window, target: windowTarget)
+        installEventHandler("onload", on: window, target: windowTarget, type: "load")
         installMediaQueries()
         installComputedStyle()
         installTimers()
+        installMessaging()
         installFetch()
         window.defineHostFunction("queueMicrotask") { [weak self] arguments in
             guard let self else { return .undefined }
@@ -162,6 +171,7 @@ final class ScriptBridge {
     var nextTaskDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
+        if messages.hasPending { deadline = min(deadline ?? timers.now(), timers.now()) }
         switch continuation {
         case .none: return deadline
         case .ready: return timers.now()
@@ -177,7 +187,9 @@ final class ScriptBridge {
         // The host performs a checkpoint after each task. An immediate continuation
         // takes that turn before a timer, while a sustained chain lets timers run.
         if case .ready = continuation { return }
-        if try !fetches.deliver(before: timers.nextDeadline, in: context) {
+        if messages.hasPending {
+            try messages.deliver(in: context, target: windowTarget, source: window, at: location.url)
+        } else if try !fetches.deliver(before: timers.nextDeadline, in: context) {
             try timers.runNext(in: context, window: window)
         }
     }
@@ -216,6 +228,7 @@ final class ScriptBridge {
         if document.documentWindow === windowTarget { document.documentWindow = nil }
         continuation = nil
         timers.cancelAll()
+        messages.cancelAll()
         fetches.cancelAll()
         context.invalidate()
         eventObjects.removeAllObjects()

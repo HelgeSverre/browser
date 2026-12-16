@@ -13,10 +13,10 @@ extension Engine {
         let rowGap = gridGap(box, axis: .row, basis: height ?? width)
         // Whitespace-only text nodes do not generate anonymous grid items,
         // including when their inherited white-space mode preserves them.
-        let items = Array(
-            box.flow.lazy.filter { $0.display != "contents" && !$0.isWhitespaceOnlyText }
-                .prefix(Self.gridTrackLimit)
-        )
+        let items = box.flow.lazy
+            .filter { $0.display != "contents" && !$0.isWhitespaceOnlyText }
+            .prefix(Self.gridTrackLimit)
+            .sorted { $0.order < $1.order }
         let areas = gridAreas(box["grid-template-areas"])
         var columnAxis = gridAxis(
             .column,

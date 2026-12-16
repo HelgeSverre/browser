@@ -29,6 +29,9 @@ enum CSSPropertyValue {
         else { return nil }
 
         switch name {
+        case "float":
+            let keyword = input.lowercased()
+            return ["left", "right", "none", "inline-start", "inline-end"].contains(keyword) ? keyword : nil
         case "z-index":
             if input.lowercased() == "auto" { return "auto" }
             return normalizedInteger(input)
@@ -92,7 +95,7 @@ enum CSSPropertyValue {
         }
     }
 
-    private static let cssWideKeywords: Set<String> = [
+    static let cssWideKeywords: Set<String> = [
         "inherit", "initial", "unset", "revert", "revert-layer",
     ]
     private static let lengthUnits: Set<String> = [

@@ -19,9 +19,11 @@ extension ScriptBridge {
         let declaration = JSObject()
         let properties = cssOMCommonProperties.union(computedStyle(node).keys)
         for property in properties {
-            declaration.defineAccessor(cssOMPropertyName(property)) { [weak self, weak node] in
-                guard let self, let node else { return .string("") }
-                return .string(cssOMValue(property, in: computedStyle(node)))
+            for name in cssOMPropertyNames(property) {
+                declaration.defineAccessor(name) { [weak self, weak node] in
+                    guard let self, let node else { return .string("") }
+                    return .string(cssOMValue(property, in: computedStyle(node)))
+                }
             }
         }
         declaration.defineHostFunction("getPropertyValue") { [weak self, weak node] arguments in
@@ -35,6 +37,13 @@ extension ScriptBridge {
     }
 
     private func cssOMValue(_ property: String, in style: [String: String]) -> String {
+        if property == "white-space" {
+            return serializedCSSWhiteSpace(
+                collapse: cssOMValue("white-space-collapse", in: style),
+                wrap: cssOMValue("text-wrap-mode", in: style),
+                trim: cssOMValue("white-space-trim", in: style)
+            )
+        }
         let value = style[property] ?? cssOMInitialValues[property] ?? ""
         guard !property.hasPrefix("--"), property == "color" || property.hasSuffix("color") else {
             return value
@@ -49,6 +58,10 @@ extension ScriptBridge {
 private let cssOMInitialValues = [
     "background-color": "transparent",
     "color": "black",
+    "float": "none",
     "opacity": "1",
+    "text-wrap-mode": "wrap",
     "visibility": "visible",
+    "white-space-collapse": "collapse",
+    "white-space-trim": "none",
 ]

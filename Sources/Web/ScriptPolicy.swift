@@ -3,13 +3,14 @@ import Networking
 
 /// Enforced CSP decisions for script elements and script-initiated connections.
 ///
-/// This focused policy supports `script-src-elem`, `script-src` and
-/// `default-src`. Every serialized policy must allow a script. It deliberately
-/// declines nonce, hash and `strict-dynamic` policies because this engine does
-/// not yet validate element nonces or script digests.
+/// This focused policy supports `script-src-elem`, `script-src-attr`,
+/// `script-src` and `default-src`. Every serialized policy must allow a script.
+/// It deliberately declines nonce, hash and `strict-dynamic` policies because
+/// this engine does not yet validate element nonces or script digests.
 struct ScriptPolicy: Sendable {
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
+    private var attributeLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
     private let embedderPolicy: String?
 
@@ -27,6 +28,11 @@ struct ScriptPolicy: Sendable {
         {
             sourceLists.append(CSPSourceList(tokens: scripts))
         }
+        if let attributes = directives["script-src-attr"] ?? directives["script-src"]
+            ?? directives["default-src"]
+        {
+            attributeLists.append(CSPSourceList(tokens: attributes))
+        }
         if let connections = directives["connect-src"] ?? directives["default-src"] {
             connectionLists.append(CSPSourceList(tokens: connections))
         }
@@ -43,11 +49,18 @@ struct ScriptPolicy: Sendable {
         sourceLists.allSatisfy(\.allowsInline)
     }
 
+    var allowsInlineEventHandler: Bool {
+        attributeLists.allSatisfy(\.allowsInline)
+    }
+
     /// Module scripts use CORS, so their responses never depend on the
     /// embedding exceptions for opaque classic scripts.
     func externalScriptRequestPolicy(for kind: ScriptKind) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
+                if case .classic = kind, url.scheme?.caseInsensitiveCompare("data") == .orderedSame {
+                    return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+                }
                 let permitsRemote: Bool =
                     switch kind {
                     case .classic(let sameOriginOnly): !sameOriginOnly && embedderPolicy != "credentialless"
@@ -64,7 +77,7 @@ struct ScriptPolicy: Sendable {
             checkResponse: { response in
                 if case .module = kind {
                     return !(200..<300).contains(response.status)
-                        || Self.javaScriptTypes.contains(Self.mimeType(of: response))
+                        || Self.javaScriptTypes.contains(response.mimeType ?? "")
                 }
                 let local = matchesCSPOrigin(response.url, documentURL)
                 guard local || allowsEmbedding(response) else { return false }
@@ -87,24 +100,15 @@ struct ScriptPolicy: Sendable {
         }
     }
 
-    private static func mimeType(of response: Response) -> String {
-        response.headerValues(for: "Content-Type").last?
-            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
-            .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
-    }
-
     private static func allowsScriptType(_ response: Response, opaque: Bool) -> Bool {
-        let type = mimeType(of: response)
+        let type = response.mimeType ?? ""
         if javaScriptTypes.contains(type) { return true }
         // Only accept an explicitly recognized script type for opaque bodies
         // until the broader opaque response blocking algorithm is available.
         guard !opaque, !type.hasPrefix("image/"), !type.hasPrefix("audio/"),
             !type.hasPrefix("video/"), type != "text/csv"
         else { return false }
-        let option = response.headerValues(for: "X-Content-Type-Options").first?
-            .split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false).first?
-            .trimmingCharacters(in: .whitespaces).lowercased()
-        return option != "nosniff"
+        return !response.requiresNoSniff
     }
 
     /// Script elements and response checks use the JavaScript MIME type essences from MIME Sniffing.
@@ -145,7 +149,8 @@ func cspSourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
     case "'self'":
         return matchesCSPOrigin(url, documentURL)
     case "*":
-        return true
+        return url.isWebAddress
+            || url.scheme?.caseInsensitiveCompare(documentURL.scheme ?? "") == .orderedSame
     case "'none'", "'unsafe-inline'", "'strict-dynamic'":
         return false
     default:

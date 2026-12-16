@@ -32,10 +32,8 @@ public struct ElementSelector: Sendable {
     }
 
     private static func serializedList(_ source: String, parents: [Selector]?) -> String? {
-        let input = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
-        guard !input.isEmpty, input.last != "," else { return nil }
         var selectors: [String] = []
-        for component in splitTopLevel(input, separator: ",") {
+        for component in Selector.components(of: source) {
             let normalized = parents == nil ? component : Selector.normalizedNestedSource(component)
             var parser = SelectorParser(
                 input: Array(normalized),
@@ -188,6 +186,10 @@ struct Selector: Sendable {
         return SelectorParser.beginsCustomDeclaration(prelude)
     }
 
+    fileprivate static func components(of source: String) -> [String] {
+        CSSComponentScanner.splitTopLevel(CSSInput.preprocess(source), separator: ",", keepEmptyLast: true)
+    }
+
     static func list(
         _ source: String,
         forgiving: Bool = false,
@@ -196,11 +198,9 @@ struct Selector: Sendable {
         allowsHas: Bool = true,
         parents: [Selector]? = nil
     ) -> [Selector] {
-        let trimmed = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
-        var selectors = splitTopLevel(trimmed, separator: ",").map {
+        var selectors = components(of: source).map {
             Selector($0, depth: depth, relative: relative, allowsHas: allowsHas, parents: parents)
         }
-        if !forgiving, trimmed.last == "," { return [] }
         if forgiving {
             selectors.removeAll { !$0.isValid }
         } else if !selectors.allSatisfy(\.isValid) {
@@ -215,9 +215,7 @@ struct Selector: Sendable {
     /// `:is()`.
     static func nestedList(_ source: String, parents: [Selector]) -> [Selector] {
         guard !parents.isEmpty, parents.allSatisfy(\.isValid) else { return [] }
-        let trimmed = CSSInput.preprocess(source).trimmingCharacters(in: .cssWhitespace)
-        guard !trimmed.isEmpty, trimmed.last != "," else { return [] }
-        let selectors = splitTopLevel(trimmed, separator: ",").map {
+        let selectors = components(of: source).map {
             Selector(
                 normalizedNestedSource($0),
                 depth: 0,
@@ -690,24 +688,15 @@ private struct SelectorParser {
         var name = ""
         while let c = next {
             if c == "\\" {
-                index += 1
-                var value: UInt32 = 0
-                let start = index
-                while let digit = next?.hexDigitValue, index - start < 6 {
-                    value = value * 16 + UInt32(digit)
+                if let escaped = cssEscape(in: input, at: index) {
+                    name.append(escaped.character)
+                    index = escaped.end
+                } else if index + 1 == input.count {
+                    // An escape at EOF represents the replacement character.
+                    name.append("\u{FFFD}")
                     index += 1
-                }
-                if index > start {
-                    if next.map(isCSSSelectorWhitespace) == true { index += 1 }
-                    name.unicodeScalars.append(Unicode.Scalar(value) ?? "\u{fffd}")
-                } else if index == input.count {
-                    // A trailing escape is a valid escaped EOF. CSS Syntax
-                    // replaces it for tokenization, while selector matching
-                    // still simply sees a name that cannot match ordinary IDs.
-                    name.unicodeScalars.append("\u{fffd}")
                 } else {
-                    name.append(input[index])
-                    index += 1
+                    break
                 }
             } else if isIdentifierCodePoint(c) {
                 name.append(c)

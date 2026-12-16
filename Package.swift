@@ -56,6 +56,7 @@ let package = Package(
             dependencies: ["Commands", "Web", "Layout", "Rendering", "PixelTest"]
         ),
         .executableTarget(name: "SpecGen", dependencies: ["Commands"]),
+        .target(name: "ConformanceSupport", dependencies: ["Networking"], path: "Tests/ConformanceSupport"),
         .testTarget(name: "CommandsTests", dependencies: ["Commands"]),
         .testTarget(name: "JavaScriptShellTests", dependencies: ["JavaScriptShell"]),
         .testTarget(name: "SnapshotTests", dependencies: ["Snapshot", "PixelTest"]),
@@ -85,12 +86,15 @@ let package = Package(
         .testTarget(name: "ProfileTests", dependencies: ["Profile"]),
         .testTarget(
             name: "WebPlatformTests",
-            dependencies: ["Web", "DOM", "Layout", "Networking", "PixelTest", "Rendering"]
+            dependencies: [
+                "Web", "DOM", "Layout", "Networking", "PixelTest", "Rendering", "ConformanceSupport",
+            ]
         ),
         .testTarget(
             name: "AcidTests",
             dependencies: [
-                "Web", "DOM", "HTML", "CSS", "Graphics", "Layout", "Rendering", "PixelTest", "Networking",
+                "Web", "DOM", "Graphics", "Layout", "Rendering", "PixelTest", "Networking",
+                "ConformanceSupport", "JavaScript",
             ]
         ),
     ]
