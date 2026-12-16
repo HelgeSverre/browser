@@ -422,29 +422,6 @@ extension Array where Element == DrawCommand {
     }
 }
 
-extension DrawCommand {
-    func offset(_ p: CGPoint) -> DrawCommand {
-        func move(_ r: CGRect) -> CGRect { r.offsetBy(dx: p.x, dy: p.y) }
-        switch self {
-        case .fill(let r, let c, let radii): return .fill(move(r), c, radii: radii)
-        case .stroke(let r, let c, let w, let radii): return .stroke(move(r), c, width: w, radii: radii)
-        case .clip(let r, let radii): return .clip(move(r), radii: radii)
-        case .clipOut(let r, let radii): return .clipOut(move(r), radii: radii)
-        case .shadow(var shadow):
-            shadow.box = move(shadow.box)
-            return .shadow(shadow)
-        case .image(let i, let r): return .image(i, move(r))
-        case .tile(let image, let rect, let pattern): return .tile(image, move(rect), pattern: pattern)
-        case .gradient(let g, let r): return .gradient(g, move(r))
-        case .text(let t, let f, let c, let o, let s):
-            return .text(t, f, c, origin: CGPoint(x: o.x + p.x, y: o.y + p.y), spacing: s)
-        case .group(let bounds, let effects, let commands):
-            return .group(bounds: move(bounds), effects: effects, commands: commands.map { $0.offset(p) })
-        case .restore: return .restore
-        }
-    }
-}
-
 extension CGRect {
     func inset(by edges: Edges) -> CGRect {
         CGRect(
