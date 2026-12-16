@@ -326,6 +326,10 @@ public final class Page {
         try await runTask(using: bridge, session: session) {
             try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
         }
+        // Frame load events are observable by the embedding document and must
+        // precede its final load event. Meta CSP above has already updated the
+        // policy supplied to each child loader.
+        try await loadExternalFrames(using: session)
         try await loadAssets(using: &resources)
         try await runTask(using: bridge, session: session) {
             bridge?.readyState = .complete
@@ -334,7 +338,6 @@ public final class Page {
         }
         navigation = bridge?.location.takeRequest()
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
-        try await loadExternalFrames(using: session)
     }
 
     package struct TaskUpdate: Sendable {

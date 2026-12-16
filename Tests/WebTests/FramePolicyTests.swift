@@ -100,6 +100,29 @@ struct FramePolicyTests {
         )
         #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/document"])
     }
+
+    @Test("Frame load is delivered before the embedding document load")
+    func deliversFrameLoadBeforeParentLoad() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html: """
+                <script>
+                const frame = document.createElement('iframe');
+                frame.src = 'https://child.example.test/document';
+                frame.addEventListener('load', () => { document.title = 'frame'; });
+                document.body.append(frame);
+                window.addEventListener('load', () => { document.title += '-parent'; });
+                </script>
+                """,
+            url: embedder
+        )
+
+        try await page.prepare(session: session)
+
+        #expect(page.title == "frame-parent")
+        #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/document"])
+    }
 }
 
 private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {

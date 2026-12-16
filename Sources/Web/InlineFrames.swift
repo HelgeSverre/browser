@@ -50,9 +50,9 @@ struct InlineFrameContext {
 }
 
 enum InlineFrameSource: Equatable {
-    case blank
-    case srcdoc(String)
-    case external(String)
+    case blank(sandbox: String?)
+    case srcdoc(String, sandbox: String?)
+    case external(String, sandbox: String?)
 }
 
 final class InlineFrameDocument {
@@ -69,7 +69,7 @@ final class InlineFrameDocument {
         guard let childContext = context.descendant(embeddedBy: parent.url) else { return nil }
         let markup: String
         switch source {
-        case .srcdoc(let value): markup = value
+        case .srcdoc(let value, _): markup = value
         case .blank, .external: markup = ""
         }
         let sourceBytes = markup.utf8.count
@@ -92,7 +92,7 @@ final class InlineFrameDocument {
         frame: Node,
         parent: Page,
         session: BrowserSession
-    ) async {
+    ) async throws {
         guard loadedExternalSource != reference,
             let target = URL(string: reference, relativeTo: parent.url)?.absoluteURL
         else { return }
@@ -106,31 +106,52 @@ final class InlineFrameDocument {
         do {
             let response = try await policy.load(target, using: session)
             try Task.checkCancellation()
-            guard source == .external(reference), frame["srcdoc"] == nil, frame["src"] == reference,
+            guard !closed,
+                source == .external(reference, sandbox: frame["sandbox"]),
+                parent.inlineFrames[ObjectIdentifier(frame)] === self,
+                parent.document.descendants.contains(where: { $0 === frame }),
+                frame["srcdoc"] == nil, frame["src"] == reference,
                 budget.reserveAdditional(bytes: response.data.count)
             else { return }
             reservedBytes = response.data.count
             let sandbox = policy.sandbox
+            let childScripting =
+                parent.permitsScripting && (sandbox?.allowsScripts == true)
+                && (sandbox?.preservesOrigin == true)
             let replacement = Page(
                 html: String(decoding: response.data, as: UTF8.self),
                 url: response.url,
-                scripting: parent.permitsScripting && (sandbox?.allowsScripts == true),
+                scripting: childScripting,
                 navigationContext: response.navigationContext,
                 inlineFrameContext: parent.inlineFrameContext.descendant(embeddedBy: parent.url)!
             )
             replacement.viewportWidth = page.viewportWidth
             try await replacement.prepare(
                 session: session,
-                scripting: parent.permitsScripting && (sandbox?.allowsScripts == true),
+                scripting: childScripting,
                 policyHeaders: response.headerValues(for: "Content-Security-Policy"),
                 embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
             )
+            guard !closed,
+                parent.inlineFrames[ObjectIdentifier(frame)] === self,
+                parent.document.descendants.contains(where: { $0 === frame }),
+                source == .external(reference, sandbox: frame["sandbox"]),
+                frame["srcdoc"] == nil, frame["src"] == reference
+            else {
+                replacement.close()
+                budget.releaseAdditional(bytes: reservedBytes)
+                return
+            }
             page.close()
             page = replacement
             sourceBytes += response.data.count
             reservedBytes = 0
             loadedExternalSource = reference
             layout = nil
+            try frame.dispatchEvent(DOMEvent(type: "load"))
+        } catch is CancellationError {
+            if reservedBytes > 0 { budget.releaseAdditional(bytes: reservedBytes) }
+            throw CancellationError()
         } catch {
             // Keep the initial empty document when frame policy or loading rejects a navigation.
             if reservedBytes > 0 { budget.releaseAdditional(bytes: reservedBytes) }
@@ -187,11 +208,11 @@ extension Page {
             let id = ObjectIdentifier(frame)
             let source: InlineFrameSource
             if let srcdoc = frame["srcdoc"] {
-                source = .srcdoc(srcdoc)
+                source = .srcdoc(srcdoc, sandbox: frame["sandbox"])
             } else if let src = frame["src"], !src.isEmpty {
-                source = .external(src)
+                source = .external(src, sandbox: frame["sandbox"])
             } else {
-                source = .blank
+                source = .blank(sandbox: frame["sandbox"])
             }
             guard inlineFrames[id]?.source != source else { continue }
             inlineFrames.removeValue(forKey: id)?.close()
@@ -207,10 +228,10 @@ extension Page {
         for frame in frames {
             try Task.checkCancellation()
             let id = ObjectIdentifier(frame)
-            guard case .external(let source) = inlineFrames[id]?.source,
+            guard case .external(let source, _) = inlineFrames[id]?.source,
                 let child = inlineFrames[id]
             else { continue }
-            await child.loadExternal(source, frame: frame, parent: self, session: session)
+            try await child.loadExternal(source, frame: frame, parent: self, session: session)
         }
     }
 }
