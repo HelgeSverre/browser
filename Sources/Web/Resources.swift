@@ -23,24 +23,32 @@ struct Resources: Sendable {
             }
         }
 
-        let urls = Array(pending.keys)
+        let urls = pending.keys.sorted { $0.absoluteString < $1.absoluteString }
         remainingRequests -= urls.count
         var result: [String: Response] = [:]
-        for start in stride(from: 0, to: urls.count, by: 6) {
-            try Task.checkCancellation()
-            let batch = urls.dropFirst(start).prefix(6)
-            await withTaskGroup(of: (URL, Response?).self) { group in
-                for url in batch {
+        var next = urls.makeIterator()
+        try await withThrowingTaskGroup(of: (URL, Response?).self) { group in
+            for _ in 0..<min(6, urls.count) {
+                if let url = next.next() {
                     group.addTask { [self] in (url, try? await load(url)) }
                 }
-                for await (url, response) in group {
-                    guard let response else { continue }
+            }
+            while let (url, response) = try await group.next() {
+                try Task.checkCancellation()
+                if let response {
                     remainingBytes -= response.data.count
+                    guard remainingBytes >= 0 else {
+                        group.cancelAll()
+                        throw URLError(.dataLengthExceedsMaximum)
+                    }
                     for reference in pending[url] ?? [] { result[reference] = response }
                 }
+                if let nextURL = next.next() {
+                    group.addTask { [self] in (nextURL, try? await load(nextURL)) }
+                }
             }
-            guard remainingBytes >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
         }
+        try Task.checkCancellation()
         return result
     }
 
