@@ -56,64 +56,59 @@ public struct StyleSheet: Sendable {
         rulesByKey = Self.index(ua.rules + author.rules, actions: &userActions, generated: &generatedElements)
     }
 
-    /// Keep families referenced by inactive media and interaction rules because
-    /// those rules can become active on resize or hover without another load.
-    package func referencedFontFaces(inlineStyles: [String]) -> [FontFaceRule] {
-        guard !fontFaces.isEmpty else { return [] }
-        var values = Set<String>()
-        func collect(_ declarations: [Declaration]) {
-            for declaration in declarations where declaration.name == "font-family" {
-                values.insert(declaration.value)
-            }
-        }
-        for rules in rulesByKey.values {
-            for rule in rules where rule.origin == .author { collect(rule.declarations) }
-        }
-        for text in inlineStyles { collect(CSSParser.declarations(text)) }
-        var families = Set<String>()
-        for value in values {
-            // A custom property can select a different family for each element.
-            if value.lowercased().contains("var(") { return fontFaces }
-            families.formUnion(cssFontFamilies(value).map { $0.lowercased() })
-        }
-        return fontFaces.filter { families.contains($0.family.lowercased()) }
-    }
+    /// Gather possible consumers once, including media and user actions which
+    /// can become active without another document load. Only match selectors
+    /// for rules that actually reference a background resource.
+    package func referencedResources(in nodes: [Node]) -> (images: Set<String>, fonts: [FontFaceRule]) {
+        var images = Set<String>()
+        var fontValues = Set<String>()
+        var pending: [String: [(selector: Selector, urls: Set<String>)]] = [:]
 
-    /// Background images only need a request when an author rule has a current
-    /// consumer or can become active through a user action. Media rules remain
-    /// eligible across future viewport changes. The caller supplies inline
-    /// styles because they are not part of the stylesheet rule index.
-    package func referencedImageSources(in nodes: [Node], inlineStyles: [String]) -> Set<String> {
-        var sources = Set<String>()
-        func collect(_ declarations: [Declaration], backgroundImages: Bool, customProperties: Bool) {
-            for declaration in declarations
-            where backgroundImages && declaration.name == "background-image"
-                || customProperties && declaration.name.hasPrefix("--")
-            {
-                sources.formUnion(cssResourceURLs(in: declaration.value).map(\.value))
+        func collect(_ declarations: [Declaration], for selector: Selector? = nil) {
+            for declaration in declarations {
+                let name = declaration.name
+                if name == "font-family", !fontFaces.isEmpty {
+                    fontValues.insert(declaration.value)
+                } else if name == "background-image" || name.hasPrefix("--") {
+                    let urls = Set(cssResourceURLs(in: declaration.value).map(\.value))
+                    guard !urls.isEmpty else { continue }
+                    if name == "background-image", let selector {
+                        pending[selector.indexKey, default: []].append((selector, urls))
+                    } else {
+                        // Custom properties can be substituted in another rule.
+                        images.formUnion(urls)
+                    }
+                }
             }
         }
-        // A custom property can be substituted into a selected background at
-        // any point in the cascade, so retain its URL-bearing token stream.
+
         for rules in rulesByKey.values {
             for rule in rules where rule.origin == .author {
-                collect(rule.declarations, backgroundImages: false, customProperties: true)
+                collect(rule.declarations, for: rule.selector)
             }
         }
         for node in nodes where !node.tag.hasPrefix("#") {
-            for rule in matchingRules(for: node) where rule.origin == .author {
-                // A selector with live state can match after hover, focus, or
-                // activation. Static selectors must match the current tree.
-                guard !rule.selector.userActions.isEmpty || rule.selector.matchesOriginating(node) else {
-                    continue
+            if let style = node["style"] { collect(CSSParser.declarations(style)) }
+            guard !pending.isEmpty else { continue }
+            for key in ruleKeys(for: node) where pending[key] != nil {
+                pending[key]?.removeAll { candidate in
+                    let selector = candidate.selector
+                    guard !selector.userActions.isEmpty || selector.matchesOriginating(node) else {
+                        return false
+                    }
+                    images.formUnion(candidate.urls)
+                    return true
                 }
-                collect(rule.declarations, backgroundImages: true, customProperties: false)
+                if pending[key]?.isEmpty == true { pending[key] = nil }
             }
         }
-        for text in inlineStyles {
-            collect(CSSParser.declarations(text), backgroundImages: true, customProperties: true)
+
+        var families = Set<String>()
+        for value in fontValues {
+            if value.lowercased().contains("var(") { return (images, fontFaces) }
+            families.formUnion(cssFontFamilies(value).map { $0.lowercased() })
         }
-        return sources
+        return (images, fontFaces.filter { families.contains($0.family.lowercased()) })
     }
 
     /// The specified declarations in ordinary style rules. This is separate
@@ -348,14 +343,18 @@ public struct StyleSheet: Sendable {
         }
     }
 
-    private func matchingRules(for node: Node) -> [SelectorRule] {
+    private func ruleKeys(for node: Node) -> [String] {
         var keys = ["*"]
         if let id = node["id"], !id.isEmpty { keys.append("i:\(id)") }
         for `class` in (node["class"] ?? "").split(whereSeparator: { $0.isWhitespace }) {
             keys.append("c:\(`class`)")
         }
         keys.append("t:\(node.tag.lowercased())")
-        return keys.flatMap { rulesByKey[$0] ?? [] }.sorted { $0.sourceOrder < $1.sourceOrder }
+        return keys
+    }
+
+    private func matchingRules(for node: Node) -> [SelectorRule] {
+        ruleKeys(for: node).flatMap { rulesByKey[$0] ?? [] }.sorted { $0.sourceOrder < $1.sourceOrder }
     }
 }
 

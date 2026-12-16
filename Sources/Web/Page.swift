@@ -395,12 +395,9 @@ public final class Page {
     }
 
     private func loadAssets(using resources: inout Resources) async throws {
-        let sheet = styleSheet
         let nodes = document.descendants
-        let inlineStyles = nodes.compactMap { $0["style"] }
-        let faces = sheet.referencedFontFaces(inlineStyles: inlineStyles)
-        var sources = sheet.referencedImageSources(in: nodes, inlineStyles: inlineStyles)
-        sources.formUnion(nodes.compactMap(\.imageSource))
+        let (cssImages, faces) = styleSheet.referencedResources(in: nodes)
+        let sources = cssImages.union(nodes.compactMap(\.imageSource))
         let requested = sources.union(faces.map(\.source))
         let files = try await resources.fetch(requested)
         if files.count != requested.count { record(.resourceLoadFailure) }
