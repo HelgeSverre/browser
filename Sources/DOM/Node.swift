@@ -94,39 +94,46 @@ public final class Node: DOMEventTarget {
         return data
     }
 
+    package enum InsertionError: Error {
+        case hierarchyRequest
+        case notFound
+    }
+
     /// DOM §4.2.6. Multiple arguments form a temporary fragment. Repeated
     /// nodes move to their last position, with removals in argument order.
-    package func insertChildren(_ nodes: [Node], replacingAll: Bool) -> Bool {
-        guard isElement || tag == "#document" else { return false }
+    package func insertChildren(_ nodes: [Node], before reference: Node? = nil, replacingAll: Bool = false)
+        throws(InsertionError)
+    {
+        guard isElement || tag == "#document" else { throw .hierarchyRequest }
         var additions = nodes
         if nodes.count > 1 {
             var seen = Set<ObjectIdentifier>()
             additions = nodes.reversed().filter { seen.insert(ObjectIdentifier($0)).inserted }.reversed()
         }
-        guard additions.allSatisfy(canInsert) else { return false }
+        // DOM §4.2.3 checks cycles before the reference child's parentage.
+        var remaining = Self.maximumTreeDepth
+        var ancestor: Node? = self
+        while let current = ancestor {
+            if additions.contains(where: { $0 === current }) { throw .hierarchyRequest }
+            remaining -= 1
+            ancestor = current.parent
+        }
+        if let reference, reference.parent !== self { throw .notFound }
+        guard additions.allSatisfy({ $0.tag != "#document" && $0.fits(depth: remaining) }) else {
+            throw .hierarchyRequest
+        }
         if tag == "#document" {
             let existing = replacingAll ? 0 : childElementCount
             guard !additions.contains(where: { $0.tag == "#text" }),
                 existing + additions.count(where: \.isElement) <= 1
-            else { return false }
+            else { throw .hierarchyRequest }
         }
+        // Inserting a node before itself still removes and reinserts it.
+        let next = reference === nodes.first ? reference?.nextSibling : reference
         if nodes.count > 1 {
             for child in nodes { child.parent?.remove(child) }
         }
-        updateChildren(adding: additions, replacingAll: replacingAll)
-        return true
-    }
-
-    private func canInsert(_ child: Node) -> Bool {
-        guard child.tag != "#document" else { return false }
-        var remaining = Self.maximumTreeDepth
-        var parent: Node? = self
-        while let node = parent {
-            remaining -= 1
-            if node === child { return false }
-            parent = node.parent
-        }
-        return child.fits(depth: remaining)
+        updateChildren(adding: additions, replacingAll: replacingAll, before: next)
     }
 
     private func fits(depth: Int) -> Bool {
@@ -150,7 +157,7 @@ public final class Node: DOMEventTarget {
     }
 
     /// Queue one destination record while preserving removals from other parents.
-    private func updateChildren(adding added: [Node], replacingAll: Bool) {
+    private func updateChildren(adding added: [Node], replacingAll: Bool, before next: Node? = nil) {
         let removed = replacingAll ? children : []
         guard !removed.isEmpty || !added.isEmpty else { return }
         if replacingAll {
@@ -162,16 +169,18 @@ public final class Node: DOMEventTarget {
             }
         }
         for child in added { child.parent?.remove(child) }
-        let previous = children.last
+        let index = next.flatMap { sibling in children.firstIndex { $0 === sibling } } ?? children.endIndex
+        let previous = index == 0 ? nil : children[index - 1]
         for child in added { child.parent = self }
-        children.append(contentsOf: added)
+        children.insert(contentsOf: added, at: index)
         queueMutation(
             DOMMutation(
                 type: .childList,
                 target: self,
                 addedNodes: added,
                 removedNodes: removed,
-                previousSibling: previous
+                previousSibling: previous,
+                nextSibling: next
             )
         )
     }
@@ -225,11 +234,13 @@ public final class Node: DOMEventTarget {
         }
     }
 
+    package static func isValidAttributeName(_ name: String) -> Bool {
+        !name.isEmpty && !name.utf8.contains(where: { $0 == 61 || Self.invalidNameByte($0) })
+    }
+
     @discardableResult
     package func setAttribute(_ name: String, value: String) -> Bool {
-        guard !name.isEmpty, !name.utf8.contains(where: { $0 == 61 || Self.invalidNameByte($0) }) else {
-            return false
-        }
+        guard Self.isValidAttributeName(name) else { return false }
         let key = name.asciiLowercased
         let oldValue = attributes[key]
         attributeList[key] = value

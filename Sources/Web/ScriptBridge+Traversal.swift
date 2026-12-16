@@ -67,7 +67,7 @@ extension ScriptBridge {
         object.defineAccessor("length", getter: { .number(Double(node.data.utf16.count)) })
     }
 
-    private func nodeName(of node: Node) -> String {
+    func nodeName(of node: Node) -> String {
         if node.tag.hasPrefix("#") { return node.tag }
         guard node.namespace == .html else { return node.tag }
         return String(

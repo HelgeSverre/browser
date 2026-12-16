@@ -3,9 +3,11 @@ import JavaScript
 
 /// Keep the intrinsic prototypes even if script replaces their global bindings.
 struct NodeInterfaces {
+    let attributes: AttributeInterfaces
     private let document: JSObject
     private let html: JSObject
     private let canvas: JSObject
+    private let meta: JSObject
     private let svg: JSObject
     private let mathML: JSObject
     private let text: JSObject
@@ -19,8 +21,10 @@ struct NodeInterfaces {
             inheriting: target,
             configure: bridge.installNodePrototype
         )
-        document = context.installHostInterface("Document", inheriting: node) { interface in
+        attributes = AttributeInterfaces(bridge, inheriting: node)
+        document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installParentNodeMethods(on: interface, forDocument: true)
+            attributes.install(onDocument: interface, in: bridge)
             interface.method("createEvent", length: 1) { [weak bridge] receiver, arguments in
                 guard let bridge, case .object(let object) = receiver,
                     bridge.nodes[ObjectIdentifier(object)] === bridge.document, let argument = arguments.first
@@ -36,7 +40,10 @@ struct NodeInterfaces {
         let element = context.installHostInterface(
             "Element",
             inheriting: node,
-            configure: bridge.installElementPrototype
+            configure: { [attributes] interface in
+                bridge.installElementPrototype(on: interface)
+                attributes.install(onElement: interface, in: bridge)
+            }
         )
         html = context.installHostInterface("HTMLElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .html)
@@ -48,6 +55,11 @@ struct NodeInterfaces {
             bridge.installDataset(on: $0, namespace: .mathML)
         }
         canvas = bridge.canvases.installElement(inheriting: html)
+        meta = context.installHostInterface(
+            "HTMLMetaElement",
+            inheriting: html,
+            configure: bridge.installMetaPrototype
+        )
     }
 
     func prototype(for node: Node) -> JSObject {
@@ -57,10 +69,45 @@ struct NodeInterfaces {
         case "#comment": comment
         default:
             switch node.namespace {
-            case .html: node.tag == "canvas" ? canvas : html
+            case .html:
+                switch node.tag {
+                case "canvas": canvas
+                case "meta": meta
+                default: html
+                }
             case .svg: svg
             case .mathML: mathML
             }
         }
+    }
+}
+
+extension ScriptBridge {
+    fileprivate func installMetaPrototype(_ prototype: JSHostInterface) {
+        for property in ["name", "httpEquiv", "content", "media", "scheme"] {
+            let attribute = property == "httpEquiv" ? "http-equiv" : property
+            prototype.accessor(
+                property,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    let node = try wrappedMetaElement(from: receiver)
+                    return .string(node[attribute] ?? "")
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try wrappedMetaElement(from: receiver)
+                    node.setAttribute(attribute, value: try context.string(value))
+                    needsLayout = true
+                }
+            )
+        }
+    }
+
+    fileprivate func wrappedMetaElement(from receiver: JSValue) throws -> Node {
+        let node = try wrappedElement(from: receiver)
+        guard node.namespace == .html, node.tag == "meta" else {
+            throw JSError.type("Expected an HTMLMetaElement")
+        }
+        return node
     }
 }
