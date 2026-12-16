@@ -62,7 +62,7 @@ Classic scripts can load from other HTTP(S) origins when the page and the respon
 
 ## Roadmap
 
-Follow the [project board](https://github.com/users/HelgeSverre/projects/3) and [issues](https://github.com/HelgeSverre/browser/issues).
+Follow the [project board](https://github.com/users/HelgeSverre/projects/3) and [issues](https://github.com/HelgeSverre/browser/issues). Contributions are closed for now; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 1. [helgesver.re](https://github.com/HelgeSverre/browser/milestone/1) — zero changed RGBA pixels against Chrome for the pinned static homepage, plus live and responsive checks.
 2. [crescat.io](https://github.com/HelgeSverre/browser/milestone/4) — responsive landing page, media and navigation.
@@ -91,3 +91,7 @@ Whole-site captures, screenshots and assets stay outside Git. With the local inp
 For a single page, run `swift run Snapshot input.html output.png 1280 900`. Add `--compare reference.png diff.png` for a zero-tolerance RGBA comparison. Any changed pixel returns status 3. Add `--full-page` to capture the whole document below the viewport. Layout keeps the given viewport size. Use `--scale 2` for Retina, `--metal` for GPU rendering, `--trace` for geometry and `--scripts` for trusted scripts. Use `--diagnostics` for fixed error categories without page titles, font names or raw traces. `Snapshot --help` lists every option and exit status. In development builds, hover over the address field for the same diagnostic summary.
 
 See the [research](agent/research) and [engineering notes](agent/README.md).
+
+## License
+
+[MIT](LICENSE). Vendored specifications, test suites and fonts under [agent/specs](agent/specs) and [agent/fixtures/acid](agent/fixtures/acid) keep their own licenses, recorded next to them.
