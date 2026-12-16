@@ -138,6 +138,15 @@ struct JavaScriptTests {
         }
     }
 
+    @Test("host ArrayBuffer copies remain readable in their owning realm")
+    func hostArrayBufferCopies() throws {
+        let context = JSContext()
+        let buffer = try context.makeArrayBuffer(copying: [0, 1, 127, 255])
+        context.setGlobal("buffer", value: buffer)
+        #expect(try context.evaluate("buffer instanceof ArrayBuffer && buffer.byteLength").description == "4")
+        #expect(try context.copiedArrayBufferBytes(buffer) == [0, 1, 127, 255])
+    }
+
     @Test("ArrayBuffer slices use the receiving realm and invalidate released source storage")
     func arrayBufferCrossRealmLifetime() throws {
         let source = JSContext()

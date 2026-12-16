@@ -171,6 +171,17 @@ struct ViewportTests {
         #expect(tab.viewport.frameData?.links.first?.rect.minY == 52)
     }
 
+    @Test func fetchProducesABrandedBinaryResponseWithOneShotConsumption() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        tab.address.stringValue = "https://example.test/bytes"
+        tab.go()
+        await tab.loading?.value
+        await tab.viewport.pageTasks?.value
+        #expect(tab.window?.title == "bytes:TypeError")
+    }
+
     @Test(arguments: ["cors", "connect", "fallback", "method", "mode"])
     func fetchRejectsDisallowedRequestsWithoutExposingBodies(reason: String) async throws {
         let browser = makeBrowser()
@@ -636,6 +647,10 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url else { return }
+        if url.path == "/bytes-data" {
+            respond(data: Data([0, 1, 127, 255]), status: 201, contentType: "application/octet-stream")
+            return
+        }
         if url.path == "/slow" {
             Self.held.withLock { $0 = { [self] in respond(body: "received") } }
             return
@@ -771,6 +786,21 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
                   });
                 </script>
                 """
+            case "/bytes":
+                """
+                <script>
+                  fetch('/bytes-data').then(response => {
+                    if (!(response instanceof Response) || response.status !== 201 ||
+                        response.headers.get('content-type') !== 'application/octet-stream' || response.bodyUsed)
+                      throw new Error();
+                    return response.arrayBuffer().then(buffer => {
+                      if (!(buffer instanceof ArrayBuffer) || buffer.byteLength !== 4 || !response.bodyUsed)
+                        throw new Error();
+                      return response.text();
+                    });
+                  }).then(() => { document.title = 'read'; }, error => { document.title = 'bytes:' + error.name; });
+                </script>
+                """
             case "/answer": cookie
             case "/invalid": "{"
             case "/data":
@@ -809,8 +839,16 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
     }
 
     private func respond(body: String) {
+        respond(
+            data: Data(body.utf8),
+            status: request.url?.path == "/answer" ? 404 : 200,
+            contentType: "text/html"
+        )
+    }
+
+    private func respond(data: Data, status: Int, contentType: String) {
         guard let url = request.url, let client else { return }
-        var headers = ["Content-Type": "text/html"]
+        var headers = ["Content-Type": contentType]
         if url.path == "/start" { headers["Set-Cookie"] = "session=shared; Path=/" }
         switch url.path {
         case "/answer":
@@ -831,12 +869,12 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(
             url: url,
-            statusCode: url.path == "/answer" ? 404 : 200,
+            statusCode: status,
             httpVersion: nil,
             headerFields: headers
         )!
         client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client.urlProtocol(self, didLoad: Data(body.utf8))
+        client.urlProtocol(self, didLoad: data)
         client.urlProtocolDidFinishLoading(self)
     }
 
