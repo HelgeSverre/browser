@@ -10,7 +10,11 @@ struct FrameRequest: Sendable, Equatable {
     let size: CGSize
     let scale: Double
     var scroll: Double
+    var zoom = PageZoom()
     var revision: UInt64 = 0
+
+    var cssSize: CGSize { zoom.cssSize(for: size) }
+    var rasterScale: Double { scale * zoom.factor }
 }
 
 struct Frame: Sendable {
@@ -103,17 +107,19 @@ actor Content {
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
         try Task.checkCancellation()
         guard let page else { return nil }
-        if page.viewportDidResize(to: request.size.width) {
+        let size = request.cssSize
+        let scale = request.rasterScale
+        if page.viewportDidResize(to: size.width) {
             layout = nil
         }
         if let layout {
-            layout.resize(to: request.size, scale: request.scale)
+            layout.resize(to: size, scale: scale)
         } else {
-            layout = page.makeLayout(viewport: request.size, scale: request.scale)
+            layout = page.makeLayout(viewport: size, scale: scale)
         }
         guard let layout else { return nil }
         try Task.checkCancellation()
-        let range = ScrollRange(viewportHeight: request.size.height, contentHeight: layout.contentHeight)
+        let range = ScrollRange(viewportHeight: size.height, contentHeight: layout.contentHeight)
         let desired = pendingFragment.map { layout.scrollOffset(forFragment: $0) } ?? request.scroll
         let offset = range.clamped(desired)
         pendingFragment = nil
@@ -122,10 +128,10 @@ actor Content {
         if let target {
             let gpu = try renderer ?? MetalRenderer(displaying: target)
             renderer = gpu
-            try gpu.render(result.displayList, scale: request.scale, into: target)
+            try gpu.render(result.displayList, scale: scale, into: target)
             image = nil
         } else {
-            image = try SoftwareRenderer.render(result.displayList, scale: request.scale)
+            image = try SoftwareRenderer.render(result.displayList, scale: scale)
         }
         var completed = request
         completed.scroll = offset
@@ -153,6 +159,12 @@ final class Viewport: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     let content: Content
+    var zoom = PageZoom() {
+        didSet {
+            if zoom != oldValue { requestFrame() }
+        }
+    }
+    var cssSize: CGSize { zoom.cssSize(for: bounds.size) }
     let surface = CALayer()
     let focusOverlay = CAShapeLayer()
     let scroller = ViewportScroller()
@@ -363,7 +375,7 @@ final class Viewport: NSView {
     }
 
     private var scrollRange: ScrollRange {
-        ScrollRange(viewportHeight: bounds.height, contentHeight: frameData?.height ?? 0)
+        ScrollRange(viewportHeight: cssSize.height, contentHeight: frameData?.height ?? 0)
     }
 
     func scroll(by delta: Double) {
@@ -392,7 +404,7 @@ final class Viewport: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        scroll(by: -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 28))
+        scroll(by: -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 28) / zoom.factor)
     }
 
     private func enqueue(
@@ -402,7 +414,7 @@ final class Viewport: NSView {
     ) {
         guard hasPage, !inputPaused, let frame = frameData else { return }
         let event = ViewportInput(
-            input: DocumentInput(documentID: frame.documentID, action: action),
+            input: frame.documentInput(for: action),
             key: key,
             disposition: disposition
         )
@@ -511,7 +523,9 @@ final class Viewport: NSView {
         let point = CGPoint(x: pointer.clientX, y: pointer.clientY)
         let hit = bounds.contains(point) ? frame.hit(at: point) : nil
         if window?.isKeyWindow == true { NSCursor.forCSS(hit?.cursor).set() }
-        if previous?.scroll != frame.request.scroll || previous?.size != frame.request.size {
+        if previous?.scroll != frame.request.scroll || previous?.size != frame.request.size
+            || previous?.zoom != frame.request.zoom
+        {
             retargetedPointer = false
         }
         // A hover rule can hide its own target. Do not feed the resulting
@@ -571,6 +585,7 @@ final class Viewport: NSView {
             size: size,
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
+            zoom: zoom,
             revision: revision
         )
         if let active {
@@ -700,7 +715,8 @@ final class Viewport: NSView {
         }
         if revealFocus {
             revealFocus = false
-            let delta = KeyboardNavigation.revealOffset(for: target, in: bounds)
+            let visible = CGRect(origin: .zero, size: frame.request.cssSize)
+            let delta = KeyboardNavigation.revealOffset(for: target, in: visible)
             // Use the scroll position that produced the target's rectangles.
             scroll(to: frame.request.scroll + delta)
         }
@@ -711,7 +727,8 @@ final class Viewport: NSView {
             return
         }
         let path = CGMutablePath()
-        for rect in target.rects {
+        for cssRect in target.rects {
+            let rect = frame.request.zoom.viewRect(for: cssRect)
             guard rect.intersects(bounds) else { continue }
             path.addRoundedRect(in: rect, cornerWidth: 3, cornerHeight: 3)
         }

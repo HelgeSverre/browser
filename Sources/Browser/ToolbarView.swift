@@ -73,7 +73,8 @@ final class ToolbarView: NSView {
     }
 
     private func showMenu() {
-        MenuCommands.actionsMenu().popUp(
+        guard let controller = window?.windowController as? BrowserWindow else { return }
+        MenuCommands.actionsMenu(in: controller).popUp(
             positioning: nil,
             at: NSPoint(x: 0, y: -Space.x4),
             in: more

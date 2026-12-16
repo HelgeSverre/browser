@@ -1,0 +1,128 @@
+import AppKit
+import Interface
+import Layout
+import Testing
+
+@testable import Browser
+
+extension ViewportTests {
+    @Test func pageZoomCommandsAndSliderFollowTheSelectedDocument() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let first = browser.openTab()
+        let window = try #require(first.host as? BrowserWindow)
+        let menu = try #require(MenuCommands.mainMenu().main.item(withTitle: "View")?.submenu)
+        let zoomIn = try #require(menu.item(withTitle: "Zoom In"))
+        let zoomOut = try #require(menu.item(withTitle: "Zoom Out"))
+        let reset = try #require(menu.item(withTitle: "Actual Size"))
+        #expect([zoomIn, zoomOut, reset].map(\.keyEquivalent) == ["+", "-", "0"])
+        #expect(!window.validateMenuItem(zoomIn))
+
+        func openDocument(_ tab: BrowserTab) async {
+            tab.addressText = "https://example.test/control"
+            tab.go()
+            await tab.loading?.value
+            await tab.viewport.drawing?.value
+        }
+        func run(_ command: NSMenuItem) throws {
+            try #require(window.validateMenuItem(command))
+            let action = try #require(command.action)
+            #expect(NSApp.sendAction(action, to: window, from: command))
+        }
+        await openDocument(first)
+        try run(zoomIn)
+        #expect(first.viewport.zoom.percent == 110)
+        let actions = MenuCommands.actionsMenu(in: window)
+        let zoom = try #require(actions.item(withTitle: "Zoom 110%"))
+        let group = try #require(zoom.submenu?.items.first?.view)
+        #expect(seen(group) == Seen(identifier: "page-zoom", role: .group, label: "Zoom"))
+        let controls = children(of: group)
+        #expect(
+            controls.map(seen) == [Seen(identifier: "page-zoom.slider", role: .slider, label: "Page zoom")]
+        )
+        let slider = try #require(controls.first as? Slider)
+        #expect(slider.accessibilityValue() as? Double == 110)
+        #expect(slider.accessibilityPerformIncrement())
+        #expect(first.viewport.zoom.percent == 120)
+        #expect(zoom.title == "Zoom 120%")
+        #expect(slider.accessibilityPerformDecrement())
+        slider.setValueFromUser(500)
+        #expect(!window.validateMenuItem(zoomIn))
+        slider.setValueFromUser(110)
+
+        let second = window.openTab(beside: first)
+        await openDocument(second)
+        #expect(second.viewport.zoom.percent == 100)
+        try run(zoomOut)
+        #expect(second.viewport.zoom.percent == 90)
+        window.select(first)
+        #expect(first.viewport.zoom.percent == 110)
+        try run(reset)
+        #expect(first.viewport.zoom.percent == 100)
+        #expect(second.viewport.zoom.percent == 90)
+    }
+
+    @Test func zoomKeepsTheBackingSizeAndScrollsInCSSPixels() async throws {
+        let content = Content()
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try """
+        <style>body{margin:0}div{height:300px}a{display:block;height:20px}</style>
+        <div></div><a href="/link">End</a>
+        """.write(to: url, atomically: true, encoding: .utf8)
+        _ = try await content.navigate(to: url)
+        for percent in [200, 110, 80] {
+            let size = CGSize(width: 221, height: 176)
+            let request = FrameRequest(size: size, scale: 2, scroll: 500, zoom: PageZoom(percent: percent))
+            let frame = try #require(try await content.frame(for: request, target: nil))
+            #expect(frame.image?.width == 442)
+            #expect(frame.image?.height == 352)
+            let visible = 17600.0 / Double(percent)
+            #expect(frame.request.scroll == 320 - visible)
+            #expect(frame.links.first?.rect.maxY == CGFloat(visible))
+        }
+    }
+
+    @Test func zoomAlignsFocusHitTestingAndEventCoordinates() async throws {
+        _ = NSApplication.shared
+        let window = KeyWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 240, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let viewport = Viewport()
+        window.contentView = viewport
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        <style>body{margin:0}div{height:100px}a{display:block;width:40px;height:20px}</style>
+        <div></div><a href="/link">End</a><div></div>
+        <script>
+        document.querySelector("a").addEventListener("click", event => {
+          event.preventDefault();
+          document.title = event.clientX + "," + event.clientY;
+        });
+        </script>
+        """.write(to: file, atomically: true, encoding: .utf8)
+        _ = try await viewport.content.navigate(to: file)
+        var title: String?
+        viewport.onDocumentUpdate = { if let text = $0.title { title = text } }
+        viewport.startPage()
+        await viewport.drawing?.value
+        viewport.zoom = PageZoom(percent: 200)
+        await viewport.drawing?.value
+        try #require(window.makeFirstResponder(viewport))
+        viewport.moveFocus(.forward)
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.request.scroll == 60)
+        #expect(viewport.focusOverlay.path?.boundingBoxOfPath == CGRect(x: 0, y: 80, width: 80, height: 40))
+        #expect(abs(viewport.scroller.knobProportion - 60.0 / 220) < 0.001)
+        try click(viewport, at: CGRect(x: 60, y: 100, width: 0, height: 0))
+        await viewport.pageTasks?.value
+        #expect(title == "30,50")
+    }
+}

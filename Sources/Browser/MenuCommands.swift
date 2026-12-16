@@ -7,6 +7,7 @@ struct MenuCommand {
         case app = "Browser"
         case file = "File"
         case edit = "Edit"
+        case view = "View"
         case go = "Go"
         case bookmarks = "Bookmarks"
         case tab = "Tab"
@@ -36,8 +37,8 @@ struct MenuCommand {
 enum MenuCommands {
     static let all =
         about + Browser.commands + BrowserWindow.commands + BrowserWindow.bookmarkCommands
-            + BrowserWindow.favoriteCommands
-            + BrowserWindow.tabGroupCommands + BrowserWindow.tabSearchCommands + standard
+        + BrowserWindow.favoriteCommands + BrowserWindow.zoomCommands
+        + BrowserWindow.tabGroupCommands + BrowserWindow.tabSearchCommands + standard
 
     private static let about = [
         MenuCommand(
@@ -67,7 +68,7 @@ enum MenuCommands {
     }
 
     /// The window's own commands as one menu, for the toolbar's menu button.
-    static func actionsMenu() -> NSMenu {
+    static func actionsMenu(in window: BrowserWindow) -> NSMenu {
         let menu = NSMenu()
         for group in [MenuCommand.Menu.file, .go, .tab, .window] {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
@@ -79,6 +80,8 @@ enum MenuCommands {
                 menu.addItem(withTitle: command.title, action: action, keyEquivalent: "")
             }
         }
+        menu.addItem(.separator())
+        window.addZoomMenu(to: menu)
         return menu
     }
 

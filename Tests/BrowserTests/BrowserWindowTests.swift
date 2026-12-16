@@ -277,7 +277,7 @@ extension ViewportTests {
 
     @Test func windowCommandsUseActionsThatOnlyTheShellAnswers() {
         _ = NSApplication.shared
-        for command in BrowserWindow.commands + BrowserWindow.tabGroupCommands {
+        for command in BrowserWindow.commands + BrowserWindow.tabGroupCommands + BrowserWindow.zoomCommands {
             guard let action = command.action else { continue }
             #expect(BrowserWindow.instancesRespond(to: action), "\(action)")
             #expect(!NSWindow.instancesRespond(to: action), "\(action)")
@@ -291,7 +291,9 @@ extension ViewportTests {
         }
         let menus = MenuCommands.mainMenu()
         #expect(
-            menus.main.items.map(\.title) == ["Browser", "File", "Edit", "Go", "Bookmarks", "Tab", "Window"]
+            menus.main.items.map(\.title) == [
+                "Browser", "File", "Edit", "View", "Go", "Bookmarks", "Tab", "Window",
+            ]
         )
         let keys = menus.main.items.flatMap { $0.submenu?.items ?? [] }
             .filter { !$0.keyEquivalent.isEmpty }
