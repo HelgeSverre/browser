@@ -72,13 +72,16 @@ extension Engine {
 
     /// Measures shaped text in CSS pixels.  Tracking is encoded in the
     /// attributed string so glyph shaping and the display command agree.
-    func textWidth(_ text: String, box: Box, onRun: (String, CTFont, Double) -> Void = { _, _, _ in })
-        -> Double
-    {
+    func textWidth(
+        _ text: String,
+        box: Box,
+        onRun: (String, CTFont, Double, Double) -> Void = { _, _, _, _ in }
+    ) -> Double {
         var advance = 0.0
         box.fontCascade.forEachRun(in: text) { run, font in
-            onRun(run, font, advance)
-            advance += runWidth(run, font: font, spacing: box.spacing)
+            let width = runWidth(run, font: font, spacing: box.spacing)
+            onRun(run, font, advance, width)
+            advance += width
         }
         return advance
     }
@@ -536,22 +539,33 @@ private struct InlineLineAccumulator {
                 let spaced = box.spacing != TextSpacing()
                 let paintX = spaced ? trackedX : x
                 let visibleGroup = !openGroups.contains { $0.group.effects.opacity == 0 }
-                let itemWidth = engine.textWidth(string, box: box) { run, font, offset in
-                    if visibleGroup {
-                        container.textSources.append(
-                            TextSource(node: ObjectIdentifier(box.node), separator: separator)
-                        )
-                        separator = .none
-                    }
-                    container.lines.append(
-                        .text(
-                            run,
-                            font,
-                            box.color,
-                            origin: CGPoint(x: paintX + offset, y: baseline),
-                            spacing: box.spacing
+                let owner = interactionOwner(for: box.node) ?? interactionOwner(for: container.node)
+                let visible = visibleGroup && !["hidden", "collapse"].contains(box["visibility"])
+                let generated = box.node.parent?.tag == "#generated"
+                let itemWidth = engine.textWidth(string, box: box) { run, font, offset, width in
+                    let origin = CGPoint(x: paintX + offset, y: baseline)
+                    let command = DrawCommand.text(run, font, box.color, origin: origin, spacing: box.spacing)
+                    let ascent = CTFontGetAscent(font)
+                    container.textSources.append(
+                        TextSource(
+                            node: ObjectIdentifier(box.node),
+                            owner: owner,
+                            command: command,
+                            bounds: CGRect(
+                                x: origin.x,
+                                y: origin.y - ascent,
+                                width: width,
+                                height: ascent + CTFontGetDescent(font)
+                            ),
+                            separator: separator,
+                            selectable: visible && !generated && box.usedUserSelect != .none,
+                            isVisible: visible,
+                            cursor: box["cursor"],
+                            pointerEvents: box["pointer-events"]
                         )
                     )
+                    if visible && !generated { separator = .none }
+                    container.lines.append(command)
                 }
                 appendTextDecorations(
                     for: box,

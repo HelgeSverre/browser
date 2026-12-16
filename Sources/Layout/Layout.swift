@@ -146,14 +146,47 @@ public final class LayoutEngine {
 
     /// Reuse the shaped text across edits and scrolls, until layout changes.
     package func matches(for query: String) -> [TextMatch] {
-        guard !query.isEmpty else {
-            textIndex = nil
-            return []
-        }
-        if textIndex == nil {
-            textIndex = RenderedText(root: root, frames: paint(scroll: 0).frames, viewport: engine.viewport)
-        }
-        return textIndex?.matches(for: query) ?? []
+        guard !query.isEmpty else { return [] }
+        return renderedText().matches(for: query)
+    }
+
+    package func textPosition(at point: CGPoint, scroll: Double) -> Int? {
+        renderedText().position(at: point, scroll: scroll)
+    }
+
+    package func textPosition(at point: CGPoint, scroll: Double, extendingFrom anchor: Int) -> Int? {
+        renderedText().position(at: point, scroll: scroll, extendingFrom: anchor)
+    }
+
+    package func textSelection(at point: CGPoint, scroll: Double) -> TextSelection? {
+        renderedText().selection(at: point, scroll: scroll)
+    }
+
+    package func preventsTextSelection(at point: CGPoint, scroll: Double) -> Bool {
+        renderedText().preventsSelection(at: point, scroll: scroll)
+    }
+
+    package func selectAllText() -> TextSelection? {
+        renderedText().selectAll()
+    }
+
+    package func selectedText(in selection: TextSelection) -> String {
+        renderedText().selectedText(in: selection)
+    }
+
+    package func selectionRects(for selection: TextSelection, scroll: Double) -> [CGRect] {
+        selectionFragments(for: selection, scroll: scroll).map(\.rect)
+    }
+
+    package func selectionFragments(for selection: TextSelection, scroll: Double) -> [TextSelectionFragment] {
+        renderedText().fragments(for: selection, scroll: scroll)
+    }
+
+    private func renderedText() -> RenderedText {
+        if let textIndex { return textIndex }
+        let index = RenderedText(root: root, frames: paint(scroll: 0).frames, viewport: engine.viewport)
+        textIndex = index
+        return index
     }
 
     public func scrollOffset(forFragment fragment: String) -> Double {
@@ -188,10 +221,15 @@ struct Edges {
     var vertical: Double { top + bottom }
 }
 
+enum UsedUserSelect {
+    case none, text, all
+}
+
 final class Box {
     let node: Node
     let isGenerated: Bool
     let style: [String: String]
+    let usedUserSelect: UsedUserSelect
     var children: [Box] = []
     var display: String
     var font: CTFont { fontCascade.primary }
@@ -311,6 +349,16 @@ final class Box {
     ) {
         self.node = node
         self.isGenerated = isGenerated
+        if isGenerated {
+            usedUserSelect = .none
+        } else {
+            switch style["user-select"]?.lowercased() {
+            case "none": usedUserSelect = .none
+            case "all": usedUserSelect = .all
+            case "text": usedUserSelect = .text
+            default: usedUserSelect = parent?.usedUserSelect ?? .text
+            }
+        }
         aspectRatio = style["aspect-ratio"].flatMap(CSSAspectRatio.init) ?? .auto()
         viewport = engine.viewport
         display = style["display"] ?? "inline"

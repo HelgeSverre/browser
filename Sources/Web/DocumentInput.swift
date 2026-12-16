@@ -21,6 +21,8 @@ package struct DocumentInput: Sendable {
 
     package let documentID: ObjectIdentifier
     package let action: Action
+    package var suppressesClick = false
+    package var selectionStartTarget: ObjectIdentifier?
 
     package init(documentID: ObjectIdentifier, action: Action) {
         self.documentID = documentID
@@ -104,7 +106,19 @@ final class DocumentInteraction {
         focusDidChange()
     }
 
-    func handle(_ action: DocumentInput.Action) throws -> Result {
+    func handle(_ input: DocumentInput) throws -> Result {
+        try handle(
+            input.action,
+            suppressesClick: input.suppressesClick,
+            selectionStartTarget: input.selectionStartTarget
+        )
+    }
+
+    func handle(
+        _ action: DocumentInput.Action,
+        suppressesClick: Bool = false,
+        selectionStartTarget: ObjectIdentifier? = nil
+    ) throws -> Result {
         var result = Result()
         switch action {
         case .focus(let id):
@@ -149,6 +163,7 @@ final class DocumentInteraction {
                     result.changes.insert(.active)
                 }
                 let allowed = try target.map { try send("mousedown", to: $0, mouse: mouse) } ?? true
+                result.canceled = !allowed
                 if allowed, mouse.button == 0 {
                     focus.focusFromPointer(element(focusID))
                 }
@@ -160,7 +175,7 @@ final class DocumentInteraction {
                 try send("mouseup", to: target, mouse: mouse)
                 // When down and up hit different descendants, click their
                 // nearest common inclusive ancestor, never an unrelated link.
-                if let original, original.button == mouse.button,
+                if !suppressesClick, let original, original.button == mouse.button,
                     let common = commonAncestor(of: original.path, and: path),
                     !common.excludedFromInteraction, common.elementAncestors.last?.parent === document
                 {
@@ -170,6 +185,10 @@ final class DocumentInteraction {
                 if press?.button == 0 { result.changes.insert(.active) }
                 releasePress()
             }
+        }
+        if !result.canceled, let element = element(selectionStartTarget) {
+            let event = DOMEvent(type: "selectstart", bubbles: true, cancelable: true)
+            result.canceled = try !element.dispatchEvent(event)
         }
         result.changes.formUnion(takePendingChanges())
         return result
