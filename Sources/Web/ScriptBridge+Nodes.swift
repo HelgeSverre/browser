@@ -50,6 +50,12 @@ extension ScriptBridge {
     }
 
     func installNodePrototype(on prototype: JSHostInterface) {
+        prototype.getter("parentElement") { [weak self] receiver in
+            guard let self else { return .undefined }
+            if AttributeInterfaces.isAttribute(receiver) { return .null }
+            guard let parent = try wrappedNode(from: receiver).parent, parent.isElement else { return .null }
+            return wrap(parent)
+        }
         for (name, length) in [("appendChild", 1), ("insertBefore", 2)] {
             prototype.method(name, length: length) { [weak self] receiver, arguments in
                 guard let self else { return .undefined }

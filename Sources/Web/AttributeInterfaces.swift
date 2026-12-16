@@ -26,7 +26,7 @@ private final class AttributeView {
         for key in ["name", "localName", "nodeName"] {
             interface.getter(key) { .string(try from($0).name) }
         }
-        for key in ["prefix", "namespaceURI", "parentNode", "parentElement"] {
+        for key in ["prefix", "namespaceURI", "parentNode"] {
             interface.getter(key) {
                 _ = try from($0)
                 return .null
@@ -158,6 +158,11 @@ final class AttributeInterfaces {
     private let attrPrototype: JSObject
     private let mapPrototype: JSObject
     private var collections: [ObjectIdentifier: JSObject] = [:]
+
+    static func isAttribute(_ receiver: JSValue) -> Bool {
+        guard case .object(let object) = receiver else { return false }
+        return object.hostState is AttributeView
+    }
 
     init(_ bridge: ScriptBridge, inheriting node: JSObject) {
         let context = bridge.context

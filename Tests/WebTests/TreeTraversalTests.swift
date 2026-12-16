@@ -34,6 +34,17 @@ import Web
             const html = document.documentElement, elements = root.children;
             const first = root.querySelector('i'), last = root.querySelector('svg');
             const text = first.nextSibling, note = last.previousSibling;
+            const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "parentElement");
+            check(descriptor && descriptor.set === undefined && descriptor.get.call(text) === root, "parent getter");
+            check(rejects("TypeError", () => descriptor.get.call(Object.create(Node.prototype))) &&
+              rejects("TypeError", () => descriptor.get.call(null)), "invalid parent receiver");
+            check(document.parentElement === null && html.parentElement === null &&
+              html.parentNode === document, "document parent");
+            const attr = first.getAttributeNode("id");
+            check(attr.ownerElement === first && attr.parentElement === null &&
+              descriptor.get.call(attr) === null, "attribute parent");
+            check(first.parentElement === root && last.parentElement === root &&
+              text.parentElement === root && note.parentElement === root, "element parent");
             check(document.firstElementChild === html && document.lastElementChild === html &&
               document.childElementCount === 1 && document.children[0] === html, "document");
             check(document.nextElementSibling === undefined && document.previousElementSibling === undefined &&
@@ -45,9 +56,11 @@ import Web
               last.previousElementSibling === first && last.nextElementSibling === null, "siblings");
             check(text.nextElementSibling === last && note.previousElementSibling === first, "character data");
             first.append(last);
+            check(last.parentElement === first && last.parentNode === first, "new parent");
             check(elements.length === 1 && root.lastElementChild === first && first.lastElementChild === last &&
               first.nextElementSibling === null && last.previousElementSibling === first.firstChild, "move");
             first.remove();
+            check(first.parentElement === null && last.parentElement === first, "detached subtree");
             check(elements.length === 0 && root.childElementCount === 0 && root.firstElementChild === null &&
               root.lastElementChild === null && note.previousElementSibling === null, "removal");
             """
