@@ -1,3 +1,5 @@
+import Dispatch
+import Foundation
 import Testing
 
 @testable import JavaScript
@@ -96,6 +98,27 @@ struct JavaScriptTests {
         #expect(throws: JSError.self) { try context.evaluate(grouped(513)) }
         let operators = String(repeating: "!", count: 256)
         #expect(throws: JSError.self) { try context.evaluate("false && " + operators + "1") }
+    }
+
+    @Test("nested calls and expressions fit on a small worker stack")
+    func nestedEvaluationOnSmallStack() throws {
+        let functions =
+            (0..<12).map { index in
+                let next = index + 1
+                return "function f\(index)(value) { return f\(next)(value); }"
+            }.joined(separator: " ") + " function f12(value) { return value; }"
+        let nested = String(repeating: "id(", count: 18) + "1" + String(repeating: ")", count: 18)
+        let source = functions + " function id(value) { return value; } f0(\(nested));"
+        let result = ThreadEvaluation()
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            defer { done.signal() }
+            result.set(Result { try JSContext().evaluate(source).description })
+        }
+        thread.stackSize = 512 * 1024
+        thread.start()
+        #expect(done.wait(timeout: .now() + 5) == .success)
+        #expect(try result.value() == "1")
     }
 
     @Test("hostile source is bounded before it can exhaust the process")
@@ -475,5 +498,22 @@ struct JavaScriptTests {
         context.invalidate()
         #expect(payload == nil)
         #expect(throws: JSError.self) { try context.performMicrotaskCheckpoint() }
+    }
+}
+
+private final class ThreadEvaluation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<String, Error>?
+
+    func set(_ result: Result<String, Error>) {
+        lock.lock()
+        self.result = result
+        lock.unlock()
+    }
+
+    func value() throws -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return try result?.get() ?? { throw JSError.host("worker did not produce a result") }()
     }
 }

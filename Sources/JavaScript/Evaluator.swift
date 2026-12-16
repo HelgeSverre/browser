@@ -389,6 +389,36 @@ extension JSInterpreter {
         defer { expressionDepth -= 1 }
 
         switch expression {
+        case .literal, .identifier, .this, .class, .superMember, .superCall, .newTarget, .regExp:
+            return try evaluateTerminal(expression, in: scope)
+        case .privateMember, .optionalPrivateMember, .privateIn:
+            return try evaluatePrivate(expression, in: scope)
+        case .array(let elements): return try evaluateArray(elements, in: scope)
+        case .object(let properties): return try evaluateObject(properties, in: scope)
+        case .template: return try evaluateTemplate(expression, in: scope)
+        case .taggedTemplate: return try evaluateTaggedTemplate(expression, in: scope)
+        case .conditional, .binary, .sequence:
+            return try evaluateControlExpression(expression, in: scope)
+        case .function, .await, .unary:
+            return try evaluateFunctionExpression(expression, in: scope)
+        case .assignment(let target, let operation, let value):
+            return try evaluateAssignment(target, operation, value, in: scope)
+        case .update(let target, let delta, let prefix):
+            return try evaluateUpdate(target, delta: delta, prefix: prefix, in: scope)
+        case .member, .optionalMember, .optionalChain:
+            return try evaluateMemberExpression(expression, in: scope)
+        case .optionalCall, .call, .new:
+            return try evaluateCallExpression(expression, in: scope)
+        case .spread: throw JSError.syntax("unexpected spread element")
+        case .destructure(let pattern, let source):
+            let value = try evaluate(source, in: scope)
+            try bind(pattern, to: value, mode: .assign, in: scope)
+            return value
+        }
+    }
+
+    private func evaluateTerminal(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
+        switch expression {
         case .literal(let value): return value
         case .identifier(let name): return try readIdentifier(name, in: scope)
         case .this: return try thisValue(in: scope)
@@ -399,9 +429,14 @@ extension JSInterpreter {
         case .superCall(let arguments): return try callSuper(arguments, in: scope)
         case .newTarget: return functionScope(of: scope)?.newTarget.map(JSValue.object) ?? .undefined
         case .regExp(let source, let program): return .object(makeRegExp(source: source, program: program))
+        default: preconditionFailure("expression classification changed")
+        }
+    }
+
+    private func evaluatePrivate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
+        switch expression {
         case .privateMember(let object, let name):
-            let base = try evaluate(object, in: scope)
-            return try privateGet(base, try privateName(name, in: scope))
+            return try privateGet(try evaluate(object, in: scope), try privateName(name, in: scope))
         case .optionalPrivateMember(let object, let name):
             let base = try evaluate(object, in: scope)
             if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
@@ -411,33 +446,43 @@ extension JSInterpreter {
                 throw JSError.type("the right-hand side of 'in' is not an object")
             }
             return .boolean(target.privateElements[try privateName(name, in: scope)] != nil)
-        case .array(let elements): return try evaluateArray(elements, in: scope)
-        case .object(let properties): return try evaluateObject(properties, in: scope)
-        case .template(let strings, let expressions):
-            var result = strings.first ?? ""
-            for (index, expression) in expressions.enumerated() {
-                result += try toString(try evaluate(expression, in: scope))
-                result += strings[index + 1]
-                guard result.utf8.count <= JSInterpreter.maximumStringLength else {
-                    throw JSError.range("invalid string length")
-                }
+        default: preconditionFailure("expression classification changed")
+        }
+    }
+
+    private func evaluateTemplate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
+        guard case .template(let strings, let expressions) = expression else {
+            preconditionFailure("expression classification changed")
+        }
+        var result = strings.first ?? ""
+        for (index, expression) in expressions.enumerated() {
+            result += try toString(try evaluate(expression, in: scope))
+            result += strings[index + 1]
+            guard result.utf8.count <= JSInterpreter.maximumStringLength else {
+                throw JSError.range("invalid string length")
             }
-            return .string(result)
-        case .taggedTemplate(let tag, let site, let expressions):
-            let (function, receiver) = try evaluateCallee(tag, in: scope)
-            let strings = templateObject(for: site)
-            let values = try expressions.map { try evaluate($0, in: scope) }
-            guard JSInterpreter.isCallable(function) else {
-                throw JSError.type("\(JSInterpreter.describe(tag)) is not a function")
-            }
-            return try call(function, this: receiver, [.object(strings)] + values)
+        }
+        return .string(result)
+    }
+
+    private func evaluateTaggedTemplate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
+        guard case .taggedTemplate(let tag, let site, let expressions) = expression else {
+            preconditionFailure("expression classification changed")
+        }
+        let (function, receiver) = try evaluateCallee(tag, in: scope)
+        let strings = templateObject(for: site)
+        let values = try expressions.map { try evaluate($0, in: scope) }
+        guard JSInterpreter.isCallable(function) else {
+            throw JSError.type("\(JSInterpreter.describe(tag)) is not a function")
+        }
+        return try call(function, this: receiver, [.object(strings)] + values)
+    }
+
+    private func evaluateControlExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
+        switch expression {
         case .conditional(let condition, let consequent, let alternative):
             return JSInterpreter.toBoolean(try evaluate(condition, in: scope))
                 ? try evaluate(consequent, in: scope) : try evaluate(alternative, in: scope)
-        case .function(let node): return .object(makeFunction(node, scope: scope))
-        case .await:
-            throw JSError.syntax("await outside an async function")
-        case .unary(let operation, let operand): return try evaluateUnary(operation, operand, in: scope)
         case .binary(let left, let operation, let right):
             let leftValue = try evaluate(left, in: scope)
             switch operation {
@@ -450,10 +495,21 @@ extension JSInterpreter {
             var value: JSValue = .undefined
             for expression in expressions { value = try evaluate(expression, in: scope) }
             return value
-        case .assignment(let target, let operation, let value):
-            return try evaluateAssignment(target, operation, value, in: scope)
-        case .update(let target, let delta, let prefix):
-            return try evaluateUpdate(target, delta: delta, prefix: prefix, in: scope)
+        default: preconditionFailure("expression classification changed")
+        }
+    }
+
+    private func evaluateFunctionExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
+        switch expression {
+        case .function(let node): return .object(makeFunction(node, scope: scope))
+        case .await: throw JSError.syntax("await outside an async function")
+        case .unary(let operation, let operand): return try evaluateUnary(operation, operand, in: scope)
+        default: preconditionFailure("expression classification changed")
+        }
+    }
+
+    private func evaluateMemberExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
+        switch expression {
         case .member(let object, let key):
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
@@ -464,6 +520,12 @@ extension JSInterpreter {
             return try getValue(base, try toPropertyKey(try evaluate(key, in: scope)))
         case .optionalChain(let chain):
             do { return try evaluate(chain, in: scope) } catch is JSOptionalChainExit { return .undefined }
+        default: preconditionFailure("expression classification changed")
+        }
+    }
+
+    private func evaluateCallExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
+        switch expression {
         case .optionalCall(let callee, let arguments):
             let (function, receiver) = try evaluateCallee(callee, in: scope)
             if JSInterpreter.isNullish(function) { throw JSOptionalChainExit() }
@@ -486,11 +548,7 @@ extension JSInterpreter {
                 throw JSError.type("\(JSInterpreter.describe(callee)) is not a constructor")
             }
             return try construct(object, values)
-        case .spread: throw JSError.syntax("unexpected spread element")
-        case .destructure(let pattern, let source):
-            let value = try evaluate(source, in: scope)
-            try bind(pattern, to: value, mode: .assign, in: scope)
-            return value
+        default: preconditionFailure("expression classification changed")
         }
     }
 
