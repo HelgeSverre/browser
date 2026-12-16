@@ -32,8 +32,8 @@ extension ScriptBridge {
             register(list.object, for: list.target)
             installListeners(on: list.object, target: list.target)
             installEventHandler("onchange", on: list.object, target: list.target, type: "change")
-            list.object.defineAccessor("media", getter: { .string(list.media) })
-            list.object.defineAccessor("matches", getter: { .boolean(list.matches) })
+            list.object.defineAccessor("media", getter: { [weak list] in .string(list?.media ?? "") })
+            list.object.defineAccessor("matches", getter: { [weak list] in .boolean(list?.matches ?? false) })
             list.object.defineHostFunction("addListener") { [weak self, weak list] arguments in
                 guard let self, let list else { return .undefined }
                 guard let value = arguments.first, case .object = value else { return .undefined }

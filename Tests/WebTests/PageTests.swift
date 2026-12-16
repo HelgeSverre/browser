@@ -44,12 +44,15 @@ import Web
         let page = Page(html: """
             <title>unset</title><script>
               const query = matchMedia(' (min-width: 500px) ');
+              const later = matchMedia('(max-width: 450px)');
               const hover = matchMedia('(hover: hover)');
               const pointer = matchMedia('(pointer: fine)');
               function removed() { document.title += ':removed'; }
               function changed(event) {
+                const fresh = matchMedia('(max-width: 450px)');
                 document.title += ':' + event.matches + ':' + event.media + ':' +
-                  (event.target === query) + ':' + (event.currentTarget === query);
+                  (event.target === query) + ':' + (event.currentTarget === query) +
+                  ':' + later.matches + ':' + fresh.matches;
                 query.removeEventListener('change', changed);
                 query.onchange = null;
               }
@@ -65,15 +68,15 @@ import Web
         #expect(page.title == "initial")
 
         #expect(page.viewportDidResize(to: 400) == false)
-        #expect(page.title == "initial:false:(min-width: 500px):true:true")
+        #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
         #expect(page.viewportDidResize(to: 300) == false)
-        #expect(page.title == "initial:false:(min-width: 500px):true:true")
+        #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
         #expect(page.viewportDidResize(to: 600) == false)
-        #expect(page.title == "initial:false:(min-width: 500px):true:true")
+        #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
 
         page.close()
         #expect(page.viewportDidResize(to: 400) == false)
-        #expect(page.title == "initial:false:(min-width: 500px):true:true")
+        #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -90,6 +93,7 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.viewportDidResize(to: 400))
         #expect(page.document.descendants.first { $0["id"] == "target" }?.textContent == "after")
+        #expect(page.viewportDidResize(to: 300) == false)
     }
 
     @Test func selectorsUseDocumentOrderScopeAndStableNodeIdentity() async throws {

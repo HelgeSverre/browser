@@ -39,7 +39,7 @@ final class ScriptBridge {
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
     let location: DocumentLocation
     let focus: DocumentFocus
-    let viewportWidth: Double
+    var viewportWidth: Double
     var cookies: CookieView?
     var writes: [String] = []
 
@@ -183,7 +183,11 @@ final class ScriptBridge {
     }
 
     func viewportDidResize(to width: Double) -> Bool {
-        for list in mediaQueryLists where list.update(width: width) {
+        viewportWidth = width
+        let changed = mediaQueryLists.filter { $0.update(width: width) }
+        let wasDirty = needsLayout
+        needsLayout = false
+        for list in changed {
             let event = DOMEvent(type: "change")
             mediaEvents[ObjectIdentifier(event)] = (list.media, list.matches)
             defer { mediaEvents.removeValue(forKey: ObjectIdentifier(event)) }
@@ -193,7 +197,9 @@ final class ScriptBridge {
                 reportException()
             }
         }
-        return needsLayout
+        let requiresLayout = wasDirty || needsLayout
+        needsLayout = false
+        return requiresLayout
     }
 
     func appendMediaQueryList(_ list: ScriptMediaQueryList) {
