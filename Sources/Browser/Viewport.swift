@@ -11,7 +11,6 @@ struct FrameRequest: Sendable, Equatable {
     let scale: Double
     var scroll: Double
     var revision: UInt64 = 0
-    var scrollbarStyle: ScrollbarStyle = .overlay
 }
 
 struct Frame: Sendable {
@@ -108,13 +107,9 @@ actor Content {
             layout = nil
         }
         if let layout {
-            layout.resize(to: request.size, scale: request.scale, scrollbarStyle: request.scrollbarStyle)
+            layout.resize(to: request.size, scale: request.scale)
         } else {
-            layout = page.makeLayout(
-                viewport: request.size,
-                scale: request.scale,
-                scrollbarStyle: request.scrollbarStyle
-            )
+            layout = page.makeLayout(viewport: request.size, scale: request.scale)
         }
         guard let layout else { return nil }
         try Task.checkCancellation()
@@ -160,6 +155,7 @@ final class Viewport: NSView {
     let content: Content
     let surface = CALayer()
     private let focusOverlay = CAShapeLayer()
+    let scroller = ViewportScroller()
     private let gpu: CAMetalLayer? = {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         let layer = CAMetalLayer()
@@ -217,6 +213,9 @@ final class Viewport: NSView {
         focusOverlay.lineJoin = .round
         focusOverlay.isHidden = true
         layer?.addSublayer(focusOverlay)
+        scroller.target = self
+        scroller.action = #selector(scrollFromControl)
+        addSubview(scroller)
         addTrackingArea(
             NSTrackingArea(
                 rect: .zero,
@@ -228,16 +227,6 @@ final class Viewport: NSView {
                 userInfo: nil
             )
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(scrollerStyleChanged(_:)),
-            name: NSScroller.preferredScrollerStyleDidChangeNotification,
-            object: nil
-        )
-    }
-
-    @objc private func scrollerStyleChanged(_ notification: Notification) {
-        requestFrame()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -257,6 +246,7 @@ final class Viewport: NSView {
         pending = nil
         scroll = 0
         frameData = nil
+        scroller.synchronize(in: bounds, range: scrollRange, offset: 0)
         clearFocus()
         hoveredTargetID = nil
         pointer = nil
@@ -376,7 +366,7 @@ final class Viewport: NSView {
     }
 
     func scroll(by delta: Double) {
-        scroll(to: scrollRange.clamped(scroll + delta))
+        scroll(to: scroll + delta)
     }
 
     override func resignFirstResponder() -> Bool {
@@ -419,6 +409,7 @@ final class Viewport: NSView {
 
     func windowDidResignKey() {
         focusOverlay.isHidden = true
+        scroller.trackEdge(at: nil)
         var mouse = pointer ?? MouseEventDetails()
         mouse.buttons = 0
         pointer = nil
@@ -430,7 +421,7 @@ final class Viewport: NSView {
         guard let window, let frame = frameData else { return }
         updateFocusOverlay(in: frame)
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        guard bounds.contains(point) else { return }
+        guard bounds.contains(point), !scroller.trackEdge(at: point) else { return }
         var mouse = MouseEventDetails()
         mouse.clientX = point.x
         mouse.clientY = point.y
@@ -439,6 +430,7 @@ final class Viewport: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        scroller.trackEdge(at: nil)
         let mouse = event.mouseDetails(at: convert(event.locationInWindow, from: nil))
         pointer = nil
         hoveredTargetID = nil
@@ -447,6 +439,10 @@ final class Viewport: NSView {
 
     override func cursorUpdate(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if scroller.trackEdge(at: point) {
+            NSCursor.arrow.set()
+            return
+        }
         NSCursor.forCSS(frameData?.hit(at: point)?.cursor).set()
     }
 
@@ -476,7 +472,9 @@ final class Viewport: NSView {
     private func track(_ event: NSEvent, phase: DocumentInput.PointerPhase) {
         let point = convert(event.locationInWindow, from: nil)
         let mouse = event.mouseDetails(at: point)
-        pointer = bounds.contains(point) ? mouse : nil
+        let overScroller = (phase == .move || phase == .boundary) && scroller.trackEdge(at: point)
+        if overScroller { NSCursor.arrow.set() }
+        pointer = bounds.contains(point) && !overScroller ? mouse : nil
         retargetedPointer = false
         guard let frame = frameData else { return }
         let hit = pointer == nil ? nil : frame.hit(at: point)
@@ -557,8 +555,7 @@ final class Viewport: NSView {
             size: size,
             scale: Double(window?.backingScaleFactor ?? 1),
             scroll: scroll,
-            revision: revision,
-            scrollbarStyle: NSScroller.preferredScrollerStyle == .overlay ? .overlay : .classic
+            revision: revision
         )
         if let active {
             pending = active == request ? nil : request
@@ -620,12 +617,25 @@ final class Viewport: NSView {
         updateFocusOverlay(in: frame)
         drawable?.present()
         CATransaction.commit()
+        scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
         updatePointer(in: frame, previous: previous)
     }
 
+    @objc private func scrollFromControl() {
+        let range = scrollRange
+        switch scroller.hitPart {
+        case .decrementPage: scroll(to: range.offset(for: .pageUp, from: scroll))
+        case .incrementPage: scroll(to: range.offset(for: .pageDown, from: scroll))
+        default: scroll(to: range.end * scroller.doubleValue)
+        }
+    }
+
     private func scroll(to offset: Double) {
+        let offset = scrollRange.clamped(offset)
         guard offset != scroll else { return }
         scroll = offset
+        scroller.synchronize(in: bounds, range: scrollRange, offset: offset)
+        scroller.reveal()
         requestFrame()
     }
 
@@ -676,7 +686,7 @@ final class Viewport: NSView {
             revealFocus = false
             let delta = KeyboardNavigation.revealOffset(for: target, in: bounds)
             // Use the scroll position that produced the target's rectangles.
-            scroll(to: scrollRange.clamped(frame.request.scroll + delta))
+            scroll(to: frame.request.scroll + delta)
         }
         guard focusVisible, window?.isKeyWindow == true, !frame.overridesNativeFocus.contains(id) else {
             focusOverlay.isHidden = true

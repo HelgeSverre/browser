@@ -586,17 +586,36 @@ struct ViewportTests {
         let moved = try #require(narrow.links.first)
         #expect(moved.rect.minY > previous.rect.minY + 170)
 
+        let scroller = viewport.scroller
+        let edge = CGPoint(x: 328, y: 70)
+        #expect(scroller.alphaValue == 0)
+        #expect(viewport.hitTest(edge) === viewport)
         viewport.scroll(by: 10_000)
         await viewport.drawing?.value
         let scrolled = try #require(viewport.frameData)
+        #expect(!scroller.isHidden)
+        #expect(scroller.alphaValue == 1)
+        #expect(!scroller.isOpaque)
+        #expect(scroller.frame.maxX == viewport.bounds.maxX)
+        #expect(viewport.hitTest(CGPoint(x: 120, y: 70)) === viewport)
+        #expect(scroller.trackEdge(at: edge))
+        #expect(viewport.hitTest(edge) === scroller)
+        #expect(!scroller.trackEdge(at: CGPoint(x: 300, y: 70)))
+        #expect(scroller.doubleValue == 1)
+        #expect(abs(scroller.knobProportion - 300 / scrolled.height) < 0.001)
         #expect(scrolled.request.scroll == narrow.height - 300)
         #expect(scrolled.links[0].rect.minY < 300)
+        scroller.doubleValue = 90 / (scrolled.height - 300)
+        scroller.sendAction(scroller.action, to: scroller.target)
+        await viewport.drawing?.value
+        #expect(viewport.frameData?.request.scroll == 90)
         window.setContentSize(CGSize(width: 800, height: 640))
         await viewport.drawing?.value
         let final = try #require(viewport.frameData)
         #expect(final.request.scroll == 0)
         #expect(final.request.size == viewport.bounds.size)
         #expect(final.height < 640)
+        #expect(scroller.isHidden)
         #expect(final.links.first?.rect.minY == previous.rect.minY)
     }
 }
