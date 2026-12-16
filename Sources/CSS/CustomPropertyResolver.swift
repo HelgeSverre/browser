@@ -42,7 +42,7 @@ struct CustomPropertyResolver {
     private mutating func substitute(_ value: String, depth: Int) -> String? {
         guard depth < 128, value.utf8.count <= 131_072 else { return nil }
         var cursor = value.startIndex
-        var output = ""
+        var output = SerializedComponents()
         var invalid = false
         var count = 0
         while let start = value.nextVariable(from: cursor) {
@@ -68,7 +68,7 @@ struct CustomPropertyResolver {
                 replacement = substitute(fallback, depth: depth + 1)
             }
             if let replacement {
-                guard output.appendSerialized(value[cursor..<start]), output.appendSerialized(replacement)
+                guard output.append(value[cursor..<start]), output.append(replacement)
                 else {
                     return nil
                 }
@@ -80,35 +80,94 @@ struct CustomPropertyResolver {
         }
         guard !invalid else { return nil }
         if count == 0 { return value }
-        guard output.appendSerialized(value[cursor...]) else { return nil }
-        return output.utf8.count <= 131_072 ? output : nil
+        guard output.append(value[cursor...]) else { return nil }
+        return output.value
+    }
+}
+
+/// Builds a substituted custom-property value from component-value fragments.
+/// It records boundary state while fragments are appended, so a nested value
+/// does not cause the complete accumulated serialization to be rescanned.
+private struct SerializedComponents {
+    private struct TrailingComment {
+        let segment: Int
+        let prefix: String
+        let precedingToken: Character?
+        let precedingWhitespace: Bool
+    }
+
+    private var segments: [String] = []
+    private var lastToken: Character?
+    private var endsWithWhitespace = false
+    private var trailingComment: TrailingComment?
+    private var byteCount = 0
+
+    var value: String? {
+        guard byteCount <= 131_072 else { return nil }
+        return segments.joined()
+    }
+
+    mutating func append<S: StringProtocol>(_ fragment: S) -> Bool where S.SubSequence == Substring {
+        var incoming = String(fragment)
+        guard !incoming.isEmpty else { return true }
+
+        if !segments.isEmpty {
+            incoming = incoming.droppingLeadingComments()
+            guard !incoming.isEmpty else { return true }
+            discardTrailingComment()
+        }
+        if let lastToken, !endsWithWhitespace,
+            let first = incoming.first, !isCSSBoundaryWhitespace(first),
+            needsSerializedSeparator(after: lastToken, before: incoming)
+        {
+            segments.append("/**/")
+            byteCount += 4
+        }
+
+        let information = incoming.serializedFragmentInformation()
+        segments.append(incoming)
+        byteCount += incoming.utf8.count
+        lastToken = information.lastToken
+        endsWithWhitespace = information.endsWithWhitespace
+        if let trailing = information.trailingComment {
+            trailingComment = TrailingComment(
+                segment: segments.count - 1,
+                prefix: trailing.prefix,
+                precedingToken: trailing.precedingToken,
+                precedingWhitespace: trailing.precedingWhitespace
+            )
+        } else {
+            trailingComment = nil
+        }
+        return byteCount <= 131_072
+    }
+
+    private mutating func discardTrailingComment() {
+        guard let trailingComment else { return }
+        let previous = segments[trailingComment.segment]
+        byteCount -= previous.utf8.count
+        segments[trailingComment.segment] = trailingComment.prefix
+        byteCount += trailingComment.prefix.utf8.count
+        lastToken = trailingComment.precedingToken
+        endsWithWhitespace = trailingComment.precedingWhitespace
+        self.trailingComment = nil
     }
 }
 
 extension String {
-    /// CSS Variables substitutes component values, then serializes the combined
-    /// token list. Directly concatenating two serialized values can create a
-    /// different token, such as an identifier or a dimension. A preserved
-    /// comment is the shortest unambiguous separator.
-    fileprivate mutating func appendSerialized<S: StringProtocol>(_ fragment: S) -> Bool
-    where S.SubSequence == Substring {
-        let incoming = String(fragment)
-        guard !incoming.isEmpty else { return true }
-        guard !isEmpty else {
-            self = incoming
-            return utf8.count <= 131_072
+    fileprivate struct SerializedFragmentInformation {
+        struct TrailingComment {
+            let prefix: String
+            let precedingToken: Character?
+            let precedingWhitespace: Bool
         }
 
-        let left = trimmingTrailingBoundaryTrivia()
-        let right = incoming.trimmingLeadingBoundaryTrivia()
-        self = left
-        guard !right.isEmpty else { return utf8.count <= 131_072 }
-        if needsSerializedSeparator(after: left, before: right) { append("/**/") }
-        append(right)
-        return utf8.count <= 131_072
+        let lastToken: Character?
+        let endsWithWhitespace: Bool
+        let trailingComment: TrailingComment?
     }
 
-    private func trimmingLeadingBoundaryTrivia() -> String {
+    fileprivate func droppingLeadingComments() -> String {
         var index = startIndex
         while index < endIndex, self[index] == "/", let close = commentEnd(startingAt: index) {
             index = close == endIndex ? endIndex : self.index(after: close)
@@ -116,8 +175,10 @@ extension String {
         return String(self[index...])
     }
 
-    private func trimmingTrailingBoundaryTrivia() -> String {
-        var lastContent = startIndex
+    fileprivate func serializedFragmentInformation() -> SerializedFragmentInformation {
+        var lastToken: Character?
+        var endsWithWhitespace = false
+        var trailingComment: SerializedFragmentInformation.TrailingComment?
         var index = startIndex
         var quote: Character?
         var escaped = false
@@ -126,32 +187,53 @@ extension String {
             let character = self[index]
             if escaped {
                 escaped = false
-                lastContent = self.index(after: index)
+                lastToken = character
+                endsWithWhitespace = false
+                trailingComment = nil
                 index = self.index(after: index)
                 continue
             }
             if let activeQuote = quote {
                 if character == "\\" { escaped = true }
                 if character == activeQuote { quote = nil }
-                lastContent = self.index(after: index)
+                lastToken = character
+                endsWithWhitespace = false
+                trailingComment = nil
                 index = self.index(after: index)
                 continue
             }
             if character == "\"" || character == "'" {
                 quote = character
-                lastContent = self.index(after: index)
+                lastToken = character
+                endsWithWhitespace = false
+                trailingComment = nil
                 index = self.index(after: index)
             } else if character == "/", let close = commentEnd(startingAt: index) {
+                trailingComment = SerializedFragmentInformation.TrailingComment(
+                    prefix: String(self[..<index]),
+                    precedingToken: lastToken,
+                    precedingWhitespace: endsWithWhitespace
+                )
                 index = close == endIndex ? endIndex : self.index(after: close)
+            } else if isCSSBoundaryWhitespace(character) {
+                endsWithWhitespace = true
+                trailingComment = nil
+                index = self.index(after: index)
             } else {
-                lastContent = self.index(after: index)
+                lastToken = character
+                endsWithWhitespace = false
+                trailingComment = nil
                 index = self.index(after: index)
             }
         }
-        return String(self[..<lastContent])
+        return SerializedFragmentInformation(
+            lastToken: lastToken,
+            endsWithWhitespace: endsWithWhitespace,
+            trailingComment: trailingComment
+        )
     }
 
-    private func commentEnd(startingAt start: Index) -> Index? {
+    fileprivate func commentEnd(startingAt start: Index) -> Index? {
         let slash = index(after: start)
         guard slash < endIndex, self[slash] == "*" else { return nil }
         var cursor = index(after: slash)
@@ -168,8 +250,8 @@ extension String {
     }
 }
 
-private func needsSerializedSeparator(after left: String, before right: String) -> Bool {
-    guard let previous = left.last, let next = right.first else { return false }
+private func needsSerializedSeparator(after previous: Character, before right: String) -> Bool {
+    guard let next = right.first else { return false }
     if previous == ")" || previous == "]" || previous == "}" || previous == "\"" || previous == "'" {
         return false
     }
@@ -178,11 +260,13 @@ private func needsSerializedSeparator(after left: String, before right: String) 
 
     let nextName = isCSSNameCodePoint(next)
     let nextNumber = startsCSSNumber(right)
+    // `-` can begin an identifier, but it can also combine with `>` into a
+    // CDC token. Classify it before the generic identifier branch.
+    if previous == "-" { return nextName || nextNumber || next == ">" }
     if isCSSNameCodePoint(previous) {
         return nextName || next == "(" || next == "-" || nextNumber
     }
-    if previous == "@" || previous == "#" { return nextName || next == "-" }
-    if previous == "-" { return nextName || next == "-" || nextNumber || next == ">" }
+    if previous == "@" || previous == "#" { return nextName || next == "-" || nextNumber }
     if previous == "." || previous == "+" { return nextNumber }
     if previous.isNumber { return nextName || next.isNumber || next == "." || next == "%" }
     return false
@@ -201,6 +285,10 @@ private func startsCSSNumber(_ source: String) -> Bool {
     return rest.first?.isNumber == true || (rest.first == "." && rest.dropFirst().first?.isNumber == true)
 }
 
+private func isCSSBoundaryWhitespace(_ character: Character) -> Bool {
+    character == " " || character == "\t" || character == "\n" || character == "\r" || character == "\u{000C}"
+}
+
 private func isCustomPropertyReference(_ name: String) -> Bool {
     name.count > 2 && name.hasPrefix("--")
         && name.unicodeScalars.allSatisfy {
@@ -212,7 +300,8 @@ extension String {
     fileprivate func nextVariable(from start: Index) -> Index? {
         var quote: Character?
         var escaped = false
-        for index in self[start...].indices {
+        var index = start
+        while index < endIndex {
             let character = self[index]
             if escaped {
                 escaped = false
@@ -220,6 +309,9 @@ extension String {
                 escaped = true
             } else if character == "\"" || character == "'" {
                 quote = quote == character ? nil : (quote ?? character)
+            } else if quote == nil, character == "/", let close = commentEnd(startingAt: index) {
+                index = close == endIndex ? endIndex : self.index(after: close)
+                continue
             } else if quote == nil, character == "v" || character == "V",
                 self[index...].prefix(4).lowercased() == "var("
             {
@@ -231,6 +323,7 @@ extension String {
                 }
                 return index
             }
+            index = self.index(after: index)
         }
         return nil
     }
