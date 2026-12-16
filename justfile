@@ -34,7 +34,7 @@ default:
 @test *args:
     swift test "$@"
 
-# Compare Acid1 and Acid2 with their references in Preview.
+# Compare Acid1, Acid2 and Acid3 with their references in Preview.
 [group('test')]
 @acid:
     BROWSER_WRITE_ACID=1 swift test --filter AcidTests

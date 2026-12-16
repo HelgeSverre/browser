@@ -15,7 +15,7 @@ public final class Page {
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
-    private var scripts: ScriptBridge?
+    private(set) var scripts: ScriptBridge?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
     let authorSheets: DocumentStyleSheets

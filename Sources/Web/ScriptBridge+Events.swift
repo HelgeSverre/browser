@@ -99,7 +99,7 @@ extension ScriptBridge {
 
     /// All listeners see one object. A retained event reads live DOM state,
     /// including a null currentTarget after dispatch completes.
-    private func wrap(_ event: DOMEvent) -> JSObject {
+    func wrap(_ event: DOMEvent) -> JSObject {
         if let cached = eventObjects.object(forKey: event) { return cached }
         let object = JSObject()
         eventObjects.setObject(object, forKey: event)

@@ -32,12 +32,18 @@ Verdana and native form control metrics.
 
 ## Acid3
 
-Acid3 remains deliberately unvendored. Its final 100/100 outcome requires a
-large browser DOM API, timers, SVG, XML, network error semantics and JavaScript
-behaviour that this engine does not yet provide. The raw page is executable
-script content, so it is never fetched or evaluated by this test target. When
-those layers exist, pin a revision of WPT's `acid/acid3` directory and add its
-reference separately.
+The original WPT page runs in the Swift engine at 800 × 600 CSS pixels.
+An offline transport accepts only pinned files at the test origin and applies
+the upstream header overrides. The harness advances document timers under
+task and time limits. It records the numbered messages used by WPT, checks
+them against the visible score and waits for the page to remove `reftest-wait`.
+An interrupted run cannot count as a completed score. Virtual time does not
+measure animation smoothness.
+
+The visual reference is `reference.sub.html` rendered with its own background
+image and text. The test score and the fraction of equal pixels are separate
+measurements. The saved `acid3.json` includes the run state, per-test results,
+failure messages and browser diagnostics.
 
 ## Licenses and use
 
@@ -46,7 +52,7 @@ revision. WPT carries Acid2 and Acid3 for browser-vendor convenience and
 explicitly cautions against using them for certification. The W3C CSS test
 suite also publishes tests for software development under a 3-Clause BSD
 license. Preserve the source and digest records in `PROVENANCE.md` when
-refreshing either fixture.
+refreshing the fixtures.
 
 ## Compare
 
@@ -58,5 +64,5 @@ The raw full-resolution PNGs and unmodified channel deltas remain available in
 Run `swift test --filter AcidTests` for integrity checks, fragment alignment
 and regression limits. Use `BROWSER_WRITE_ACID=1` to save the same artifacts
 without opening Preview. `BROWSER_STRICT_ACID=1 swift test --filter AcidTests`
-requires zero differing RGBA pixels on both tests. Both still have differences.
+requires zero differing RGBA pixels on all three tests and a clean 100/100 on Acid3.
 Regression limits guard progress and do not count as a full pass.
