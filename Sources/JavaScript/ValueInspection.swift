@@ -13,16 +13,6 @@ extension JSContext {
         }
     }
 
-    package func withInterruptionCheck<T>(
-        _ check: @escaping @Sendable () -> Bool,
-        operation: () -> T
-    ) -> T {
-        let previous = interpreter.interruptionRequested
-        interpreter.interruptionRequested = { check() || previous?() == true }
-        defer { interpreter.interruptionRequested = previous }
-        return operation()
-    }
-
     /// Resolve only dotted paths through stored data. Never parse or execute
     /// partial source, and stop at shadowing accessors and proxy boundaries.
     package func completions(for expression: String) -> [String] {

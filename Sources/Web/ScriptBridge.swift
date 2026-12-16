@@ -9,13 +9,21 @@ extension JSExecutionLimits {
     /// A dense script can have many short tokens. With a 40-byte token and
     /// an 8-byte source offset, this allows 12 MiB of entries at full capacity.
     static let webContent = Self(maximumTokens: 256 * 1024)
+
+    /// A single task can update several image buffers. Each channel assignment
+    /// evaluates multiple expressions. The host also limits elapsed time across jobs.
+    static let document: Self = {
+        var limits = webContent
+        limits.maximumSteps = 16 * 1024 * 1024
+        return limits
+    }()
 }
 
 /// Installs the browser host objects in a fresh realm per document.
 final class ScriptBridge {
     enum ReadyState: String { case loading, interactive, complete }
 
-    let context = JSContext(limits: .webContent, redactThrownValues: true)
+    let context = JSContext(limits: .document, redactThrownValues: true)
     let prompt = ConsolePrompt()
     lazy var modules = DocumentModuleLoader(context: context) { [weak self] in
         self?.policy.referrerPolicy ?? .noReferrer

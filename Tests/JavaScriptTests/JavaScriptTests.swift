@@ -71,6 +71,18 @@ struct JavaScriptTests {
 
     @Test("step and recursion limits terminate untrusted programs")
     func budgets() throws {
+        let interrupted = JSContext()
+        let stop: @Sendable () -> Bool = { true }
+        let proceed: @Sendable () -> Bool = { false }
+        interrupted.withInterruptionCheck(stop) {
+            interrupted.withInterruptionCheck(proceed) {
+                #expect(throws: JSError.budgetExceeded("execution interrupted")) {
+                    try interrupted.evaluate("let n = 0; while (++n < 500) {}")
+                }
+            }
+        }
+        #expect(try interrupted.evaluate("1 + 1").description == "2")
+
         let limited = JSContext(limits: .init(maximumSteps: 100, maximumCallDepth: 8))
         let limit = JSError.budgetExceeded("maximumSteps reached")
         #expect(throws: limit) {
