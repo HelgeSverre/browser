@@ -16,6 +16,46 @@ public enum NavigationSource: Sendable, Equatable {
     case scriptReload
 }
 
+/// Controls the `Referer` header attached to a request.
+public enum ReferrerPolicy: String, Sendable, Equatable {
+    case noReferrer = "no-referrer"
+    case noReferrerWhenDowngrade = "no-referrer-when-downgrade"
+    case sameOrigin = "same-origin"
+    case origin
+    case strictOrigin = "strict-origin"
+    case originWhenCrossOrigin = "origin-when-cross-origin"
+    case strictOriginWhenCrossOrigin = "strict-origin-when-cross-origin"
+    case unsafeURL = "unsafe-url"
+
+    fileprivate static let `default`: Self = .strictOriginWhenCrossOrigin
+
+    fileprivate static func responsePolicy(from headers: [String: [String]]) -> Self? {
+        headers["referrer-policy", default: []]
+            .flatMap { $0.split(separator: ",") }
+            .flatMap { $0.split(whereSeparator: { $0.isWhitespace }) }
+            .compactMap { Self(rawValue: String($0).lowercased()) }
+            .last
+    }
+
+    fileprivate func header(from source: URL?, to destination: URL) -> String? {
+        guard let source, source.isHTTP, destination.isHTTP else { return nil }
+        let sameOrigin = HTTPOrigin(source) == HTTPOrigin(destination)
+        let downgrade = source.scheme?.lowercased() == "https" && destination.scheme?.lowercased() == "http"
+        switch self {
+        case .noReferrer: return nil
+        case .noReferrerWhenDowngrade: return downgrade ? nil : source.strippedReferrer
+        case .sameOrigin: return sameOrigin ? source.strippedReferrer : nil
+        case .origin: return source.referrerOrigin
+        case .strictOrigin: return downgrade ? nil : source.referrerOrigin
+        case .originWhenCrossOrigin:
+            return sameOrigin ? source.strippedReferrer : source.referrerOrigin
+        case .strictOriginWhenCrossOrigin:
+            return sameOrigin ? source.strippedReferrer : (downgrade ? nil : source.referrerOrigin)
+        case .unsafeURL: return source.strippedReferrer
+        }
+    }
+}
+
 public struct Response: Sendable {
     public let data: Data
     public let url: URL
@@ -146,14 +186,20 @@ public actor BrowserSession {
     public func fetch(
         _ url: URL,
         topLevel: URL? = nil,
-        requestPolicy: ResourceRequestPolicy? = nil
+        requestPolicy: ResourceRequestPolicy? = nil,
+        referrer: URL? = nil,
+        referrerPolicy: ReferrerPolicy = .strictOriginWhenCrossOrigin,
+        secureContext: URL? = nil
     ) async throws -> Response {
         try await request(
             url,
             site: topLevel ?? url,
+            secureContext: secureContext ?? topLevel,
             initialContext: .sameSite,
             kind: topLevel == nil ? .navigation : .subresource,
-            requestPolicy: requestPolicy
+            requestPolicy: requestPolicy,
+            referrer: referrer,
+            referrerPolicy: referrerPolicy
         )
     }
 
@@ -172,6 +218,7 @@ public actor BrowserSession {
         return try await request(
             url,
             site: provenance.site,
+            secureContext: nil,
             initialContext: provenance.context,
             kind: .navigation,
             requestPolicy: requestPolicy
@@ -189,6 +236,7 @@ public actor BrowserSession {
         try await request(
             url,
             site: documentURL,
+            secureContext: documentURL,
             initialContext: .sameSite,
             kind: .subresource,
             requestPolicy: requestPolicy,
@@ -199,18 +247,22 @@ public actor BrowserSession {
     private func request(
         _ url: URL,
         site: URL?,
+        secureContext: URL?,
         initialContext: CookieContext,
         kind: RequestKind,
         requestPolicy: ResourceRequestPolicy?,
-        script: ScriptRequest? = nil
+        script: ScriptRequest? = nil,
+        referrer: URL? = nil,
+        referrerPolicy: ReferrerPolicy = .default
     ) async throws -> Response {
         let cookieSite = site.flatMap(schemefulSite)
-        let requiresHTTPS = kind == .subresource && site?.scheme?.lowercased() == "https"
+        let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
         var current = url
         var cookieContext = initialContext
         var redirects = 0
         var crossedOrigin = false
         var script = script
+        var referrerPolicy = referrerPolicy
         while true {
             try Task.checkCancellation()
             guard current.isHTTP else { throw BrowserSessionError.unsupportedScheme(current.scheme) }
@@ -227,6 +279,9 @@ public actor BrowserSession {
             let sendsCredentials = script?.sendsCredentials ?? true
             var request = URLRequest(url: current)
             request.httpShouldHandleCookies = false
+            if let value = referrerPolicy.header(from: referrer, to: current) {
+                request.setValue(value, forHTTPHeaderField: "Referer")
+            }
             if let origin = script?.originHeader { request.setValue(origin, forHTTPHeaderField: "Origin") }
             if sendsCredentials, let header = cookieStore.requestHeader(for: current, context: cookieContext)
             {
@@ -238,7 +293,6 @@ public actor BrowserSession {
             var fields = responseHeaders(http)
             let cookies = fields.removeValue(forKey: "set-cookie") ?? []
             fields.removeValue(forKey: "set-cookie2")
-            if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
             var response = Response(
                 data: data,
                 url: current,
@@ -248,6 +302,7 @@ public actor BrowserSession {
             )
             response.headers = fields
             guard requestPolicy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
+            if sendsCredentials { cookieStore.receive(cookies, for: current, context: cookieContext) }
             if let script {
                 response.headers = try script.exposedHeaders(fields)
                 response.isCORS = script.originHeader != nil
@@ -256,6 +311,9 @@ public actor BrowserSession {
                 response.redirected = redirects > 0
                 response.crossedOrigin = crossedOrigin
                 return response
+            }
+            if let responsePolicy = ReferrerPolicy.responsePolicy(from: fields) {
+                referrerPolicy = responsePolicy
             }
             redirects += 1
             guard redirects <= Self.maximumRedirects else { throw BrowserSessionError.tooManyRedirects }
@@ -294,6 +352,20 @@ public actor BrowserSession {
 
 extension URL {
     fileprivate var isHTTP: Bool { ["http", "https"].contains(scheme?.lowercased() ?? "") }
+
+    fileprivate var strippedReferrer: String? {
+        guard isHTTP, var components = URLComponents(url: self, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        components.user = nil
+        components.password = nil
+        components.fragment = nil
+        return components.url?.absoluteString
+    }
+
+    fileprivate var referrerOrigin: String? {
+        HTTPOrigin(self).map { $0.serialized + "/" }
+    }
 }
 
 private enum RequestKind {
