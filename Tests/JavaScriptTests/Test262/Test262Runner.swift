@@ -46,8 +46,8 @@ struct Test262Runner {
         "Reflect.setPrototypeOf", "for-in-order", "Symbol.unscopables", "__proto__",
     ]
 
-    /// Flags that require host behaviour the engine does not have: module loading and shared-memory agents.
-    static let unsupportedFlags: Set<String> = ["module", "CanBlockIsFalse", "CanBlockIsTrue"]
+    /// Flags that require host behaviour the engine does not have: asynchronous modules and shared-memory agents.
+    static let unsupportedFlags: Set<String> = ["CanBlockIsFalse", "CanBlockIsTrue"]
 
     /// The engine's default limits. A test that exhausts them is a failure in the `limit` category.
     static let limits = JSExecutionLimits()
@@ -56,20 +56,36 @@ struct Test262Runner {
     static let maximumAsyncJobs = limits.maximumQueuedJobs
 
     let harnessDirectory: URL
+    /// The root containing the pinned `test` tree. Module requests never escape this directory.
+    let testDirectory: URL?
+
+    init(harnessDirectory: URL, testDirectory: URL? = nil) {
+        self.harnessDirectory = harnessDirectory
+        self.testDirectory = testDirectory
+    }
 
     /// The modes a test runs in. `onlyStrict`, `noStrict` and `raw` restrict it to one.
     static func modes(for metadata: Test262Metadata) -> [Test262Mode] {
+        if metadata.flags.contains("module") { return [.strict] }
         if metadata.flags.contains("onlyStrict") { return [.strict] }
         if metadata.flags.contains("noStrict") || metadata.flags.contains("raw") { return [.sloppy] }
         return Test262Mode.allCases
     }
 
-    func run(source: String, metadata: Test262Metadata, mode: Test262Mode) -> Test262Outcome {
+    func run(
+        source: String,
+        metadata: Test262Metadata,
+        mode: Test262Mode,
+        path: String? = nil
+    ) -> Test262Outcome {
         if let flag = metadata.flags.sorted().first(where: Test262Runner.unsupportedFlags.contains) {
             return .skip("flag: \(flag)")
         }
         if let feature = metadata.features.first(where: { !Test262Runner.supportedFeatures.contains($0) }) {
             return .skip("feature: \(feature)")
+        }
+        if metadata.flags.contains("module"), metadata.flags.contains("async") {
+            return .skip("module: async host")
         }
 
         let context = JSContext(limits: Test262Runner.limits)
@@ -95,6 +111,16 @@ struct Test262Runner {
                     )
                 }
             }
+        }
+
+        if metadata.flags.contains("module") {
+            return runModule(
+                source: source,
+                metadata: metadata,
+                path: path,
+                context: context,
+                interpreter: interpreter
+            )
         }
 
         // INTERPRETING.md: strict mode runs prepend the directive to the unmodified source.
@@ -145,6 +171,118 @@ struct Test262Runner {
             return finishAsyncScenario(context: context, interpreter: interpreter, completion: completion)
         }
         return .pass
+    }
+
+    private func runModule(
+        source: String,
+        metadata: Test262Metadata,
+        path: String?,
+        context: JSContext,
+        interpreter: JSInterpreter
+    ) -> Test262Outcome {
+        guard let testDirectory, let path else { return .skip("module: test path unavailable") }
+        let root = testDirectory.standardizedFileURL
+        let entry: String
+        do {
+            entry = try moduleIdentity(path, from: nil, root: root)
+        } catch {
+            return failure(for: error, interpreter: interpreter)
+        }
+
+        var records: [String: JSModuleRecord] = [:]
+        func parse(_ text: String, identity: String) throws -> JSModuleRecord {
+            let importMeta = JSObject()
+            importMeta["url"] = .string(identity)
+            return try context.parseModule(text, sourceName: identity, importMeta: importMeta)
+        }
+        func readSource(for identity: String) throws -> String {
+            guard let text = try? String(contentsOf: root.appending(path: identity), encoding: .utf8) else {
+                throw JSError.syntax("module request cannot be resolved")
+            }
+            return text
+        }
+        func resolve(_ request: String, from importer: String) throws -> String {
+            try moduleIdentity(request, from: importer, root: root)
+        }
+        func load(_ identity: String) throws {
+            guard records[identity] == nil else { return }
+            let record = try parse(readSource(for: identity), identity: identity)
+            records[identity] = record
+            for request in record.requestedSpecifiers {
+                try load(resolve(request, from: identity))
+            }
+        }
+
+        let entryRecord: JSModuleRecord
+        do {
+            entryRecord = try parse(source, identity: entry)
+        } catch {
+            if let diagnostic = error as? JSSyntaxDiagnostic, diagnostic.unsupported {
+                return .fail(category: "unsupported-syntax", detail: diagnostic.message)
+            }
+            let thrown = describe(error, interpreter)
+            if let negative = metadata.negative, negative.phase == "parse" {
+                return thrown.type == negative.type
+                    ? .pass
+                    : .fail(
+                        category: "wrong-error",
+                        detail: "expected \(negative.type), got \(thrown.detail)"
+                    )
+            }
+            return failure(for: error, interpreter: interpreter)
+        }
+        if let negative = metadata.negative, negative.phase == "parse" {
+            return .fail(category: "missing-early-error", detail: "expected \(negative.type) while parsing")
+        }
+        records[entry] = entryRecord
+
+        do {
+            for request in entryRecord.requestedSpecifiers {
+                try load(resolve(request, from: entry))
+            }
+            let graph = try context.makeModuleGraph(records: records) { importer, request in
+                try resolve(request, from: importer)
+            }
+            _ = try graph.evaluate(entry)
+        } catch {
+            let thrown = describe(error, interpreter)
+            if thrown.isLimit { return .fail(category: "limit", detail: thrown.detail) }
+            if let negative = metadata.negative {
+                return thrown.type == negative.type
+                    ? .pass
+                    : .fail(
+                        category: "wrong-error",
+                        detail: "expected \(negative.type), got \(thrown.detail)"
+                    )
+            }
+            let category = thrown.type == "Test262Error" ? "assertion" : "exception: \(thrown.type)"
+            return .fail(category: category, detail: thrown.detail)
+        }
+        if let negative = metadata.negative {
+            let category =
+                negative.phase == "resolution" ? "missing-resolution-error" : "missing-runtime-error"
+            return .fail(category: category, detail: "expected \(negative.type) to be thrown")
+        }
+        return .pass
+    }
+
+    private func moduleIdentity(_ request: String, from importer: String?, root: URL) throws -> String {
+        guard !request.hasPrefix("/") else { throw JSError.syntax("module request escapes the test tree") }
+        let directory: URL
+        if let importer {
+            directory = root.appending(path: importer).deletingLastPathComponent()
+            guard request.hasPrefix("./") || request.hasPrefix("../") else {
+                throw JSError.syntax("module request is not relative")
+            }
+        } else {
+            directory = root
+        }
+        let candidate = directory.appending(path: request).standardizedFileURL
+        let rootPath = root.path
+        guard candidate.path.hasPrefix(rootPath + "/") else {
+            throw JSError.syntax("module request escapes the test tree")
+        }
+        return String(candidate.path.dropFirst(rootPath.count + 1))
     }
 
     /// Delivers microtasks until the async harness finishes and the queue is quiet. A completed
@@ -203,6 +341,9 @@ struct Test262Runner {
     /// Names the constructor of an uncaught exception, as the negative `type` check requires.
     private func describe(_ error: Error, _ interpreter: JSInterpreter) -> Thrown {
         let limitMarkers = ["is too deep", "maximumCallDepth reached"]
+        if let diagnostic = error as? JSSyntaxDiagnostic {
+            return Thrown(type: "SyntaxError", detail: diagnostic.description)
+        }
         if let failure = error as? JSSyntaxFailure {
             return Thrown(type: "SyntaxError", detail: "SyntaxError: \(failure.message)")
         }
