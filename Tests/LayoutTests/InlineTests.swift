@@ -30,6 +30,39 @@ struct InlineTests {
         #expect(abs(tracked.origin.x - next.origin.x - 4) < 0.01)
     }
 
+    @Test(arguments: [1.0, 2.0])
+    func trackedInlineFragmentsRoundPaintAdvanceWithoutChangingLinks(scale: Double) throws {
+        let document = HTMLParser.parse("<a href='#next'><span>AZ</span> <span>CDEMXYZ</span></a>")
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0; font:18.4px/24px Menlo; letter-spacing:-.27px }",
+            viewport: CGSize(width: 300, height: 40), scale: scale)
+        let runs = result.displayList.commands.compactMap { command -> Run? in
+            guard case let .text(text, font, _, origin, spacing) = command else { return nil }
+            return (text, font, origin, spacing)
+        }
+        #expect(runs.map(\.text) == ["AZ", "CDEMXYZ"])
+        guard runs.count == 2 else { return }
+
+        func advance(_ run: Run) -> Double {
+            let text = NSAttributedString(
+                string: run.text,
+                attributes: [
+                    .init(kCTFontAttributeName as String): run.font,
+                    .init(kCTTrackingAttributeName as String): run.spacing.letter,
+                ])
+            return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil)
+        }
+        func roundedAdvance(_ run: Run) -> Double { (advance(run) * 64).rounded(.up) / 64 }
+
+        let space: Run = (" ", runs[0].font, .zero, runs[0].spacing)
+        #expect(abs(runs[1].origin.x - roundedAdvance(runs[0]) - roundedAdvance(space)) < 0.000_001)
+        #expect(result.links.count == 1)
+        let link = result.links[0]
+        #expect(link.href == "#next")
+        #expect(abs(link.rect.width - advance(runs[0]) - advance(space) - advance(runs[1])) < 0.000_001)
+    }
+
     @Test(arguments: [
         "A A", "A   A", "A\u{00A0}A", "A\u{1361}A", "A\u{10100}A", "A\u{10101}A", "A\u{1039F}A", "A\u{1091F}A",
     ])
@@ -37,7 +70,8 @@ struct InlineTests {
         let markup = "<span>\(text)</span><span>B</span>"
         let normal = try #require(render(markup).runs.last)
         let expanded = try #require(render(markup, style: "word-spacing:6px").runs.last)
-        #expect(abs(expanded.origin.x - normal.origin.x - 6) < 0.01)
+        // Text with spacing paints on the same 1/64 CSS-pixel grid as its glyphs.
+        #expect(abs(expanded.origin.x - normal.origin.x - 6) <= 1.0 / 64.0)
     }
 
     @Test func wordSpacingInheritsAsALengthAndAffectsWrapping() throws {
@@ -218,7 +252,7 @@ struct InlineTests {
         #expect(widths() == overlay)
     }
 
-    private typealias Run = (text: String, font: CTFont, origin: CGPoint)
+    private typealias Run = (text: String, font: CTFont, origin: CGPoint, spacing: TextSpacing)
 
     private func render(
         _ input: String, style: String = "", width: Int = 200, scale: Double = 1
@@ -231,7 +265,7 @@ struct InlineTests {
         var fills: [CGRect] = []
         for command in result.displayList.commands {
             switch command {
-            case let .text(text, font, _, origin, _): runs.append((text, font, origin))
+            case let .text(text, font, _, origin, spacing): runs.append((text, font, origin, spacing))
             case let .fill(rect, _, _): fills.append(rect)
             default: break
             }

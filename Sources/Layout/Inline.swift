@@ -421,6 +421,9 @@ private struct InlineLineAccumulator {
     private mutating func paintCurrentLine() {
         let (positions, height) = alignLine()
         var x = left + alignedX(for: used)
+        // Spaced fragments snap their paint advances independently. Keep the
+        // layout cursor fractional for decoration and interaction geometry.
+        var trackedX = x
         for (item, position) in zip(items, positions) {
             let box = item.box
             switch item {
@@ -429,7 +432,9 @@ private struct InlineLineAccumulator {
                     transition(to: context?.groups ?? [])
                 }
                 let baseline = position.group.offset + position.baseline
-                container.lines.append(.text(string, box.font, box.color, origin: CGPoint(x: x, y: baseline), spacing: box.spacing))
+                let spaced = box.spacing != TextSpacing()
+                let paintX = spaced ? trackedX : x
+                container.lines.append(.text(string, box.font, box.color, origin: CGPoint(x: paintX, y: baseline), spacing: box.spacing))
                 let itemWidth = measure(item)
                 appendTextDecorations(
                     for: box,
@@ -441,6 +446,7 @@ private struct InlineLineAccumulator {
                     container.interactionFragments.append((CGRect(x: x, y: cursor, width: itemWidth, height: height), target))
                 }
                 x += itemWidth
+                trackedX = spaced ? trackedX + itemWidth.layoutUnit(.up) : x
             case let .atomic(box, _):
                 let itemWidth = measure(item)
                 let itemHeight = atomicHeight(box)
@@ -451,6 +457,7 @@ private struct InlineLineAccumulator {
                     container.interactionFragments.append((box.frame, target))
                 }
                 x += itemWidth
+                trackedX = x
             }
         }
         cursor += height
