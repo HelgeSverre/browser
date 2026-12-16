@@ -399,10 +399,8 @@ public final class Page {
         let nodes = document.descendants
         let inlineStyles = nodes.compactMap { $0["style"] }
         let faces = sheet.referencedFontFaces(inlineStyles: inlineStyles)
-        var sources = Set(cssResourceURLs(in: styles).map(\.value))
-        sources.subtract(sheet.fontFaces.map(\.source))
+        var sources = sheet.referencedImageSources(in: nodes, inlineStyles: inlineStyles)
         sources.formUnion(nodes.compactMap(\.imageSource))
-        for text in inlineStyles { sources.formUnion(cssResourceURLs(in: text).map(\.value)) }
         let requested = sources.union(faces.map(\.source))
         let files = try await resources.fetch(requested)
         if files.count != requested.count { record(.resourceLoadFailure) }

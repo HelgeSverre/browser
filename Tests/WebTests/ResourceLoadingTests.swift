@@ -6,11 +6,56 @@ import Web
 
 @Suite("Subresource loading", .serialized)
 struct ResourceLoadingTests {
+    @Test("A selected CSS image still records a failed request")
+    func missingSelectedCSSImageRecordsFailure() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let page = Page(
+            html: "<style>div { background-image: url(missing.png) }</style><div></div>",
+            url: directory.appending(path: "index.html")
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics == [.resourceLoadFailure])
+    }
+
+    @Test("Only CSS images with a potential consumer are fetched")
+    func unusedCSSImagesAreNotFetched() async throws {
+        ResourceSelectionProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceSelectionProtocol.self]
+        let page = Page(
+            html: """
+                <style>
+                :root { --selected-image: url(custom.png) }
+                .visible { background-image: url(visible.png) }
+                .variable { background-image: var(--selected-image) }
+                .absent { background-image: url(absent.png) }
+                button:hover { background-image: url(hover.png) }
+                aside::before { background-image: url(generated.png) }
+                @media (min-width: 1000px) { .responsive { background-image: url(responsive.png) } }
+                .scripted { background-image: url(scripted.png) }
+                </style>
+                <div class="visible variable"></div><button></button><aside></aside><div class="responsive"></div><i></i>
+                <script>document.querySelector('i').className = 'scripted'</script>
+                """,
+            url: URL(string: "https://resources.example.test/")!
+        )
+        try await page.prepare(session: BrowserSession(configuration: configuration))
+        #expect(page.diagnostics.isEmpty)
+        let requested = Set(ResourceSelectionProtocol.requested.withLock { $0 })
+        #expect(
+            requested == [
+                "custom.png", "visible.png", "hover.png", "generated.png", "responsive.png", "scripted.png",
+            ]
+        )
+    }
+
     @Test("Only font faces referenced by author declarations are fetched")
     func unusedFontFacesAreNotFetched() async throws {
-        FontSelectionProtocol.reset()
+        ResourceSelectionProtocol.reset()
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [FontSelectionProtocol.self]
+        configuration.protocolClasses = [ResourceSelectionProtocol.self]
         let page = Page(
             html: """
                 <style>
@@ -28,7 +73,7 @@ struct ResourceLoadingTests {
         )
         try await page.prepare(session: BrowserSession(configuration: configuration))
         #expect(page.diagnostics.isEmpty)
-        let requested = Set(FontSelectionProtocol.requested.withLock { $0 })
+        let requested = Set(ResourceSelectionProtocol.requested.withLock { $0 })
         #expect(requested == ["retained.woff2", "shorthand.woff2"])
     }
 
@@ -60,7 +105,7 @@ struct ResourceLoadingTests {
     }
 }
 
-private final class FontSelectionProtocol: URLProtocol, @unchecked Sendable {
+private final class ResourceSelectionProtocol: URLProtocol, @unchecked Sendable {
     static let requested = Mutex<[String]>([])
 
     static func reset() { requested.withLock { $0.removeAll() } }

@@ -79,6 +79,43 @@ public struct StyleSheet: Sendable {
         return fontFaces.filter { families.contains($0.family.lowercased()) }
     }
 
+    /// Background images only need a request when an author rule has a current
+    /// consumer or can become active through a user action. Media rules remain
+    /// eligible across future viewport changes. The caller supplies inline
+    /// styles because they are not part of the stylesheet rule index.
+    package func referencedImageSources(in nodes: [Node], inlineStyles: [String]) -> Set<String> {
+        var sources = Set<String>()
+        func collect(_ declarations: [Declaration], backgroundImages: Bool, customProperties: Bool) {
+            for declaration in declarations
+            where backgroundImages && declaration.name == "background-image"
+                || customProperties && declaration.name.hasPrefix("--")
+            {
+                sources.formUnion(cssResourceURLs(in: declaration.value).map(\.value))
+            }
+        }
+        // A custom property can be substituted into a selected background at
+        // any point in the cascade, so retain its URL-bearing token stream.
+        for rules in rulesByKey.values {
+            for rule in rules where rule.origin == .author {
+                collect(rule.declarations, backgroundImages: false, customProperties: true)
+            }
+        }
+        for node in nodes where !node.tag.hasPrefix("#") {
+            for rule in matchingRules(for: node) where rule.origin == .author {
+                // A selector with live state can match after hover, focus, or
+                // activation. Static selectors must match the current tree.
+                guard !rule.selector.userActions.isEmpty || rule.selector.matchesOriginating(node) else {
+                    continue
+                }
+                collect(rule.declarations, backgroundImages: true, customProperties: false)
+            }
+        }
+        for text in inlineStyles {
+            collect(CSSParser.declarations(text), backgroundImages: true, customProperties: true)
+        }
+        return sources
+    }
+
     /// The specified declarations in ordinary style rules. This is separate
     /// from cascade output because CSSOM exposes author input before matching,
     /// inheritance, shorthand expansion, and value resolution.
