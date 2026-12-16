@@ -155,9 +155,8 @@ extension ViewportTests {
         let position = try #require(
             try element("setting-bookmarks-position", in: bookmarks.page) as? Dropdown
         )
-        // The side panel is not offered before the window can show one.
-        #expect(position.options == ["Top", "Bottom", "Hidden"])
-        for (index, place) in [(1, Settings.BookmarksPosition.bottom), (2, .hidden), (0, .top)] {
+        #expect(position.options == ["Top", "Side panel", "Bottom", "Hidden"])
+        for (index, place) in [(1, Settings.BookmarksPosition.side), (2, .bottom), (3, .hidden), (0, .top)] {
             position.choose(index)
             #expect(store.value.bookmarksPosition == place)
         }
@@ -203,7 +202,7 @@ extension ViewportTests {
         #expect(try value("setting-color-mode", in: pages[0]) == "Light")
     }
 
-    @Test func aStoredSidePositionShowsAsTopWithoutRewritingTheStore() throws {
+    @Test func aSidePositionChosenElsewhereShowsInTheControlWithoutRewritingTheStore() throws {
         let store = UserProfile().settings
         store.update { $0.bookmarksPosition = .side }
         var changes = 0
@@ -212,15 +211,14 @@ extension ViewportTests {
 
         let (page, window) = try hostedPage(.bookmarks, settings: store)
         let position = try #require(try element("setting-bookmarks-position", in: page) as? Dropdown)
-        #expect(position.accessibilityValue() as? String == "Top")
+        #expect(position.accessibilityValue() as? String == "Side panel")
         #expect(store.value.bookmarksPosition == .side)
         #expect(changes == 0)
 
-        // Only the user's own choice replaces it.
+        // The toolbar toggle writes the same setting, and the control follows it.
+        store.update { $0.bookmarksPosition = .bottom }
+        #expect(position.selectedOption == "Bottom")
         position.choose(1)
-        #expect(store.value.bookmarksPosition == .bottom)
-        store.update { $0.bookmarksPosition = .side }
-        #expect(position.selectedOption == "Top")
         #expect(store.value.bookmarksPosition == .side)
         #expect(changes == 2)
         withExtendedLifetime(window) {}

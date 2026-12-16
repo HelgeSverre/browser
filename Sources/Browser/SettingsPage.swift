@@ -222,12 +222,15 @@ final class SettingsPage: NSView {
                 (
                     "Toolbar",
                     [
-                        // The side panel is offered once the window can show one.
                         choice(
                             "Bookmarks position",
-                            help: "Show bookmarks under the toolbar or along the bottom, or hide them.",
+                            help:
+                                "Show bookmarks under the toolbar, in the side panel or along the bottom, or hide them.",
                             identifier: "setting-bookmarks-position",
-                            options: [("Top", .top), ("Bottom", .bottom), ("Hidden", .hidden)],
+                            options: [
+                                ("Top", .top), ("Side panel", .side), ("Bottom", .bottom),
+                                ("Hidden", .hidden),
+                            ],
                             at: \.bookmarksPosition,
                             as: .menu
                         ),
@@ -283,8 +286,8 @@ final class SettingsPage: NSView {
         at key: WritableKeyPath<Settings, Value>,
         as style: ChoiceStyle
     ) -> SettingsRow {
-        // A stored value the control does not offer, such as the side panel for the bookmarks, shows as
-        // the first option, which is where the window puts it. Only the user's choice rewrites it.
+        // A stored value the control does not offer shows as the first option. Only the user's choice
+        // rewrites it.
         func index(_ settings: Settings) -> Int {
             options.firstIndex { $0.value == settings[keyPath: key] } ?? 0
         }
