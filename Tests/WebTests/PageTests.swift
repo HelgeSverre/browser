@@ -167,6 +167,26 @@ import Web
         #expect(page.title == "utf-8|utf-8|utf-8|utf-8|RangeError|RangeError|RangeError")
     }
 
+    @Test func encodingSeesAnEmptyViewAfterTransferDuringOptionConversion() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const view = new Uint8Array([65]);
+                  const text = new TextDecoder().decode(view, { get stream() {
+                    structuredClone(view.buffer, {transfer: [view.buffer]});
+                    return false;
+                  }});
+                  const {read, written} = new TextEncoder().encodeInto('x', view);
+                  document.title = [text.length, read, written].join(',');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "0,0,0")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func malformedUTF8ConsumesOnlyTheValidPrefixAndResetsAfterFatalErrors() async throws {
         let page = Page(
             html: """
