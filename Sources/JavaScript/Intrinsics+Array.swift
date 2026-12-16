@@ -25,7 +25,7 @@ extension JSInterpreter {
         return try constructObject(species, [.number(length)])
     }
 
-    private func constructObject(_ constructor: JSObject, _ arguments: [JSValue]) throws -> JSObject {
+    func constructObject(_ constructor: JSObject, _ arguments: [JSValue]) throws -> JSObject {
         guard case .object(let result) = try construct(constructor, arguments) else {
             throw JSError.type("the constructor did not return an object")
         }
@@ -38,6 +38,17 @@ extension JSInterpreter {
             return try arrayCreate(length ?? 0)
         }
         return try constructObject(constructor, length.map { [.number($0)] } ?? [])
+    }
+
+    /// Both `from` methods validate the optional mapper before looking up the iterator.
+    func arrayFromMapper(_ arguments: [JSValue], operation: String) throws -> (JSValue, Double) throws ->
+        JSValue
+    {
+        let mapper = arguments.at(1)
+        if case .undefined = mapper { return { value, _ in value } }
+        _ = try requireCallable(mapper, operation)
+        let thisArg = arguments.at(2)
+        return { value, index in try self.call(mapper, this: thisArg, [value, .number(index)]) }
     }
 
     /// `IsConcatSpreadable`.
@@ -125,29 +136,12 @@ extension JSInterpreter {
         }
         method(array, "from", 1) { interpreter, this, arguments, _ in
             let items = arguments.at(0)
-            let mapper = arguments.at(1)
-            var isMapping = false
-            if case .undefined = mapper {
-            } else {
-                _ = try interpreter.requireCallable(mapper, "Array.from")
-                isMapping = true
-            }
-            func mapped(_ value: JSValue, _ index: Double) throws -> JSValue {
-                isMapping
-                    ? try interpreter.call(mapper, this: arguments.at(2), [value, .number(index)]) : value
-            }
-            let iteratorMethod =
-                JSInterpreter.isNullish(items)
-                ? JSValue.undefined
-                : try interpreter.getValue(items, .symbol(interpreter.symbols.iterator))
+            let mapped = try interpreter.arrayFromMapper(arguments, operation: "Array.from")
+            let iteratorMethod = try interpreter.getValue(items, .symbol(interpreter.symbols.iterator))
             if !JSInterpreter.isNullish(iteratorMethod) {
                 _ = try interpreter.requireCallable(iteratorMethod, "Array.from")
                 let result = try interpreter.arrayFromConstructor(this, length: nil)
-                guard case .object(let iterator) = try interpreter.call(iteratorMethod, this: items, [])
-                else {
-                    throw JSError.type("an iterator must be an object")
-                }
-                let record = JSIteratorRecord(iterator: iterator, next: try interpreter.get(iterator, "next"))
+                let record = try interpreter.getIterator(items, method: iteratorMethod)
                 var index = 0.0
                 while let next = try interpreter.iteratorStep(record) {
                     try interpreter.closingOnThrow(record) {

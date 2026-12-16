@@ -2,6 +2,8 @@
 let userAgentCSS = """
     html,body,article,aside,section,main,nav,header,footer,div,figure,figcaption,hgroup,address,pre,blockquote,form,fieldset,p,hr,h1,h2,h3,h4,h5,h6,ol,ul,li,dl,dt,dd,details,summary,center { display:block }
     body { margin:8px }
+    [dir=ltr i] { direction:ltr }
+    [dir=rtl i] { direction:rtl }
     center { text-align:center }
     p,ol,ul,dl,pre,blockquote { margin-top:1em; margin-bottom:1em }
     ul,ol { padding-left:40px }
@@ -30,5 +32,6 @@ let userAgentCSS = """
     button,meter,progress,select { user-select:none }
     button,input,select,textarea { display:inline-block; box-sizing:border-box; font:13.3333px Arial; color:black; background-color:#efefef; border:2px solid #767676; padding:1px 6px; text-align:center }
     input[type=radio i] { margin:3px 3px 0 5px; padding:0; border:0; background-color:transparent }
+    input[type=range i] { margin:2px; padding:0; border:0; background-color:transparent; user-select:none }
     select { padding:0; border:1px solid #767676; background-color:white; line-height:normal; text-align:left; white-space:nowrap }
     """

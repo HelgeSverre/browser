@@ -6,6 +6,63 @@ import Testing
 import Web
 
 @Suite struct NodeTraversalTests {
+    @Test func nodeListsIterateSnapshotsAndLiveChildren() async throws {
+        let page = Page(
+            html: """
+                <section><i></i><b></b></section>
+                <script>
+                  const root = document.querySelector("section");
+                  const snapshot = root.querySelectorAll("*"), live = root.childNodes;
+                  const observer = new MutationObserver(() => {});
+                  observer.observe(root, { childList: true });
+                  const seen = [];
+                  const result = live.forEach(function (node, index, list) {
+                    if (list === live && node === list[index]) this.push(node.localName + index);
+                    if (index === 0) root.appendChild(document.createElement("em"));
+                  }, seen);
+                  const added = observer.takeRecords()[0].addedNodes;
+                  const entries = live.entries();
+                  const first = entries.next().value;
+                  root.firstChild.remove();
+                  const next = entries.next().value;
+                  const original = [];
+                  snapshot.forEach(node => original.push(node.localName));
+                  if (result === undefined && first[0] === 0 && first[1] === snapshot[0] &&
+                      next[0] === 1 && next[1] === added[0] && entries.next().done &&
+                      [...snapshot.keys()].join() === "0,1" && [...added.values()][0] === live[1])
+                    document.title = seen.join() + "/" + original.join();
+                </script>
+                """,
+            url: URL(string: "https://example.org/lists")!
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "i0,b1/i,b")
+    }
+
+    @Test func valueIterableMethodsBelongToTheNodeListPrototype() async throws {
+        let page = Page(
+            html: """
+                <section><i></i></section>
+                <script>
+                  const parent = document.querySelector("section");
+                  const collection = parent.children;
+                  const proto = NodeList.prototype;
+                  const methods = ["keys", "values", "entries", "forEach"];
+                  if (parent.childNodes instanceof NodeList && parent.querySelectorAll("i") instanceof NodeList &&
+                      collection instanceof HTMLCollection && Object.keys(parent.childNodes).join() === "0" &&
+                      proto.values === proto[Symbol.iterator] && proto.values === Array.prototype.values &&
+                      methods.every(name => proto[name] === Array.prototype[name] && !(name in collection)) &&
+                      [...collection][0] === parent.firstChild) document.title = "ok";
+                </script>
+                """,
+            url: URL(string: "https://example.org/lists")!
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func traversalAndCharacterDataStayLiveAcrossTreeMutations() async throws {
         let page = Page(
             html: """

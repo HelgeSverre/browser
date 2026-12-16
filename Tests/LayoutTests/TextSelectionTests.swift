@@ -7,6 +7,29 @@ import Testing
 
 @Suite("Rendered text selection")
 struct TextSelectionTests {
+    @Test func fixedTextSelectionFollowsAScrollingInsetClip() throws {
+        let engine = makeLayout(
+            "<section><div>abcdefgh</div></section>",
+            css: """
+                body { margin:0; font:12px/16px monospace }
+                section { position:absolute; top:16px; width:50px; height:28px;
+                          clip-path:inset(4px 0 4px 12px) }
+                section div { position:fixed; top:22px; left:4px; width:80px }
+                """,
+            width: 100
+        )
+        let shown = CGPoint(x: 16, y: 27)
+        #expect(engine.textSelection(at: shown, scroll: 0) != nil)
+        #expect(engine.textSelection(at: CGPoint(x: 8, y: 27), scroll: 0) == nil)
+        #expect(engine.textSelection(at: shown, scroll: 20) == nil)
+
+        let selection = try #require(engine.selectAllText())
+        let partial = engine.selectionRects(for: selection, scroll: 8)
+        #expect(!partial.isEmpty)
+        #expect(partial.allSatisfy { $0.minX >= 12 && $0.maxY <= 32 })
+        #expect(engine.selectionRects(for: selection, scroll: 20).isEmpty)
+    }
+
     @Test(arguments: ["👩🏽‍🔬", "e\u{301}"])
     func reverseSelectionUsesComposedCharactersAcrossAVisualWrap(grapheme: String) throws {
         let layout = makeLayout("<p><span>a\(grapheme)</span><span>b</span> tail</p><p>last</p>", width: 70)

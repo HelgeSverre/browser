@@ -286,6 +286,36 @@ struct FocusTargetTests {
         #expect(!result.programmaticFocusTargets.map(\.id).contains(disabled))
     }
 
+    @Test func insetClippingMatchesHitsWithoutChangingPositionedGeometry() throws {
+        let document = parse("<section><div></div></section><aside><span></span></aside>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin:0 }
+                section { position:relative; left:10px; top:4px; translate:2px 1px;
+                          width:40px; height:24px; clip-path:inset(0 25% 0 10%) }
+                section div { position:absolute; left:-8px; top:3px; width:60px; height:14px }
+                aside { position:absolute; left:60px; top:0; width:20px; height:20px;
+                        clip-path:inset(25% 80% 25% 75%) }
+                aside span { position:fixed; left:62px; top:4px; width:30px; height:12px }
+                """,
+            viewport: CGSize(width: 100, height: 40)
+        )
+        let child = try #require(document.descendants.first { $0.tag == "div" })
+        let fixed = try #require(document.descendants.first { $0.tag == "span" })
+        let childID = ObjectIdentifier(child)
+        let fixedID = ObjectIdentifier(fixed)
+        #expect(result.frames[childID] == CGRect(x: 4, y: 8, width: 60, height: 14))
+        #expect(result.frames[fixedID] == CGRect(x: 62, y: 4, width: 30, height: 12))
+
+        let hit = try #require(result.hitRegions.last { $0.nodeID == childID })
+        #expect(hit.rect == CGRect(x: 16, y: 8, width: 26, height: 14))
+        for (x, inside) in [(15.5, false), (16.5, true), (41.5, true), (42.5, false)] {
+            #expect(hit.contains(CGPoint(x: x, y: 12)) == inside)
+        }
+        #expect(!result.hitRegions.contains { $0.nodeID == fixedID })
+    }
+
     private func parse(_ body: String) -> Node {
         HTMLParser.parse("<!doctype html><body>" + body + "</body>")
     }

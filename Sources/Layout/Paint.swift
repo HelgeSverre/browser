@@ -59,7 +59,8 @@ extension Engine {
         canvasHeight: Double? = nil,
         scale: Double,
         candidates: [Node],
-        embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?
+        embeddedContentProvider: LayoutEngine.EmbeddedContentProvider?,
+        selection: SelectionPaint? = nil
     ) -> LayoutResult {
         let canvas = CGRect(x: 0, y: 0, width: viewport.width, height: canvasHeight ?? viewport.height)
         var result = LayoutResult(
@@ -79,7 +80,8 @@ extension Engine {
             _ box: Box,
             at point: CGPoint,
             in parent: PaintSpace,
-            clippingTo hitClip: HitClip = HitClip(bounds: canvas),
+            clippingTo inheritedClip: HitClip = HitClip(bounds: canvas),
+            fixedClip inheritedFixedClip: HitClip = HitClip(bounds: canvas),
             inheritedVisibility: String = "",
             ancestorTextVisible: Bool = true,
             flow: FlowPaint? = nil
@@ -108,6 +110,11 @@ extension Engine {
                 )
             }
             if ["hidden", "collapse"].contains(visibility) { return }
+            let clipPath = box.insetClip(in: local)
+            let pathBounds = clipPath.map(space.map)
+            let hitClip = pathBounds.map { inheritedClip.intersecting($0, radii: .zero) } ?? inheritedClip
+            let fixedClip =
+                pathBounds.map { inheritedFixedClip.intersecting($0, radii: .zero) } ?? inheritedFixedClip
             let radii = box.cornerRadii(in: rect.size)
             if !box.isGenerated {
                 interactions.recordHit(
@@ -120,10 +127,16 @@ extension Engine {
                 )
             }
             let start = result.displayList.commands.count
+            if let clipPath {
+                result.displayList.commands.append(
+                    .clip(clipPath.isEmpty ? .zero : space.snapped(clipPath), radii: .zero)
+                )
+            }
             let effects = box.groupEffects
             let textVisible = ancestorTextVisible && effects?.opacity != 0
             // Transparent boxes retain their hit regions and focusability.
             defer {
+                if clipPath != nil { result.displayList.commands.append(.restore) }
                 if let effects {
                     result.displayList.commands.isolate(effects, from: start, clippedTo: canvas)
                 }
@@ -177,6 +190,9 @@ extension Engine {
                 contentClip = hitClip.intersecting(space.map(area), radii: innerRadii)
             }
             func paintContents() {
+                if box.usesNativeRange, bounds.intersects(canvas) {
+                    box.paintRange(in: space.snapped(content), commands: &result.displayList.commands)
+                }
                 for (fragment, target) in box.interactionFragments {
                     let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                     interactions.record(target, fragment: rect)
@@ -269,18 +285,26 @@ extension Engine {
                         )
                     }
                 }
-                for command in box.lines {
+                func shouldPaintLine(_ command: DrawCommand) -> Bool {
                     if case .text(let text, let font, _, let point, _) = command {
                         let outset = CTFontGetSize(font) * 2
                         let y = point.y + origin.y
-                        if y < -outset || y > canvas.height + outset
-                            || point.x + origin.x > canvas.width + outset
-                            || text == " "
-                        {
-                            continue
-                        }
+                        return y >= -outset && y <= canvas.height + outset
+                            && point.x + origin.x <= canvas.width + outset && text != " "
                     }
-                    result.displayList.commands.append(command.offset(origin))
+                    return true
+                }
+                if let commands = selection?.lines(
+                    in: box,
+                    origin: origin,
+                    scale: scale,
+                    shouldPaint: shouldPaintLine
+                ) {
+                    result.displayList.commands.append(contentsOf: commands)
+                } else {
+                    for command in box.lines where shouldPaintLine(command) {
+                        result.displayList.commands.append(command.offset(origin))
+                    }
                 }
                 if clipLabel { result.displayList.commands.append(.restore) }
             }
@@ -290,7 +314,8 @@ extension Engine {
                     child,
                     at: fixed ? .zero : content.origin,
                     in: fixed ? viewportSpace : space,
-                    clippingTo: fixed ? HitClip(bounds: canvas) : contentClip,
+                    clippingTo: fixed ? fixedClip : contentClip,
+                    fixedClip: fixedClip,
                     inheritedVisibility: visibility,
                     ancestorTextVisible: textVisible,
                     flow: flow
@@ -306,7 +331,7 @@ extension Engine {
                     ? FlowPaint() : nil)
             if let layers {
                 if !box.lines.isEmpty || !box.interactionFragments.isEmpty || box.isReplaced
-                    || box.select != nil
+                    || box.select != nil || box.usesNativeRange
                 {
                     layers.inline.append(paintContents)
                 }
@@ -382,7 +407,8 @@ extension Box {
     fileprivate func stackLevel(allowStatic: Bool) -> Int? {
         let position = self["position"]
         if !position.isEmpty, position != "static" { return Int(self["z-index"]) ?? 0 }
-        return allowStatic ? Int(self["z-index"]) : nil
+        if allowStatic, let level = Int(self["z-index"]) { return level }
+        return insetClipPath == nil ? nil : 0
     }
 
     fileprivate var childrenInPaintOrder: [Box] {

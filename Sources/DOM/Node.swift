@@ -17,7 +17,11 @@ public final class Node: DOMEventTarget {
 
     public let tag: String
     public let namespace: NodeNamespace
-    public var attributes: [String: String]
+    package var attributeList: AttributeList
+    public var attributes: [String: String] {
+        get { attributeList.values }
+        set { attributeList.replace(with: newValue) }
+    }
     public var children: [Node]
     public weak var parent: Node?
     package var mutationRegistrations: [DOMMutationRegistration] = []
@@ -41,15 +45,24 @@ public final class Node: DOMEventTarget {
         }
     }
 
-    public init(
+    public convenience init(
         tag: String,
         namespace: NodeNamespace = .html,
         attributes: [String: String] = [:],
         data: String = ""
     ) {
+        self.init(tag: tag, namespace: namespace, attributes: AttributeList(attributes), data: data)
+    }
+
+    package init(
+        tag: String,
+        namespace: NodeNamespace = .html,
+        attributes: AttributeList,
+        data: String = ""
+    ) {
         self.tag = tag
         self.namespace = namespace
-        self.attributes = attributes
+        self.attributeList = attributes
         self.children = []
         self.data = data
     }
@@ -81,25 +94,31 @@ public final class Node: DOMEventTarget {
         return data
     }
 
-    /// Web-facing insertion checks happen before detaching the node. The HTML
-    /// parser separately applies its tree-building and depth recovery rules.
-    package func appendChild(_ child: Node) -> Bool {
-        guard canAppendChild(child) else { return false }
-        return append(child)
+    /// DOM §4.2.6. Multiple arguments form a temporary fragment. Repeated
+    /// nodes move to their last position, with removals in argument order.
+    package func insertChildren(_ nodes: [Node], replacingAll: Bool) -> Bool {
+        guard isElement || tag == "#document" else { return false }
+        var additions = nodes
+        if nodes.count > 1 {
+            var seen = Set<ObjectIdentifier>()
+            additions = nodes.reversed().filter { seen.insert(ObjectIdentifier($0)).inserted }.reversed()
+        }
+        guard additions.allSatisfy(canInsert) else { return false }
+        if tag == "#document" {
+            let existing = replacingAll ? 0 : childElementCount
+            guard !additions.contains(where: { $0.tag == "#text" }),
+                existing + additions.count(where: \.isElement) <= 1
+            else { return false }
+        }
+        if nodes.count > 1 {
+            for child in nodes { child.parent?.remove(child) }
+        }
+        updateChildren(adding: additions, replacingAll: replacingAll)
+        return true
     }
 
-    /// Validates a web-facing child insertion without changing either tree.
-    /// ParentNode methods use this to reject all invalid arguments before the
-    /// first child is moved or a text node is inserted.
-    package func canAppendChild(_ child: Node) -> Bool {
+    private func canInsert(_ child: Node) -> Bool {
         guard child.tag != "#document" else { return false }
-        if tag == "#document" {
-            guard child.tag != "#text",
-                child.tag == "#comment" || !children.contains(where: { !$0.tag.hasPrefix("#") })
-            else { return false }
-        } else if tag.hasPrefix("#") {
-            return false
-        }
         var remaining = Self.maximumTreeDepth
         var parent: Node? = self
         while let node = parent {
@@ -126,14 +145,35 @@ public final class Node: DOMEventTarget {
             if current === child { return false }
             ancestor = current.parent
         }
-        child.parent?.remove(child)
-        let previous = children.last
-        child.parent = self
-        children.append(child)
-        queueMutation(
-            DOMMutation(type: .childList, target: self, addedNodes: [child], previousSibling: previous)
-        )
+        updateChildren(adding: [child], replacingAll: false)
         return true
+    }
+
+    /// Queue one destination record while preserving removals from other parents.
+    private func updateChildren(adding added: [Node], replacingAll: Bool) {
+        let removed = replacingAll ? children : []
+        guard !removed.isEmpty || !added.isEmpty else { return }
+        if replacingAll {
+            while let child = children.last {
+                child.installTransientMutationRegistrations(from: self)
+                prepareToRemove(child)
+                children.removeLast()
+                child.parent = nil
+            }
+        }
+        for child in added { child.parent?.remove(child) }
+        let previous = children.last
+        for child in added { child.parent = self }
+        children.append(contentsOf: added)
+        queueMutation(
+            DOMMutation(
+                type: .childList,
+                target: self,
+                addedNodes: added,
+                removedNodes: removed,
+                previousSibling: previous
+            )
+        )
     }
 
     /// Removes an immediate child and clears its parent pointer.
@@ -192,7 +232,7 @@ public final class Node: DOMEventTarget {
         }
         let key = name.asciiLowercased
         let oldValue = attributes[key]
-        attributes[key] = value
+        attributeList[key] = value
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )
@@ -202,7 +242,8 @@ public final class Node: DOMEventTarget {
     @discardableResult
     package func removeAttribute(_ name: String) -> Bool {
         let key = name.asciiLowercased
-        guard let oldValue = attributes.removeValue(forKey: key) else { return false }
+        guard let oldValue = attributes[key] else { return false }
+        attributeList[key] = nil
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )
@@ -226,23 +267,9 @@ public final class Node: DOMEventTarget {
                 data = newValue
                 return
             }
-            let removed = children
-            guard !removed.isEmpty || !newValue.isEmpty else { return }
-            while let child = children.last {
-                child.installTransientMutationRegistrations(from: self)
-                prepareToRemove(child)
-                children.removeLast()
-                child.parent = nil
-            }
-            var added: [Node] = []
-            if !newValue.isEmpty {
-                let child = Node(tag: "#text", data: newValue)
-                child.parent = self
-                children.append(child)
-                added = [child]
-            }
-            queueMutation(
-                DOMMutation(type: .childList, target: self, addedNodes: added, removedNodes: removed)
+            updateChildren(
+                adding: newValue.isEmpty ? [] : [Node(tag: "#text", data: newValue)],
+                replacingAll: true
             )
         }
     }
@@ -260,7 +287,7 @@ public final class Node: DOMEventTarget {
 }
 
 extension String {
-    fileprivate var asciiLowercased: String {
+    package var asciiLowercased: String {
         guard utf8.contains(where: { (65...90).contains($0) }) else { return self }
         return String(decoding: utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
     }

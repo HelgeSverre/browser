@@ -2,6 +2,42 @@ import CSS
 import DOM
 import JavaScript
 
+private final class NodeListSource {
+    let nodes: () -> [Node]
+
+    init(_ nodes: @escaping () -> [Node]) {
+        self.nodes = nodes
+    }
+
+    static func from(_ receiver: JSValue) throws -> NodeListSource {
+        guard case .object(let object) = receiver, let source = object.hostState as? NodeListSource else {
+            throw JSError.type("Expected a NodeList")
+        }
+        return source
+    }
+}
+
+struct CollectionInterfaces {
+    let nodeList: JSObject
+    let htmlCollection: JSObject
+
+    init(_ bridge: ScriptBridge) {
+        let context = bridge.context
+        nodeList = context.installHostInterface("NodeList") { interface in
+            interface.getter("length") { receiver in
+                .number(Double(try NodeListSource.from(receiver).nodes().count))
+            }
+            interface.method("item", length: 1) { [weak bridge] receiver, arguments in
+                let source = try NodeListSource.from(receiver)
+                return try bridge?.collectionItem(arguments, nodes: source.nodes) ?? .null
+            }
+            context.installValueIterable(on: interface.prototype)
+        }
+        htmlCollection = context.installHostInterface("HTMLCollection")
+        context.installArrayLikeIterator(on: htmlCollection)
+    }
+}
+
 extension ScriptBridge {
     func installSelectors(on object: JSObject, scope: Node) {
         object.defineHostFunction("querySelector") { [weak self, weak scope] arguments in
@@ -97,7 +133,15 @@ extension ScriptBridge {
         return names
     }
 
-    /// NodeList snapshots and live HTMLCollections share indexed access. The
+    fileprivate func collectionItem(_ arguments: [JSValue], nodes: () -> [Node]) throws -> JSValue {
+        guard let value = arguments.first else { throw JSError.type("Missing index") }
+        let index = Int(try context.int32(value))
+        let entries = nodes()
+        guard entries.indices.contains(index) else { return .null }
+        return wrap(entries[index])
+    }
+
+    /// NodeLists and HTMLCollections share indexed access. The
     /// caller supplies a frozen list or a query against the current document.
     func makeCollection(named: Bool = true, nodes: @escaping () -> [Node]) -> JSValue {
         func namedItem(_ key: String) -> Node? {
@@ -105,9 +149,8 @@ extension ScriptBridge {
             return nodes().first { $0["id"] == key || ($0.namespace == .html && $0["name"] == key) }
         }
 
-        let list = JSObject()
-        list.defineAccessor("length") { .number(Double(nodes().count)) }
-        context.installArrayLikeIterator(on: list)
+        let prototype = named ? collectionInterfaces.htmlCollection : collectionInterfaces.nodeList
+        let list = context.makeHostObject(prototype: prototype)
         list.defineLiveProperties(
             keys: {
                 let elements = nodes()
@@ -131,19 +174,17 @@ extension ScriptBridge {
                 return namedItem(key).map(wrap)
             }
         )
-        list.defineHostFunction("item") { [weak self] arguments in
-            guard let value = arguments.first else { throw JSError.type("Missing index") }
-            guard let self else { return .null }
-            let index = Int(try context.int32(value))
-            let entries = nodes()
-            guard entries.indices.contains(index) else { return .null }
-            return wrap(entries[index])
-        }
         if named {
+            list.defineAccessor("length") { .number(Double(nodes().count)) }
+            list.defineHostFunction("item") { [weak self] arguments in
+                try self?.collectionItem(arguments, nodes: nodes) ?? .null
+            }
             list.defineHostFunction("namedItem") { [weak self] arguments in
                 guard let name = arguments.first?.description else { throw JSError.type("Missing name") }
                 return self?.wrap(namedItem(name)) ?? .null
             }
+        } else {
+            list.hostState = NodeListSource(nodes)
         }
         return .object(list)
     }
