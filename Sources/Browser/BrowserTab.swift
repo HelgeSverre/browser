@@ -31,7 +31,7 @@ final class BrowserTab: Hashable {
     }
 
     enum Change: Equatable {
-        case title, load, address, history, focus, page
+        case title, load, address, history, focus, page, console
     }
 
     let id: TabID
@@ -60,6 +60,11 @@ final class BrowserTab: Hashable {
     /// The page the shell draws in place of a document. Nil while the tab shows the web.
     private(set) var page: InternalPage? {
         didSet { if page != oldValue { host?.tab(self, changed: .page) } }
+    }
+
+    /// The console of the document shown. Nil for a page the shell draws and until a console exists.
+    var console: ConsoleFeed? {
+        didSet { host?.tab(self, changed: .console) }
     }
 
     init(id: TabID = TabID(), session: BrowserSession, settings: Store<Settings>) {
@@ -219,6 +224,7 @@ final class BrowserTab: Hashable {
         awaitsRestoredLoad = false
         // Unloading ends the document's tasks and timers, so it can no longer retitle the tab.
         viewport.stop()
+        console = nil
         self.page = page
         history.commit(page.url, replacing: entry)
         host?.tab(self, changed: .history)
@@ -263,6 +269,8 @@ final class BrowserTab: Hashable {
                 let page = try await content.navigate(to: url, action: action, viewportWidth: width)
                 guard let self, !Task.isCancelled else { return }
                 history.commit(page.url, replacing: entry)
+                // ADAPTER POINT (#346): a fresh document has a console of its own, which is read here.
+                console = nil
                 if self.page != nil {
                     self.page = nil
                     request(.page)

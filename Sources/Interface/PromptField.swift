@@ -1,0 +1,533 @@
+import AppKit
+
+/// What was entered at a prompt, oldest first, and the place the user has stepped back to.
+public struct PromptHistory: Equatable, Sendable {
+    public private(set) var entries: [String] = []
+    /// The most entries kept; the oldest go first.
+    public var limit: Int
+    /// The entry shown while stepping through the history, counted from the oldest.
+    private var cursor: Int?
+    /// What was being typed when the stepping began. It comes back after the newest entry.
+    private var draft = ""
+
+    public init(limit: Int = 100) {
+        self.limit = max(1, limit)
+    }
+
+    /// Whether the user has stepped back from what they were typing.
+    public var isBrowsing: Bool { cursor != nil }
+
+    /// Adds an entry as the newest and ends any stepping. Blank text, and text equal to the newest
+    /// entry, adds nothing.
+    public mutating func record(_ text: String) {
+        cursor = nil
+        draft = ""
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text != entries.last else {
+            return
+        }
+        entries.append(text)
+        if entries.count > limit { entries.removeFirst(entries.count - limit) }
+    }
+
+    /// Steps to the entry before the one shown, keeping `current` as the draft on the first step.
+    /// Nil when there is none before it.
+    public mutating func previous(from current: String) -> String? {
+        guard !entries.isEmpty else { return nil }
+        guard let index = cursor else {
+            draft = current
+            cursor = entries.count - 1
+            return entries[entries.count - 1]
+        }
+        guard index > 0 else { return nil }
+        cursor = index - 1
+        return entries[index - 1]
+    }
+
+    /// Steps to the entry after the one shown, and after the newest to the draft. Nil when the
+    /// user is not stepping.
+    public mutating func next() -> String? {
+        guard let index = cursor else { return nil }
+        if index + 1 < entries.count {
+            cursor = index + 1
+            return entries[index + 1]
+        }
+        cursor = nil
+        return draft
+    }
+}
+
+public struct PromptFieldState: Hashable, Sendable {
+    public var isFocused: Bool
+    public var isEnabled: Bool
+    /// Whether the field is a bar along the edge of a panel, which draws no ring of its own at rest.
+    public var isEmbedded: Bool
+
+    public init(isFocused: Bool = false, isEnabled: Bool = true, isEmbedded: Bool = false) {
+        self.isFocused = isFocused
+        self.isEnabled = isEnabled
+        self.isEmbedded = isEmbedded
+    }
+}
+
+public struct PromptFieldAppearance: Hashable, Sendable {
+    public let fill: RGBA
+    /// A one-point ring inside the edge.
+    public let outline: RGBA?
+    /// The focus glow outside the edge.
+    public let glow: RGBA?
+    public let ink, placeholder, mark, hint, caret: RGBA
+}
+
+public enum PromptFieldStyle {
+    public static let minimumHeight = Height.control
+    public static let leading = Space.x10
+    public static let trailing = Space.x12
+    public static let gap = Space.x8
+    public static let radius = Radius.control
+    public static let mark: CGFloat = 14
+    /// The mark's stroke in the icon's 24-unit box.
+    public static let markLineWidth: CGFloat = 2.25
+    public static var hintFont: NSFont { NSFont.systemFont(ofSize: 11) }
+    /// The most lines the field grows to before its text scrolls.
+    public static let maximumLines = 6
+    public static let completionWidth: CGFloat = 260
+    public static let completionGap = Space.x4
+    /// The most completions offered at once.
+    public static let maximumCompletions = 8
+
+    /// The glow of the focused field: the accent at the alpha the design gives a selection.
+    public static func selection(_ theme: Theme) -> RGBA {
+        theme.palette.accent.withAlpha(Double(theme.scheme == .dark ? 0x2E : 0x1F) / 255)
+    }
+
+    public static func resolve(_ state: PromptFieldState, _ theme: Theme) -> PromptFieldAppearance {
+        let palette = theme.palette
+        let focused = state.isFocused && state.isEnabled
+        return PromptFieldAppearance(
+            fill: palette.page,
+            outline: focused ? palette.accent : state.isEmbedded ? nil : palette.border,
+            // A bar at the edge of a panel has no room outside it for the glow.
+            glow: focused && !state.isEmbedded ? selection(theme) : nil,
+            ink: state.isEnabled ? palette.text : palette.disabled,
+            placeholder: palette.text3,
+            mark: state.isEnabled ? palette.accent : palette.disabled,
+            hint: palette.text3,
+            caret: palette.accent
+        )
+    }
+}
+
+/// A field for a line of code to run: a mark, the text in the code face and a hint at the end.
+/// Return submits, Shift-Return starts a new line, and the vertical arrows step through what was
+/// submitted before. A field that cannot run anything is disabled and says why in place of its
+/// placeholder.
+///
+/// An owner that can complete what is being typed sets `onCompletionQuery` and answers with
+/// `showCompletions`. The names show in a list above the field: the vertical arrows then move
+/// through them, Tab takes the highlighted one and Escape closes the list.
+public final class PromptField: KitView, NSTextFieldDelegate {
+    public var text: String {
+        get { editor.stringValue }
+        set {
+            editor.stringValue = newValue
+            textDidChange()
+        }
+    }
+
+    public var placeholder: String {
+        didSet { needsDisplay = true }
+    }
+
+    /// The name of the field, read by assistive technology.
+    public var label: String {
+        didSet { describe() }
+    }
+
+    /// Shown at the trailing edge while there is room, such as "↑ history".
+    public var hint: String {
+        didSet {
+            hintLabel.text = hint
+            needsLayout = true
+        }
+    }
+
+    /// Why the field takes no input. While it is set the field is disabled and shows the reason.
+    public var disabledReason: String? {
+        didSet {
+            editor.isEnabled = isEnabled
+            describe()
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
+
+    public var isEnabled: Bool { disabledReason == nil }
+
+    public var isEmbedded = false {
+        didSet { needsDisplay = true }
+    }
+
+    /// Shows the focused look without keyboard focus, for a gallery or a test.
+    public var showsFocus: Bool? {
+        didSet { needsDisplay = true }
+    }
+
+    public private(set) var isFocused = false {
+        didSet { if isFocused != oldValue { needsDisplay = true } }
+    }
+
+    public var history = PromptHistory()
+
+    /// Called with the text when the user submits it. The field is then emptied.
+    public var onSubmit: ((String) -> Void)?
+    /// Called when the text needs another height.
+    public var onHeightChange: (() -> Void)?
+
+    /// Called after each edit with the text before the caret.
+    public var onCompletionQuery: ((String) -> Void)?
+    /// The names offered for the word before the caret. Empty while no list shows.
+    public private(set) var completions: [String] = []
+    public private(set) var highlightedCompletion = 0
+    /// The list the completions show in.
+    public let completionList = ListPanel(label: "Completions", highlight: .accent)
+    private lazy var completionPanel: PopoverPanel = {
+        let panel = PopoverPanel(content: completionList, mode: .passive)
+        panel.label = "Completions"
+        panel.onDismiss = { [weak self] in self?.completions = [] }
+        return panel
+    }()
+
+    /// The system field that holds the text and takes keyboard focus.
+    public let editor: NSTextField
+
+    /// Whether Shift is held for the key being handled.
+    var shiftIsDown: () -> Bool = { NSApp.currentEvent?.modifierFlags.contains(.shift) == true }
+
+    private let chrome = NSView()
+    private let glow = GlowView()
+    private let mark = IconView(.chevronRight, side: PromptFieldStyle.mark)
+    private let hintLabel = Label(style: .caption)
+    private var lastHeight: CGFloat = 0
+
+    public init(placeholder: String = "", label: String, hint: String = "") {
+        self.placeholder = placeholder
+        self.label = label
+        self.hint = hint
+        let field = Editor()
+        editor = field
+        super.init(frame: .zero)
+        chrome.wantsLayer = true
+        glow.isHidden = true
+        mark.lineWidth = PromptFieldStyle.markLineWidth
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = CodeText.font
+        field.maximumNumberOfLines = 0
+        field.cell?.usesSingleLineMode = false
+        field.cell?.wraps = true
+        field.cell?.isScrollable = false
+        field.cell?.lineBreakMode = .byWordWrapping
+        field.allowsEditingTextAttributes = false
+        field.delegate = self
+        field.onFocus = { [weak self] in self?.isFocused = true }
+        hintLabel.fontOverride = PromptFieldStyle.hintFont
+        hintLabel.text = hint
+        hintLabel.takesPointer = false
+        // The hint is decoration: neither the label nor its cell is met by assistive technology.
+        hintLabel.setAccessibilityElement(false)
+        hintLabel.cell?.setAccessibilityElement(false)
+        chrome.setAccessibilityElement(false)
+        for view in [glow, chrome, mark, field, hintLabel] as [NSView] { addSubview(view) }
+        setAccessibilityElement(false)
+        describe()
+    }
+
+    /// A system field is represented to assistive technology by its cell, so both are described.
+    private func describe() {
+        for element in [editor, editor.cell].compactMap({ $0 as (any NSAccessibilityProtocol)? }) {
+            element.setAccessibilityLabel(label)
+            element.setAccessibilityHelp(disabledReason)
+        }
+    }
+
+    public var state: PromptFieldState {
+        PromptFieldState(isFocused: showsFocus ?? isFocused, isEnabled: isEnabled, isEmbedded: isEmbedded)
+    }
+
+    /// Gives the field keyboard focus. It returns false when it is disabled or not in a window.
+    @discardableResult public func focus() -> Bool {
+        isEnabled && window?.makeFirstResponder(editor) == true
+    }
+
+    // MARK: Layout
+
+    private var textX: CGFloat { PromptFieldStyle.leading + PromptFieldStyle.mark + PromptFieldStyle.gap }
+
+    /// The height of the text wrapped to a width that includes the cell's inset on both sides. The
+    /// text is measured as typed: the cell learns of it only when editing ends.
+    private func textHeight(forWidth width: CGFloat) -> CGFloat {
+        let line = ceil(CodeText.font.ascender - CodeText.font.descender + CodeText.font.leading)
+        // A trailing line break opens a line that has no glyph of its own to measure.
+        let content = editor.stringValue.hasSuffix("\n") ? editor.stringValue + " " : editor.stringValue
+        let wanted = NSAttributedString(string: content, attributes: [.font: CodeText.font]).boundingRect(
+            with: NSSize(width: max(1, width - 2 * Label.inset), height: 100_000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        ).height
+        return min(max(line, ceil(wanted)), line * CGFloat(PromptFieldStyle.maximumLines))
+    }
+
+    /// The height the field needs at a width: the minimum for one line, more as the text wraps.
+    public func height(forWidth width: CGFloat) -> CGFloat {
+        let style = PromptFieldStyle.self
+        let room = width - textX - style.trailing + 2 * Label.inset
+        return max(
+            style.minimumHeight,
+            textHeight(forWidth: room) + (style.minimumHeight - CodeText.lineHeight)
+        )
+    }
+
+    public override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: height(forWidth: bounds.width))
+    }
+
+    public override func layout() {
+        super.layout()
+        let style = PromptFieldStyle.self
+        chrome.frame = bounds
+        glow.frame = bounds.insetBy(dx: -focusGlowWidth, dy: -focusGlowWidth)
+        // The mark stays beside the first line as the field grows.
+        let firstLine = bounds.height - style.minimumHeight
+        mark.frame = NSRect(
+            x: style.leading,
+            y: firstLine + ((style.minimumHeight - style.mark) / 2).rounded(),
+            width: style.mark,
+            height: style.mark
+        )
+        // The hint gives way to the text: it shows only for one line and with room to spare.
+        let hintWidth = hintLabel.textWidth
+        let showsHint =
+            isEnabled && !hint.isEmpty && !editor.stringValue.contains("\n")
+            && bounds.width - textX - style.trailing - hintWidth - style.gap > 120
+        hintLabel.isHidden = !showsHint
+        var end = bounds.width - style.trailing
+        if showsHint {
+            hintLabel.place(textX: end - hintWidth, width: hintWidth, parentHeight: style.minimumHeight)
+            hintLabel.frame.origin.y += firstLine
+            end -= hintWidth + style.gap
+        }
+        let width = max(0, end - textX + 2 * Label.inset)
+        let height = textHeight(forWidth: width)
+        editor.frame = NSRect(
+            x: textX - Label.inset,
+            y: ((bounds.height - height) / 2).rounded(.down),
+            width: width,
+            height: height
+        )
+    }
+
+    public override func refresh() { apply(PromptFieldStyle.resolve(state, interfaceTheme)) }
+
+    public func apply(_ appearance: PromptFieldAppearance) {
+        let radius = PromptFieldStyle.radius
+        chrome.layer?.backgroundColor = appearance.fill.cgColor
+        chrome.layer?.cornerRadius = isEmbedded ? 0 : radius
+        chrome.layer?.borderWidth = appearance.outline == nil ? 0 : 1
+        chrome.layer?.borderColor = appearance.outline?.cgColor
+        glow.isHidden = appearance.glow == nil
+        glow.layer?.cornerRadius = radius + focusGlowWidth
+        glow.layer?.borderWidth = focusGlowWidth
+        glow.layer?.borderColor = appearance.glow?.cgColor
+        mark.ink = appearance.mark
+        hintLabel.ink = appearance.hint
+        editor.textColor = appearance.ink.nsColor
+        editor.placeholderAttributedString = NSAttributedString(
+            string: disabledReason ?? placeholder,
+            attributes: [.font: CodeText.font, .foregroundColor: appearance.placeholder.nsColor]
+        )
+        (editor.currentEditor() as? NSTextView)?.insertionPointColor = appearance.caret.nsColor
+    }
+
+    // The system field is the accessibility element, so it carries the identifier.
+    public override func setAccessibilityIdentifier(_ identifier: String?) {
+        editor.setAccessibilityIdentifier(identifier)
+        editor.cell?.setAccessibilityIdentifier(identifier)
+    }
+
+    public override func accessibilityIdentifier() -> String { editor.accessibilityIdentifier() }
+
+    // MARK: Completion
+
+    /// The text with the word that ends at `caret` replaced by `name`, and where the caret then is.
+    /// A word is letters, digits, `_` and `$`; after a dot it is empty and the name is put in.
+    public static func completing(_ text: String, caret: Int, with name: String) -> (text: String, caret: Int)
+    {
+        let content = text as NSString
+        let end = min(max(0, caret), content.length)
+        var start = end
+        let word = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_$"))
+        while start > 0, let scalar = Unicode.Scalar(content.character(at: start - 1)), word.contains(scalar)
+        {
+            start -= 1
+        }
+        let result = content.replacingCharacters(
+            in: NSRange(location: start, length: end - start),
+            with: name
+        )
+        return (result, start + (name as NSString).length)
+    }
+
+    /// Offer names for the word before the caret, in a list above the field. None closes the list.
+    public func showCompletions(_ names: [String]) {
+        guard isEnabled, window != nil, !names.isEmpty else { return hideCompletions() }
+        completions = Array(names.prefix(PromptFieldStyle.maximumCompletions))
+        highlightedCompletion = 0
+        let owner = automationIdentifier
+        completionList.automationIdentifier = owner.map { "\($0).completions" }
+        completionList.items = completions.enumerated().map { index, name in
+            .row(ListRow(id: index, title: name, identifier: owner.map { "\($0).completion.\(index)" }))
+        }
+        completionList.highlightedID = 0
+        completionList.onActivate = { [weak self] id in
+            guard let self, let index = id.base as? Int else { return }
+            highlightedCompletion = index
+            acceptCompletion()
+        }
+        completionPanel.show(
+            relativeTo: self,
+            rect: NSRect(x: textX, y: 0, width: 1, height: bounds.height),
+            edge: .above,
+            gap: PromptFieldStyle.completionGap,
+            width: PromptFieldStyle.completionWidth
+        )
+    }
+
+    public func hideCompletions() {
+        completions = []
+        if completionPanel.isShown { completionPanel.dismiss() }
+    }
+
+    private func moveCompletion(by delta: Int) {
+        guard !completions.isEmpty else { return }
+        highlightedCompletion = (highlightedCompletion + delta + completions.count) % completions.count
+        completionList.highlightedID = highlightedCompletion
+    }
+
+    /// Put the highlighted name in place of the word before the caret. False when no list shows.
+    @discardableResult public func acceptCompletion() -> Bool {
+        guard completions.indices.contains(highlightedCompletion) else { return false }
+        let name = completions[highlightedCompletion]
+        let textView = editor.currentEditor() as? NSTextView
+        let caret = textView?.selectedRange().location ?? (editor.stringValue as NSString).length
+        let completed = Self.completing(editor.stringValue, caret: caret, with: name)
+        hideCompletions()
+        text = completed.text
+        if let textView {
+            if textView.string != completed.text { textView.string = completed.text }
+            textView.setSelectedRange(NSRange(location: completed.caret, length: 0))
+        }
+        return true
+    }
+
+    // A press beside the text is kept here and gives the field the keyboard.
+    public override func mouseDown(with event: NSEvent) { focus() }
+
+    // MARK: Editing
+
+    private func textDidChange() {
+        needsLayout = true
+        let height = height(forWidth: bounds.width)
+        guard height != lastHeight else { return }
+        lastHeight = height
+        invalidateIntrinsicContentSize()
+        onHeightChange?()
+    }
+
+    public func controlTextDidChange(_ notification: Notification) {
+        textDidChange()
+        hideCompletions()
+        guard let onCompletionQuery else { return }
+        let content = editor.stringValue as NSString
+        let caret = (editor.currentEditor() as? NSTextView)?.selectedRange().location ?? content.length
+        onCompletionQuery(content.substring(to: min(caret, content.length)))
+    }
+
+    public func controlTextDidEndEditing(_ notification: Notification) {
+        isFocused = false
+        hideCompletions()
+    }
+
+    /// Submits the text as Return does. Blank text is left alone.
+    public func submit() {
+        let entered = editor.stringValue
+        hideCompletions()
+        guard isEnabled, !entered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        history.record(entered)
+        text = ""
+        onSubmit?(entered)
+    }
+
+    private func show(_ entry: String, in textView: NSTextView) {
+        text = entry
+        // The field editor holds its own copy of the text while the field is being edited.
+        if textView.string != entry { textView.string = entry }
+        textView.setSelectedRange(NSRange(location: (entry as NSString).length, length: 0))
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        let content = textView.string as NSString
+        let caret = textView.selectedRange().location
+        if !completions.isEmpty {
+            // While the list shows, the arrows, Tab and Escape belong to it.
+            switch selector {
+            case #selector(NSResponder.moveUp(_:)):
+                moveCompletion(by: -1)
+                return true
+            case #selector(NSResponder.moveDown(_:)):
+                moveCompletion(by: 1)
+                return true
+            case #selector(NSResponder.insertTab(_:)):
+                return acceptCompletion()
+            case #selector(NSResponder.cancelOperation(_:)):
+                hideCompletions()
+                return true
+            default:
+                break
+            }
+        }
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            if shiftIsDown() {
+                textView.insertNewlineIgnoringFieldEditor(self)
+            } else {
+                submit()
+            }
+            return true
+        case #selector(NSResponder.moveUp(_:)):
+            // In text of several lines the arrow moves the caret until it is on the first one.
+            let firstBreak = content.range(of: "\n").location
+            guard firstBreak == NSNotFound || caret <= firstBreak else { return false }
+            if let entry = history.previous(from: textView.string) { show(entry, in: textView) }
+            return true
+        case #selector(NSResponder.moveDown(_:)):
+            let lastBreak = content.range(of: "\n", options: .backwards).location
+            guard lastBreak == NSNotFound || caret > lastBreak else { return false }
+            if let entry = history.next() { show(entry, in: textView) }
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Reports when the field takes keyboard focus; the field editor then becomes the first responder.
+    private final class Editor: NSTextField {
+        var onFocus: (() -> Void)?
+
+        override func becomeFirstResponder() -> Bool {
+            guard super.becomeFirstResponder() else { return false }
+            onFocus?()
+            return true
+        }
+    }
+}

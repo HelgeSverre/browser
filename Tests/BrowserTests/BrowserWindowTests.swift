@@ -310,7 +310,9 @@ extension ViewportTests {
         }
         let menus = MenuCommands.mainMenu()
         #expect(
-            menus.main.items.map(\.title) == ["Browser", "File", "Edit", "Go", "Bookmarks", "Tab", "Window"]
+            menus.main.items.map(\.title) == [
+                "Browser", "File", "Edit", "View", "Go", "Bookmarks", "Tab", "Window",
+            ]
         )
         let keys = menus.main.items.flatMap { $0.submenu?.items ?? [] }
             .filter { !$0.keyEquivalent.isEmpty }
@@ -396,11 +398,12 @@ extension ViewportTests {
                 Seen(identifier: "address-bar", role: .group, label: "Address bar"),
                 Seen(identifier: "downloads", role: .button, label: "Downloads"),
                 Seen(identifier: "bookmarks-panel-toggle", role: .button, label: "Bookmarks Panel"),
+                Seen(identifier: "developer-panel-toggle", role: .button, label: "Developer panel"),
                 Seen(identifier: "menu", role: .button, label: "Menu"),
             ]
         )
         let enabled = children(of: toolbar).map { ($0 as? NSAccessibilityProtocol)?.isAccessibilityEnabled() }
-        #expect(enabled == [false, false, true, true, false, true, true])
+        #expect(enabled == [false, false, true, true, false, true, true, true])
         let bar = children(of: toolbar)[3]
         #expect(
             children(of: bar).map(seen) == [

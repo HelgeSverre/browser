@@ -87,6 +87,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private let pages = PageContainer()
     /// The address of the link under the pointer, laid over the page area.
     let linkStatus = LinkStatus()
+    /// The developer panel, its console and the toolbar button that opens it.
+    private(set) lazy var developer = DeveloperPanelController(window: self, button: toolbar.developer)
     /// How the user learns that the selected tab refused an address.
     var onRejectedInput: () -> Void = { NSSound.beep() }
     /// How groups are drawn and where a tab opened from a grouped tab goes.
@@ -283,10 +285,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             toolbar: toolbar,
             pages: pages,
             bookmarks: bookmarks.bar,
-            panel: bookmarks.panel
+            panel: bookmarks.panel,
+            developer: developer.view
         )
         self.chrome = chrome
         pages.overlay = linkStatus.pill
+        developer.chrome = chrome
         placeBookmarks()
         chrome.frame = root.bounds
         chrome.autoresizingMask = [.width, .height]
@@ -444,6 +448,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         guard next !== shown else { return }
         if let shown { conceal(shown) }
         shown = next
+        developer.follow(next)
         guard let next else { return }
         if let view = internalViews[next.id] {
             view.isHidden = false
@@ -553,6 +558,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             address.text = tab.addressText
         case .focus: applyFocus(of: tab)
         case .history, .load: refreshControls()
+        case .console: developer.follow(tab)
         case .page: break
         }
     }
@@ -575,6 +581,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         shown = nil
         internalViews = [:]
         settingsObservation?.cancel()
+        developer.close()
         bookmarks.close()
         for tab in closing {
             tab.host = nil
@@ -625,6 +632,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(moveTabFromMenu(_:)) { return tabs.count > 1 }
         if let enabled = validateTabCommand(item) { return enabled }
+        if let enabled = developer.validate(item) { return enabled }
         if item.action == #selector(toggleBookmarksPanel(_:)) {
             item.state = bookmarksPosition == .side ? .on : .off
         }

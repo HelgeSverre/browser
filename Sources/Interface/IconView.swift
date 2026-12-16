@@ -20,6 +20,11 @@ public final class IconView: KitView {
         didSet { if ink != oldValue { needsDisplay = true } }
     }
 
+    /// A stroke width in box units that replaces the icon's own, for a glyph drawn heavier as a mark.
+    public var lineWidth: CGFloat? {
+        didSet { if lineWidth != oldValue { needsLayout = true } }
+    }
+
     private let shape = CAShapeLayer()
 
     public init(_ icon: Icon, side: CGFloat = 17) {
@@ -48,7 +53,7 @@ public final class IconView: KitView {
             height: side
         )
         shape.path = icon.path(side: side)
-        shape.lineWidth = icon.lineWidth * side / Icon.box
+        shape.lineWidth = (lineWidth ?? icon.lineWidth) * side / Icon.box
         CATransaction.commit()
     }
 

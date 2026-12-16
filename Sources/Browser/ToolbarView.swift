@@ -16,6 +16,7 @@ final class ToolbarView: NSView {
         help: "Bookmarks Panel",
         shortcut: "⌥⌘B"
     )
+    let developer = CountButton(.terminal, label: "Developer panel", help: "Console", shortcut: "⌥⌘J")
     let more = IconButton(.more, label: "Menu", help: "Menu")
 
     init() {
@@ -28,6 +29,8 @@ final class ToolbarView: NSView {
         downloads.isEnabled = false
         downloads.help = "Downloads are not available yet"
         bookmarksPanel.action = #selector(BrowserWindow.toggleBookmarksPanel(_:))
+        developer.action = #selector(BrowserWindow.toggleConsole(_:))
+        developer.setAccessibilityIdentifier("developer-panel-toggle")
         more.onPress = { [weak self] in self?.showMenu() }
         for view in ordered { addSubview(view) }
         setAccessibilityIdentifier("toolbar")
@@ -40,7 +43,9 @@ final class ToolbarView: NSView {
     }
 
     /// The controls as they read from the leading edge.
-    private var ordered: [NSView] { [back, forward, reload, address, downloads, bookmarksPanel, more] }
+    private var ordered: [NSView] {
+        [back, forward, reload, address, downloads, bookmarksPanel, developer, more]
+    }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .toolbar }
@@ -63,9 +68,17 @@ final class ToolbarView: NSView {
             x += side + Space.x4
         }
         var end = bounds.width - Space.x10
-        for button in [more, bookmarksPanel, downloads] {
-            button.frame = NSRect(x: end - side, y: y, width: side, height: side)
-            end -= side + Space.x4
+        for button in [more, developer, bookmarksPanel, downloads] as [NSView] {
+            // The developer button is as wide as its counts; the others are square.
+            let size =
+                button === developer ? developer.intrinsicContentSize : NSSize(width: side, height: side)
+            button.frame = NSRect(
+                x: end - size.width,
+                y: ((bounds.height - size.height) / 2).rounded(),
+                width: size.width,
+                height: size.height
+            )
+            end -= size.width + Space.x4
         }
         // The field keeps six points of margin beside the buttons' gap.
         let start = x + Space.x6

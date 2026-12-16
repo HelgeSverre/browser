@@ -7,6 +7,7 @@ struct MenuCommand {
         case app = "Browser"
         case file = "File"
         case edit = "Edit"
+        case view = "View"
         case go = "Go"
         case bookmarks = "Bookmarks"
         case tab = "Tab"
@@ -35,7 +36,8 @@ struct MenuCommand {
 @MainActor
 enum MenuCommands {
     static let all =
-        about + Browser.commands + BrowserWindow.commands + BrowserWindow.bookmarkCommands
+        about + Browser.commands + BrowserWindow.commands + BrowserWindow.developerCommands
+        + BrowserWindow.bookmarkCommands
         + BrowserWindow.favoriteCommands
         + BrowserWindow.tabCommands
         + BrowserWindow.tabGroupCommands + BrowserWindow.tabSearchCommands + standard
@@ -70,7 +72,7 @@ enum MenuCommands {
     /// The window's own commands as one menu, for the toolbar's menu button.
     static func actionsMenu() -> NSMenu {
         let menu = NSMenu()
-        for group in [MenuCommand.Menu.file, .go, .tab, .window] {
+        for group in [MenuCommand.Menu.file, .view, .go, .tab, .window] {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             for command in all where command.menu == group && !command.isHiddenAlternate {
                 guard let action = command.action else {
