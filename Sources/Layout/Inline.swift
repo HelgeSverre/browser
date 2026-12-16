@@ -473,7 +473,7 @@ private struct InlineLineAccumulator {
             let content: Double
             if box.frame.width > 0 { content = box.frame.width }
             else if let explicit = box.value("width", width) { content = explicit }
-            else { content = box.image.map { Double($0.width) } ?? box.fontSize }
+            else { content = box.image.map { Double($0.naturalSize.width) } ?? box.fontSize }
             return content + box.margin.horizontal
         }
     }
@@ -481,7 +481,7 @@ private struct InlineLineAccumulator {
     private func atomicHeight(_ box: Box) -> Double {
         if box.frame.height > 0 { return box.frame.height }
         if let explicit = box.value("height", 0) { return explicit }
-        return box.image.map { Double($0.height) } ?? box.lineHeight
+        return box.image.map { Double($0.naturalSize.height) } ?? box.lineHeight
     }
 
     private func canBreakLongWords(_ box: Box) -> Bool {
