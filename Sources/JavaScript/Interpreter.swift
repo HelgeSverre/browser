@@ -308,6 +308,7 @@ final class JSInterpreter {
     /// The JavaScript value a `catch` clause receives for a native failure, or nil if it is not catchable.
     func catchValue(for error: Error) -> JSValue? {
         if let thrown = error as? JSThrow { return thrown.value }
+        if let exception = error as? JSHostException { return hostExceptionValue(exception) }
         if let failure = error as? JSSyntaxFailure {
             return .object(makeError("SyntaxError", failure.message))
         }
@@ -1031,14 +1032,18 @@ final class JSInterpreter {
         }
     }
 
+    private func hostExceptionValue(_ exception: JSHostException) -> JSValue {
+        if let makeHostException { return .object(makeHostException(self, exception)) }
+        let error = makeError("Error", exception.message)
+        error.defineOwn("name", .hidden(.string(exception.name)))
+        return .object(error)
+    }
+
     private func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
         do {
             return realm.adopt(try body(arguments))
         } catch let exception as JSHostException {
-            if let makeHostException { throw JSThrow(value: .object(makeHostException(self, exception))) }
-            let error = makeError("Error", exception.message)
-            error.defineOwn("name", .hidden(.string(exception.name)))
-            throw JSThrow(value: .object(error))
+            throw JSThrow(value: hostExceptionValue(exception))
         } catch {
             if error is JSError || error is JSThrow { throw error }
             throw JSError.host(String(describing: error))

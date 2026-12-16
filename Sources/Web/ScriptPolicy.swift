@@ -1,15 +1,16 @@
 import Foundation
 import Networking
 
-/// Enforced CSP decisions for script elements and script-initiated connections.
+/// Enforced CSP decisions for scripts, media and script-initiated connections.
 ///
-/// This focused policy supports `script-src-elem`, `script-src` and
-/// `default-src`. Every serialized policy must allow a script. It deliberately
+/// This focused policy supports `script-src-elem`, `script-src`, `media-src`,
+/// `connect-src` and `default-src`. Every serialized policy must allow a request. It
 /// declines nonce, hash and `strict-dynamic` policies because this engine does
 /// not yet validate element nonces or script digests.
 struct ScriptPolicy: Sendable {
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
+    private var mediaLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
     private var imageLists: [CSPSourceList] = []
     private let embedderPolicy: String?
@@ -27,6 +28,9 @@ struct ScriptPolicy: Sendable {
             ?? directives["default-src"]
         {
             sourceLists.append(CSPSourceList(tokens: scripts))
+        }
+        if let media = directives["media-src"] ?? directives["default-src"] {
+            mediaLists.append(CSPSourceList(tokens: media))
         }
         if let connections = directives["connect-src"] ?? directives["default-src"] {
             connectionLists.append(CSPSourceList(tokens: connections))
@@ -47,6 +51,27 @@ struct ScriptPolicy: Sendable {
                 return imageLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
             },
             checkResponse: { matchesCSPOrigin($0.url, documentURL) || allowsEmbedding($0) }
+        )
+    }
+
+    var audioPolicy: ResourceRequestPolicy {
+        ResourceRequestPolicy(
+            checkRequest: { url in
+                guard url.user == nil, url.password == nil,
+                    url.scheme?.lowercased() == "data" || matchesCSPOrigin(url, documentURL)
+                        || (url.isWebAddress && documentURL.isWebAddress
+                            && embedderPolicy != "credentialless")
+                else { return false }
+                return mediaLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+            },
+            checkResponse: { response in
+                guard response.url.isWebAddress else { return true }
+                guard matchesCSPOrigin(response.url, documentURL) || allowsEmbedding(response) else {
+                    return false
+                }
+                return !(200..<300).contains(response.status)
+                    || Self.mimeType(of: response).hasPrefix("audio/")
+            }
         )
     }
 
@@ -163,7 +188,7 @@ func cspSourceMatches(_ source: String, url: URL, documentURL: URL) -> Bool {
     case "'self'":
         return matchesCSPOrigin(url, documentURL)
     case "*":
-        return true
+        return url.isWebAddress || url.scheme?.lowercased() == documentURL.scheme?.lowercased()
     case "'none'", "'unsafe-inline'", "'strict-dynamic'":
         return false
     default:
