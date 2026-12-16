@@ -11,6 +11,41 @@ import Web
 @Suite struct PageTests {
     let origin = URL(string: "https://example.org/start")!
 
+    @Test func textEncodingUsesUint8ViewsAndStreamingUTF8State() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const encoder = new TextEncoder();
+                  const bytes = encoder.encode('A¢');
+                  const target = new Uint8Array(4);
+                  const into = encoder.encodeInto('A¢€', target);
+                  const emoji = encoder.encodeInto('😀', new Uint8Array(4));
+                  const decoder = new TextDecoder('UTF8');
+                  const bom = decoder.decode(new Uint8Array([239, 187, 191, 65]));
+                  const first = decoder.decode(new Uint8Array([226, 130]), { stream: true });
+                  const second = decoder.decode(new Uint8Array([172]));
+                  const incomplete = new TextDecoder().decode(new Uint8Array([226, 130]));
+                  const offset = new Uint8Array([0, 66, 0]).subarray(1, 2);
+                  let fatal = false;
+                  try { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([255])); }
+                  catch (error) { fatal = error instanceof TypeError; }
+                  let receiver = false;
+                  try { TextDecoder.prototype.decode.call({}); }
+                  catch (error) { receiver = error instanceof TypeError; }
+                  document.title = [encoder.encoding, bytes[0], bytes[1], bytes[2],
+                    into.read, into.written, emoji.read, emoji.written, target[0], target[1], target[2], bom,
+                    first.length, second, incomplete.length, new TextDecoder().decode(offset), fatal, receiver].join('|');
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "utf-8|65|194|162|2|3|2|4|65|194|162|A|0|€|1|B|true|true")
+    }
+
     @Test func domExceptionsExposeTheirWebIDLIdentity() async throws {
         let page = Page(
             html: """

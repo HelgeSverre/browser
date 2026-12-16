@@ -438,7 +438,7 @@ public final class JSContext {
         interpreter.globalObject.defineOwn(name, JSProperty(slot: .data(value)))
     }
 
-    private func requireLive() throws {
+    func requireLive() throws {
         guard !invalidated else { throw JSError.host("context is invalidated") }
     }
 
@@ -449,7 +449,7 @@ public final class JSContext {
         return promise.capability
     }
 
-    private func perform<Result>(_ operation: () throws -> Result) throws -> Result {
+    func perform<Result>(_ operation: () throws -> Result) throws -> Result {
         try requireLive()
         defer { releaseIfIdle() }
         do { return try operation() } catch { throw interpreter.hostError(for: error) }

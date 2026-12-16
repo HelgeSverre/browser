@@ -203,6 +203,25 @@ extension JSInterpreter {
         return try makeUint8Array(bufferObject: buffer, byteOffset: 0, length: length, prototype: prototype)
     }
 
+    func makeUint8Array(copying bytes: [UInt8]) throws -> JSObject {
+        let buffer = try makeArrayBuffer(copying: bytes)
+        return try makeUint8Array(bufferObject: buffer, byteOffset: 0, length: bytes.count)
+    }
+
+    func uint8ArraySource(of value: JSValue, operation: String) throws -> JSBufferSource {
+        let object = try requireObject(value, operation)
+        guard let view = object.typedArray, view.elementKind == .uint8 else {
+            throw JSError.type("\(operation) requires a Uint8Array")
+        }
+        guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+        return JSBufferSource(
+            bufferObject: view.bufferObject,
+            buffer: view.buffer,
+            byteOffset: view.byteOffset,
+            byteLength: view.byteLength
+        )
+    }
+
     private func typedArray(of value: JSValue, operation: String) throws -> JSTypedArray {
         let object = try requireObject(value, operation)
         guard let view = object.typedArray else { throw JSError.type("\(operation) requires a typed array") }
