@@ -252,6 +252,46 @@ extension JSInterpreter {
         return values
     }
 
+    /// %TypedArray%.from collects iterable values before construction. Array-like
+    /// properties are instead read one at a time, interleaved with mapping and writes.
+    private func typedArrayFrom(_ this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+        guard case .object(let constructor) = this, JSInterpreter.isConstructor(constructor) else {
+            throw JSError.type("TypedArray.from requires a constructor")
+        }
+        let mapped = try arrayFromMapper(arguments, operation: "TypedArray.from")
+        let source = arguments.at(0)
+        let method = try getValue(source, .symbol(symbols.iterator))
+        let length: Int
+        let element: (Int) throws -> JSValue
+        if JSInterpreter.isNullish(method) {
+            let object = try toObject(source)
+            length = Int(try lengthOfArrayLike(object))
+            element = { index in try self.get(object, String(index)) }
+        } else {
+            let iterator = try getIterator(source, method: method)
+            var values: [JSValue] = []
+            while let next = try iteratorStep(iterator) {
+                guard values.count < JSArrayBuffer.maximumByteLength else {
+                    throw JSError.range("typed array source is too large")
+                }
+                values.append(next)
+            }
+            length = values.count
+            element = { values[$0] }
+        }
+
+        let target = try constructObject(constructor, [.number(Double(length))])
+        guard let view = target.typedArray, !view.isDetached, view.length >= length else {
+            throw JSError.type("TypedArray.from requires a typed array of sufficient length")
+        }
+        for index in 0..<length {
+            try step()
+            let value = try mapped(element(index), Double(index))
+            _ = try typedArraySet(target, index: index, value: value)
+        }
+        return .object(target)
+    }
+
     private func typedArrayConstructor(
         _ arguments: [JSValue],
         newTarget: JSObject?,
@@ -452,7 +492,31 @@ extension JSInterpreter {
         let uint8ArrayPrototype = uint8ArrayPrototype
         let dataViewPrototype = dataViewPrototype
 
-        let uint8Array = constructor("Uint8Array", 3, prototype: uint8ArrayPrototype) {
+        let typedArray = makeConstructor("TypedArray", 0, prototype: typedArrayPrototype) { _, _, _, _ in
+            throw JSError.type("TypedArray is an abstract constructor")
+        }
+        method(typedArray, "from", 1) { interpreter, this, arguments, _ in
+            try interpreter.typedArrayFrom(this, arguments)
+        }
+        func installTypedArrayConstructor(
+            _ name: String,
+            prototype: JSObject,
+            byteWidth: Int,
+            _ body: @escaping JSBuiltinBody
+        ) {
+            let concrete = constructor(name, 3, prototype: prototype, body)
+            concrete.prototype = typedArray
+            let width = JSProperty.constant(.number(Double(byteWidth)))
+            concrete.defineOwn("BYTES_PER_ELEMENT", width)
+            prototype.defineOwn("BYTES_PER_ELEMENT", width)
+            defineTag(prototype, name)
+        }
+
+        installTypedArrayConstructor(
+            "Uint8Array",
+            prototype: uint8ArrayPrototype,
+            byteWidth: JSTypedElementKind.uint8.byteWidth
+        ) {
             interpreter,
             _,
             arguments,
@@ -465,9 +529,6 @@ extension JSInterpreter {
                 )
             )
         }
-        uint8Array.defineOwn("BYTES_PER_ELEMENT", .constant(.number(1)))
-        uint8ArrayPrototype.defineOwn("BYTES_PER_ELEMENT", .constant(.number(1)))
-        defineTag(uint8ArrayPrototype, "Uint8Array")
 
         for (name, value) in [("buffer", 0), ("byteOffset", 1), ("byteLength", 2), ("length", 3)] {
             let getter = getter(typedArrayPrototype, name) { interpreter, this, _, _ in
