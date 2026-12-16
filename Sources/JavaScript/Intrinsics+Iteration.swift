@@ -48,6 +48,17 @@ extension JSInterpreter {
 
         let generatorPrototype = makeObject(prototype: iteratorPrototype)
         generatorPrototypeObject = generatorPrototype
+        generatorFunctionPrototype = makeObject(prototype: functionPrototype)
+        generatorFunctionPrototype.defineOwn(
+            "prototype",
+            JSProperty(slot: .data(.object(generatorPrototype)), writable: false, enumerable: false)
+        )
+        generatorPrototype.defineOwn(
+            "constructor",
+            JSProperty(slot: .data(.object(generatorFunctionPrototype)), writable: false, enumerable: false)
+        )
+        defineTag(generatorFunctionPrototype, "GeneratorFunction")
+        defineTag(generatorPrototype, "Generator")
         method(generatorPrototype, "next", 1) { interpreter, this, arguments, _ in
             try interpreter.resumeGenerator(this, kind: .next, arguments: arguments)
         }

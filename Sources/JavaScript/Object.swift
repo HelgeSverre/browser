@@ -204,6 +204,8 @@ public final class JSObject: CustomStringConvertible {
     var mappedParameters: [String: String] = [:]
     /// The internal slots of an Array Iterator or String Iterator.
     var iteration: JSIterationState?
+    /// The internal slots of a synchronous generator iterator.
+    var generator: JSGeneratorExecution?
     /// The `[[MapData]]` or `[[SetData]]` of a Map or Set.
     var collection: JSCollection?
     var weakCollection: JSWeakCollection?
@@ -542,6 +544,7 @@ public final class JSObject: CustomStringConvertible {
         primitive = nil
         parameterScope = nil
         iteration = nil
+        generator = nil
         regExpIteration = nil
         arrayBuffer = nil
         typedArray = nil

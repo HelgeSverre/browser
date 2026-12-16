@@ -672,6 +672,8 @@ struct JavaScriptTests {
             "const key = {}; key.cache = new WeakMap([[key, key]]); return key",
             "const target = {}; target.proxy = new Proxy(target, {}); return target",
             "const owner = {}; owner.values = [owner].values(); return owner",
+            "function* read(item) { yield item } const item = {}; item.it = read(item); return item",
+            "function* read(item) { yield 1; return item } const item = {}; item.it = read(item); item.it.next(); return item",
             "const owner = {}; owner.settled = Promise.resolve(owner); return owner",
             "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
             "const owner = {}; (function () { owner.arguments = arguments })(owner); return owner",
@@ -699,6 +701,36 @@ struct JavaScriptTests {
         #expect(context.collectCycles().reclaimed > 0)
         #expect(cyclic == nil)
         #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
+    }
+
+    @Test("a live generator keeps its locals across collection and releases delivered values")
+    func cyclePassKeepsGeneratorLocals() throws {
+        let context = JSContext()
+        try context.evaluate(
+            """
+            function* read(input) {
+                const local = input;
+                yield { label: 'yielded' };
+                return local;
+            }
+            var stream = read({ label: 'held' });
+            """
+        )
+        context.collectCycles()
+        for label in ["yielded", "held"] {
+            weak var delivered: JSObject?
+            do {
+                guard case .object(let value) = try context.evaluate("stream.next().value") else {
+                    Issue.record("expected an object")
+                    return
+                }
+                #expect(try context.property("label", of: .object(value)).description == label)
+                delivered = value
+            }
+            context.collectCycles()
+            #expect(delivered == nil)
+        }
+        #expect(try context.evaluate("stream.next().done").description == "true")
     }
 
     @Test("a cycle pass drops a primitive WeakMap value with its unreachable key")
