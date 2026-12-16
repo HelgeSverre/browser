@@ -47,6 +47,8 @@ extension JSInterpreter {
 
         switch statement {
         case .empty, .debugger, .function: break
+        case .moduleDefault(let expression):
+            scope.bindings["*default*"] = JSScope.Binding(value: try evaluate(expression, in: scope))
         case .classDeclaration(let node):
             guard let name = node.name else { break }
             scope.bindings[name] = JSScope.Binding(value: try evaluateClass(node, in: scope), lexical: true)

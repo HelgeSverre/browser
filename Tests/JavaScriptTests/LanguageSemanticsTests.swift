@@ -94,6 +94,17 @@ struct LanguageSemanticsTests {
         }
     }
 
+    @Test("module records expose raw static requests without resolving them")
+    func parsedModuleRecords() throws {
+        let context = JSContext()
+        let record = try context.parseModule(
+            "import value, * as space from 'first'; export { value as result }; export * from 'second';",
+            sourceName: "entry.js",
+            importMeta: JSObject()
+        )
+        #expect(record.requestedSpecifiers == ["first", "second"])
+    }
+
     @Test("Sloppy block functions retain the Annex B declaration extension")
     func sloppyBlockFunctionsRemainValid() throws {
         try JSContext().checkSyntax("{ function value() {} function value() {} }")
