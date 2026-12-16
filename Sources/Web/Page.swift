@@ -23,6 +23,7 @@ public final class Page {
     private var parsedSheet: (source: String, sheet: StyleSheet)?
     package var viewportWidth: Double = 0
     package var workerScriptLoader: WorkerScriptLoader?
+    var framePolicyHeaders: [String] = []
     let inlineFrameContext: InlineFrameContext
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
 
@@ -239,6 +240,7 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
+        framePolicyHeaders = policyHeaders
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
         authorSheets.begin(elements)
@@ -353,6 +355,10 @@ public final class Page {
         try await runTask(using: bridge, session: session) {
             try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
         }
+        // Frame load events are observable by the embedding document and must
+        // precede its final load event. Meta CSP above has already updated the
+        // policy supplied to each child loader.
+        try await loadExternalFrames(using: session)
         try await loadAssets(using: &resources)
         try await runTask(using: bridge, session: session) {
             bridge?.readyState = .complete
@@ -716,6 +722,8 @@ public final class Page {
         // Retain the first occurrence of each category, in encounter order.
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }
+
+    var permitsScripting: Bool { scriptingEnabled }
 
     private static func decode(_ data: Data) -> DecodedImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
