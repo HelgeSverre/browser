@@ -81,6 +81,15 @@ public enum ListPanelStyle {
     public static let detailText = TextStyle.label
     /// A separator is one point high with this much room above and below it.
     public static let separatorMargin = Space.x4
+    /// The scroll indicator is a thin thumb in the gutter at the trailing edge, shown while the rows
+    /// need more height than the list has. The system scroller is not used.
+    public static let indicatorWidth: CGFloat = 3
+    /// Space between the indicator and the trailing edge.
+    public static let indicatorMargin = Space.x2
+    public static let indicatorMinimumLength: CGFloat = 24
+
+    /// The colour of the scroll indicator: the quiet track colour of the switch and the slider.
+    public static func indicator(_ theme: Theme) -> RGBA { theme.palette.track }
 
     public static func resolve(_ state: ListRowState, _ theme: Theme) -> ListRowAppearance {
         let palette = theme.palette
@@ -102,6 +111,10 @@ public enum ListPanelStyle {
 /// The rows of a menu, a dropdown, a list of suggestions or a folder's content. It is the content
 /// of a `PanelSurface`. The pointer highlights and activates rows; the owner moves the highlight
 /// for the keyboard, or the list does when `handlesKeys` is set and it has keyboard focus.
+///
+/// A list given less height than its rows need scrolls them inside its bounds: the wheel and the
+/// trackpad move them, and a highlight set by the keyboard or the owner is scrolled into view. It
+/// stays one list to assistive technology, with every row, shown or not.
 public final class ListPanel: InteractiveView {
     /// How the highlighted row is drawn.
     public enum Highlight: Sendable, CaseIterable {
@@ -140,14 +153,35 @@ public final class ListPanel: InteractiveView {
     /// The name of the list, read by assistive technology.
     public var label: String
 
+    /// The highlighted row. Setting it, or moving it with `moveHighlight(by:)`, scrolls the row into view.
     public var highlightedID: AnyHashable? {
         didSet {
             guard highlightedID != oldValue else { return }
             for view in rowViews { view.isHighlighted = view.row.id == highlightedID }
             needsDisplay = true
+            // The owner may open a panel beside the row, so it is in place before the owner hears.
+            if !highlightFollowsPointer, let highlightedID { scrollToRow(highlightedID) }
             onHighlight?(highlightedID)
         }
     }
+
+    /// How far the rows are scrolled up, in points: zero shows the first row at the top. It stays
+    /// between zero and the height the rows need beyond the list's own.
+    public var scrollOffset: CGFloat {
+        get {
+            layoutSubtreeIfNeeded()
+            return offset
+        }
+        set {
+            let clamped = ListScrolling.clamp(newValue, content: contentHeight, viewport: bounds.height)
+            guard clamped != offset else { return }
+            offset = clamped
+            needsLayout = true
+        }
+    }
+
+    /// Whether the rows need more height than the list has, so that it scrolls.
+    public var isScrollable: Bool { contentHeight > bounds.height }
 
     /// Called when a row is pressed, or activated from the keyboard.
     public var onActivate: ((AnyHashable) -> Void)?
@@ -158,6 +192,15 @@ public final class ListPanel: InteractiveView {
 
     private var rowViews: [RowView] = []
     private var separators: [(index: Int, view: Separator)] = []
+    private let thumb = ScrollThumb()
+    private var offset: CGFloat = 0
+    /// The height the rows were last laid out in. A new height scrolls the highlighted row into view.
+    private var laidOutHeight: CGFloat = 0
+    /// Set when a row is to be scrolled into view at the next layout, because the list had no height.
+    private var pendingReveal: AnyHashable?
+    /// Set while the pointer moves the highlight. The row under the pointer is in view already, and a
+    /// row cut off at the edge must not move under the pointer.
+    private var highlightFollowsPointer = false
 
     public init(
         _ items: [ListItem] = [],
@@ -172,6 +215,8 @@ public final class ListPanel: InteractiveView {
         self.density = density
         self.semantics = semantics
         super.init(frame: .zero)
+        // Rows scrolled past the edge are cut off, at the surface's rounded corners when it has them.
+        clipsToBounds = true
         rebuild()
     }
 
@@ -201,6 +246,8 @@ public final class ListPanel: InteractiveView {
                 separators.append((index, view))
             }
         }
+        // The indicator stays above the rows.
+        addSubview(thumb)
         if let highlightedID, !rows.contains(where: { $0.id == highlightedID }) { self.highlightedID = nil }
         invalidateIntrinsicContentSize()
         needsLayout = true
@@ -219,19 +266,34 @@ public final class ListPanel: InteractiveView {
 
     private static let separatorHeight = SeparatorStyle.thickness + 2 * ListPanelStyle.separatorMargin
 
+    private func height(of item: ListItem) -> CGFloat {
+        if case .row = item { density.rowHeight } else { Self.separatorHeight }
+    }
+
+    /// The height that shows every row, with the inset above and below.
+    private var contentHeight: CGFloat {
+        items.reduce(2 * ListPanelStyle.inset) { $0 + height(of: $1) }
+    }
+
+    /// The size that shows every row. A list given less height scrolls.
     public override var intrinsicContentSize: NSSize {
-        let inset = ListPanelStyle.inset
         let width = rowViews.map(\.naturalWidth).max() ?? 0
-        let height = items.reduce(CGFloat(0)) { total, item in
-            if case .row = item { total + density.rowHeight } else { total + Self.separatorHeight }
-        }
-        return NSSize(width: width + 2 * inset, height: height + 2 * inset)
+        return NSSize(width: width + 2 * ListPanelStyle.inset, height: contentHeight)
     }
 
     public override func layout() {
         super.layout()
+        if bounds.height != laidOutHeight {
+            laidOutHeight = bounds.height
+            if let highlightedID { pendingReveal = highlightedID }
+        }
+        offset = ListScrolling.clamp(offset, content: contentHeight, viewport: bounds.height)
+        if bounds.height > 0, let id = pendingReveal {
+            pendingReveal = nil
+            offset = revealingOffset(for: id) ?? offset
+        }
         let inset = ListPanelStyle.inset
-        var top = bounds.height - inset
+        var top = bounds.height - inset + offset
         var rowIndex = 0
         var separatorIndex = 0
         for item in items {
@@ -256,12 +318,89 @@ public final class ListPanel: InteractiveView {
                 separatorIndex += 1
             }
         }
+        layoutIndicator()
     }
 
-    /// The frame of a row in the list's coordinates, to open another panel beside it.
+    private func layoutIndicator() {
+        let inset = ListPanelStyle.inset
+        guard
+            let geometry = ListScrolling.thumb(
+                offset: offset,
+                content: contentHeight,
+                viewport: bounds.height,
+                track: bounds.height - 2 * inset,
+                minimumLength: ListPanelStyle.indicatorMinimumLength
+            )
+        else {
+            thumb.isHidden = true
+            return
+        }
+        thumb.isHidden = false
+        thumb.frame = NSRect(
+            x: bounds.width - ListPanelStyle.indicatorMargin - ListPanelStyle.indicatorWidth,
+            y: bounds.height - inset - geometry.top - geometry.length,
+            width: ListPanelStyle.indicatorWidth,
+            height: geometry.length
+        )
+    }
+
+    /// The frame of the scroll indicator, or nil while every row fits.
+    var indicatorFrame: NSRect? {
+        layoutSubtreeIfNeeded()
+        return thumb.isHidden ? nil : thumb.frame
+    }
+
+    /// The frame of a row in the list's coordinates, to open another panel beside it. In a scrolled
+    /// list it is where the row is shown, which may lie partly or wholly outside the bounds.
     public func frame(ofRow id: AnyHashable) -> NSRect? {
         layoutSubtreeIfNeeded()
         return rowViews.first { $0.row.id == id }?.frame
+    }
+
+    // MARK: Scrolling
+
+    /// Scrolls the least distance that shows a row whole, with the list's inset around it where
+    /// there is room. A list with no height yet does it when it is laid out.
+    public func scrollToRow(_ id: AnyHashable) {
+        guard bounds.height > 0 else {
+            pendingReveal = id
+            return
+        }
+        if let revealing = revealingOffset(for: id) { scrollOffset = revealing }
+    }
+
+    /// The offset nearest to the current one that shows a row whole.
+    private func revealingOffset(for id: AnyHashable) -> CGFloat? {
+        let inset = ListPanelStyle.inset
+        var top = inset
+        for item in items {
+            if case .row(let row) = item, row.id == id {
+                return ListScrolling.offset(
+                    offset,
+                    revealing: top - inset,
+                    height: density.rowHeight + 2 * inset,
+                    content: contentHeight,
+                    viewport: bounds.height
+                )
+            }
+            top += height(of: item)
+        }
+        return nil
+    }
+
+    public override func scrollWheel(with event: NSEvent) {
+        guard isScrollable else {
+            super.scrollWheel(with: event)
+            return
+        }
+        // A wheel reports lines; a trackpad reports points, and keeps reporting them with momentum.
+        let delta =
+            event.hasPreciseScrollingDeltas
+            ? event.scrollingDeltaY : event.scrollingDeltaY * density.rowHeight
+        scrollOffset -= delta
+        layoutSubtreeIfNeeded()
+        // The rows move under a pointer that stays where it is.
+        follow(pointerAt: convert(event.locationInWindow, from: nil))
     }
 
     public override func refresh() {
@@ -270,6 +409,9 @@ public final class ListPanel: InteractiveView {
             view.isHighlighted = view.row.id == highlightedID
             view.apply(ListPanelStyle.resolve(state(of: view.row), theme))
         }
+        thumb.apply(ListPanelStyle.indicator(theme))
+        layer?.masksToBounds = true
+        layer?.cornerRadius = (superview as? PanelSurface)?.kind.radius ?? 0
     }
 
     // MARK: Highlight and activation
@@ -293,9 +435,11 @@ public final class ListPanel: InteractiveView {
         return activate(highlightedID)
     }
 
-    @discardableResult private func activate(_ id: AnyHashable) -> Bool {
+    @discardableResult private func activate(_ id: AnyHashable, byPointer: Bool = false) -> Bool {
         guard rows.contains(where: { $0.id == id && $0.isEnabled }) else { return false }
+        highlightFollowsPointer = byPointer
         highlightedID = id
+        highlightFollowsPointer = false
         onActivate?(id)
         return true
     }
@@ -304,16 +448,26 @@ public final class ListPanel: InteractiveView {
 
     override var trackingOptions: NSTrackingArea.Options { [.mouseMoved] }
 
+    /// The enabled row shown under a point. A row scrolled out of view is not under any point.
     private func row(at point: NSPoint) -> ListRow? {
-        rowViews.first { $0.frame.contains(point) && $0.row.isEnabled }?.row
+        guard bounds.contains(point) else { return nil }
+        layoutSubtreeIfNeeded()
+        return rowViews.first { $0.frame.contains(point) && $0.row.isEnabled }?.row
     }
 
-    public override func mouseMoved(with event: NSEvent) {
-        if let row = row(at: convert(event.locationInWindow, from: nil)) {
+    /// Highlights the row under the pointer, or clears a hover highlight off the rows.
+    private func follow(pointerAt point: NSPoint) {
+        highlightFollowsPointer = true
+        defer { highlightFollowsPointer = false }
+        if let row = row(at: point) {
             highlightedID = row.id
         } else if highlight == .hover {
             highlightedID = nil
         }
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        follow(pointerAt: convert(event.locationInWindow, from: nil))
     }
 
     public override func mouseExited(with event: NSEvent) {
@@ -323,7 +477,7 @@ public final class ListPanel: InteractiveView {
     }
 
     override func pressed(at point: NSPoint) {
-        if let row = row(at: point) { activate(row.id) }
+        if let row = row(at: point) { activate(row.id, byPointer: true) }
     }
 
     public override var acceptsFirstResponder: Bool { handlesKeys }
@@ -342,9 +496,36 @@ public final class ListPanel: InteractiveView {
     }
 
     public override func accessibilityLabel() -> String? { label }
-    /// The rows from top to bottom. Separators are decoration.
+    /// Every row from top to bottom, including rows scrolled out of view. Separators and the scroll
+    /// indicator are decoration.
     public override func accessibilityChildren() -> [Any]? { rowViews }
     public override func accessibilitySelectedChildren() -> [Any]? { rowViews.filter(\.isHighlighted) }
+
+    /// The rows shown, whole or in part.
+    public override func accessibilityVisibleChildren() -> [Any]? {
+        layoutSubtreeIfNeeded()
+        return rowViews.filter { $0.frame.intersects(bounds) }
+    }
+
+    /// The scroll indicator. It is decoration: outside the accessibility tree and the pointer's reach.
+    private final class ScrollThumb: NSView {
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            isHidden = true
+            setAccessibilityElement(false)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func apply(_ color: RGBA) {
+            layer?.backgroundColor = color.cgColor
+            layer?.cornerRadius = ListPanelStyle.indicatorWidth / 2
+        }
+    }
 
     // MARK: Rows
 

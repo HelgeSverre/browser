@@ -1,5 +1,12 @@
 import AppKit
 
+/// Content that scrolls when it is shown shorter than its fitting height. A `PopoverPanel` shortens
+/// only such content to the room on the screen; other content keeps its height.
+@MainActor
+public protocol ScrollingContent: NSView {}
+
+extension ListPanel: ScrollingContent {}
+
 /// A kit surface shown in a borderless child window of the window its anchor is in.
 ///
 /// A passive panel never takes keyboard focus: the parent's field keeps it and forwards keys.
@@ -39,6 +46,14 @@ public final class PopoverPanel: NSObject {
     /// Called once each time the panel closes, however it was closed.
     public var onDismiss: (() -> Void)?
 
+    /// The tallest the panel is shown when its content is `ScrollingContent`; taller content scrolls.
+    /// Nil allows the height of the screen's visible area less `screenMargin` above and below.
+    public var maximumHeight: CGFloat?
+
+    /// Space kept between a panel of scrolling content and the top and bottom of the screen's
+    /// visible area.
+    nonisolated public static let screenMargin = Space.x8
+
     public private(set) var isShown = false
     /// The edge the panel opened on, after any flip.
     public private(set) var edge = PopoverEdge.below
@@ -75,6 +90,7 @@ public final class PopoverPanel: NSObject {
 
     /// Opens the panel beside `anchor`, or moves it there when it is open. `rect` is the part of the
     /// anchor to open from, in the anchor's coordinates. `width` replaces the content's own width.
+    /// Scrolling content taller than the room on the screen is shown shorter and scrolls.
     public func show(
         relativeTo anchor: NSView,
         rect: NSRect? = nil,
@@ -90,15 +106,19 @@ public final class PopoverPanel: NSObject {
         let anchorRect = parent.convertToScreen(anchor.convert(rect ?? anchor.bounds, to: nil))
         let screen =
             (parent.screen ?? NSScreen.main)?.visibleFrame ?? anchorRect.insetBy(dx: -4000, dy: -4000)
+        let scrolls = surface.content is ScrollingContent
         let placement = PopoverPlacement.frame(
             size: size,
             anchor: anchorRect,
             edge: edge,
             alignment: alignment,
             gap: gap,
-            within: screen
+            within: screen,
+            maximumHeight: scrolls ? maximumHeight ?? screen.height : nil,
+            margin: scrolls ? Self.screenMargin : 0
         )
         self.edge = placement.edge
+        size = placement.frame.size
         let margins = PanelSurface.shadowMargins(PanelSurfaceStyle.resolve(surface.kind, root.theme).shadow)
         let frame = NSRect(
             x: placement.frame.minX - margins.left,

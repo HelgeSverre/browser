@@ -164,6 +164,51 @@ struct PanelTests {
         #expect(!popover.isShown)
     }
 
+    @Test func aPanelShortensALongListToTheRoomItHas() throws {
+        let host = host()
+        let list = ListPanel(
+            (0..<60).map { (index: Int) -> ListItem in .row(ListRow(id: index, title: "Row \(index + 1)")) },
+            label: "Long list",
+            highlight: .hover,
+            semantics: .menu
+        )
+        list.highlightedID = 50
+        let popover = PopoverPanel(content: list, mode: .passive)
+        popover.maximumHeight = 300
+        popover.show(relativeTo: host.anchor, width: 240)
+        #expect(popover.isShown)
+        // The panel is as tall as allowed; the list fills it and scrolls to the highlighted row.
+        #expect(popover.surface.frame.size == NSSize(width: 240, height: 300))
+        #expect(list.frame.size == NSSize(width: 240, height: 300))
+        #expect(list.isScrollable)
+        let row = try #require(list.frame(ofRow: 50))
+        #expect(list.bounds.contains(row))
+        // The row's frame is where it shows, so a panel opened beside it lines up with it.
+        let onScreen = popover.window.convertToScreen(list.convert(row, to: nil as NSView?))
+        let surface = popover.window.convertToScreen(popover.surface.frame)
+        #expect(onScreen.maxY <= surface.maxY && onScreen.minY >= surface.minY)
+        popover.dismiss()
+
+        // Without a maximum it is held to the screen's visible area less the margins.
+        popover.maximumHeight = nil
+        popover.show(relativeTo: host.anchor, width: 240)
+        let screen = try #require((host.window.screen ?? NSScreen.main)?.visibleFrame)
+        let shown = popover.window.convertToScreen(popover.surface.frame)
+        #expect(shown.height <= min(list.fittingSize.height, screen.height - 2 * PopoverPanel.screenMargin))
+        #expect(shown.minY >= screen.minY + PopoverPanel.screenMargin)
+        #expect(shown.maxY <= screen.maxY - PopoverPanel.screenMargin)
+        popover.dismiss()
+
+        // Content that does not scroll keeps its height.
+        let form = Button("Tall")
+        form.setFrameSize(NSSize(width: 100, height: 32))
+        let fixed = PopoverPanel(content: form, mode: .passive)
+        fixed.maximumHeight = 10
+        fixed.show(relativeTo: host.anchor)
+        #expect(fixed.surface.frame.height == 32)
+        fixed.dismiss()
+    }
+
     @Test(arguments: Scheme.allCases, [Hue.blue, .green])
     func aPanelResolvesTheThemeOfItsAnchor(scheme: Scheme, accent: Hue) throws {
         let host = host(scheme, accent: accent)

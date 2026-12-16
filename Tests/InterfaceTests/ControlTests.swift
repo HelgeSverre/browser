@@ -363,6 +363,214 @@ struct ControlTests {
         #expect((menu.accessibilityChildren() as? [NSView])?.first?.accessibilityRole() == .menuItem)
     }
 
+    /// Sixty rows on a menu surface 240 by 300: 1692 points of rows in 300.
+    private func longList() -> (list: ListPanel, surface: PanelSurface) {
+        let list = ListPanel(
+            (0..<60).map { (index: Int) -> ListItem in
+                .row(ListRow(id: index, title: "Row \(index + 1)", identifier: "row.\(index)"))
+            },
+            label: "Long list"
+        )
+        let surface = PanelSurface(content: list)
+        surface.frame = NSRect(x: 0, y: 0, width: 240, height: 300)
+        surface.layoutSubtreeIfNeeded()
+        return (list, surface)
+    }
+
+    /// Whether a row is shown whole inside the list.
+    private func showsWhole(_ list: ListPanel, _ id: Int) -> Bool {
+        guard let frame = list.frame(ofRow: id) else { return false }
+        return list.bounds.contains(frame)
+    }
+
+    @Test func aLongListScrollsToKeepTheKeyboardHighlightInView() throws {
+        let (list, _) = longList()
+        #expect(list.fittingSize.height == 1692)
+        #expect(list.isScrollable)
+        #expect(list.scrollOffset == 0)
+        #expect(list.frame(ofRow: 0) == NSRect(x: 6, y: 266, width: 228, height: 28))
+
+        // Down through every row: each is shown whole, and the list moves one row a step once the
+        // highlight reaches the bottom, keeping the inset under it.
+        var down: [CGFloat] = []
+        for index in 0..<60 {
+            list.moveHighlight(by: 1)
+            #expect(list.highlightedID == AnyHashable(index))
+            #expect(showsWhole(list, index), "row \(index) moving down")
+            down.append(list.scrollOffset)
+        }
+        let expectedDown: [CGFloat] = (0..<60).map { (index: Int) -> CGFloat in
+            max(0, CGFloat(index) * 28 + 40 - 300)
+        }
+        #expect(down == expectedDown)
+        #expect(list.frame(ofRow: 59)?.minY == 6)
+
+        // And back up: the list stays until the highlight reaches the top.
+        var up: [CGFloat] = []
+        for index in (0..<60).reversed() {
+            if index < 59 { list.moveHighlight(by: -1) }
+            #expect(list.highlightedID == AnyHashable(index))
+            #expect(showsWhole(list, index), "row \(index) moving up")
+            up.append(list.scrollOffset)
+        }
+        let expectedUp: [CGFloat] = (0..<60).reversed().map { (index: Int) -> CGFloat in
+            min(1392, CGFloat(index) * 28)
+        }
+        #expect(up == expectedUp)
+
+        // Wrapping round goes to the far end, and an owner's highlight is scrolled to as well.
+        list.moveHighlight(by: -1)
+        #expect(list.highlightedID == AnyHashable(59))
+        #expect(list.scrollOffset == 1392)
+        list.highlightedID = 20
+        #expect(showsWhole(list, 20))
+        #expect(list.frame(ofRow: 20)?.maxY == 294)
+    }
+
+    @Test func theHighlightIsScrolledToOnceTheListHasItsHeight() throws {
+        // A dropdown highlights its choice before its panel gives the list a height. A different
+        // density, with separators, places the rows differently.
+        var items: [ListItem] = []
+        for index in 0..<20 {
+            if index == 10 { items.append(.separator) }
+            items.append(.row(ListRow(id: index, title: "Choice \(index + 1)", detail: "example.org")))
+        }
+        let list = ListPanel(items, label: "Choices", density: .suggestion)
+        let full: CGFloat = 20 * 38 + 9 + 12
+        #expect(list.fittingSize.height == full)
+        list.highlightedID = 15
+        #expect(list.scrollOffset == 0)
+        list.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        #expect(showsWhole(list, 15))
+        // Six above and the separator's nine before the row, minus the room the list has.
+        let rowBottom: CGFloat = 6 + 15 * 38 + 9 + 38
+        #expect(list.scrollOffset == rowBottom + 6 - 200)
+        // A taller list shows more and moves back as little as it can.
+        list.frame = NSRect(x: 0, y: 0, width: 300, height: 400)
+        #expect(showsWhole(list, 15))
+        list.frame = NSRect(x: 0, y: 0, width: 300, height: list.fittingSize.height)
+        #expect(list.scrollOffset == 0)
+        #expect(!list.isScrollable)
+        #expect(list.indicatorFrame == nil)
+
+        // The last row, highlighted while every row shows, stays in view when the list is made shorter.
+        list.highlightedID = 19
+        #expect(list.scrollOffset == 0)
+        list.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        #expect(showsWhole(list, 19))
+        #expect(list.scrollOffset == full - 200)
+    }
+
+    @Test func thePointerAndTheWheelMoveALongList() throws {
+        let (list, _) = longList()
+        var activated: [AnyHashable] = []
+        list.onActivate = { activated.append($0) }
+        list.moveHighlight(by: 1)
+        for _ in 0..<10 { list.moveHighlight(by: 1) }
+        // Row 11 is highlighted at the bottom; row 12 shows its top six points under it.
+        #expect(list.scrollOffset == 20)
+
+        // A row cut off at the edge is highlighted and pressed where it shows, and does not move.
+        let moved = try #require(
+            NSEvent.mouseEvent(
+                with: .mouseMoved,
+                location: NSPoint(x: 20, y: 3),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 0,
+                pressure: 0
+            )
+        )
+        list.mouseMoved(with: moved)
+        #expect(list.highlightedID == AnyHashable(11))
+        #expect(list.scrollOffset == 20)
+        list.pressed(at: NSPoint(x: 20, y: 298))
+        #expect(activated == [0])
+        #expect(list.scrollOffset == 20)
+        // A point outside the list finds no row there, even though a row lies beyond the edge.
+        list.pressed(at: NSPoint(x: 20, y: -10))
+        #expect(activated == [0])
+
+        // The wheel moves the rows by the points a trackpad reports, or by rows for each line.
+        for units in [CGScrollEventUnit.pixel, .line] {
+            let wheel = try #require(
+                CGEvent(
+                    scrollWheelEvent2Source: nil,
+                    units: units,
+                    wheelCount: 1,
+                    wheel1: -3,
+                    wheel2: 0,
+                    wheel3: 0
+                )
+            )
+            let event = try #require(NSEvent(cgEvent: wheel))
+            #expect(event.hasPreciseScrollingDeltas == (units == .pixel))
+            let before = list.scrollOffset
+            list.scrollWheel(with: event)
+            let step = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 28
+            #expect(step != 0)
+            #expect(list.scrollOffset == min(1392, max(0, before - step)))
+        }
+        list.scrollOffset = 5000
+        #expect(list.scrollOffset == 1392)
+        list.scrollOffset = -5
+        #expect(list.scrollOffset == 0)
+    }
+
+    @Test func aScrolledListIsOneListOfEveryRowWithAQuietIndicator() throws {
+        let (list, surface) = longList()
+        list.highlightedID = 45
+        let offset = list.scrollOffset
+        #expect(offset > 0)
+
+        // The surface holds the list alone, and the list holds every row in order, scrolled or not.
+        let content = try #require(surface.accessibilityChildren() as? [NSView])
+        #expect(content.count == 1 && content[0] === list)
+        let rows = try #require(list.accessibilityChildren() as? [NSView])
+        #expect(rows.count == 60)
+        #expect(rows.map { $0.accessibilityLabel() } == (1...60).map { "Row \($0)" })
+        #expect(rows.map { $0.accessibilityIdentifier() } == (0..<60).map { "row.\($0)" })
+        #expect(rows.allSatisfy { $0.isAccessibilityElement() && $0.accessibilityRole() == .button })
+        #expect(rows.map(\.frame.minY) == rows.map(\.frame.minY).sorted(by: >))
+        let selected = try #require(list.accessibilitySelectedChildren() as? [NSView])
+        #expect(selected.count == 1 && selected[0] === rows[45])
+
+        // The shown rows are a run that holds the highlighted one; the rest lie outside the bounds.
+        let visible = try #require(list.accessibilityVisibleChildren() as? [NSView])
+        let shown = visible.compactMap { view in rows.firstIndex { $0 === view } }
+        #expect(shown.count == visible.count)
+        #expect(shown == Array(shown[0]...shown[shown.count - 1]))
+        #expect(shown.contains(45) && shown.count < 60)
+        #expect(!rows[0].frame.intersects(list.bounds))
+
+        // A row out of view can still be pressed, and is then scrolled to.
+        var activated: [AnyHashable] = []
+        list.onActivate = { activated.append($0) }
+        #expect(rows[0].accessibilityPerformPress())
+        #expect(activated == [0])
+        #expect(list.scrollOffset == 0)
+
+        // The indicator sits in the gutter at the trailing edge and is no element of the tree.
+        let thumb = try #require(list.indicatorFrame)
+        #expect(thumb.minX == 235 && thumb.width == 3)
+        #expect(thumb.maxY == 294)
+        #expect(thumb.height == 51)
+        #expect(thumb.minX >= 234)
+        let decoration = list.subviews.filter { !($0.accessibilityRole() == .button) }
+        #expect(decoration.allSatisfy { !$0.isAccessibilityElement() })
+
+        // Rows are cut off at the surface's rounded corners.
+        list.refresh()
+        #expect(list.layer?.masksToBounds == true)
+        #expect(list.layer?.cornerRadius == Radius.menu)
+        list.removeFromSuperview()
+        list.refresh()
+        #expect(list.layer?.cornerRadius == 0)
+    }
+
     @Test func treeShowsTheNodesWhoseAncestorsAreOpen() throws {
         let nodes: [TreeNode] = [
             .folder(

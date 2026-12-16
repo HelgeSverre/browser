@@ -33,12 +33,16 @@ struct ProbeTests {
         )
     }
 
-    private func expectClose(_ measured: RGBA, _ expected: RGBA, _ what: String) {
-        let delta = max(
-            abs(measured.red8 - expected.red8),
-            abs(measured.green8 - expected.green8),
-            abs(measured.blue8 - expected.blue8)
+    private func delta(_ first: RGBA, _ second: RGBA) -> Int {
+        max(
+            abs(first.red8 - second.red8),
+            abs(first.green8 - second.green8),
+            abs(first.blue8 - second.blue8)
         )
+    }
+
+    private func expectClose(_ measured: RGBA, _ expected: RGBA, _ what: String) {
+        let delta = delta(measured, expected)
         #expect(delta <= 1, "\(what): measured \(measured), expected \(expected)")
     }
 
@@ -241,6 +245,36 @@ struct ProbeTests {
         expectClose(try pixel(bitmap, in: picker, x: 42, y: 10), theme.hue(.orange).solid, "orange swatch")
         expectClose(try pixel(bitmap, in: picker, x: 29, y: 10), theme.hue(.orange).solid, "chosen ring")
         expectClose(try pixel(bitmap, in: picker, x: 61, y: 10), palette.window, "no ring on the next swatch")
+    }
+
+    @Test(arguments: Scheme.allCases)
+    func aScrolledListIsCutOffAtItsSurface(scheme: Scheme) throws {
+        let list = ListPanel(
+            (0..<60).map { (index: Int) -> ListItem in .row(ListRow(id: index, title: "Row \(index + 1)")) },
+            label: "Long list"
+        )
+        list.interactionOverride = []
+        let surface = PanelSurface(content: list)
+        surface.frame = NSRect(x: 20, y: 20, width: 240, height: 300)
+        surface.layoutSubtreeIfNeeded()
+        // The first row is highlighted and scrolled so its top eight points are past the edge.
+        list.highlightedID = 0
+        list.scrollOffset = 14
+        let (bitmap, theme) = try render(scheme, size: NSSize(width: 280, height: 360), [surface])
+        let palette = theme.palette
+        // Above the surface only its faint shadow shows; a row drawn past the edge would show the accent.
+        let above = try pixel(bitmap, in: surface, x: 20, y: -4)
+        #expect(delta(above, palette.window) <= 8, "above the surface: \(above)")
+        #expect(delta(above, palette.accent) > 60, "above the surface: \(above)")
+        expectClose(try pixel(bitmap, in: surface, x: 20, y: 3), palette.accent, "the row's shown part")
+        expectClose(try pixel(bitmap, in: surface, x: 0, y: 100), palette.outline, "ring over the rows")
+        // The thumb is 3 wide, 2 in from the trailing edge, from 8 to 59 down at this offset.
+        expectClose(
+            try pixel(bitmap, in: surface, x: 236, y: 30),
+            ListPanelStyle.indicator(theme),
+            "indicator"
+        )
+        expectClose(try pixel(bitmap, in: surface, x: 236, y: 120), palette.raised, "track under the thumb")
     }
 
     @Test func aSubtreeCanShowTheOtherScheme() throws {

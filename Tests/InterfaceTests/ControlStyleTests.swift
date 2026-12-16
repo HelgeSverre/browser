@@ -198,6 +198,14 @@ struct ControlStyleTests {
         )
         #expect(ListPanel.Density.regular.rowHeight == 28)
         #expect(ListPanel.Density.suggestion.rowHeight == 38)
+        // The scroll indicator is a quiet thumb that stays inside the gutter beside the rows.
+        #expect(ListPanelStyle.indicator(theme) == palette.track)
+        #expect(ListPanelStyle.indicator(theme) != palette.accent)
+        #expect(
+            ListPanelStyle.indicatorMargin + ListPanelStyle.indicatorWidth < ListPanelStyle.inset
+        )
+        #expect(ListPanelStyle.indicatorMinimumLength == 24)
+        #expect(PopoverPanel.screenMargin == 8)
     }
 
     @Test(arguments: themes)
@@ -419,5 +427,153 @@ struct PopoverPlacementTests {
         )
         #expect(tight.edge == .below)
         #expect(tight.frame.minY == 0)
+    }
+
+    /// A panel of scrolling content, 2000 high, in a screen of 800 with a margin of 8.
+    private func scrolling(
+        _ anchor: NSRect,
+        _ edge: PopoverEdge,
+        height: CGFloat = 2000,
+        maximumHeight: CGFloat = .infinity
+    ) -> (frame: NSRect, edge: PopoverEdge) {
+        PopoverPlacement.frame(
+            size: NSSize(width: 200, height: height),
+            anchor: anchor,
+            edge: edge,
+            gap: 4,
+            within: Self.screen,
+            maximumHeight: maximumHeight,
+            margin: 8
+        )
+    }
+
+    @Test func shortensScrollingContentToTheRoomOnTheRoomierSide() {
+        // Under an anchor near the top there are 700 - 4 - 8 points below and far fewer above.
+        let high = NSRect(x: 400, y: 700, width: 100, height: 30)
+        #expect(scrolling(high, .below).frame == NSRect(x: 400, y: 8, width: 200, height: 688))
+        #expect(scrolling(high, .below).edge == .below)
+        // Asked to open above it, there is no room there, so it flips below and is shortened.
+        #expect(scrolling(high, .above).frame == NSRect(x: 400, y: 8, width: 200, height: 688))
+        #expect(scrolling(high, .above).edge == .below)
+        // Near the bottom it flips above and ends at the margin under the top.
+        let low = NSRect(x: 400, y: 50, width: 100, height: 30)
+        #expect(scrolling(low, .below).frame == NSRect(x: 400, y: 84, width: 200, height: 708))
+        #expect(scrolling(low, .below).edge == .above)
+        // A list that fits keeps its height and flips as before, now clear of the margin.
+        #expect(scrolling(low, .below, height: 300).frame == NSRect(x: 400, y: 84, width: 200, height: 300))
+        let middle = NSRect(x: 400, y: 400, width: 100, height: 30)
+        #expect(scrolling(middle, .below, height: 300).frame.minY == 96)
+        // A smaller maximum wins over the room there is.
+        #expect(
+            scrolling(middle, .below, maximumHeight: 240).frame
+                == NSRect(x: 400, y: 156, width: 200, height: 240)
+        )
+        // Beside a row it is as tall as the screen less the margins, moved to stay inside them.
+        let row = NSRect(x: 400, y: 400, width: 200, height: 28)
+        let submenu = scrolling(row, .trailing)
+        #expect(submenu.frame == NSRect(x: 604, y: 8, width: 200, height: 784))
+        #expect(submenu.edge == .trailing)
+        // Content that does not scroll keeps its height, as it always did.
+        let fixed = PopoverPlacement.frame(
+            size: NSSize(width: 200, height: 2000),
+            anchor: high,
+            edge: .below,
+            gap: 4,
+            within: Self.screen
+        )
+        #expect(fixed.frame.height == 2000)
+    }
+}
+
+@Suite("List scrolling")
+struct ListScrollingTests {
+    /// Sixty rows of 28 with 6 above and below, in a list 300 high.
+    static let rows = 60
+    static let row: CGFloat = 28
+    static let inset: CGFloat = 6
+    static let content = CGFloat(rows) * row + 2 * inset
+    static let viewport: CGFloat = 300
+
+    /// The offset after the highlight moves to row `index`, as the list reveals it: the row and the
+    /// inset around it.
+    private func reveal(_ index: Int, from offset: CGFloat) -> CGFloat {
+        ListScrolling.offset(
+            offset,
+            revealing: Self.inset + CGFloat(index) * Self.row - Self.inset,
+            height: Self.row + 2 * Self.inset,
+            content: Self.content,
+            viewport: Self.viewport
+        )
+    }
+
+    private func isShownWhole(_ index: Int, at offset: CGFloat) -> Bool {
+        let top = Self.inset + CGFloat(index) * Self.row - offset
+        return top >= 0 && top + Self.row <= Self.viewport
+    }
+
+    @Test func movingDownAndUpKeepsTheRowInViewAndMovesOnlyWhenItMust() {
+        #expect(ListScrolling.maximumOffset(content: Self.content, viewport: Self.viewport) == 1392)
+        var offset: CGFloat = 0
+        var down: [CGFloat] = []
+        for index in 0..<Self.rows {
+            offset = reveal(index, from: offset)
+            #expect(isShownWhole(index, at: offset), "row \(index) moving down")
+            down.append(offset)
+        }
+        // The first ten rows fit with room under them; after that each step moves one row, keeping the
+        // highlighted row with the inset under it at the bottom, until the end of the content.
+        let expectedDown: [CGFloat] = (0..<Self.rows).map { (index: Int) -> CGFloat in
+            max(0, CGFloat(index) * Self.row + Self.row + 2 * Self.inset - Self.viewport)
+        }
+        #expect(down == expectedDown)
+        #expect(down.last == 1392)
+
+        var up: [CGFloat] = []
+        for index in (0..<Self.rows).reversed() {
+            offset = reveal(index, from: offset)
+            #expect(isShownWhole(index, at: offset), "row \(index) moving up")
+            up.append(offset)
+        }
+        // Going back up the list stays put until the row reaches the top, then follows it there.
+        let expectedUp: [CGFloat] = (0..<Self.rows).reversed().map { (index: Int) -> CGFloat in
+            min(1392, CGFloat(index) * Self.row)
+        }
+        #expect(up == expectedUp)
+        #expect(up.last == 0)
+
+        // A wrap from the last row to the first goes straight back to the top.
+        #expect(reveal(0, from: 1392) == 0)
+        #expect(reveal(59, from: 0) == 1392)
+    }
+
+    @Test func offsetsStayInsideTheContent() {
+        #expect(ListScrolling.clamp(-40, content: Self.content, viewport: Self.viewport) == 0)
+        #expect(ListScrolling.clamp(5000, content: Self.content, viewport: Self.viewport) == 1392)
+        #expect(ListScrolling.clamp(700, content: Self.content, viewport: Self.viewport) == 700)
+        // Content that fits never moves.
+        #expect(ListScrolling.maximumOffset(content: 200, viewport: Self.viewport) == 0)
+        #expect(ListScrolling.clamp(30, content: 200, viewport: Self.viewport) == 0)
+        // A span taller than the viewport shows its top.
+        #expect(ListScrolling.offset(0, revealing: 500, height: 400, content: 2000, viewport: 300) == 500)
+    }
+
+    @Test func theThumbFollowsTheOffsetAlongItsTrack() {
+        func thumb(_ offset: CGFloat, content: CGFloat = Self.content) -> (top: CGFloat, length: CGFloat)? {
+            ListScrolling.thumb(
+                offset: offset,
+                content: content,
+                viewport: Self.viewport,
+                track: Self.viewport - 2 * Self.inset,
+                minimumLength: 24
+            )
+        }
+        // The track is 288 long and the list shows 300 of 1692, so the thumb is 51 long.
+        #expect(thumb(0)?.top == 0)
+        #expect(thumb(0)?.length == 51)
+        #expect(thumb(1392)?.top == 237)
+        #expect(thumb(696)?.top == 119)
+        // A very long list keeps the thumb long enough to see; a short one has none.
+        #expect(thumb(0, content: 100_000)?.length == 24)
+        #expect(thumb(0, content: 280) == nil)
     }
 }
