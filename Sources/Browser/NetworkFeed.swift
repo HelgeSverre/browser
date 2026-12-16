@@ -208,8 +208,7 @@ final class NetworkModel {
         // The requests are right before the first signal comes, so a tab switch shows them at once.
         reload()
         let generation = generation
-        // The stream exists before the task runs, so a task that is stopped before it starts still
-        // ends the stream when it lets go of it.
+        // The feed is listened to from here on, not from whenever the task first runs.
         let updates = feed.updates()
         subscription = Task { [weak self] in
             for await _ in updates {

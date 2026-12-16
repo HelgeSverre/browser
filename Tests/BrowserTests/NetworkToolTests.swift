@@ -261,6 +261,14 @@ struct NetworkModelTests {
         model.attach(nil)
         await eventually { two.subscriptions == 0 }
         #expect(two.subscriptions == 0 && model.requests.isEmpty && model.feed == nil)
+        // A feed that is replaced before its listener ever ran is let go of all the same.
+        let brief = FakeNetwork()
+        model.attach(brief.feed())
+        let listener = model.subscription
+        model.attach(nil)
+        await listener?.value
+        await eventually { brief.subscriptions == 0 }
+        #expect(brief.subscriptions == 0)
     }
 
     @Test func aBodyIsAskedForOnceAndOnlyWhenItsRequestIsOver() async throws {
