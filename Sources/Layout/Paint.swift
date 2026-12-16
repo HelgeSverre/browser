@@ -127,6 +127,9 @@ extension Engine {
                         scale: scale,
                         commands: &commands
                     )
+                    if box.radioDiameter != nil {
+                        box.paintRadio(in: bounds, commands: &commands)
+                    }
                 }
             }
             let content = box.contentBox(in: local)

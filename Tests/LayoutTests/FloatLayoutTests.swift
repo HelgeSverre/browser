@@ -5,6 +5,68 @@ import Testing
 
 @Suite("CSS float and clearance layout")
 struct FloatLayoutTests {
+    @Test(arguments: [(0, 14), (2, 14), (0, 46)])
+    func relativeChildMarginsCollapseWithClearedParent(border: Int, gap: Int) {
+        let sample = fixture(
+            [
+                ("float", "float:left; width:7px; height:33px"),
+                ("wrap", "clear:both; margin-top:8px; border-top:\(border)px solid"),
+                ("inner", "position:relative; top:5px; height:17px; margin:\(gap)px 0 11px"),
+            ],
+            structure: [("float", []), ("wrap", ["inner"])],
+            containerStyle: "display:flow-root"
+        )
+        let result = render(sample)
+        let outer = frame(sample.container, result)
+        let wrapper = frame(sample.nodes["wrap"]!, result)
+        let inner = frame(sample.nodes["inner"]!, result)
+        let inset = CGFloat(border == 0 ? 0 : border + gap)
+        #expect(wrapper.minY - outer.minY == CGFloat(border == 0 ? max(33, gap) : 33))
+        #expect(inner.minY - wrapper.minY == inset + 5)
+        #expect(wrapper.height == inset + inner.height)
+        #expect(outer.maxY == wrapper.maxY + 11)
+    }
+
+    @Test(arguments: [4, 24])
+    func nestedLineMeasuresFloatsAfterMarginCollapse(gap: Int) throws {
+        let sample = fixture(
+            [
+                ("float", "float:left;width:27px;height:20px"),
+                ("wrap", "margin:0"),
+                ("inner", "margin-top:\(gap)px"),
+            ],
+            structure: [("float", []), ("wrap", ["inner"])],
+            containerStyle: "display:flow-root"
+        )
+        sample.nodes["inner"]!.append(Node(tag: "#text", data: "a"))
+        let result = render(sample)
+        let first = try #require(
+            result.displayList.commands.compactMap { command -> CGPoint? in
+                if case .text(_, _, _, let origin, _) = command { return origin }
+                return nil
+            }.first
+        )
+        #expect(first.x - frame(sample.container, result).minX == (gap < 20 ? 27 : 0))
+    }
+
+    @Test(arguments: ["block", "flow-root"])
+    func nestedFloatsClearAtTheContainingFormattingContext(display: String) {
+        let sample = fixture(
+            [
+                ("wrap", "display:\(display);padding:4px 11px 7px"),
+                ("float", "float:right;width:26px;height:42px;margin-bottom:5px"),
+                ("after", "clear:both;height:15px"),
+            ],
+            structure: [("wrap", ["float"]), ("after", [])]
+        )
+        let result = render(sample)
+        let wrapper = frame(sample.nodes["wrap"]!, result)
+        let floated = frame(sample.nodes["float"]!, result)
+        let after = frame(sample.nodes["after"]!, result)
+        #expect(wrapper.height == (display == "block" ? 11 : 58))
+        #expect(after.minY == floated.maxY + (display == "block" ? 5 : 12))
+    }
+
     @Test("auto margins divide free space after sizing", arguments: [125, 200, 325])
     func horizontalMargins(available: Int) throws {
         let fixture = fixture(
