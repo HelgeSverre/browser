@@ -9,7 +9,7 @@ final class ToolbarView: NSView {
     let forward = IconButton(.forward, label: "Forward", help: "Forward", shortcut: "⌘]")
     let reload = IconButton(.reload, label: "Reload", help: "Reload", shortcut: "⌘R")
     let address = AddressField()
-    let downloads = IconButton(.download, label: "Downloads")
+    let downloads = IconButton(.download, label: "Downloads", help: "Downloads", shortcut: "⌥⌘L")
     let bookmarksPanel = IconButton(
         .sidebar,
         label: "Bookmarks Panel",

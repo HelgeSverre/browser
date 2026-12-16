@@ -12,7 +12,7 @@ extension ViewportTests {
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)
         let host = try #require(window.window)
-        let item = try #require(MenuCommands.actionsMenu().item(withTitle: "Find in Page"))
+        let item = try #require(MenuCommands.actionsMenu(in: window).item(withTitle: "Find in Page"))
         #expect(item.action == #selector(BrowserWindow.findInPage(_:)))
         #expect(!window.validateMenuItem(item))
         let command = try #require(
@@ -25,6 +25,9 @@ extension ViewportTests {
         let viewport = tab.viewport
         await viewport.pageTasks?.value
         await viewport.drawing?.value
+        window.zoomPageIn(nil)
+        await viewport.drawing?.value
+        #expect(viewport.zoom.percent == 110)
         let original = viewport.bounds
         #expect(window.validateMenuItem(command))
         window.findInPage(nil)
@@ -61,7 +64,7 @@ extension ViewportTests {
             let frame = try await viewport.content.frame(for: request, target: nil)
             let bitmap = NSBitmapImageRep(cgImage: try #require(frame?.image))
             return try #require(
-                bitmap.colorAt(x: Int(point.x * request.scale), y: Int(point.y * request.scale))
+                bitmap.colorAt(x: Int(point.x * request.rasterScale), y: Int(point.y * request.rasterScale))
             )
         }
         let first = try #require(viewport.frameData?.searchResults.current?.rects.first)
