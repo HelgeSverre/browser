@@ -49,9 +49,7 @@ extension ViewportTests {
         #expect(start.accessibilityLabel() == "New Tab")
         #expect(start === window.content(of: tab))
         #expect(!start.isHidden && start.frame == tab.viewport.frame)
-        let texts = children(of: start).compactMap { $0 as? NSAccessibilityProtocol }
-        #expect(texts.map { $0.accessibilityRole() } == [.staticText])
-        #expect(texts.first?.accessibilityValue() as? String == "New Tab")
+        #expect(children(of: start).map(identifier) == ["start-search", "start-empty", "start-customize"])
 
         // A second tab on another page hides the first one's view from the tree.
         browser.showSettings(nil)

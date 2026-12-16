@@ -40,7 +40,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 {
     private weak var browser: Browser?
     private let session: BrowserSession
-    private let profile: UserProfile
+    let profile: UserProfile
     private var settingsObservation: Profile.Observation?
     /// Where the profile wants the bookmarks, limited to the places the window can show them.
     private(set) var bookmarksPosition: ChromeLayout.Position {
@@ -421,6 +421,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
             strip,
             content: tabs.mapValues { TabStripView.Content(title: $0.title, isLoading: $0.load == .loading) }
         )
+        for case let page as StartPage in internalViews.values { page.stripDidChange() }
     }
 
     private func refreshControls() {

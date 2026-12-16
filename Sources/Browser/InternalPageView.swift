@@ -15,7 +15,7 @@ enum InternalPageView {
         show: @escaping @MainActor (InternalPage) -> Void
     ) -> NSView {
         switch page {
-        case .start: PlaceholderPage(title: page.title, identifier: "start-page")
+        case .start: StartPage()
         case .settings(let section): SettingsPage(section: section, settings: settings, show: show)
         }
     }
