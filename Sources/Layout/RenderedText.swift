@@ -40,6 +40,7 @@ final class RenderedText {
         let origin: CGPoint
         let bounds: CGRect
         let clip: CGRect
+        let scrollingClip: CGRect?
         let fixed: Bool
 
         lazy var line: CTLine = {
@@ -64,6 +65,7 @@ final class RenderedText {
             index: Int,
             content: CGRect,
             clip: CGRect,
+            scrollingClip: CGRect?,
             fixed: Bool
         ) {
             guard case .text(let value, let font, _, let point, let spacing) = source.command else {
@@ -79,6 +81,7 @@ final class RenderedText {
             origin = CGPoint(x: content.minX + point.x, y: content.minY + point.y)
             bounds = source.bounds.offsetBy(dx: content.minX, dy: content.minY).intersection(clip)
             self.clip = clip
+            self.scrollingClip = scrollingClip
             self.fixed = fixed
         }
 
@@ -124,7 +127,7 @@ final class RenderedText {
         }
 
         func viewportRect(_ rect: CGRect, scroll: Double) -> CGRect {
-            fixed ? rect : rect.offsetBy(dx: 0, dy: -scroll)
+            RenderedText.viewportRect(rect, scroll: scroll, fixed: fixed, scrollingClip: scrollingClip)
         }
 
         func offset(at x: Double) -> Int {
@@ -149,7 +152,32 @@ final class RenderedText {
     private struct BoxRegion {
         let bounds: CGRect
         let fixed: Bool
+        let scrollingClip: CGRect?
         let preventsSelection: Bool
+    }
+
+    private struct ClipPaths {
+        var scrolling: CGRect?
+        var stationary: CGRect?
+
+        mutating func intersect(_ rect: CGRect, fixed: Bool) {
+            if fixed {
+                stationary = stationary?.intersection(rect) ?? rect
+            } else {
+                scrolling = scrolling?.intersection(rect) ?? rect
+            }
+        }
+    }
+
+    private static func viewportRect(
+        _ rect: CGRect,
+        scroll: Double,
+        fixed: Bool,
+        scrollingClip: CGRect?
+    ) -> CGRect {
+        let mapped = fixed ? rect : rect.offsetBy(dx: 0, dy: -scroll)
+        guard let scrollingClip else { return mapped }
+        return mapped.intersection(scrollingClip.offsetBy(dx: 0, dy: -scroll))
     }
 
     private let text: NSString
@@ -169,7 +197,13 @@ final class RenderedText {
         var ordered: [(NSRange, Run)] = []
         var atomicGroups: [AtomicGroup] = []
         var boxRegions: [BoxRegion] = []
-        func visit(_ box: Box, clip: CGRect, fixed: Bool, atom: OpenGroup? = nil) {
+        func visit(
+            _ box: Box,
+            clip: CGRect,
+            fixed: Bool,
+            paths inheritedPaths: ClipPaths = ClipPaths(),
+            atom: OpenGroup? = nil
+        ) {
             let initialRun = ordered.count
             let id = ObjectIdentifier(box.node)
             guard !box.isGenerated, let frame = frames[id],
@@ -178,6 +212,11 @@ final class RenderedText {
             else { return }
             let fixed = fixed || box["position"] == "fixed"
             var clip = box["position"] == "fixed" ? CGRect(origin: .zero, size: viewport) : clip
+            // A fixed run remains stationary while a clipping ancestor may scroll.
+            var paths = inheritedPaths
+            if let shape = box.insetClip(in: frame) { paths.intersect(shape, fixed: fixed) }
+            if let path = fixed ? paths.stationary : paths.scrolling { clip = clip.intersection(path) }
+            let scrollingClip = fixed ? paths.scrolling : nil
             if box.node.tag != "#text", box["pointer-events"] != "none" {
                 let bounds = frame.intersection(clip)
                 if !bounds.isEmpty {
@@ -185,6 +224,7 @@ final class RenderedText {
                         BoxRegion(
                             bounds: bounds,
                             fixed: fixed,
+                            scrollingClip: scrollingClip,
                             preventsSelection: box.usedUserSelect == .none
                         )
                     )
@@ -199,6 +239,7 @@ final class RenderedText {
                     index: index,
                     content: content,
                     clip: clip,
+                    scrollingClip: scrollingClip,
                     fixed: fixed
                 ) {
                     sources[source.node, default: []].append(run)
@@ -219,7 +260,7 @@ final class RenderedText {
                 }
             }
             let group = box.usedUserSelect == .all ? (atom ?? OpenGroup()) : nil
-            for child in box.children { visit(child, clip: clip, fixed: fixed, atom: group) }
+            for child in box.children { visit(child, clip: clip, fixed: fixed, paths: paths, atom: group) }
             guard initialRun < ordered.count else { return }
             let range = ordered[initialRun].0.location..<string.length
             // Include exceptions anywhere below an uninterrupted chain of `all` boxes.
@@ -264,7 +305,8 @@ final class RenderedText {
                 if span.location >= start { break }
                 var part = NSIntersectionRange(range, span)
                 part.location -= span.location
-                let rect = run.rect(for: part)
+                let bounds = run.rect(for: part)
+                let rect = run.scrollingClip.map { bounds.intersection($0) } ?? bounds
                 if !rect.isEmpty { rects.append(rect) }
             }
             if !rects.isEmpty {
@@ -279,7 +321,12 @@ final class RenderedText {
     func preventsSelection(at point: CGPoint, scroll: Double) -> Bool {
         if let index = run(at: point, scroll: scroll) { return !runs[index].run.source.selectable }
         return boxRegions.last {
-            let rect = $0.fixed ? $0.bounds : $0.bounds.offsetBy(dx: 0, dy: -scroll)
+            let rect = Self.viewportRect(
+                $0.bounds,
+                scroll: scroll,
+                fixed: $0.fixed,
+                scrollingClip: $0.scrollingClip
+            )
             return rect.contains(point)
         }?.preventsSelection ?? false
     }

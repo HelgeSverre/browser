@@ -103,6 +103,37 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 50, y: 10), [0, 255, 0, 255])
     }
 
+    func testInsetClipsPositionedDescendantsAndRestoresTheSibling() throws {
+        let list = LayoutEngine.render(
+            HTMLParser.parse("<section><div></div></section><aside></aside><footer></footer>"),
+            css: """
+                body { margin:0 }
+                section {
+                    position:relative; left:4px; width:20px; height:16px; padding:2px; border:2px solid red;
+                    background:blue; clip-path:content-box inset(0 25% 0 -2px);
+                }
+                section div { position:absolute; left:-7px; top:6px; width:35px; height:8px; background:lime }
+                aside { position:absolute; left:34px; top:0; width:20px; height:16px;
+                        background:blue; clip-path:inset(0 80% 0 70%) }
+                footer { position:absolute; left:56px; top:0; width:5px; height:16px; background:red }
+                """,
+            viewport: CGSize(width: 64, height: 26)
+        ).displayList
+        let image = try SoftwareRenderer.render(list)
+        let white: [UInt8] = [255, 255, 255, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let lime: [UInt8] = [0, 255, 0, 255]
+        let red: [UInt8] = [255, 0, 0, 255]
+        XCTAssertEqual(
+            [5, 6, 9, 22, 23, 38, 58].map { pixel(image, x: $0, y: 12) },
+            [white, lime, lime, lime, white, white, red]
+        )
+        XCTAssertEqual(pixel(image, x: 9, y: 5), blue)
+        XCTAssertEqual(pixel(image, x: 9, y: 2), white)
+        try requireMetal()
+        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(image))
+    }
+
     func testTiledImagesRetainPhaseAndPixelOrder() throws {
         let tile = try rgbaImage(
             width: 2,

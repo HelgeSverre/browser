@@ -79,7 +79,8 @@ extension Engine {
             _ box: Box,
             at point: CGPoint,
             in parent: PaintSpace,
-            clippingTo hitClip: HitClip = HitClip(bounds: canvas),
+            clippingTo inheritedClip: HitClip = HitClip(bounds: canvas),
+            fixedClip inheritedFixedClip: HitClip = HitClip(bounds: canvas),
             inheritedVisibility: String = "",
             ancestorTextVisible: Bool = true,
             flow: FlowPaint? = nil
@@ -108,6 +109,11 @@ extension Engine {
                 )
             }
             if ["hidden", "collapse"].contains(visibility) { return }
+            let clipPath = box.insetClip(in: local)
+            let pathBounds = clipPath.map(space.map)
+            let hitClip = pathBounds.map { inheritedClip.intersecting($0, radii: .zero) } ?? inheritedClip
+            let fixedClip =
+                pathBounds.map { inheritedFixedClip.intersecting($0, radii: .zero) } ?? inheritedFixedClip
             let radii = box.cornerRadii(in: rect.size)
             if !box.isGenerated {
                 interactions.recordHit(
@@ -120,10 +126,16 @@ extension Engine {
                 )
             }
             let start = result.displayList.commands.count
+            if let clipPath {
+                result.displayList.commands.append(
+                    .clip(clipPath.isEmpty ? .zero : space.snapped(clipPath), radii: .zero)
+                )
+            }
             let effects = box.groupEffects
             let textVisible = ancestorTextVisible && effects?.opacity != 0
             // Transparent boxes retain their hit regions and focusability.
             defer {
+                if clipPath != nil { result.displayList.commands.append(.restore) }
                 if let effects {
                     result.displayList.commands.isolate(effects, from: start, clippedTo: canvas)
                 }
@@ -293,7 +305,8 @@ extension Engine {
                     child,
                     at: fixed ? .zero : content.origin,
                     in: fixed ? viewportSpace : space,
-                    clippingTo: fixed ? HitClip(bounds: canvas) : contentClip,
+                    clippingTo: fixed ? fixedClip : contentClip,
+                    fixedClip: fixedClip,
                     inheritedVisibility: visibility,
                     ancestorTextVisible: textVisible,
                     flow: flow
@@ -385,7 +398,8 @@ extension Box {
     fileprivate func stackLevel(allowStatic: Bool) -> Int? {
         let position = self["position"]
         if !position.isEmpty, position != "static" { return Int(self["z-index"]) ?? 0 }
-        return allowStatic ? Int(self["z-index"]) : nil
+        if allowStatic, let level = Int(self["z-index"]) { return level }
+        return insetClipPath == nil ? nil : 0
     }
 
     fileprivate var childrenInPaintOrder: [Box] {
