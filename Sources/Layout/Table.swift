@@ -4,6 +4,93 @@ import CSS
 import DOM
 import Graphics
 
+extension Box {
+    var isTable: Bool { display == "table" || display == "inline-table" }
+
+    fileprivate var isTableChild: Bool {
+        switch display {
+        case "table-row", "table-row-group", "table-header-group", "table-footer-group",
+             "table-column", "table-column-group", "table-caption":
+            true
+        default:
+            false
+        }
+    }
+
+    fileprivate var needsTableParent: Bool { display == "table-cell" || isTableChild }
+}
+
+extension Engine {
+    /// CSS 2.2 §17.2.1. Only the formatting tree gets anonymous wrappers.
+    func fixupTableChildren(of box: Box) {
+        guard !box.children.isEmpty else { return }
+        switch box.display {
+        case "table-column":
+            box.children.removeAll()
+            return
+        case "table-column-group":
+            box.children.removeAll { $0.display != "table-column" }
+            return
+        case "table", "inline-table":
+            discardTableWhitespace(in: box, atEdges: true)
+            wrapChildren(of: box, in: "table-row") { !$0.isTableChild }
+        case "table-row-group", "table-header-group", "table-footer-group":
+            discardTableWhitespace(in: box, atEdges: true)
+            wrapChildren(of: box, in: "table-row") { $0.display != "table-row" }
+        case "table-row":
+            discardTableWhitespace(in: box, atEdges: true)
+            wrapChildren(of: box, in: "table-cell") { $0.display != "table-cell" }
+        default:
+            guard box.children.contains(where: \.needsTableParent) else { return }
+            discardTableWhitespace(in: box, atEdges: false)
+            wrapChildren(of: box, in: "table-row") { $0.display == "table-cell" }
+            let display = box.display == "inline" ? "inline-table" : "table"
+            wrapChildren(of: box, in: display, where: \.isTableChild)
+        }
+    }
+
+    private func discardTableWhitespace(in box: Box, atEdges: Bool) {
+        let children = box.children
+        guard children.contains(where: { $0.node.tag == "#text" }) else { return }
+        box.children = children.indices.compactMap { index in
+            let child = children[index]
+            guard child.node.tag == "#text",
+                  child.node.data.utf8.allSatisfy({ $0 == 32 || $0 == 9 || $0 == 10 || $0 == 13 || $0 == 12 }),
+                  index == 0 ? atEdges : children[index - 1].needsTableParent,
+                  index + 1 == children.count ? atEdges : children[index + 1].needsTableParent
+            else { return child }
+            return nil
+        }
+    }
+
+    private func wrapChildren(of parent: Box, in display: String, where matches: (Box) -> Bool) {
+        let children = parent.children
+        guard var start = children.firstIndex(where: matches) else { return }
+        var result = Array(children[..<start])
+        while start < children.count {
+            guard matches(children[start]) else {
+                result.append(children[start])
+                start += 1
+                continue
+            }
+            var end = start + 1
+            while end < children.count && matches(children[end]) { end += 1 }
+            var style = ["display": display]
+            for property in ["border-spacing", "border-collapse"] {
+                style[property] = parent.style[property]
+            }
+            let wrapper = Box(node: Node(tag: "#anonymous-table-box"), style: style, parent: parent, engine: self)
+            wrapper.children = Array(children[start..<end])
+            if display == "table-row" {
+                wrapChildren(of: wrapper, in: "table-cell") { $0.display != "table-cell" }
+            }
+            result.append(wrapper)
+            start = end
+        }
+        parent.children = result
+    }
+}
+
 extension Engine {
     /// Lays out an HTML/CSS table using the separated-border grid model.
     /// The result is the table's content height.  The caller owns the table's
@@ -90,7 +177,7 @@ private struct TableGrid {
         for (rowIndex, row) in rows.enumerated() {
             occupied = occupied.filter { $0.value > rowIndex }
             var column = 0
-            for cell in row.children where TableGrid.isCell(cell) {
+            for cell in row.children where cell.display == "table-cell" {
                 while occupied[column] != nil { column += 1 }
                 let columnSpan = TableGrid.span(cell.node["colspan"])
                 let rowSpan = TableGrid.span(cell.node["rowspan"])
@@ -107,31 +194,20 @@ private struct TableGrid {
         self.columnHints = TableGrid.declaredColumns(in: box, count: largest)
     }
 
-    private static func isCell(_ box: Box) -> Bool {
-        box.display == "table-cell" || box.node.tag == "td" || box.node.tag == "th"
-    }
-
-    private static func isRow(_ box: Box) -> Bool {
-        box.display == "table-row" || box.node.tag == "tr"
-    }
-
     private static func orderedRows(in box: Box) -> [Box] {
         var headers: [Box] = []
         var bodies: [Box] = []
         var footers: [Box] = []
         func appendRows(_ candidate: Box, into target: inout [Box]) {
-            if isRow(candidate) { target.append(candidate); return }
-            for child in candidate.children { if isRow(child) { target.append(child) } }
+            if candidate.display == "table-row" { target.append(candidate); return }
+            target.append(contentsOf: candidate.children.filter { $0.display == "table-row" })
         }
         for child in box.children {
-            // The element-name fallback lets the grid be formed by internal
-            // callers before a user-agent style sheet has been supplied.
-            if child.display == "table-header-group" || child.node.tag == "thead" {
+            if child.display == "table-header-group" {
                 appendRows(child, into: &headers)
-            } else if child.display == "table-footer-group" || child.node.tag == "tfoot" {
+            } else if child.display == "table-footer-group" {
                 appendRows(child, into: &footers)
-            } else if ["table-column", "table-column-group", "table-caption"].contains(child.display)
-                        || ["col", "colgroup", "caption"].contains(child.node.tag) {
+            } else if ["table-column", "table-column-group", "table-caption"].contains(child.display) {
                 continue
             } else {
                 appendRows(child, into: &bodies)
@@ -143,22 +219,19 @@ private struct TableGrid {
     private static func declaredColumns(in box: Box, count: Int) -> [Double?] {
         var result: [Double?] = []
         func add(_ column: Box) {
-            let span = max(1, Int(column.node["span"] ?? "") ?? 1)
-            let hint = numericWidth(column)
-            for _ in 0..<span { result.append(hint) }
+            guard result.count < count else { return }
+            let length = min(span(column.node["span"]), count - result.count)
+            result += repeatElement(numericWidth(column), count: length)
         }
         for child in box.children {
-            if child.display == "table-column" || child.node.tag == "col" { add(child) }
-            if child.display == "table-column-group" || child.node.tag == "colgroup" {
-                let columns = child.children.filter { $0.display == "table-column" || $0.node.tag == "col" }
-                if columns.isEmpty {
-                    let span = max(1, Int(child.node["span"] ?? "") ?? 1)
-                    for _ in 0..<span { result.append(numericWidth(child)) }
-                } else { columns.forEach(add) }
+            if child.display == "table-column" { add(child) }
+            if child.display == "table-column-group" {
+                let columns = child.children.filter { $0.display == "table-column" }
+                if columns.isEmpty { add(child) } else { columns.forEach(add) }
             }
         }
         if result.count < count { result += repeatElement(nil, count: count - result.count) }
-        return Array(result.prefix(count))
+        return result
     }
 
     private static func numericWidth(_ box: Box) -> Double? {

@@ -283,6 +283,7 @@ final class Engine {
                 if item.display != "none" { box.children.append(item) }
             }
         }
+        fixupTableChildren(of: box)
         return box
     }
 
@@ -314,7 +315,7 @@ final class Engine {
             preferred = SVGImage.intrinsicSize(box.node).width
         } else if let image = box.image {
             preferred = Double(image.width)
-        } else if box.display == "table" {
+        } else if box.isTable {
             preferred = tableWidth(box, width: avail)
         } else {
             var row = 0.0
@@ -348,7 +349,7 @@ final class Engine {
         let available = max(0,width - box.margin.horizontal)
         let preferred = box["width"] == "max-content" ? intrinsic(box,width:1_000_000) : nil
         var outer = forcedWidth ?? preferred ?? box.dimension("width",width) ?? (
-            box.display == "table" || box.display.hasPrefix("inline-") || box.isReplaced || box.node.tag == "img" ? intrinsic(box,width:available) : available)
+            box.isTable || box.display.hasPrefix("inline-") || box.isReplaced || box.node.tag == "img" ? intrinsic(box,width:available) : available)
         if forcedWidth == nil {
             outer = max(box.dimension("min-width",width) ?? 0, min(outer, box.dimension("max-width",width) ?? outer))
         }
@@ -369,7 +370,7 @@ final class Engine {
             natural = grid(box, width: w, height: h)
         } else if box.display.contains("flex") {
             natural = flex(box, width: w, height: h)
-        } else if box.display == "table" {
+        } else if box.isTable {
             natural = table(box, width: w)
         } else {
             natural = blockWithFloats(box, width: w, height: h)

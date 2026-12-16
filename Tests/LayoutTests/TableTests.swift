@@ -183,8 +183,47 @@ struct TableTests {
         #expect(abs(percentage.image - percentage.cell) < 0.02)
     }
 
+    @Test("table fixup keeps cells, links and following blocks in flow",
+          arguments: ["table", "block", "table-row", "inline", "table-row-group"])
+    func fixesUpTableDescendants(_ display: String) throws {
+        let cells = """
+            <a id="first" href="#one">left</a>
+            <a id="second" href="#two">right</a>
+            """
+        let content = display == "table" || display == "table-row-group" ? "<div>\(cells)</div>" : cells
+        let document = HTMLParser.parse("""
+            <!doctype html><section>
+                \(content)
+            </section><p id="after">after</p>
+            """)
+        let css = """
+            body { margin: 0 }
+            section { display: \(display); width: 100%; border-spacing: 0 }
+            div { display: table-row }
+            a { display: table-cell; width: 80px }
+            """
+        let result = LayoutEngine.render(document, css: css, viewport: CGSize(width: 320, height: 120))
+        let first = try #require(document.descendants.first { $0["id"] == "first" })
+        let second = try #require(document.descendants.first { $0["id"] == "second" })
+        let after = try #require(document.descendants.first { $0["id"] == "after" })
+        let firstFrame = try #require(result.frames[ObjectIdentifier(first)])
+        let secondFrame = try #require(result.frames[ObjectIdentifier(second)])
+        let afterFrame = try #require(result.frames[ObjectIdentifier(after)])
+        #expect(firstFrame.width >= 80)
+        #expect(secondFrame.width > 0)
+        #expect(secondFrame.minX == firstFrame.maxX)
+        #expect(secondFrame.minY == firstFrame.minY)
+        #expect(afterFrame.minY >= firstFrame.maxY)
+        #expect(result.links.map(\.href) == ["#one", "#two"])
+        #expect(result.links.allSatisfy { !$0.rect.isEmpty })
+        #expect(firstFrame.width + secondFrame.width == (display == "table" ? 320 : 160))
+    }
+
     private func makeEngine() -> Engine {
-        Engine(viewport: CGSize(width: 400, height: 300), sheet: StyleSheet("", viewportWidth: 400), images: [:], fonts: FontBook(fonts: [:]))
+        Engine(
+            viewport: CGSize(width: 400, height: 300),
+            sheet: StyleSheet(author: "", userAgent: userAgentCSS, viewportWidth: 400),
+            images: [:], fonts: FontBook(fonts: [:]))
     }
 
     private func headerRowBox(in table: Box) -> Box { table.children[1].children[0] }

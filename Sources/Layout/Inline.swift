@@ -79,7 +79,7 @@ extension Engine {
 
     private func isAtomicInline(_ box: Box) -> Bool {
         let display = box.display
-        return box.isReplaced || display == "inline-block" || display == "inline-flex" || display == "inline-grid"
+        return box.isReplaced || box.isTable || display == "inline-block" || display == "inline-flex" || display == "inline-grid"
     }
 
     fileprivate func whitespaceMode(of box: Box) -> InlineWhitespace {
