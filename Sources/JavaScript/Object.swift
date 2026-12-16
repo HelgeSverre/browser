@@ -356,9 +356,9 @@ public final class JSObject: CustomStringConvertible {
         let number = JSNumber.parse(key)
         guard JSNumber.string(from: number) == key else { return nil }
         guard number.isFinite, number >= 0, number.rounded(.towardZero) == number,
-            number <= Double(Int.max)
+            let index = Int(exactly: number)
         else { return .invalid }
-        return .index(Int(number))
+        return .index(index)
     }
 
     func ownProperty(_ key: String) -> JSProperty? {
@@ -390,7 +390,7 @@ public final class JSObject: CustomStringConvertible {
             guard case .index(let index)? = JSObject.integerIndexedKey(key), let view = typedArray,
                 !view.isDetached, index < view.length, let value = try? view.element(at: index)
             else { break }
-            return JSProperty(slot: .data(.number(value)), configurable: false)
+            return JSProperty(slot: .data(.number(value)))
         default: break
         }
         if let stored = storage[key] { return stored }

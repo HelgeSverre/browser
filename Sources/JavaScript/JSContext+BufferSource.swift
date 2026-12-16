@@ -14,7 +14,17 @@ extension JSContext {
 
     /// Produces an owned Uint8Array from bytes supplied by a host binding.
     package func makeUint8Array(copying bytes: [UInt8]) throws -> JSValue {
-        try perform { .object(try interpreter.makeUint8Array(copying: bytes)) }
+        try perform { .object(try interpreter.makeTypedArray(.uint8, copying: bytes)) }
+    }
+
+    package func makeUint8ClampedArray(copying bytes: [UInt8]) throws -> JSValue {
+        try perform { .object(try interpreter.makeTypedArray(.uint8Clamped, copying: bytes)) }
+    }
+
+    package func uint8ClampedArrayBytes(_ value: JSValue, operation: String) throws -> [UInt8] {
+        try perform {
+            try interpreter.typedArraySource(.uint8Clamped, of: value, operation: operation).copiedBytes()
+        }
     }
 
     /// Check the argument type separately when later conversions may modify the buffer.
@@ -41,7 +51,7 @@ extension JSContext {
         detachedAsEmpty: Bool = false
     ) throws -> Int {
         try perform {
-            let source = try interpreter.uint8ArraySource(of: value, operation: operation)
+            let source = try interpreter.typedArraySource(.uint8, of: value, operation: operation)
             if !source.buffer.isDetached { return source.byteLength }
             if detachedAsEmpty { return 0 }
             throw JSError.type("ArrayBuffer is detached")
@@ -56,7 +66,10 @@ extension JSContext {
         operation: String
     ) throws {
         try perform {
-            try interpreter.uint8ArraySource(of: value, operation: operation).replaceBytes(bytes, at: offset)
+            try interpreter.typedArraySource(.uint8, of: value, operation: operation).replaceBytes(
+                bytes,
+                at: offset
+            )
         }
     }
 }
