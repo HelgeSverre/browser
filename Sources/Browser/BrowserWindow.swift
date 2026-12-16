@@ -329,13 +329,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         return tab
     }
 
-    /// Take in a detached tab so it ends at `index` in the strip, outside every group.
-    func adopt(_ tab: BrowserTab, at index: Int, select: Bool) {
+    /// Take in a detached tab so it ends at `index` in the strip, in `group` or outside every group.
+    func adopt(_ tab: BrowserTab, at index: Int, select: Bool, joining group: GroupID? = nil) {
         precondition(tab.host == nil, "Detach a tab from its window before another adopts it.")
         install(tab)
         update { strip in
             strip.insert(tab.id, after: nil, select: select, placement: .endOfStrip)
-            strip.move(tab.id, to: index, joining: nil)
+            strip.move(tab.id, to: index, joining: group)
         }
     }
 

@@ -74,6 +74,30 @@ final class TabStripView: NSView {
 
     var outsideDrop = OutsideDrop()
 
+    /// Where a dragged tab is held, as the places beyond the strip are asked about it.
+    struct Hold: Equatable {
+        /// The pointer, in the window's coordinates.
+        var point: NSPoint
+        /// From the tab's leading edge to the pointer.
+        var grab: CGFloat
+        /// The width of the tab as it is drawn in the strip.
+        var width: CGFloat
+        /// Whether `outsideDrop` takes the tab there.
+        var isTakenOutside: Bool
+    }
+
+    /// Other windows and empty space, which take a tab dragged out of the strip.
+    struct Transfer {
+        /// Shows where a tab held somewhere would go and returns it. No hold ends the showing.
+        var hover: (TabID, Hold?) -> TabDrop.Destination = { _, hold in
+            hold?.isTakenOutside == true ? .outside : .strip
+        }
+        /// The tab was released where `hover` last answered another window or a new one.
+        var drop: (TabID, TabDrop.Destination) -> Void = { _, _ in }
+    }
+
+    var transfer = Transfer()
+
     /// How far the pointer travels before a press becomes a drag.
     static let dragThreshold: CGFloat = 4
     private static let slideDuration = 0.15
@@ -93,6 +117,16 @@ final class TabStripView: NSView {
     private var scrollOffset: CGFloat = 0
     private var followsSelection = true
     private var drag: Drag?
+    /// The strip as a tab held over it from another window would leave it. While set, the strip is
+    /// drawn that way, so the other pieces make room where the tab would land.
+    var guest: TabStrip? {
+        didSet {
+            guard guest != oldValue else { return }
+            isSettling = true
+            arrange()
+            isSettling = false
+        }
+    }
     /// True while the pieces settle after a drop, so they slide to their places.
     private var isSettling = false
     let newTab = IconButton(.plus, label: "New Tab", size: .strip, help: "New Tab", shortcut: "⌘T")
@@ -156,11 +190,18 @@ final class TabStripView: NSView {
     /// Whether a tab or a group is being dragged.
     var isDragging: Bool { drag != nil }
 
+    /// The layout of a strip in this view, as a drag works out its slots.
+    func layout(of strip: TabStrip) -> TabStripLayout {
+        arranged(strip, chipWidths: chipWidths, revealsSelected: false)
+    }
+
     func show(_ strip: TabStrip, content: [TabID: Content]) {
         guard strip != self.strip || content != self.content else { return }
         if strip != self.strip {
             // A strip that changes under a drag ends it; nothing is committed.
             if drag != nil { endDrag(commit: false) }
+            // A tab held over the strip from another window is placed afresh at its next move.
+            guest = nil
             followsSelection = true
             runs = strip.runs
         }
@@ -359,6 +400,8 @@ final class TabStripView: NSView {
         super.layout()
         if let drag {
             arrangement = drag.layout
+        } else if let guest {
+            arrangement = arranged(guest, chipWidths: chipWidths, revealsSelected: false)
         } else {
             arrangement = arranged(strip, chipWidths: chipWidths, revealsSelected: followsSelection)
             scrollOffset = arrangement.scroll
@@ -538,10 +581,7 @@ final class TabStripView: NSView {
 
     /// A tab or a group being dragged along the strip.
     private struct Drag {
-        enum Piece: Equatable {
-            case tab(TabID)
-            case group(GroupID)
-        }
+        typealias Piece = TabDrop.Piece
 
         let piece: Piece
         /// Every place the piece can be dropped, in strip order.
@@ -557,6 +597,9 @@ final class TabStripView: NSView {
         var layout: TabStripLayout
         /// The leading edge of the piece where the pointer holds it.
         var minX: CGFloat
+        /// Whether the piece is held over another window or over empty space. The strip is then
+        /// drawn without it.
+        var isAway = false
 
         /// How far the piece is held from its slot.
         var shift: CGFloat { minX - slot.frame.minX }
@@ -574,7 +617,8 @@ final class TabStripView: NSView {
 
     /// Follows a press on a tab or a chip. Once the pointer has travelled past the threshold the
     /// piece is dragged: it follows the pointer along the strip, the rest make room, and the
-    /// release drops it. Escape puts everything back.
+    /// release drops it. A tab held beyond the strip goes where `outsideDrop` and `transfer` say.
+    /// Escape puts everything back.
     ///
     /// The window never moves: it is not movable by its background, and only empty space asks
     /// for a window drag.
@@ -591,15 +635,20 @@ final class TabStripView: NSView {
         let grab = start.x - origin
         var isGivenUp = false
         var wasDragged = false
-        var isTakenOutside = false
-        defer { _ = isTaken(piece, outsideAt: nil) }
+        var destination = TabDrop.Destination.strip
+        defer { _ = self.destination(of: piece, heldAt: nil) }
         while let event = nextPointerEvent() {
             let point = convert(event.locationInWindow, from: nil)
             switch event.type {
             case .leftMouseUp:
                 guard drag != nil else { return isGivenUp || wasDragged ? nil : point }
-                endDrag(commit: !isTakenOutside)
-                if isTakenOutside, case .tab(let id) = piece { outsideDrop.drop(id, event.locationInWindow) }
+                endDrag(commit: destination == .strip)
+                guard case .tab(let id) = piece else { return nil }
+                switch destination {
+                case .strip: break
+                case .outside: outsideDrop.drop(id, event.locationInWindow)
+                case .window, .newWindow: transfer.drop(id, destination)
+                }
                 return nil
             case .leftMouseDragged where !isGivenUp:
                 if drag == nil {
@@ -611,16 +660,17 @@ final class TabStripView: NSView {
                     }
                     wasDragged = true
                 }
+                destination = self.destination(of: piece, heldAt: event.locationInWindow)
+                switch destination {
+                case .strip: moveDrag(to: point.x)
                 // A tab held over a place that takes it waits in the strip where it was held last.
-                isTakenOutside = isTaken(
-                    piece,
-                    outsideAt: bounds.contains(point) ? nil : event.locationInWindow
-                )
-                if !isTakenOutside { moveDrag(to: point.x) }
+                case .outside: if drag?.isAway == true { moveDrag(to: point.x) }
+                case .window, .newWindow: holdAway()
+                }
             case .keyDown where event.keyCode == Self.escapeKey:
                 endDrag(commit: false)
                 isGivenUp = true
-                isTakenOutside = isTaken(piece, outsideAt: nil)
+                destination = self.destination(of: piece, heldAt: nil)
             default: continue
             }
         }
@@ -629,11 +679,22 @@ final class TabStripView: NSView {
         return nil
     }
 
-    /// Whether a place outside the strip takes the dragged tab at a point of the window. Groups
-    /// stay in the strip.
-    private func isTaken(_ piece: Drag.Piece, outsideAt point: NSPoint?) -> Bool {
-        guard case .tab(let id) = piece else { return false }
-        return outsideDrop.hover(id, point)
+    /// What takes the dragged piece at a point of the window, shown wherever that is. No point
+    /// ends the showing. Groups stay in the strip.
+    private func destination(of piece: Drag.Piece, heldAt point: NSPoint?) -> TabDrop.Destination {
+        guard case .tab(let id) = piece else { return .strip }
+        let outside = point.flatMap { bounds.contains(convert($0, from: nil)) ? nil : $0 }
+        let isTakenOutside = outsideDrop.hover(id, outside)
+        guard let point, let drag else { return transfer.hover(id, nil) }
+        return transfer.hover(
+            id,
+            Hold(
+                point: point,
+                grab: drag.grab,
+                width: drag.slot.frame.width,
+                isTakenOutside: isTakenOutside
+            )
+        )
     }
 
     private func beginDrag(_ piece: Drag.Piece, grab: CGFloat) -> Bool {
@@ -675,16 +736,31 @@ final class TabStripView: NSView {
         let width = drag.slot.frame.width
         drag.minX = max(drag.reach.lowerBound, min(pointer - drag.grab, drag.reach.upperBound - width))
         let slot = TabDrop.slot(at: drag.minX + width / 2, among: drag.slots) ?? drag.slot
-        let lands = slot != drag.slot
+        // A piece that comes back from beyond the strip takes its place in it again.
+        let lands = slot != drag.slot || drag.isAway
         if lands {
             var moved = strip
             slot.move.apply(to: &moved)
             drag.slot = slot
+            drag.isAway = false
             drag.layout = arranged(moved, chipWidths: drag.chipWidths, revealsSelected: false)
             arrangement = drag.layout
         }
         self.drag = drag
         place(sliding: lands)
+    }
+
+    /// Draws the strip as it is once the dragged tab has left it: the tab is out of sight and the
+    /// rest close up.
+    private func holdAway() {
+        guard var drag, !drag.isAway, case .tab(let id) = drag.piece else { return }
+        var left = strip
+        _ = left.remove(id)
+        drag.isAway = true
+        drag.layout = arranged(left, chipWidths: drag.chipWidths, revealsSelected: false)
+        arrangement = drag.layout
+        self.drag = drag
+        place(sliding: true)
     }
 
     /// Ends a drag. A commit hands the drop to the owner, which changes the strip; otherwise, or

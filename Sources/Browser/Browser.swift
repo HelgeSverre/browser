@@ -1,6 +1,7 @@
 import AppKit
 import Networking
 import Profile
+import Workspace
 
 @main
 @MainActor
@@ -14,6 +15,8 @@ final class Browser: NSObject, NSApplicationDelegate {
     var tabs: Set<BrowserTab> { Set(windows.flatMap(\.tabs.values)) }
     /// The open windows as the profile saves them for the next launch.
     let windowSession: WindowSession
+    /// Tabs dragged from one window to another, or out into a window of their own.
+    private(set) lazy var tabTransfer = TabTransfer(browser: self)
     private var themeObservation: Profile.Observation?
     private var reportedProfileProblem = false
     /// How the user learns that the profile is not saving normally. Called at most once per launch.
@@ -167,13 +170,25 @@ final class Browser: NSObject, NSApplicationDelegate {
     }
 
     /// Move a tab into a window of its own, keeping its page and history.
+    /// - Parameter frame: Where the window goes. Nil places it by the last one.
     @discardableResult
-    func moveToNewWindow(_ tab: BrowserTab) -> BrowserWindow? {
+    func moveToNewWindow(_ tab: BrowserTab, frame: NSRect? = nil) -> BrowserWindow? {
         guard let source = tab.host as? BrowserWindow else { return nil }
         let window = makeWindow()
         window.adopt(source.detach(tab), at: 0, select: true)
-        show(window)
+        show(window, frame: frame)
         return window
+    }
+
+    /// Move a tab into another window's strip, keeping its page and history, and bring that
+    /// window to the front with the tab selected. A window left without tabs closes.
+    /// - Parameters:
+    ///   - index: Where the tab ends in that strip.
+    ///   - group: The group of that strip it joins, if any.
+    func move(_ tab: BrowserTab, to window: BrowserWindow, at index: Int, joining group: GroupID? = nil) {
+        guard let source = tab.host as? BrowserWindow, source !== window else { return }
+        window.adopt(source.detach(tab), at: index, select: true, joining: group)
+        window.window?.makeKeyAndOrderFront(nil)
     }
 
     /// Show the settings page in the front window, opening a window when there is none.
@@ -251,11 +266,13 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     private func makeWindow() -> BrowserWindow {
         let window = BrowserWindow(browser: self, session: session, profile: profile)
+        tabTransfer.connect(window)
         windows.append(window)
         return window
     }
 
-    /// - Parameter frame: Where a restored window goes. Nil places a new window by the last one.
+    /// - Parameter frame: Where a restored or torn-off window goes. Nil places a new window by the
+    ///   last one.
     private func show(_ controller: BrowserWindow, frame: NSRect? = nil) {
         guard let window = controller.window else { return }
         if let frame {

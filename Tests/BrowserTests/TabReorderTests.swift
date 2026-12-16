@@ -90,8 +90,13 @@ extension ViewportTests {
                 try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 3, y: start.y)),
                 // Half a tab on, the tab has followed but its centre has not passed the midpoint.
                 try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + step / 2 - 1, y: start.y)),
-                // A whole place on, the third tab has made room.
-                try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + step, y: start.y + 60)),
+                // A whole place on, the third tab has made room. The pointer has strayed below the
+                // strip, by less than the strip is high, which is not far enough to leave it.
+                try press(
+                    .leftMouseDragged,
+                    in: strip,
+                    at: CGPoint(x: start.x + step, y: strip.bounds.maxY + strip.bounds.height - 1)
+                ),
                 // Far past the end the tab stops at the last place there is.
                 try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 4000, y: start.y)),
                 try press(.leftMouseUp, in: strip, at: CGPoint(x: start.x + 4000, y: start.y)),

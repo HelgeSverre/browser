@@ -202,6 +202,42 @@ extension ViewportTests {
         #expect(try savedWindows(in: directory).map(\.strip.tabs.count) == [2, 2])
     }
 
+    @Test func aTabMovedBetweenWindowsOrIntoOneOfItsOwnIsSavedWhereItNowIs() throws {
+        let directory = profileDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = launch(in: directory)
+        defer { quit(first) }
+        let source = try #require(first.windows.first)
+        let tabs = [try #require(source.selectedTab), source.openTab(), source.openTab()]
+        let target = first.openWindow()
+        let other = try #require(target.selectedTab)
+        func saved() throws -> [[TabID]] {
+            first.profile.flush()
+            return try savedWindows(in: directory).map { $0.strip.tabs.map(\.id) }
+        }
+        #expect(try saved() == [tabs.map(\.id), [other.id]])
+
+        // Both windows are saved as the move leaves them.
+        first.move(tabs[1], to: target, at: 0)
+        #expect(try saved() == [[tabs[0].id, tabs[2].id], [tabs[1].id, other.id]])
+
+        // A window torn off is saved with the frame it was given.
+        let area = NSScreen.screens.first?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = NSRect(x: area.minX + 60, y: area.minY + 40, width: 640, height: 620)
+        let own = try #require(first.moveToNewWindow(tabs[2], frame: frame))
+        #expect(own.window?.frame == frame)
+        #expect(try saved() == [[tabs[0].id], [tabs[1].id, other.id], [tabs[2].id]])
+        #expect(
+            try savedWindows(in: directory).last?.frame
+                == [frame.minX, frame.minY, 640, 620].map(Double.init)
+        )
+
+        // A window emptied by a move closes and is forgotten.
+        first.move(tabs[0], to: own, at: 1)
+        #expect(first.windows.count == 2 && source.tabs.isEmpty)
+        #expect(try saved() == [[tabs[1].id, other.id], [tabs[2].id, tabs[0].id]])
+    }
+
     @Test func closingTheLastTabLeavesASessionThatOpensOneStartTab() async throws {
         let directory = profileDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
