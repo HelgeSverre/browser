@@ -31,20 +31,20 @@ struct ViewportTests {
         viewport.moveFocus(.forward)
         await viewport.pageTasks?.value
         await viewport.drawing?.value
-        let event = try #require(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
-            isARepeat: false, keyCode: UInt16(kVK_Space)))
-        viewport.keyDown(with: event)
-        await viewport.pageTasks?.value
-        await viewport.drawing?.value
-        #expect(viewport.frameData?.request.scroll == 0)
-        #expect(viewport.frameData?.focusTargets.first?.rects.first?.width == 90)
-        let release = try #require(NSEvent.keyEvent(
-            with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
-            isARepeat: false, keyCode: UInt16(kVK_Space)))
-        viewport.keyUp(with: release)
+        func space(_ type: NSEvent.EventType, repeated: Bool = false) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
+                isARepeat: repeated, keyCode: UInt16(kVK_Space)))
+        }
+        for repeated in [false, true] {
+            viewport.keyDown(with: try space(.keyDown, repeated: repeated))
+            await viewport.pageTasks?.value
+            await viewport.drawing?.value
+            #expect(viewport.frameData?.request.scroll == 0)
+            #expect(viewport.frameData?.focusTargets.first?.rects.first?.width == 90)
+        }
+        viewport.keyUp(with: try space(.keyUp))
         await viewport.pageTasks?.value
         await viewport.drawing?.value
         #expect(viewport.frameData?.focusTargets.first?.rects.first?.width == 30)

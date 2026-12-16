@@ -29,7 +29,7 @@ final class DocumentInteraction {
     private var elements: [ObjectIdentifier: Node]?
     private var hovered: [Node] = []
     private var press: (path: [Node], button: Int)?
-    private var keyboardPress: Node?
+    private var keyboardPress: [Node] = []
     private var pendingChanges: UserActionState = []
 
     init(document: Node) {
@@ -72,7 +72,7 @@ final class DocumentInteraction {
         var result = Result()
         switch action {
         case .focus(let id):
-            releaseKeyboardPress(into: &result)
+            releaseKeyboardPress()
             if let id {
                 focus.keyboardDidPress()
                 if let target = element(id) { focus.focus(target, visible: true) }
@@ -88,8 +88,8 @@ final class DocumentInteraction {
             let event = DOMEvent(type: down ? "keydown" : "keyup", bubbles: true, cancelable: true)
             event.keyboard = details
             result.canceled = try !target.dispatchEvent(event)
-            let pressed = keyboardPress
-            if !down, details.code == "Space" { releaseKeyboardPress(into: &result) }
+            let pressed = keyboardPress.first
+            if !down, details.code == "Space" { releaseKeyboardPress() }
             guard !result.canceled else { break }
             try activateFromKeyboard(details, down: down, target: focused, pressed: pressed, into: &result)
         case let .pointer(phase, id, focusID, mouse):
@@ -105,7 +105,7 @@ final class DocumentInteraction {
             case .boundary:
                 break
             case .down:
-                releaseKeyboardPress(into: &result)
+                releaseKeyboardPress()
                 releasePress()
                 press = (path, mouse.button)
                 if mouse.button == 0 {
@@ -156,71 +156,68 @@ final class DocumentInteraction {
         press = nil
     }
 
-    private func releaseKeyboardPress(into result: inout Result) {
-        guard let keyboardPress else { return }
-        set(.active, from: keyboardPress.elementAncestors, to: [])
-        self.keyboardPress = nil
-        result.changes.insert(.active)
+    private func releaseKeyboardPress() {
+        guard !keyboardPress.isEmpty else { return }
+        set(.active, from: keyboardPress, to: [])
+        keyboardPress = []
+        pendingChanges.insert(.active)
     }
 
     private func focusDidChange() {
-        guard let keyboardPress, focus.focused !== keyboardPress else { return }
-        set(.active, from: keyboardPress.elementAncestors, to: [])
-        self.keyboardPress = nil
-        pendingChanges.insert(.active)
+        if focus.focused !== keyboardPress.first { releaseKeyboardPress() }
+    }
+
+    private enum ActivationKey {
+        case enter, space
+
+        init?(_ code: String) {
+            switch code {
+            case "Enter", "NumpadEnter": self = .enter
+            case "Space": self = .space
+            default: return nil
+            }
+        }
+
+        func activates(_ node: Node) -> Bool {
+            switch node.tag {
+            case "a": return self == .enter && node["href"] != nil
+            case "button": return true
+            case "input":
+                switch node["type"]?.lowercased() ?? "text" {
+                case "button", "submit", "reset", "image": return true
+                case "checkbox", "radio": return self == .space
+                default: return false
+                }
+            default: return false
+            }
+        }
     }
 
     private func activateFromKeyboard(
         _ details: KeyboardEventDetails, down: Bool, target: Node?, pressed: Node?, into result: inout Result
     ) throws {
-        guard !details.modifiers.metaKey, !details.modifiers.ctrlKey, !details.modifiers.altKey else { return }
-        switch details.code {
-        case "Enter", "NumpadEnter":
-            guard down, !details.isRepeat, let target, focus.focused === target,
-                  keyboardActivation(for: target, key: .enter) != nil
-            else { return }
-            result.handledKeyboardActivation = true
-            result.link = try activate(target, mouse: keyboardMouse(for: details))
-        case "Space":
-            if down {
-                guard !details.isRepeat, let target, focus.focused === target,
-                      keyboardActivation(for: target, key: .space) != nil
-                else { return }
-                result.handledKeyboardActivation = true
-                keyboardPress = target
-                set(.active, from: [], to: target.elementAncestors)
-                result.changes.insert(.active)
-            } else if let target, pressed === target, focus.focused === target,
-                      keyboardActivation(for: target, key: .space) != nil {
-                result.handledKeyboardActivation = true
-                result.link = try activate(target, mouse: keyboardMouse(for: details))
-            }
-        default:
+        guard !details.modifiers.metaKey, !details.modifiers.ctrlKey, !details.modifiers.altKey,
+            let key = ActivationKey(details.code), let target, focus.focused === target,
+            !target.excludedFromInteraction, key.activates(target)
+        else { return }
+        let path = target.elementAncestors
+        guard path.last?.parent === document else { return }
+        result.handledKeyboardActivation = true
+        // Repeated Space keydowns must not fall through to page scrolling.
+        guard !details.isRepeat else { return }
+        switch (key, down) {
+        case (.space, true):
+            set(.active, from: keyboardPress, to: path)
+            keyboardPress = path
+            result.changes.insert(.active)
             return
+        case (.space, false): guard pressed === target else { return }
+        case (.enter, true): break
+        case (.enter, false): return
         }
-    }
-
-    private func keyboardMouse(for details: KeyboardEventDetails) -> MouseEventDetails {
         var mouse = MouseEventDetails()
         mouse.modifiers = details.modifiers
-        return mouse
-    }
-
-    private enum KeyboardActivation: Equatable { case enter, space }
-
-    private func keyboardActivation(for node: Node, key: KeyboardActivation) -> KeyboardActivation? {
-        guard !node.excludedFromInteraction, node.elementAncestors.last?.parent === document else { return nil }
-        switch node.tag {
-        case "a": return node["href"] == nil || key != .enter ? nil : key
-        case "button": return key
-        case "input":
-            switch node["type"]?.lowercased() ?? "text" {
-            case "button", "submit", "reset", "image": return key
-            case "checkbox", "radio": return key == .space ? key : nil
-            default: return nil
-            }
-        default: return nil
-        }
+        result.link = try activate(target, mouse: mouse)
     }
 
     private func set(_ state: UserActionState, from old: [Node], to new: [Node]) {

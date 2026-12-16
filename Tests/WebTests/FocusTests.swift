@@ -132,11 +132,6 @@ import Testing
         let unrelatedKeyUp = try interaction.handle(.key(KeyboardEventDetails(key: "ArrowDown", code: "ArrowDown"), down: false))
         #expect(!unrelatedKeyUp.changes.contains(.active))
         #expect(button.userActionState.contains(.active))
-        var repeatedSpace = space
-        repeatedSpace.isRepeat = true
-        let repeated = try interaction.handle(.key(repeatedSpace, down: true))
-        #expect(!repeated.handledKeyboardActivation)
-        #expect(button.userActionState.contains(.active))
         let up = try interaction.handle(.key(space, down: false))
         #expect(!button.userActionState.contains(.active))
         #expect(clicks == ["button"])
@@ -193,9 +188,12 @@ import Testing
         _ = try interaction.handle(.key(space, down: true))
         #expect(!button.userActionState.contains(.active))
         #expect(button.removeAttribute("disabled"))
-        #expect(body.remove(button))
         _ = try interaction.handle(.key(space, down: true))
+        #expect(body.userActionState.contains(.active))
+        #expect(body.remove(button))
+        interaction.reconcile()
         #expect(!button.userActionState.contains(.active))
+        #expect(!body.userActionState.contains(.active))
         #expect(body.append(button))
     }
 }
