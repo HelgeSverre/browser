@@ -148,6 +148,16 @@ final class BookmarksPanel: NSView {
     var onContextMenu: (BookmarkID?, NSEvent) -> Void = { _, _ in }
     /// The event that is activating a row. Command held then asks for a new tab.
     var currentEvent: () -> NSEvent? = { NSApp.currentEvent }
+    /// A row was dragged and dropped at a place of the tree.
+    var onDrop: (BookmarkID, BookmarkDrop.Target) -> Void = { _, _ in }
+    /// Where a followed press on a row reads what comes next. Tests supply their own.
+    lazy var nextPointerEvent: () -> NSEvent? = { [weak self] in
+        self?.window?.nextEvent(matching: BookmarkDrag.events)
+    }
+    /// Waits before a closed folder that a piece is held on opens. Tests supply their own.
+    var scheduler: any DelayScheduler = RunLoopScheduler()
+    /// How long a piece is held on a closed folder before the folder opens.
+    static let expandDelay: TimeInterval = 0.6
 
     let heading = Label("Bookmarks", style: .labelStrong, tone: .tertiary)
     let addFolder = IconButton(.plus, label: "New Folder", size: .small)
@@ -159,6 +169,18 @@ final class BookmarksPanel: NSView {
     private let scroller = NSScrollView()
     private let rows = Rows()
     private let rule = Separator(.vertical)
+    /// Shows where a dragged piece would land.
+    let dropIndicator = BookmarkDropIndicator()
+    /// The row being dragged.
+    private(set) var dragged: BookmarkID?
+    /// Where a release now would put the piece held over the panel.
+    private(set) var dropTarget: BookmarkDrop.Target? {
+        didSet { if dropTarget != oldValue { needsLayout = true } }
+    }
+    /// Where the piece is held, in the panel's coordinates, and the bookmark it is.
+    private var held: (point: NSPoint, dragging: BookmarkID?)?
+    /// The closed folder the piece is held on, and the wait before it opens.
+    private var opening: (folder: BookmarkID, work: DelayedWork)?
 
     init(bookmarks store: Store<BookmarkTree>) {
         self.store = store
@@ -318,14 +340,146 @@ final class BookmarksPanel: NSView {
             width: room,
             height: empty.height(forWidth: room)
         )
+        placeDropIndicator()
     }
 
     // MARK: Pointer and keys
 
-    /// A press on empty panel gives the keyboard to the tree. It must not reach the window's
-    /// content, which would drag the window.
+    /// Presses on the tree come to the panel, which follows them to their release: a press that
+    /// travels becomes a drag. The tree still tracks the pointer for its hover look.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === tree ? self : hit
+    }
+
+    /// The wheel over the tree comes here with its presses, and still scrolls the rows.
+    override func scrollWheel(with event: NSEvent) {
+        scroller.scrollWheel(with: event)
+    }
+
+    /// A press gives the keyboard to the tree. On a row it is the tree's own press when it is
+    /// released where it went down, and a drag of the row once the pointer has travelled. It must
+    /// not reach the window's content, which would drag the window.
     override func mouseDown(with event: NSEvent) {
         if !scroller.isHidden { window?.makeFirstResponder(tree) }
+        guard let id = bookmark(at: convert(event.locationInWindow, from: nil)) else { return }
+        let release = BookmarkDrag.follow(
+            event,
+            next: nextPointerEvent,
+            begin: { [self] in
+                // The roots stay where they are.
+                guard store.value.parent(of: id) != nil else { return false }
+                dragged = id
+                tree.selectedID = AnyHashable(id)
+                return true
+            },
+            move: { [self] in
+                tree.autoscroll(with: $0)
+                indicateDrop(at: convert($0.locationInWindow, from: nil), dragging: id)
+            },
+            end: { [self] drops in
+                let target = dropTarget
+                dragged = nil
+                indicateDrop(at: nil)
+                if drops, let target { onDrop(id, target) }
+            }
+        )
+        guard let release else { return }
+        tree.mouseDown(with: event)
+        tree.mouseUp(with: release)
+    }
+
+    // MARK: Drops
+
+    /// The rows shown now, as the drop rules read them.
+    var dropRows: [BookmarkDrop.Row] {
+        let open = tree.expanded
+        return tree.rows.compactMap { row in
+            (row.node.id.base as? BookmarkID).map {
+                BookmarkDrop.Row(id: $0, depth: row.depth, isOpen: open.contains(row.node.id))
+            }
+        }
+    }
+
+    /// A point of the panel as the drop rules measure it: from the tree's leading edge and down
+    /// from its top.
+    func dropPoint(at point: NSPoint) -> CGPoint {
+        let inTree = tree.convert(point, from: self)
+        return CGPoint(x: inTree.x, y: tree.bounds.height - inTree.y)
+    }
+
+    /// Shows where a piece held at a point of the panel would land, and returns that place. Nil,
+    /// and nothing shown, for no point, a point off the rows and a place the piece cannot go. A
+    /// closed folder the piece stays on opens after a short wait.
+    ///
+    /// - Parameter dragging: The bookmark that is moved, or nil for a link that is new to the tree.
+    @discardableResult
+    func indicateDrop(at point: NSPoint?, dragging: BookmarkID? = nil) -> BookmarkDrop.Target? {
+        layoutSubtreeIfNeeded()
+        // With no bookmarks there are no rows, and the whole panel takes the piece.
+        let area = scroller.isHidden ? bounds : scroller.frame
+        if let point, area.contains(point) {
+            held = (point, dragging)
+            dropTarget = BookmarkDrop.target(
+                at: dropPoint(at: point),
+                in: dropRows,
+                dragging: dragging,
+                tree: store.value
+            )
+        } else {
+            held = nil
+            dropTarget = nil
+        }
+        openFolderHeldOn()
+        layoutSubtreeIfNeeded()
+        return dropTarget
+    }
+
+    /// Starts the wait for the closed folder the piece is held on, and drops the wait for any other.
+    private func openFolderHeldOn() {
+        var folder: BookmarkID?
+        if case .folder(let id) = dropTarget?.mark, !expanded.contains(id), shown.contains(id) { folder = id }
+        guard folder != opening?.folder else { return }
+        opening?.work.cancel()
+        opening = nil
+        guard let folder else { return }
+        let work = scheduler.schedule(after: Self.expandDelay) { [weak self] in
+            guard let self, opening?.folder == folder else { return }
+            opening = nil
+            expand(folder)
+            // The rows have moved under the pointer.
+            if let held { indicateDrop(at: held.point, dragging: held.dragging) }
+        }
+        opening = (folder, work)
+    }
+
+    /// The mark shows where the piece would go: a line in the space between two rows, starting at
+    /// the level it would be at, or a frame around the folder's row that takes it.
+    private func placeDropIndicator() {
+        guard let target = dropTarget else { return dropIndicator.hide() }
+        if scroller.isHidden {
+            let frame = empty.frame.insetBy(dx: -BookmarksPanelLayout.inset, dy: -BookmarksPanelLayout.inset)
+            dropIndicator.show(.frame(radius: TreeViewStyle.radius), at: frame, in: self)
+            return
+        }
+        switch target.mark {
+        case .line(let y, let depth):
+            let width = BookmarkDropIndicator.lineWidth
+            let x = TreeViewStyle.markX(depth: depth)
+            // The space above the first row is outside the tree, so the line stays inside it.
+            let top = min(max(0, y - width / 2), rows.bounds.height - width)
+            let frame = NSRect(x: x, y: top, width: max(0, tree.bounds.width - x), height: width)
+            dropIndicator.show(.line, at: frame, in: rows)
+        case .folder(let id):
+            guard let index = shown.firstIndex(of: id) else { return dropIndicator.hide() }
+            let frame = NSRect(
+                x: 0,
+                y: CGFloat(index) * BookmarkDrop.rowStep,
+                width: tree.bounds.width,
+                height: TreeViewStyle.rowHeight
+            )
+            dropIndicator.show(.frame(radius: TreeViewStyle.radius), at: frame, in: rows)
+        }
     }
 
     /// A right click or a control-click, which the window hands here from the tree too.
