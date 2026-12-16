@@ -137,7 +137,16 @@ package final class JSModuleGraph {
                 return try resolved(name, from: target, depth: depth + 1)
             }
         }
-        return nil
+        var candidate: (scope: JSScope, name: String)?
+        for case .all(let request) in record.exports {
+            let target = try link(resolve(identity, request), depth: depth + 1)
+            guard let found = try resolved(name, from: target, depth: depth + 1) else { continue }
+            if let candidate, candidate.scope !== found.scope || candidate.name != found.name {
+                throw JSError.syntax("ambiguous module export '\(name)'")
+            }
+            candidate = found
+        }
+        return candidate
     }
 
     private func namespace(for record: JSModuleRecord) throws -> JSObject {

@@ -123,6 +123,13 @@ struct LanguageSemanticsTests {
         { _, request in request }
         #expect(try namespaceGraph.evaluate("entry").description == "2")
 
+        let relay = try record("export { value as relayed } from 'shared'; export * from 'shared';")
+        let relayEntry = try record("import { relayed, value } from 'relay'; relayed + value")
+        let relayGraph = try context.makeModuleGraph(
+            records: ["shared": shared, "relay": relay, "entry": relayEntry]
+        ) { _, request in request }
+        #expect(try relayGraph.evaluate("entry").description == "4")
+
         let missing = try record("import { absent } from 'shared'; absent")
         let missingGraph = try context.makeModuleGraph(records: ["shared": shared, "missing": missing]) {
             _,
