@@ -465,7 +465,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/block-scope/shadowing` | 15 | 30 | 0 | 0 |
 | `language/block-scope/syntax/for-in` | 8 | 16 | 0 | 0 |
 | `language/block-scope/syntax/function-declarations` | 7 | 12 | 0 | 0 |
-| `language/block-scope/syntax/redeclaration` | 95 | 114 | 72 | 3 |
+| `language/block-scope/syntax/redeclaration` | 95 | 117 | 72 | 0 |
 | `language/block-scope/syntax/redeclaration-global` | 3 | 6 | 0 | 0 |
 | `language/comments` | 23 | 42 | 0 | 4 |
 | `language/comments/hashbang` | 29 | 32 | 1 | 2 |
@@ -717,14 +717,14 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/function/early-errors` | 4 | 8 | 0 | 0 |
 | `language/statements/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/statements/function/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
-| `language/statements/if` | 69 | 103 | 18 | 4 |
-| `language/statements/labeled` | 24 | 29 | 9 | 1 |
+| `language/statements/if` | 69 | 107 | 18 | 0 |
+| `language/statements/labeled` | 24 | 30 | 9 | 0 |
 | `language/statements/let` | 21 | 39 | 2 | 0 |
 | `language/statements/let/dstr` | 93 | 158 | 28 | 0 |
 | `language/statements/let/syntax` | 31 | 58 | 2 | 0 |
 | `language/statements/return` | 16 | 30 | 1 | 0 |
 | `language/statements/switch` | 47 | 82 | 3 | 4 |
-| `language/statements/switch/syntax/redeclaration` | 64 | 68 | 56 | 3 |
+| `language/statements/switch/syntax/redeclaration` | 64 | 71 | 56 | 0 |
 | `language/statements/throw` | 14 | 28 | 0 | 0 |
 | `language/statements/try` | 108 | 199 | 3 | 0 |
 | `language/statements/try/dstr` | 93 | 158 | 28 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 47893 | 14367 | 700 |
+| **Total** | 32537 | 47904 | 14367 | 689 |
 
 ## Skipped
 
@@ -790,6 +790,6 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | exception: ReferenceError | 42 |
 | exception: SyntaxError | 20 |
 | syntax-error | 20 |
-| missing-early-error | 13 |
 | exception: TypeError | 4 |
 | async-failure | 2 |
+| missing-early-error | 2 |

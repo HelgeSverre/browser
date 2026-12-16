@@ -224,9 +224,6 @@ built-ins/parseFloat/S15.1.2.3_A6.js	sloppy	limit
 built-ins/parseFloat/S15.1.2.3_A6.js	strict	limit
 built-ins/parseInt/S15.1.2.2_A8.js	sloppy	limit
 built-ins/parseInt/S15.1.2.2_A8.js	strict	limit
-language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-async-function.js	sloppy	missing-early-error
-language/block-scope/syntax/redeclaration/async-function-name-redeclaration-attempt-with-function.js	sloppy	missing-early-error
-language/block-scope/syntax/redeclaration/function-name-redeclaration-attempt-with-async-function.js	sloppy	missing-early-error
 language/comments/S7.4_A5.js	sloppy	limit
 language/comments/S7.4_A5.js	strict	limit
 language/comments/S7.4_A6.js	sloppy	limit
@@ -688,15 +685,7 @@ language/statements/class/syntax/class-declaration-computed-method-generator-def
 language/statements/class/syntax/class-declaration-computed-method-generator-definition.js	strict	unsupported-syntax
 language/statements/function/S13.2.1_A1_T1.js	sloppy	limit
 language/statements/function/S13.2.1_A1_T1.js	strict	limit
-language/statements/if/if-async-fun-else-async-fun.js	sloppy	missing-early-error
-language/statements/if/if-async-fun-else-stmt.js	sloppy	missing-early-error
-language/statements/if/if-async-fun-no-else.js	sloppy	missing-early-error
-language/statements/if/if-stmt-else-async-fun.js	sloppy	missing-early-error
-language/statements/labeled/decl-async-function.js	sloppy	missing-early-error
 language/statements/switch/scope-lex-async-generator.js	sloppy	unsupported-syntax
 language/statements/switch/scope-lex-async-generator.js	strict	unsupported-syntax
 language/statements/switch/scope-lex-generator.js	sloppy	unsupported-syntax
 language/statements/switch/scope-lex-generator.js	strict	unsupported-syntax
-language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-async-function.js	sloppy	missing-early-error
-language/statements/switch/syntax/redeclaration/async-function-name-redeclaration-attempt-with-function.js	sloppy	missing-early-error
-language/statements/switch/syntax/redeclaration/function-name-redeclaration-attempt-with-async-function.js	sloppy	missing-early-error
