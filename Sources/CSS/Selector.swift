@@ -159,6 +159,8 @@ struct Selector: Sendable {
 private struct Compound: Sendable {
     let relation: Character
     var type: String?
+    /// `|name` is syntactically valid, but the DOM model has no null namespace.
+    var requiresNullNamespace = false
     var id: String?
     var classes = [String]()
     var conditions = [Condition]()
@@ -173,6 +175,7 @@ private struct Compound: Sendable {
 
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
         guard !node.tag.hasPrefix("#") else { return false }
+        guard !requiresNullNamespace else { return false }
         if let type, type != node.tag { return false }
         if let id, id != node["id"] { return false }
         if !classes.isEmpty {
@@ -280,9 +283,8 @@ private struct SelectorParser {
             guard parts.count < 64 else { return [] }
             let start = index
             var part = Compound(relation: relation)
-            if !take("*"), let name = identifier() {
-                part.type = name.lowercased()
-                part.specificity += 1
+            if !parseTypeSelector(into: &part) {
+                return []
             }
             while let char = next, ".#[:".contains(char) {
                 guard pseudoElement == nil else { return [] }
@@ -407,10 +409,39 @@ private struct SelectorParser {
         while next?.isWhitespace == true { index += 1 }
     }
 
+    /// Parses the optional type selector, including the namespace forms which
+    /// do not need a namespace binding (`*|name` and `|name`). A named prefix
+    /// needs a stylesheet namespace mapping, which this selector model does
+    /// not currently represent, so it invalidates the containing selector.
+    private mutating func parseTypeSelector(into part: inout Compound) -> Bool {
+        if take("|") {
+            part.requiresNullNamespace = true
+            return parseTypeName(into: &part)
+        }
+        if take("*") {
+            if take("|") { return parseTypeName(into: &part) }
+            return true
+        }
+        guard let name = identifier() else { return true }
+        if take("|") { return false }
+        part.type = name.lowercased()
+        part.specificity += 1
+        return true
+    }
+
+    private mutating func parseTypeName(into part: inout Compound) -> Bool {
+        if take("*") { return true }
+        guard let name = identifier() else { return false }
+        part.type = name.lowercased()
+        part.specificity += 1
+        return true
+    }
+
     private mutating func identifier() -> String? {
+        guard startsIdentifier() else { return nil }
         var name = ""
         while let c = next {
-            if c == "\\", index + 1 < input.count {
+            if c == "\\" {
                 index += 1
                 var value: UInt32 = 0
                 let start = index
@@ -421,6 +452,11 @@ private struct SelectorParser {
                 if index > start {
                     if next?.isWhitespace == true { index += 1 }
                     name.unicodeScalars.append(Unicode.Scalar(value) ?? "\u{fffd}")
+                } else if index == input.count {
+                    // A trailing escape is a valid escaped EOF. CSS Syntax
+                    // replaces it for tokenization, while selector matching
+                    // still simply sees a name that cannot match ordinary IDs.
+                    name.unicodeScalars.append("\u{fffd}")
                 } else {
                     name.append(input[index])
                     index += 1
@@ -435,11 +471,27 @@ private struct SelectorParser {
         return name.isEmpty ? nil : name
     }
 
+    private func startsIdentifier() -> Bool {
+        guard let first = next else { return false }
+        if first == "\\" { return true }
+        if first == "-" {
+            guard index + 1 < input.count else { return false }
+            let following = input[index + 1]
+            return following == "-" || isIdentifierStart(following)
+        }
+        return isIdentifierStart(first)
+    }
+
+    private func isIdentifierStart(_ character: Character) -> Bool {
+        character == "_" || character == "\\" || character.isLetter || !character.isASCII
+    }
+
     private mutating func attribute() -> Condition? {
         skipWhitespace()
         guard let name = identifier()?.lowercased() else { return nil }
         skipWhitespace()
         if take("]") { return .attribute(name, "", "", insensitive: false) }
+        if next == nil { return .attribute(name, "", "", insensitive: false) }
         var operation = ""
         if let op = next, "~|^$*".contains(op) {
             operation.append(op)
@@ -465,7 +517,10 @@ private struct SelectorParser {
         let insensitive = take("i") || take("I")
         if !insensitive { _ = take("s") || take("S") }
         skipWhitespace()
-        guard take("]") else { return nil }
+        // CSS Syntax represents an unclosed simple block as a block ending at
+        // EOF. The selector grammar only consumes its contents, so this is a
+        // valid attribute selector when every inner token was valid.
+        guard take("]") || next == nil else { return nil }
         return .attribute(name, operation, insensitive ? value.lowercased() : value, insensitive: insensitive)
     }
 
@@ -488,7 +543,10 @@ private struct SelectorParser {
             if char == ")" { parens -= 1 }
             if parens == 0 { return String(input[start..<(index - 1)]) }
         }
-        return nil
+        // As above, an open parenthesis reaches EOF as an unclosed block.
+        // Do not accept an unterminated string because that is not a complete
+        // component value within the block.
+        return quote == nil ? String(input[start..<index]) : nil
     }
 
     private func nth(_ name: String, expression: String) -> Condition? {
