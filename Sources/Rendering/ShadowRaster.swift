@@ -55,34 +55,13 @@ struct ShadowRaster {
 
     /// Premultiplied source-over with an 8-bit fixed-point destination weight.
     /// The bitmap and Metal paths use identical integer rounding for masks.
-    func composite(into context: CGContext) -> Bool {
-        guard let storage = context.data, bounds.minX >= 0, bounds.minY >= 0,
-            bounds.maxX <= Double(context.width), bounds.maxY <= Double(context.height)
-        else { return false }
-        context.flush()
-        let pitch = context.bytesPerRow / MemoryLayout<SIMD4<UInt8>>.stride
-        let pixels = UnsafeMutableRawBufferPointer(
-            start: storage,
-            count: context.bytesPerRow * context.height
-        )
-        let start = Int(bounds.minY) * pitch + Int(bounds.minX)
-        pixels.withMemoryRebound(to: SIMD4<UInt8>.self) { pixels in
-            raster.pixels.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-                let source = bytes.bindMemory(to: SIMD4<UInt8>.self)
-                for row in 0..<raster.height {
-                    for column in 0..<raster.width {
-                        let src = source[row * raster.width + column]
-                        guard src.w != 0 else { continue }
-                        let index = start + row * pitch + column
-                        let dest = SIMD4<UInt16>(truncatingIfNeeded: pixels[index])
-                        let weight = UInt16(256) - UInt16(src.w)
-                        let background = (dest &* weight) &>> 8
-                        pixels[index] = src &+ SIMD4<UInt8>(truncatingIfNeeded: background)
-                    }
-                }
-            }
+    func composite(into context: CGContext, origin: CGPoint) -> Bool {
+        let position = CGPoint(x: bounds.minX - origin.x, y: bounds.minY - origin.y)
+        return raster.composite(into: context, at: position) { source, destination in
+            let weight = UInt16(256) - UInt16(source.w)
+            let background = (SIMD4<UInt16>(truncatingIfNeeded: destination) &* weight) &>> 8
+            return source &+ SIMD4<UInt8>(truncatingIfNeeded: background)
         }
-        return true
     }
 
     private static func mask(_ shape: CGRect, radius: Double, in bounds: CGRect) throws -> [UInt8] {

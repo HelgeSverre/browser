@@ -106,7 +106,7 @@ private func parseRGB(_ body: String) -> Color? {
 private func parseHSL(_ body: String) -> Color? {
     let parts = splitColorArguments(body)
     guard parts.count == 3 || parts.count == 4,
-        let hue = cssAngle(parts[0]), let saturation = unitInterval(parts[1]),
+        let hue = cssAngle(parts[0], allowingUnitless: true), let saturation = unitInterval(parts[1]),
         let lightness = unitInterval(parts[2])
     else { return nil }
     let alpha = parts.count == 4 ? normalizedComponent(parts[3]) : 1
@@ -129,7 +129,8 @@ private func parseHSL(_ body: String) -> Color? {
 private func parseHWB(_ body: String) -> Color? {
     let parts = splitColorArguments(body)
     guard parts.count == 3 || parts.count == 4,
-        let hue = cssAngle(parts[0]), let white = unitInterval(parts[1]), let black = unitInterval(parts[2])
+        let hue = cssAngle(parts[0], allowingUnitless: true), let white = unitInterval(parts[1]),
+        let black = unitInterval(parts[2])
     else { return nil }
     let alpha = parts.count == 4 ? normalizedComponent(parts[3]) : 1
     guard let alpha else { return nil }
@@ -184,19 +185,6 @@ func normalizedComponent(_ text: String) -> Double? {
 private func unitInterval(_ text: String) -> Double? {
     guard text.hasSuffix("%"), let value = Double(text.dropLast()) else { return nil }
     return clamp(value / 100)
-}
-func cssAngle(_ text: String) -> Double? {
-    let lower = text.lowercased()
-    let multipliers: [(String, Double)] = [("deg", 1), ("grad", 0.9), ("turn", 360), ("rad", 180 / .pi)]
-    let degrees: Double?
-    if let unit = multipliers.first(where: { lower.hasSuffix($0.0) }) {
-        degrees = Double(lower.dropLast(unit.0.count)).map { $0 * unit.1 }
-    } else {
-        degrees = Double(lower)
-    }
-    guard let degrees, degrees.isFinite else { return nil }
-    let result = degrees.truncatingRemainder(dividingBy: 360)
-    return result < 0 ? result + 360 : result
 }
 private func clamp(_ value: Double) -> Double { min(1, max(0, value)) }
 

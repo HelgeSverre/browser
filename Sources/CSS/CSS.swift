@@ -694,6 +694,14 @@ private struct CSSParser {
             ]
         }
         switch name {
+        case "filter":
+            let lower = value.lowercased()
+            guard
+                lower.contains("var(")
+                    || ["inherit", "initial", "unset", "revert", "revert-layer"].contains(lower)
+                    || CSSColorFilter.parse(value) != nil
+            else { return [] }
+            return [declaration(name, value)]
         case "outline":
             if value.lowercased().contains("var(") {
                 return ["outline-width", "outline-style", "outline-color"].map {

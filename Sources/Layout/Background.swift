@@ -167,9 +167,7 @@ extension Gradient {
             }
         } else if layer.contains("linear-gradient(") {
             var axis = SIMD2<Double>(0, 1)
-            if let head = parts.first, let degrees = cssAngle(head),
-                degrees == 0 || head.last?.isLetter == true
-            {
+            if let head = parts.first, let degrees = cssAngle(head) {
                 let angle = degrees * .pi / 180
                 axis = SIMD2(sin(angle), -cos(angle))
                 parts.removeFirst()

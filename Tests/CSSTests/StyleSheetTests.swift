@@ -4,6 +4,14 @@ import Testing
 
 @Suite("CSS cascade")
 struct StyleSheetTests {
+    @Test func invalidFilterListsLeaveThePreviousDeclarationInTheCascade() {
+        let sheet = StyleSheet(
+            "p { filter: contrast(2); filter: invert(.25) opacity(-5%) }",
+            viewportWidth: 320
+        )
+        #expect(sheet.style(for: Node(tag: "p"))["filter"] == "contrast(2)")
+    }
+
     @Test("selectors cascade by origin order, specificity and inline declarations")
     func cascadePrecedence() {
         let root = Node(tag: "body", attributes: ["class": "theme"])

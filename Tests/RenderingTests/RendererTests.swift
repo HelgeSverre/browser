@@ -279,6 +279,23 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testFilteredAlphaRoundsAfterBlendingWithTheBackdrop() throws {
+        let list = LayoutEngine.render(
+            HTMLParser.parse("<div></div>"),
+            css: """
+                body { margin:0; background:white }
+                div { margin-left:1px; width:2px; height:1px; background:#204080; filter:opacity(50%) }
+                """,
+            viewport: CGSize(width: 4, height: 2)
+        ).displayList
+        let image = try SoftwareRenderer.render(list)
+        XCTAssertEqual(pixel(image, x: 1, y: 0), [144, 160, 192, 255])
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try MetalRenderer().render(list)
+            XCTAssertEqual(pixel(metal, x: 1, y: 0), [144, 160, 192, 255])
+        }
+    }
+
     func testGroupOpacityPreservesSpacedGlyphInk() throws {
         func render(opacity: Double) throws -> [UInt8] {
             let document = HTMLParser.parse("<div>H\u{00a0}H</div>")

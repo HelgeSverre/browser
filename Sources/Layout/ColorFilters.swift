@@ -1,149 +1,20 @@
-import Foundation
+import CSS
 import simd
 
-/// Parses pointwise filter functions into premultiplied sRGB color transforms.
+/// Convert CSS filter functions to ordered transforms on premultiplied sRGB pixels.
 func colorFilters(_ source: String) -> [simd_float4x4]? {
-    let input = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard !input.isEmpty, input.utf8.count <= 65_536 else { return nil }
-    if input == "none" { return [] }
-
-    var scanner = FilterScanner(input)
-    var transforms: [simd_float4x4] = []
-    while let function = scanner.next() {
-        guard transforms.count < 32, let transform = filterTransform(function) else { return nil }
-        transforms.append(transform)
-    }
-    return scanner.isValid && !transforms.isEmpty ? transforms : nil
-}
-
-private struct FilterFunction {
-    let name: String
-    let argument: String
-}
-
-private struct FilterScanner {
-    private let input: String
-    private var index: String.Index
-    private(set) var isValid = true
-
-    init(_ input: String) {
-        self.input = input
-        index = input.startIndex
-    }
-
-    mutating func next() -> FilterFunction? {
-        skipWhitespace()
-        guard index < input.endIndex else { return nil }
-        let nameStart = index
-        while index < input.endIndex, input[index].isLetter || input[index] == "-" {
-            index = input.index(after: index)
+    CSSColorFilter.parse(source)?.map { filter in
+        switch filter {
+        case .brightness(let amount): brightness(amount)
+        case .contrast(let amount): contrast(amount)
+        case .grayscale(let amount): grayscale(amount)
+        case .hueRotate(let degrees): hueRotate(degrees)
+        case .invert(let amount): invert(amount)
+        case .opacity(let amount): opacity(amount)
+        case .saturate(let amount): saturate(amount)
+        case .sepia(let amount): sepia(amount)
         }
-        guard nameStart < index, index < input.endIndex, input[index] == "(" else {
-            isValid = false
-            return nil
-        }
-        let name = String(input[nameStart..<index])
-        index = input.index(after: index)
-        let argumentStart = index
-        var depth = 1
-        while index < input.endIndex, depth > 0 {
-            switch input[index] {
-            case "(": depth += 1
-            case ")": depth -= 1
-            default: break
-            }
-            index = input.index(after: index)
-        }
-        guard depth == 0 else {
-            isValid = false
-            return nil
-        }
-        let closing = input.index(before: index)
-        return FilterFunction(
-            name: name,
-            argument: String(input[argumentStart..<closing]).trimmingCharacters(in: .whitespacesAndNewlines)
-        )
     }
-
-    private mutating func skipWhitespace() {
-        while index < input.endIndex, input[index].isWhitespace { index = input.index(after: index) }
-    }
-}
-
-private func filterTransform(_ function: FilterFunction) -> simd_float4x4? {
-    let transform: simd_float4x4?
-    switch function.name {
-    case "brightness": transform = filterAmount(function.argument, default: 1).map(brightness)
-    case "contrast": transform = filterAmount(function.argument, default: 1).map(contrast)
-    case "grayscale": transform = filterAmount(function.argument, default: 1, maximum: 1).map(grayscale)
-    case "hue-rotate":
-        transform = (function.argument.isEmpty ? 0 : filterAngle(function.argument)).map(hueRotate)
-    case "invert": transform = filterAmount(function.argument, default: 1, maximum: 1).map(invert)
-    case "opacity": transform = filterAmount(function.argument, default: 1, maximum: 1).map(opacity)
-    case "saturate": transform = filterAmount(function.argument, default: 1).map(saturate)
-    case "sepia": transform = filterAmount(function.argument, default: 1, maximum: 1).map(sepia)
-    default: return nil
-    }
-    guard let transform, matrixIsFinite(transform) else { return nil }
-    return transform
-}
-
-private func matrixIsFinite(_ matrix: simd_float4x4) -> Bool {
-    (0..<4).allSatisfy {
-        let column = matrix[$0]
-        return column.x.isFinite && column.y.isFinite && column.z.isFinite && column.w.isFinite
-    }
-}
-
-private func filterAmount(_ text: String, default fallback: Float, maximum: Float? = nil) -> Float? {
-    if text.isEmpty { return fallback }
-    let percentage = text.hasSuffix("%")
-    guard let value = cssNumber(percentage ? String(text.dropLast()) : text), value >= 0 else { return nil }
-    let amount = percentage ? value / 100 : value
-    guard amount.isFinite else { return nil }
-    return maximum.map { min(amount, $0) } ?? amount
-}
-
-private func cssNumber(_ text: String) -> Float? {
-    let characters = Array(text.utf8)
-    guard !characters.isEmpty else { return nil }
-    func isDigit(_ character: UInt8) -> Bool { (48...57).contains(character) }
-    var index = 0
-    if characters[index] == 43 || characters[index] == 45 { index += 1 }
-    let wholeStart = index
-    while index < characters.count, isDigit(characters[index]) { index += 1 }
-    let hasWhole = index > wholeStart
-    var hasFraction = false
-    var hasDecimal = false
-    if index < characters.count, characters[index] == 46 {
-        hasDecimal = true
-        index += 1
-        let fractionStart = index
-        while index < characters.count, isDigit(characters[index]) { index += 1 }
-        hasFraction = index > fractionStart
-    }
-    guard hasWhole || hasFraction, !hasDecimal || hasFraction else { return nil }
-    if index < characters.count, characters[index] == 69 || characters[index] == 101 {
-        index += 1
-        if index < characters.count, characters[index] == 43 || characters[index] == 45 { index += 1 }
-        let exponentStart = index
-        while index < characters.count, isDigit(characters[index]) { index += 1 }
-        guard index > exponentStart else { return nil }
-    }
-    guard index == characters.count, let value = Float(text), value.isFinite else { return nil }
-    return value
-}
-
-private func filterAngle(_ text: String) -> Double? {
-    let units: [(suffix: String, multiplier: Double)] = [
-        ("grad", 0.9), ("turn", 360), ("deg", 1), ("rad", 180 / .pi),
-    ]
-    if let unit = units.first(where: { text.hasSuffix($0.suffix) }) {
-        guard let value = cssNumber(String(text.dropLast(unit.suffix.count))) else { return nil }
-        return Double(value * Float(unit.multiplier)).truncatingRemainder(dividingBy: 360)
-    }
-    guard let value = cssNumber(text), value == 0 else { return nil }
-    return 0
 }
 
 private func brightness(_ amount: Float) -> simd_float4x4 {

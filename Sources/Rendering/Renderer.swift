@@ -68,11 +68,7 @@ private final class SoftwarePass {
 
     init(scale: Double) { self.scale = scale }
 
-    func rasterize(
-        _ commands: [DrawCommand],
-        in bounds: CGRect,
-        filters: [simd_float4x4] = []
-    ) throws -> Raster {
+    func rasterize(_ commands: [DrawCommand], in bounds: CGRect) throws -> Raster {
         let width = Int(bounds.width)
         let height = Int(bounds.height)
         var pixels = Data(count: try checkedByteCount(width: width, height: height))
@@ -101,28 +97,13 @@ private final class SoftwarePass {
             context.setShouldSubpixelQuantizeFonts(false)
             context.setShouldSmoothFonts(false)
             context.setAllowsFontSmoothing(false)
-            try paint(commands, in: context, inLayer: !filters.isEmpty)
-            if !filters.isEmpty {
-                context.flush()
-                apply(filters, to: bytes.bindMemory(to: SIMD4<UInt8>.self))
-            }
+            try paint(commands, in: context, bitmapOrigin: bounds.origin)
         }
 
         return Raster(width: width, height: height, pixels: pixels)
     }
 
-    private func apply(_ filters: [simd_float4x4], to pixels: UnsafeMutableBufferPointer<SIMD4<UInt8>>) {
-        for index in pixels.indices where pixels[index].w != 0 {
-            var color = SIMD4<Float>(pixels[index]) / 255
-            for transform in filters {
-                let result = transform * color
-                color = simd_clamp(result, .zero, SIMD4(repeating: result.w))
-            }
-            pixels[index] = SIMD4<UInt8>((color * 255).rounded(.toNearestOrAwayFromZero))
-        }
-    }
-
-    private func paint(_ commands: [DrawCommand], in context: CGContext, inLayer: Bool) throws {
+    private func paint(_ commands: [DrawCommand], in context: CGContext, bitmapOrigin: CGPoint?) throws {
         var complexClips: [Bool] = []
         defer {
             for _ in complexClips { context.restoreGState() }
@@ -153,7 +134,11 @@ private final class SoftwarePass {
                 let clip = pixelRect(context.boundingBoxOfClipPath, scale: scale)
                 guard let tile = try ShadowRaster(shadow, scale: scale, clip: clip) else { continue }
                 // Direct bitmap access would bypass a transparency layer.
-                if !inLayer, !complexClips.contains(true), tile.composite(into: context) { continue }
+                if let bitmapOrigin, !complexClips.contains(true),
+                    tile.composite(into: context, origin: bitmapOrigin)
+                {
+                    continue
+                }
                 let rect = pixelRect(tile.bounds, scale: 1 / scale)
                 let image = try tile.raster.makeImage()
                 withFlippedRect(rect, in: context) {
@@ -236,9 +221,15 @@ private final class SoftwarePass {
                     context.clip(to: rect)
                     context.beginTransparencyLayer(auxiliaryInfo: nil)
                     defer { context.endTransparencyLayer() }
-                    try paint(commands, in: context, inLayer: true)
+                    try paint(commands, in: context, bitmapOrigin: nil)
                 } else {
-                    let image = try rasterize(commands, in: allocation, filters: effects.filters).makeImage()
+                    var layer = try rasterize(commands, in: allocation)
+                    if let bitmapOrigin, !complexClips.contains(true) {
+                        let position = allocation.offsetBy(dx: -bitmapOrigin.x, dy: -bitmapOrigin.y).origin
+                        if layer.composite(into: context, at: position, blend: effects.blend) { continue }
+                    }
+                    layer.apply(effects)
+                    let image = try layer.makeImage()
                     withFlippedRect(rect, in: context) {
                         context.interpolationQuality = .none
                         context.draw(image, in: CGRect(origin: .zero, size: rect.size))
@@ -484,12 +475,16 @@ public final class MetalRenderer {
             }
             float4 sampled = kind == kindImageTexture ? source.sample(linearSampler, input.local) : source.sample(nearestSampler, input.local);
             if (kind == \(RenderKind.groupTexture.rawValue)) {
-                // Columns are uploaded in the same order as Swift's simd_float4x4.
-                for (int i = 0; i < int(uniforms.style.x); ++i) {
-                    constant float4* columns = parameters + 4 * i;
-                    float4x4 transform(columns[0], columns[1], columns[2], columns[3]);
-                    float4 result = transform * sampled;
-                    sampled = clamp(result, 0.0, result.a);
+                if (uniforms.style.x > 0.0) {
+                    // Preserve the texture's exact byte values until the final blend.
+                    float4 filtered = round(sampled * 255.0);
+                    for (int i = 0; i < int(uniforms.style.x); ++i) {
+                        constant float4* columns = parameters + 4 * i;
+                        float4x4 transform(columns[0], columns[1], columns[2], columns[3]);
+                        float4 result = transform * filtered;
+                        filtered = clamp(result, 0.0, result.a);
+                    }
+                    return filtered * (uniforms.color.a * coverage / 255.0);
                 }
                 // Transparency layers are first quantized to 8-bit premultiplied
                 // channels before they are merged with their destination.
@@ -518,7 +513,7 @@ public final class MetalRenderer {
                 uint4 bg = uint4(round(destination * 255.0));
                 return float4(fg + ((bg * (256u - fg.a)) >> 8u)) / 255.0;
             }
-            if (int(uniforms.style.z) == \(RenderKind.groupTexture.rawValue)) {
+            if (int(uniforms.style.z) == \(RenderKind.groupTexture.rawValue) && uniforms.style.x == 0.0) {
                 uint4 fg = uint4(round(src * 255.0));
                 uint4 bg = uint4(round(destination * 255.0));
                 return float4(fg + ((bg * (255u - fg.a) + 127u) / 255u)) / 255.0;
@@ -557,15 +552,6 @@ enum RenderKind: Int32 {
     case tile = 5
     case maskTexture = 6
     case groupTexture = 7
-}
-
-struct Raster {
-    let width: Int
-    let height: Int
-    let pixels: Data
-    func makeImage() throws -> CGImage {
-        try image(width: width, height: height, pixels: pixels)
-    }
 }
 
 func roundedPath(_ rect: CGRect, radius: Double) -> CGPath {
