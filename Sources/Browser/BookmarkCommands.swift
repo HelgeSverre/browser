@@ -81,7 +81,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
     let bar: BookmarksBar
     /// The panel beside the page, which shows the same tree while the position is the side.
     let panel: BookmarksPanel
-    private weak var window: BrowserWindow?
+    private(set) weak var window: BrowserWindow?
     private var observation: Profile.Observation?
     /// The panel that edits a bookmark or names a new folder, while it is open.
     private(set) var editor: BookmarkEditor?
@@ -161,6 +161,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         star.action = #selector(BrowserWindow.bookmarkThisPage(_:))
         observation = store.observe { [weak self] _, _ in self?.refreshStar() }
         refreshStar()
+        configureDrops(in: window)
     }
 
     /// Let go of the store and close every panel, when the window closes.

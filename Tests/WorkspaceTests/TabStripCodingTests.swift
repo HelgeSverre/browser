@@ -3,9 +3,9 @@ import Testing
 import Workspace
 
 /// A tab entry as a saved session holds it, in the group numbered `group`.
-private func entry(_ number: Int, _ group: Int? = nil) -> String {
+private func entry(_ number: Int, _ group: Int? = nil, pinned: Bool = false) -> String {
     let membership = group.map { #","group":"\#(uuid($0, group: true).uuidString)""# } ?? ""
-    return #"{"id":"\#(uuid(number).uuidString)"\#(membership)}"#
+    return #"{"id":"\#(uuid(number).uuidString)"\#(membership)\#(pinned ? #","isPinned":true"# : "")}"#
 }
 
 /// A group as a saved session holds it.
@@ -31,7 +31,10 @@ private func encode(_ value: some Encodable) throws -> String {
 
 @Suite("Saving and restoring strips")
 struct TabStripCodingTests {
-    @Test("a strip survives a round trip unchanged", arguments: ["", "1*", "1 A[2 3*] B{4 5} 6 C[7]"])
+    @Test(
+        "a strip survives a round trip unchanged",
+        arguments: ["", "1*", "1 A[2 3*] B{4 5} 6 C[7]", "(1 2*) 3 A{4}"]
+    )
     func roundTrip(layout: String) throws {
         let original = strip(layout)
         #expect(try decode(TabStrip.self, try encode(original)) == original)
@@ -43,12 +46,18 @@ struct TabStripCodingTests {
         #expect(try encode(strip("1*")) == #"{"groups":[],"selected":"\#(id)","tabs":[{"id":"\#(id)"}]}"#)
         let bytes = try encode(strip("1 A[2* 3] B{4}"))
         #expect(try encode(try decode(TabStrip.self, bytes)) == bytes)
+        // Only a pinned tab says so, so a strip without one saves as it did before pinning.
+        let second = uuid(2).uuidString
+        #expect(
+            try encode(strip("(1*) 2"))
+                == #"{"groups":[],"selected":"\#(id)","tabs":[{"id":"\#(id)","isPinned":true},{"id":"\#(second)"}]}"#
+        )
     }
 
     @Test("a window snapshot survives a round trip, with and without optional fields")
     func snapshotRoundTrip() throws {
         let snapshot = WindowSnapshot(
-            strip: strip("1 A[2*]"),
+            strip: strip("(1) A[2*]"),
             pages: [
                 SavedTab(id: tab(1), url: URL(string: "https://example.org/a"), title: "First"),
                 SavedTab(id: tab(2), url: nil, title: "New Tab"),
@@ -88,6 +97,16 @@ struct TabStripCodingTests {
             (saved([entry(1), entry(2), entry(1, 1)], [savedGroup(1, "A")], selected: 1), "1* 2"),
             (saved([entry(1, 1)], [savedGroup(1, "A"), savedGroup(1, "B")]), "A[1*]"),
             (saved([entry(1, 2), entry(2, 1)], [savedGroup(1, "A"), savedGroup(2, "B")]), "B[1*] A[2]"),
+            // Entries saved before pinning, like every one above, are unpinned. A pinned tab after
+            // an unpinned one is unpinned, and a pinned tab leaves its group, which goes when that
+            // leaves it empty.
+            (saved([entry(1, pinned: true), entry(2), entry(3, pinned: true)]), "(1*) 2 3"),
+            (saved([entry(1), entry(2, pinned: true)], selected: 2), "1 2*"),
+            (
+                saved([entry(1, 1, pinned: true), entry(2, 1)], [savedGroup(1, "A")], selected: 2),
+                "(1) A[2*]"
+            ),
+            (saved([entry(1, 1, pinned: true)], [savedGroup(1, "A", collapsed: true)]), "(1*)"),
         ]
     )
     func repair(json: String, expected: String) throws {

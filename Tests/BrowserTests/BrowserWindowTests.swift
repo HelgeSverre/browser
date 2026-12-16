@@ -7,7 +7,8 @@ import Testing
 
 /// Window cases share the viewport suite, so every AppKit test in the target runs in one series.
 extension ViewportTests {
-    @Test func muteButtonTracksTheOwningDocumentWithoutSelectingItsTab() async throws {
+    @Test(arguments: [false, true])
+    func muteButtonTracksTheOwningDocumentWithoutSelectingItsTab(pinned: Bool) async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
         let tab = browser.openTab()
@@ -17,6 +18,11 @@ extension ViewportTests {
         let front = window.openTab(beside: tab)
         let strip = window.tabStrip
         let item = try #require(strip.item(for: tab.id))
+        if pinned {
+            let pin = try #require(item.accessibilityCustomActions()?.first { $0.name == "Pin" })
+            try #require(pin.handler?() == true)
+        }
+        #expect(item.isPinned == pinned)
         #expect(item.accessibilityChildren()?.isEmpty == true)
 
         func wait(for state: TabAudio) async throws {
@@ -553,7 +559,7 @@ extension ViewportTests {
         let menu = window.tabMenu(for: first.id)
         #expect(
             menu.items.map(\.title) == [
-                "New Tab", "", "Reload Tab", "Duplicate Tab", "", "Add to New Group",
+                "New Tab", "", "Reload Tab", "Duplicate Tab", "Pin Tab", "", "Add to New Group",
                 "Move Tab to New Window", "", "Close Tab", "Close Other Tabs",
             ]
         )

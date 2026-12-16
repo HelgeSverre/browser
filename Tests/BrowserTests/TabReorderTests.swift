@@ -430,6 +430,55 @@ extension ViewportTests {
         pending = [try middle(.otherMouseUp, in: strip, at: third)]
         host.sendEvent(try middle(.otherMouseDown, in: strip, at: third))
         #expect(window.strip.tabs.map(\.id) == [ids[0], ids[3]])
+
+        // A pinned tab has no close mark, but a middle click closes it all the same.
+        #expect(window.run(.pin, on: tabs[3]))
+        let pinned = try center(ids[3])
+        pending = [try middle(.otherMouseUp, in: strip, at: pinned)]
+        host.sendEvent(try middle(.otherMouseDown, in: strip, at: pinned))
+        #expect(window.strip.tabs.map(\.id) == [ids[0]])
+    }
+
+    @Test func dragsAndStepsKeepEveryTabOnItsOwnSideOfTheEndOfThePinnedTabs() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tabs) = try windowWithTabs(4, in: browser)
+        let ids = tabs.map(\.id)
+        for tab in tabs.prefix(2) { #expect(window.run(.pin, on: tab)) }
+        let strip = window.tabStrip
+        let moves = recordMoves(of: strip)
+        func center(_ id: TabID) throws -> CGPoint {
+            let frame = try #require(strip.frame(of: id))
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+        func drag(_ id: TabID, by distance: CGFloat) throws {
+            let start = try center(id)
+            let end = CGPoint(x: start.x + distance, y: start.y)
+            try self.drag(
+                in: strip,
+                from: start,
+                then: [
+                    try press(.leftMouseDragged, in: strip, at: end),
+                    try press(.leftMouseUp, in: strip, at: end),
+                ]
+            )
+        }
+
+        // The last tab dragged far towards the start stops right after the pinned tabs.
+        try drag(ids[3], by: -4000)
+        #expect(moves() == [.tab(ids[3], to: 2, joining: nil)])
+        #expect(window.strip.tabs.map(\.id) == [ids[0], ids[1], ids[3], ids[2]])
+        // A pinned tab dragged far towards the end stops at the end of the pinned tabs.
+        try drag(ids[0], by: 4000)
+        #expect(moves().last == .tab(ids[0], to: 1, joining: nil))
+        #expect(window.strip.tabs.map(\.id) == [ids[1], ids[0], ids[3], ids[2]])
+        #expect(window.strip.runs.first == .pinned([ids[1], ids[0]]))
+
+        // A step stops at the same place from either side, and still moves within a side.
+        #expect(!window.canMoveTab(ids[0], by: 1))
+        #expect(!window.moveTab(ids[3], by: -1))
+        #expect(window.moveTab(ids[0], by: -1))
+        #expect(window.strip.tabs.map(\.id) == [ids[0], ids[1], ids[3], ids[2]])
     }
 
     @Test func fortyTabsStayReachableByScrollingSelectingAndTheAccessibilityTree() throws {
@@ -563,7 +612,7 @@ extension ViewportTests {
             let item = try #require(strip.item(for: tabs[index].id))
             #expect(
                 item.accessibilityCustomActions()?.map(\.name) == [
-                    "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Close Others",
+                    "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Pin", "Close Others",
                 ]
             )
         }
@@ -592,7 +641,7 @@ extension ViewportTests {
             let item = try #require(strip.item(for: id))
             #expect(
                 item.accessibilityCustomActions()?.map(\.name) == [
-                    "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Close Others",
+                    "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Pin", "Close Others",
                 ]
             )
             return try #require(item.accessibilityCustomActions()?.first { $0.name == name })

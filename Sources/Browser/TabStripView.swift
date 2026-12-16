@@ -63,6 +63,17 @@ final class TabStripView: NSView {
         self?.window?.nextEvent(matching: [.leftMouseUp, .leftMouseDragged, .otherMouseUp, .keyDown])
     }
 
+    /// A place outside the strip that takes a dragged tab, such as the bookmarks bar.
+    struct OutsideDrop {
+        /// Shows where a tab held at a point of the window would go and returns whether it is taken
+        /// there. No point ends the showing.
+        var hover: (TabID, NSPoint?) -> Bool = { _, _ in false }
+        /// The tab was released at a point that `hover` took. The tab stays where it was.
+        var drop: (TabID, NSPoint) -> Void = { _, _ in }
+    }
+
+    var outsideDrop = OutsideDrop()
+
     /// How far the pointer travels before a press becomes a drag.
     static let dragThreshold: CGFloat = 4
     private static let slideDuration = 0.15
@@ -163,7 +174,7 @@ final class TabStripView: NSView {
         var ids: [TabID] = []
         for run in runs {
             switch run {
-            case .loose(let members): ids += members
+            case .pinned(let members), .loose(let members): ids += members
             case .group(let group, let members):
                 groups.append((group, members))
                 ids += members
@@ -184,8 +195,10 @@ final class TabStripView: NSView {
                 item.onSelect = { [weak self] in self?.onSelect(id) }
                 item.onToggleMute = { [weak self] in self?.onToggleMute(id) }
                 item.onClose = { [weak self] in self?.onClose(id) }
-                item.moreActions = moreActions(for: id, closes: item.isPinned)
             }
+            // Keep the title and pinned status available to assistive technology.
+            item.setAccessibilityHelp(strip.isPinned(id) ? "Pinned" : nil)
+            item.moreActions = moreActions(for: id, closes: item.isPinned)
             item.title = title
             item.leading = content[id]?.icon.map(Leading.image) ?? .letter(title, Self.hue(for: title))
             item.isLoading = content[id]?.isLoading ?? false
@@ -244,8 +257,9 @@ final class TabStripView: NSView {
     }
 
     /// What a tab offers assistive technology beside its press and the item's own Close: a step
-    /// either way, so reordering needs no pointer, then the commands of the tab's menu. An item
-    /// that shows only its mark offers no Close of its own, so the strip adds it.
+    /// either way, so reordering needs no pointer, then the commands of the tab's menu, named for
+    /// whether the tab is pinned. An item that shows only its mark, as a pinned one does, offers no
+    /// Close of its own, so the strip adds it.
     private func moreActions(for id: TabID, closes: Bool) -> [NSAccessibilityCustomAction] {
         var actions: [NSAccessibilityCustomAction] = []
         if closes {
@@ -262,8 +276,9 @@ final class TabStripView: NSView {
             )
         }
         for command in TabCommand.allCases {
+            let name = command.actionName(pinned: strip.isPinned(id))
             actions.append(
-                NSAccessibilityCustomAction(name: command.actionName) { [weak self] in
+                NSAccessibilityCustomAction(name: name) { [weak self] in
                     self?.onTabCommand(id, command) ?? false
                 }
             )
@@ -277,7 +292,7 @@ final class TabStripView: NSView {
         var elements: [Any] = []
         for run in runs {
             switch run {
-            case .loose(let members): elements += members.compactMap { items[$0] }
+            case .pinned(let members), .loose(let members): elements += members.compactMap { items[$0] }
             case .group(let group, _): if let element = groupElements[group.id] { elements.append(element) }
             }
         }
@@ -576,12 +591,15 @@ final class TabStripView: NSView {
         let grab = start.x - origin
         var isGivenUp = false
         var wasDragged = false
+        var isTakenOutside = false
+        defer { _ = isTaken(piece, outsideAt: nil) }
         while let event = nextPointerEvent() {
             let point = convert(event.locationInWindow, from: nil)
             switch event.type {
             case .leftMouseUp:
                 guard drag != nil else { return isGivenUp || wasDragged ? nil : point }
-                endDrag(commit: true)
+                endDrag(commit: !isTakenOutside)
+                if isTakenOutside, case .tab(let id) = piece { outsideDrop.drop(id, event.locationInWindow) }
                 return nil
             case .leftMouseDragged where !isGivenUp:
                 if drag == nil {
@@ -593,16 +611,29 @@ final class TabStripView: NSView {
                     }
                     wasDragged = true
                 }
-                moveDrag(to: point.x)
+                // A tab held over a place that takes it waits in the strip where it was held last.
+                isTakenOutside = isTaken(
+                    piece,
+                    outsideAt: bounds.contains(point) ? nil : event.locationInWindow
+                )
+                if !isTakenOutside { moveDrag(to: point.x) }
             case .keyDown where event.keyCode == Self.escapeKey:
                 endDrag(commit: false)
                 isGivenUp = true
+                isTakenOutside = isTaken(piece, outsideAt: nil)
             default: continue
             }
         }
         // The events ran out before a release: nothing is dropped.
         endDrag(commit: false)
         return nil
+    }
+
+    /// Whether a place outside the strip takes the dragged tab at a point of the window. Groups
+    /// stay in the strip.
+    private func isTaken(_ piece: Drag.Piece, outsideAt point: NSPoint?) -> Bool {
+        guard case .tab(let id) = piece else { return false }
+        return outsideDrop.hover(id, point)
     }
 
     private func beginDrag(_ piece: Drag.Piece, grab: CGFloat) -> Bool {
