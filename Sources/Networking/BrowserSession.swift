@@ -318,8 +318,18 @@ private struct CookieStore: Sendable {
             hostOnly = true
         }
         let path = parsed.path.flatMap { $0.hasPrefix("/") ? $0 : nil } ?? defaultPath(for: url)
-        guard !parsed.secure || url.scheme?.lowercased() == "https" else { return }
-        guard parsed.sameSite != .none || parsed.secure else { return }
+        let isHTTPS = url.scheme?.lowercased() == "https"
+        guard !parsed.secure || isHTTPS, parsed.sameSite != .none || parsed.secure,
+            parsed.acceptsPrefix(hostOnly: hostOnly, resolvedPath: path)
+        else { return }
+
+        // RFC 6265bis §5.7 compares paths in one direction. A more specific
+        // insecure cookie could otherwise take precedence over a secure one.
+        if !isHTTPS && entries.contains(where: { existing in
+            existing.secure && existing.name == parsed.name
+                && (domainMatches(existing.domain, domain) || domainMatches(domain, existing.domain))
+                && pathMatches(path, existing.path)
+        }) { return }
         let existing = entries.firstIndex { $0.name == parsed.name && $0.domain == domain && $0.path == path }
         switch source {
         case .script:
@@ -398,6 +408,15 @@ private struct ParsedCookie {
     var secure = false
     var httpOnly = false
     var sameSite: SameSite = .lax
+
+    func acceptsPrefix(hostOnly: Bool, resolvedPath: String) -> Bool {
+        let prefix = name.lowercased()
+        let host = prefix.hasPrefix("__host-")
+        let http = prefix.hasPrefix("__http-") || prefix.hasPrefix("__host-http-")
+        guard host || http || prefix.hasPrefix("__secure-") else { return true }
+        // Script writes may never set HttpOnly, including prefixed cookies.
+        return secure && (!http || httpOnly) && (!host || (hostOnly && path != nil && resolvedPath == "/"))
+    }
 
     init?(_ raw: String) {
         let parts = raw.split(separator: ";", omittingEmptySubsequences: false)

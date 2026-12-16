@@ -31,6 +31,56 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(subdomain, "")
     }
 
+    func testCookiePrefixesRequireSecureHTTPProvenanceAndHostScope() async throws {
+        let secure = URL(string: "https://prefix.example.test/nested/page")!
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            if url.path == "/network" {
+                let cookies = [
+                    "__Http-network=accepted; Secure; HttpOnly; Path=/",
+                    "__Host-Http-network=accepted; Secure; HttpOnly; Path=/",
+                    "__Http-missing=rejected; HttpOnly; Path=/",
+                    "__Host-subpath=rejected; Secure; Path=/nested",
+                    "__Secure-network=rejected; Path=/",
+                ]
+                return response(url, 200, ["Set-Cookie": cookies.joined(separator: ", ")])
+            }
+            return response(url, 200, [:], Data((request.value(forHTTPHeaderField: "Cookie") ?? "").utf8))
+        }
+
+        let session = BrowserSession(configuration: configuration())
+        for cookie in [
+            "__Secure-client=accepted; Secure", "__Host-client=accepted; Secure; Path=/",
+            "__SECURE-case=rejected", "__Host-missing-path=rejected; Secure",
+            "__Host-domain=rejected; Secure; Path=/; Domain=prefix.example.test",
+            "__Http-client=rejected; Secure", "__Host-Http-client=rejected; Secure; Path=/",
+        ] {
+            await session.setDocumentCookie(cookie, for: secure)
+        }
+        _ = try await session.fetch(URL(string: "https://prefix.example.test/network")!)
+        let documentCookies = await session.documentCookie(for: secure)
+        XCTAssertEqual(documentCookies, "__Secure-client=accepted; __Host-client=accepted")
+        let result = try await session.fetch(secure)
+        XCTAssertEqual(
+            String(decoding: result.data, as: UTF8.self),
+            "__Secure-client=accepted; __Host-client=accepted; __Http-network=accepted; __Host-Http-network=accepted")
+    }
+
+    func testInsecureResponseCannotOverlayASecureCookie() async throws {
+        let secure = URL(string: "https://example.test/secure/check")!
+        let session = BrowserSession(configuration: configuration())
+        await session.setDocumentCookie("session=protected; Secure; Path=/secure", for: secure)
+        StubURLProtocol.handler = { request in
+            let cookies = "session=overwrite; Path=/secure, session=shadow; Path=/secure/check, session=independent; Path=/other"
+            return response(request.url!, 200, ["Set-Cookie": cookies])
+        }
+        _ = try await session.fetch(URL(string: "http://example.test/")!)
+        let protected = await session.documentCookie(for: secure)
+        let independent = await session.documentCookie(for: URL(string: "https://example.test/other")!)
+        XCTAssertEqual(protected, "session=protected")
+        XCTAssertEqual(independent, "session=independent")
+    }
+
     func testCookieSizeAndPerDomainLimitsAreEnforced() async throws {
         let session = BrowserSession(configuration: configuration())
         let url = URL(string: "https://limits.example.test/")!
