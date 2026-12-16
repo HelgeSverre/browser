@@ -1,170 +1,219 @@
 {
   "v": 3,
-  "createdOnFiles": {
-    "v": 1,
-    "at": "2026-12-16T12:00:00Z"
+  "attachments": {},
+  "boards": {
+    "Controls.dc.html": {
+      "h": 560,
+      "title": "Controls",
+      "w": 1360,
+      "x": 2800,
+      "y": 2600
+    },
+    "FolderBottom.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "radius": 10,
+      "title": "Bookmarks bottom · folder open",
+      "w": 1280,
+      "x": 4080,
+      "y": 1300
+    },
+    "FolderTop.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "radius": 10,
+      "title": "Bookmarks top · folder open",
+      "w": 1280,
+      "x": 2720,
+      "y": 1300
+    },
+    "Main.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "radius": 10,
+      "title": "Window · dark",
+      "w": 1280,
+      "x": 0,
+      "y": 0
+    },
+    "Menus.dc.html": {
+      "h": 820,
+      "title": "Menus, dropdowns, suggestions",
+      "w": 1360,
+      "x": 1360,
+      "y": 2600
+    },
+    "Settings.dc.html": {
+      "expand": "fill",
+      "h": 860,
+      "title": "Settings · dark",
+      "w": 1280,
+      "x": 0,
+      "y": 3940
+    },
+    "SettingsLight.dc.html": {
+      "expand": "fill",
+      "h": 860,
+      "title": "Settings · light",
+      "w": 1280,
+      "x": 1360,
+      "y": 3940
+    },
+    "ShellBottom.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "radius": 10,
+      "title": "Bookmarks bottom",
+      "w": 1280,
+      "x": 1360,
+      "y": 1300
+    },
+    "ShellEmpty.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "radius": 10,
+      "title": "Empty state · bookmarks top",
+      "w": 1280,
+      "x": 5440,
+      "y": 1300
+    },
+    "ShellEmptySide.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "radius": 10,
+      "title": "Empty state · bookmarks side",
+      "w": 1280,
+      "x": 6800,
+      "y": 1300
+    },
+    "ShellLight.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "radius": 10,
+      "title": "Window · light",
+      "w": 1280,
+      "x": 1360,
+      "y": 0
+    },
+    "ShellSide.dc.html": {
+      "expand": "fill",
+      "h": 800,
+      "radius": 10,
+      "title": "Bookmarks side · folder open",
+      "w": 1280,
+      "x": 0,
+      "y": 1300
+    },
+    "StartPage.dc.html": {
+      "expand": "fill",
+      "h": 684,
+      "title": "New tab · dark · arcs",
+      "w": 1280,
+      "x": 0,
+      "y": 5320
+    },
+    "StartPageBlocks.dc.html": {
+      "expand": "fill",
+      "h": 684,
+      "title": "New tab · dark · blocks",
+      "w": 1280,
+      "x": 4080,
+      "y": 5320
+    },
+    "StartPageBlocksLight.dc.html": {
+      "expand": "fill",
+      "h": 684,
+      "title": "New tab · light · blocks",
+      "w": 1280,
+      "x": 5440,
+      "y": 5320
+    },
+    "StartPageEmpty.dc.html": {
+      "expand": "fill",
+      "h": 684,
+      "title": "New tab · empty",
+      "w": 1280,
+      "x": 2720,
+      "y": 5320
+    },
+    "StartPageLight.dc.html": {
+      "expand": "fill",
+      "h": 684,
+      "title": "New tab · light · arcs",
+      "w": 1280,
+      "x": 1360,
+      "y": 5320
+    },
+    "Tabs.dc.html": {
+      "h": 720,
+      "title": "Tabs, groups, bookmark items",
+      "w": 1280,
+      "x": 0,
+      "y": 2600
+    },
+    "Tokens.dc.html": {
+      "h": 800,
+      "title": "Tokens",
+      "w": 1280,
+      "x": 4240,
+      "y": 2600
+    }
   },
-  "title": "Browser shell design kit",
+  "createdOnFiles": {
+    "at": "2026-12-16T12:00:00Z",
+    "v": 1
+  },
+  "designSystems": [],
   "launch": {
     "view": "canvas"
   },
-  "pages": [],
-  "boards": {
-    "Main.dc.html": {
+  "noteOrder": [
+    "t-settings",
+    "t-kit",
+    "t-marks",
+    "t-window",
+    "t-start"
+  ],
+  "notes": {
+    "t-kit": {
+      "kind": "title1",
+      "maxW": 5600,
+      "text": "Components and tokens",
+      "w": 240,
       "x": 0,
-      "y": 0,
-      "w": 1280,
-      "h": 800,
-      "title": "Window · dark",
-      "expand": "fill",
-      "radius": 10
+      "y": 2300
     },
-    "ShellLight.dc.html": {
-      "x": 1360,
-      "y": 0,
-      "w": 1280,
-      "h": 800,
-      "title": "Window · light",
-      "expand": "fill",
-      "radius": 10
-    },
-    "ShellSide.dc.html": {
+    "t-marks": {
+      "kind": "title1",
+      "maxW": 8000,
+      "text": "Bookmarks: placement, open folders, empty states",
+      "w": 240,
       "x": 0,
-      "y": 1300,
-      "w": 1280,
-      "h": 800,
-      "title": "Bookmarks side · folder open",
-      "expand": "fill",
-      "radius": 10
+      "y": 1000
     },
-    "ShellBottom.dc.html": {
-      "x": 1360,
-      "y": 1300,
-      "w": 1280,
-      "h": 800,
-      "title": "Bookmarks bottom",
-      "expand": "fill",
-      "radius": 10
-    },
-    "FolderTop.dc.html": {
-      "x": 2720,
-      "y": 1300,
-      "w": 1280,
-      "h": 800,
-      "title": "Bookmarks top · folder open",
-      "expand": "fill",
-      "radius": 10
-    },
-    "FolderBottom.dc.html": {
-      "x": 4080,
-      "y": 1300,
-      "w": 1280,
-      "h": 800,
-      "title": "Bookmarks bottom · folder open",
-      "expand": "fill",
-      "radius": 10
-    },
-    "ShellEmpty.dc.html": {
-      "x": 5440,
-      "y": 1300,
-      "w": 1280,
-      "h": 800,
-      "title": "Empty state · bookmarks top",
-      "expand": "fill",
-      "radius": 10
-    },
-    "ShellEmptySide.dc.html": {
-      "x": 6800,
-      "y": 1300,
-      "w": 1280,
-      "h": 800,
-      "title": "Empty state · bookmarks side",
-      "expand": "fill",
-      "radius": 10
-    },
-    "Tabs.dc.html": {
+    "t-settings": {
+      "kind": "title1",
+      "maxW": 2640,
+      "text": "Settings",
+      "w": 240,
       "x": 0,
-      "y": 2600,
-      "w": 1280,
-      "h": 720,
-      "title": "Tabs, groups, bookmark items"
+      "y": 3640
     },
-    "Menus.dc.html": {
-      "x": 1360,
-      "y": 2600,
-      "w": 1360,
-      "h": 820,
-      "title": "Menus, dropdowns, suggestions"
-    },
-    "Controls.dc.html": {
-      "x": 2800,
-      "y": 2600,
-      "w": 1360,
-      "h": 560,
-      "title": "Controls"
-    },
-    "Tokens.dc.html": {
-      "x": 4240,
-      "y": 2600,
-      "w": 1280,
-      "h": 800,
-      "title": "Tokens"
-    },
-    "Settings.dc.html": {
+    "t-start": {
+      "kind": "title1",
+      "maxW": 6720,
+      "text": "New tab page: corner geometry in two motifs",
+      "w": 240,
       "x": 0,
-      "y": 3940,
-      "w": 1280,
-      "h": 860,
-      "title": "Settings · dark",
-      "expand": "fill"
+      "y": 5020
     },
-    "SettingsLight.dc.html": {
-      "x": 1360,
-      "y": 3940,
-      "w": 1280,
-      "h": 860,
-      "title": "Settings · light",
-      "expand": "fill"
-    },
-    "StartPage.dc.html": {
+    "t-window": {
+      "kind": "title1",
+      "maxW": 2640,
+      "text": "Browser window",
+      "w": 240,
       "x": 0,
-      "y": 5320,
-      "w": 1280,
-      "h": 684,
-      "title": "New tab · dark · arcs",
-      "expand": "fill"
-    },
-    "StartPageLight.dc.html": {
-      "x": 1360,
-      "y": 5320,
-      "w": 1280,
-      "h": 684,
-      "title": "New tab · light · arcs",
-      "expand": "fill"
-    },
-    "StartPageEmpty.dc.html": {
-      "x": 2720,
-      "y": 5320,
-      "w": 1280,
-      "h": 684,
-      "title": "New tab · empty",
-      "expand": "fill"
-    },
-    "StartPageBlocks.dc.html": {
-      "x": 4080,
-      "y": 5320,
-      "w": 1280,
-      "h": 684,
-      "title": "New tab · dark · blocks",
-      "expand": "fill"
-    },
-    "StartPageBlocksLight.dc.html": {
-      "x": 5440,
-      "y": 5320,
-      "w": 1280,
-      "h": 684,
-      "title": "New tab · light · blocks",
-      "expand": "fill"
+      "y": -300
     }
   },
   "order": [
@@ -188,42 +237,6 @@
     "StartPageBlocks.dc.html",
     "StartPageBlocksLight.dc.html"
   ],
-  "notes": {
-    "t-settings": {
-      "x": 0,
-      "y": 3640,
-      "text": "Settings",
-      "kind": "title1",
-      "maxW": 2640
-    },
-    "t-kit": {
-      "x": 0,
-      "y": 2300,
-      "text": "Components and tokens",
-      "kind": "title1",
-      "maxW": 5600
-    },
-    "t-marks": {
-      "x": 0,
-      "y": 1000,
-      "text": "Bookmarks: placement, open folders, empty states",
-      "kind": "title1",
-      "maxW": 8080
-    },
-    "t-window": {
-      "x": 0,
-      "y": -300,
-      "text": "Browser window",
-      "kind": "title1",
-      "maxW": 2640
-    },
-    "t-start": {
-      "x": 0,
-      "y": 5020,
-      "text": "New tab page: corner geometry in two motifs",
-      "kind": "title1",
-      "maxW": 6720
-    }
-  },
-  "designSystems": []
+  "pages": [],
+  "title": "Browser shell design kit"
 }
