@@ -16,32 +16,18 @@ package enum DedicatedWorkerTaskResult: Sendable, Equatable {
 
 /// Resource bounds for an isolated worker realm and its host task queue.
 package struct DedicatedWorkerLimits: Sendable, Equatable {
-    package var maximumSourceLength: Int
-    package var maximumTokens: Int
-    package var maximumSteps: Int
+    package var execution: JSExecutionLimits
     package var maximumPendingTasks: Int
     package var maximumMicrotaskCheckpointsPerTask: Int
 
     package init(
-        maximumSourceLength: Int = 1_000_000,
-        maximumTokens: Int = 100_000,
-        maximumSteps: Int = 1_000_000,
+        execution: JSExecutionLimits = .webContent,
         maximumPendingTasks: Int = 64,
         maximumMicrotaskCheckpointsPerTask: Int = 64
     ) {
-        self.maximumSourceLength = maximumSourceLength
-        self.maximumTokens = maximumTokens
-        self.maximumSteps = maximumSteps
+        self.execution = execution
         self.maximumPendingTasks = maximumPendingTasks
         self.maximumMicrotaskCheckpointsPerTask = maximumMicrotaskCheckpointsPerTask
-    }
-
-    fileprivate var executionLimits: JSExecutionLimits {
-        JSExecutionLimits(
-            maximumSourceLength: maximumSourceLength,
-            maximumTokens: maximumTokens,
-            maximumSteps: maximumSteps
-        )
     }
 }
 
@@ -64,6 +50,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         var executing = false
     }
 
+    // All access to the context, including teardown, is confined to the serial queue.
     private final class Realm: @unchecked Sendable {
         private let limits: DedicatedWorkerLimits
         private var context: JSContext?
@@ -73,14 +60,16 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             self.limits = limits
         }
 
-        func execute(_ source: String) -> DedicatedWorkerTaskResult {
+        func execute(_ source: String, stopped: @escaping @Sendable () -> Bool) -> DedicatedWorkerTaskResult {
             guard !closeRequested else { return .terminated }
-            let context = context ?? makeContext()
+            let context = context ?? makeContext(stopped: stopped)
             do {
                 let value = try context.evaluate(source)
-                for _ in 0..<limits.maximumMicrotaskCheckpointsPerTask {
+                for _ in 0..<max(0, limits.maximumMicrotaskCheckpointsPerTask) {
+                    guard !stopped() else { return .terminated }
                     guard !closeRequested else { break }
                     let checkpoint = try context.performMicrotaskCheckpoint()
+                    if let error = checkpoint.uncaughtErrors.first { return .failure(error) }
                     if checkpoint.pendingJobs == 0 { return .value(value.description) }
                 }
                 return closeRequested
@@ -93,15 +82,16 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             }
         }
 
-        func takeCloseRequest() -> Bool { closeRequested }
+        var didClose: Bool { closeRequested }
 
         func invalidate() {
             context?.invalidate()
             context = nil
         }
 
-        private func makeContext() -> JSContext {
-            let context = JSContext(limits: limits.executionLimits)
+        private func makeContext(stopped: @escaping @Sendable () -> Bool) -> JSContext {
+            let context = JSContext(limits: limits.execution)
+            context.setInterruptionCheck(stopped)
             context.setGlobal("self", value: .object(context.globalObject))
             context.setHostFunction("close") { [weak self] _ in
                 self?.closeRequested = true
@@ -143,7 +133,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             }
             switch disposition {
             case .schedule:
-                queue.async { [weak self] in self?.drain() }
+                queue.async { self.drain() }
             case .accepted:
                 break
             case .full:
@@ -165,7 +155,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             state.draining = true
             return true
         }
-        if shouldSchedule { queue.async { [weak self] in self?.drain() } }
+        if shouldSchedule { queue.async { self.drain() } }
     }
 
     package var isExecuting: Bool { state.withLock { $0.executing } }
@@ -184,9 +174,15 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         while true {
             switch next() {
             case .work(let work):
-                let result = realm.execute(work.source)
-                if realm.takeCloseRequest() { requestClose() }
-                work.finish(result)
+                let result = realm.execute(work.source) { [weak self] in
+                    self?.state.withLock { $0.lifecycle != .active } ?? true
+                }
+                let interrupted = state.withLock { state in
+                    guard state.lifecycle == .active else { return true }
+                    if realm.didClose { state.lifecycle = .closing }
+                    return false
+                }
+                work.finish(interrupted ? .terminated : result)
             case .terminate(let abandoned):
                 realm.invalidate()
                 for work in abandoned { work.finish(.terminated) }
@@ -217,9 +213,4 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         }
     }
 
-    private func requestClose() {
-        state.withLock { state in
-            if state.lifecycle == .active { state.lifecycle = .closing }
-        }
-    }
 }

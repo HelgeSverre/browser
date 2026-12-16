@@ -31,7 +31,23 @@ struct StructuredCloneTests {
     func readsEnumerablePropertiesInOrder() throws {
         let context = JSContext()
         let value = try context.evaluate(
-            "var reads = []; var source = { get first() { reads.push('first'); return 1; }, get second() { reads.push('second'); return 2; } }; Object.defineProperty(source, 'hidden', { value: 3 }); source"
+            """
+            var reads = [];
+            var source = [1, 2, 3];
+            Object.defineProperty(source, "0", {
+                get() {
+                    reads.push("first");
+                    source.length = 2;
+                    Object.defineProperty(source, "1", { enumerable: false });
+                    return 1;
+                }
+            });
+            Object.defineProperty(source, "1", {
+                get() { reads.push("second"); return 2; }
+            });
+            Object.defineProperty(source, "hidden", { value: 3 });
+            source
+            """
         )
 
         let clone = try context.serializeStructuredClone(value)
@@ -40,8 +56,10 @@ struct StructuredCloneTests {
         let receiver = JSContext()
         receiver.setGlobal("copy", value: try receiver.reconstructStructuredClone(clone))
         #expect(
-            try receiver.evaluate("copy.first === 1 && copy.second === 2 && !copy.hasOwnProperty('hidden')")
-                .description == "true"
+            try receiver.evaluate(
+                "copy.length === 3 && copy[0] === 1 && copy[1] === 2 && !(2 in copy) && !('hidden' in copy)"
+            )
+            .description == "true"
         )
     }
 

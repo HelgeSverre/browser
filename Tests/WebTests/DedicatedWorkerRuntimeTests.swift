@@ -20,7 +20,7 @@ struct DedicatedWorkerRuntimeTests {
     }
 
     @Test func loopingTaskStopsAtTheExecutionBudget() async {
-        let worker = DedicatedWorkerRuntime(limits: .init(maximumSteps: 128))
+        let worker = DedicatedWorkerRuntime(limits: .init(execution: .init(maximumSteps: 128)))
 
         guard case .failure(.budgetExceeded) = await worker.run("while (true) {}") else {
             Issue.record("expected a bounded loop failure")
@@ -39,7 +39,7 @@ struct DedicatedWorkerRuntimeTests {
     }
 
     @Test func terminateDiscardsWorkQueuedBehindTheCurrentTask() async {
-        let worker = DedicatedWorkerRuntime(limits: .init(maximumSteps: 1_000_000))
+        let worker = DedicatedWorkerRuntime(limits: .init(execution: .init(maximumSteps: 10_000_000)))
         let active = Task { await worker.run("while (true) {}") }
         for _ in 0..<100 where !worker.isExecuting { try? await Task.sleep(for: .milliseconds(1)) }
         #expect(worker.isExecuting)
@@ -51,10 +51,7 @@ struct DedicatedWorkerRuntimeTests {
         #expect(worker.pendingTaskCount == 1)
         worker.terminate()
 
-        guard case .failure(.budgetExceeded) = await active.value else {
-            Issue.record("expected the active bounded loop to fail")
-            return
-        }
+        #expect(await active.value == .terminated)
         #expect(await queued.value == .terminated)
     }
 }

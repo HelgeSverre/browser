@@ -67,7 +67,28 @@ final class JSStructuredCloneSerializer {
     private let interpreter: JSInterpreter
     private let limits: JSStructuredCloneLimits
     private var identities: [ObjectIdentifier: Int] = [:]
-    private var nodes: [JSStructuredCloneNode?] = []
+    // Keep each source alive until serialization ends. A later getter can drop
+    // all other references and return a new object at the same address.
+    private final class Record {
+        let source: JSObject
+        let length: Int?
+        var remaining: ArraySlice<String>
+        var properties: [JSStructuredCloneProperty] = []
+
+        init(source: JSObject, keys: [String]) {
+            self.source = source
+            length = source.kind == .array ? source.arrayLength : nil
+            remaining = keys[...]
+        }
+
+        var node: JSStructuredCloneNode {
+            if let length { return .array(length: length, properties: properties) }
+            return .object(properties: properties)
+        }
+    }
+
+    private var records: [Record] = []
+    private var pending: [Record] = []
     private var propertyCount = 0
     private var byteCount = 0
 
@@ -85,15 +106,23 @@ final class JSStructuredCloneSerializer {
             throw JSStructuredCloneError.invalidLimits
         }
 
-        let root = try serialize(value, depth: 0)
-        let completedNodes = nodes.compactMap { $0 }
-        guard completedNodes.count == nodes.count else {
-            throw JSStructuredCloneError.invalidGraph
+        let root = try encode(value)
+        // Visit getters depth first without consuming the worker's native stack.
+        // Snapshot enumerability once, then recheck only ownership before reading.
+        while let record = pending.last {
+            guard let name = record.remaining.popFirst() else {
+                pending.removeLast()
+                continue
+            }
+            guard try interpreter.getOwnProperty(record.source, .string(name)) != nil else { continue }
+            try charge(bytes: name.utf8.count)
+            let value = try encode(interpreter.get(record.source, name))
+            record.properties.append(.init(name: name, value: value))
         }
-        return JSStructuredClone(root: root, nodes: completedNodes)
+        return JSStructuredClone(root: root, nodes: records.map(\.node))
     }
 
-    private func serialize(_ value: JSValue, depth: Int) throws -> JSStructuredCloneValue {
+    private func encode(_ value: JSValue) throws -> JSStructuredCloneValue {
         switch value {
         case .undefined:
             try charge(bytes: 1)
@@ -113,63 +142,47 @@ final class JSStructuredCloneSerializer {
         case .symbol:
             throw JSStructuredCloneError.unsupportedValue
         case .object(let object):
-            return try serialize(object, depth: depth)
+            return try reference(to: object)
         }
     }
 
-    private func serialize(_ object: JSObject, depth: Int) throws -> JSStructuredCloneValue {
+    private func reference(to object: JSObject) throws -> JSStructuredCloneValue {
         guard object.realm === interpreter.realm else {
             throw JSError.type("structured-clone value belongs to a different context")
         }
         if let reference = identities[ObjectIdentifier(object)] { return .reference(reference) }
-        guard depth <= limits.maximumDepth else { throw JSStructuredCloneError.maximumDepthExceeded }
-        guard nodes.count < limits.maximumNodes else { throw JSStructuredCloneError.maximumNodeCountExceeded }
+        guard pending.count <= limits.maximumDepth else { throw JSStructuredCloneError.maximumDepthExceeded }
+        guard records.count < limits.maximumNodes else {
+            throw JSStructuredCloneError.maximumNodeCountExceeded
+        }
         guard object.proxy == nil, object.callable == nil else {
             throw JSStructuredCloneError.unsupportedValue
         }
 
-        let isArray: Bool
         switch object.kind {
         case .array:
-            guard interpreter.prototype(of: object) === interpreter.arrayPrototype else {
-                throw JSStructuredCloneError.unsupportedValue
-            }
-            isArray = true
+            break
         case .ordinary:
             let prototype = interpreter.prototype(of: object)
             guard prototype == nil || prototype === interpreter.objectPrototype else {
                 throw JSStructuredCloneError.unsupportedValue
             }
-            isArray = false
         default:
             throw JSStructuredCloneError.unsupportedValue
         }
 
-        let reference = nodes.count
-        identities[ObjectIdentifier(object)] = reference
-        nodes.append(nil)
         try charge(bytes: 1)
-        let properties = try serializeProperties(of: object, depth: depth + 1)
-        nodes[reference] =
-            isArray
-            ? .array(length: object.arrayLength, properties: properties)
-            : .object(properties: properties)
-        return .reference(reference)
-    }
-
-    private func serializeProperties(of object: JSObject, depth: Int) throws -> [JSStructuredCloneProperty] {
-        var properties: [JSStructuredCloneProperty] = []
-        for name in try interpreter.ownStringKeys(object) {
-            guard try interpreter.getOwnProperty(object, .string(name))?.enumerable == true else { continue }
-            guard propertyCount < limits.maximumProperties else {
-                throw JSStructuredCloneError.maximumPropertyCountExceeded
-            }
-            propertyCount += 1
-            try charge(bytes: name.utf8.count)
-            let value = try serialize(interpreter.get(object, name), depth: depth)
-            properties.append(JSStructuredCloneProperty(name: name, value: value))
+        let keys = try interpreter.enumerableKeys(of: object)
+        guard keys.count <= limits.maximumProperties - propertyCount else {
+            throw JSStructuredCloneError.maximumPropertyCountExceeded
         }
-        return properties
+        propertyCount += keys.count
+        let reference = records.count
+        identities[ObjectIdentifier(object)] = reference
+        let record = Record(source: object, keys: keys)
+        records.append(record)
+        pending.append(record)
+        return .reference(reference)
     }
 
     private func charge(bytes: Int) throws {
@@ -226,7 +239,7 @@ struct JSStructuredCloneReconstructor {
             let properties: [JSStructuredCloneProperty]
             switch node {
             case .array(let arrayLength, let values):
-                guard arrayLength >= 0 else { throw JSStructuredCloneError.invalidGraph }
+                guard UInt32(exactly: arrayLength) != nil else { throw JSStructuredCloneError.invalidGraph }
                 length = arrayLength
                 properties = values
             case .object(let values):
@@ -236,7 +249,9 @@ struct JSStructuredCloneReconstructor {
             var names: Set<String> = []
             for property in properties {
                 guard names.insert(property.name).inserted else { throw JSStructuredCloneError.invalidGraph }
-                if let length, let index = JSObject.arrayIndex(property.name), index >= length {
+                if let length,
+                    property.name == "length" || (JSObject.arrayIndex(property.name) ?? -1) >= length
+                {
                     throw JSStructuredCloneError.invalidGraph
                 }
                 try validate(property.value)

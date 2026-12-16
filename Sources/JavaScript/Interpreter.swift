@@ -64,6 +64,7 @@ final class JSInterpreter {
     let limits: JSExecutionLimits
     let realm = JSRealm()
     var stepsRemaining = 0
+    var interruptionRequested: (@Sendable () -> Bool)?
     var activations = 0
     private var stackLimit = JSStackLimit()
     var callDepth = 0
@@ -259,9 +260,13 @@ final class JSInterpreter {
     /// Calls a host-retained callback. The outermost invocation starts an execution
     /// budget while nested invocations deliberately retain the existing one.
     func invoke(_ function: JSObject, this receiver: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+        try withActivation { try call(.object(function), this: receiver, arguments) }
+    }
+
+    func withActivation<T>(_ body: () throws -> T) rethrows -> T {
         beginActivation()
         defer { activations -= 1 }
-        return try call(.object(function), this: receiver, arguments)
+        return try body()
     }
 
     /// Converts an internal failure into the public error type.
@@ -310,6 +315,10 @@ final class JSInterpreter {
     func step() throws {
         guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
         guard stepsRemaining > 0 else { throw JSError.budgetExceeded("maximumSteps reached") }
+        // Poll at bounded intervals to keep host synchronization off the hot path.
+        if stepsRemaining & 255 == 0, interruptionRequested?() == true {
+            throw JSError.budgetExceeded("execution interrupted")
+        }
         stepsRemaining -= 1
     }
 

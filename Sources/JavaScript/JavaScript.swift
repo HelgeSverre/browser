@@ -205,12 +205,20 @@ public final class JSContext {
         return .object(interpreter.makeArray(elements))
     }
 
+    /// Installed by a host with an independent lifetime, such as a worker.
+    /// The check runs on the executing thread and must never call into the realm.
+    package func setInterruptionCheck(_ check: @escaping @Sendable () -> Bool) {
+        interpreter.interruptionRequested = check
+    }
+
     package func serializeStructuredClone(
         _ value: JSValue,
         limits: JSStructuredCloneLimits = .default
     ) throws -> JSStructuredClone {
         try perform {
-            try JSStructuredCloneSerializer(interpreter: interpreter, limits: limits).serialize(value)
+            try interpreter.withActivation {
+                try JSStructuredCloneSerializer(interpreter: interpreter, limits: limits).serialize(value)
+            }
         }
     }
 
