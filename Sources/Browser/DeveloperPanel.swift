@@ -142,7 +142,8 @@ final class DeveloperPanelResizer: NSView {
 }
 
 /// The developer panel: a bar with the tool tabs and the panel's own buttons, and under it the
-/// tool in front. Only the Console is built; the other tabs are dimmed and say so.
+/// tool in front. The Network tab is dimmed while the page in front makes no requests; the tabs
+/// that are not built yet are dimmed and say so.
 @MainActor
 final class DeveloperPanelView: NSView {
     static let barHeight: CGFloat = 36
@@ -152,8 +153,17 @@ final class DeveloperPanelView: NSView {
     static let tools = ["Console", "Network", "Elements"]
 
     static func laterHelp(_ tool: String) -> String { "\(tool) comes in a later version" }
+    static let noRequestsHelp = "This page makes no requests"
+
+    /// The tools that are built, by their place among the tabs.
+    enum Tool: Int {
+        case console, network
+
+        var title: String { self == .console ? "Console" : "Network" }
+    }
 
     let console: ConsoleToolView
+    let network: NetworkToolView
     let tools = PillBar(
         DeveloperPanelView.tools.enumerated().map { index, tool in
             PillOption(
@@ -164,13 +174,7 @@ final class DeveloperPanelView: NSView {
         },
         label: "Developer tools"
     )
-    let clear = IconButton(
-        .clear,
-        label: "Clear Console",
-        size: .field,
-        help: "Clear Console",
-        shortcut: "⌘K"
-    )
+    let clear = IconButton(.clear, label: "Clear Console", size: .field, shortcut: "⌘K")
     let dockToggle = IconButton(.dockSide, label: "Dock at the Side", size: .field)
     let close = IconButton(.close, label: "Close Developer Panel", size: .field, shortcut: "⌥⌘J")
     let resizer = DeveloperPanelResizer()
@@ -186,22 +190,55 @@ final class DeveloperPanelView: NSView {
         }
     }
 
+    /// The tool in front. The Clear button empties it.
+    var tool = Tool.console {
+        didSet {
+            guard tool != oldValue else { return }
+            describeTool()
+        }
+    }
+
+    /// Whether the Network tab can be chosen: the page in front is one that makes requests.
+    var networkIsAvailable = false {
+        didSet {
+            guard networkIsAvailable != oldValue else { return }
+            tools.options[Tool.network.rawValue] = PillOption(
+                Tool.network.title,
+                isEnabled: networkIsAvailable,
+                help: networkIsAvailable ? nil : Self.noRequestsHelp
+            )
+        }
+    }
+
     /// Called for ⌘K while the keyboard is in the panel.
     var onClear: () -> Void = {}
 
-    init(model: ConsoleModel) {
+    init(model: ConsoleModel, network: NetworkToolView) {
         console = ConsoleToolView(model: model)
+        self.network = network
         super.init(frame: .zero)
         wantsLayer = true
         setAccessibilityIdentifier("developer-panel")
         tools.setAccessibilityIdentifier("developer-tools")
-        clear.setAccessibilityIdentifier("console-clear")
+        clear.setAccessibilityIdentifier("developer-panel-clear")
         dockToggle.setAccessibilityIdentifier("developer-panel-dock")
         close.setAccessibilityIdentifier("developer-panel-close")
-        for view in [bar, barRule, tools, clear, dockToggle, close, console, edge, resizer] as [NSView] {
+        tools.options[Tool.network.rawValue].help = Self.noRequestsHelp
+        for view in [bar, barRule, tools, clear, dockToggle, close, console, network, edge, resizer]
+            as [NSView]
+        {
             addSubview(view)
         }
         describeDock()
+        describeTool()
+    }
+
+    private func describeTool() {
+        tools.selectedIndex = tool.rawValue
+        clear.label = "Clear \(tool.title)"
+        console.isHidden = tool != .console
+        network.isHidden = tool != .network
+        needsLayout = true
     }
 
     required init?(coder: NSCoder) { nil }
@@ -262,15 +299,17 @@ final class DeveloperPanelView: NSView {
             )
             end -= Self.buttonSide + Self.buttonGap
         }
-        console.frame = NSRect(
+        let under = NSRect(
             x: content.minX,
             y: bar.frame.maxY,
             width: content.width,
             height: max(0, content.maxY - bar.frame.maxY)
         )
+        console.frame = under
+        network.frame = under
     }
 
-    /// ⌘K empties the console while the keyboard is in the panel, and is left alone otherwise.
+    /// ⌘K empties the tool in front while the keyboard is in the panel, and is left alone otherwise.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if modifiers == .command, event.charactersIgnoringModifiers == "k", hasKeyboard {
@@ -292,7 +331,7 @@ final class DeveloperPanelView: NSView {
     override func isAccessibilityEnabled() -> Bool { true }
 
     override func accessibilityChildren() -> [Any]? {
-        [tools, clear, dockToggle, close] + console.parts + [resizer]
+        [tools, clear, dockToggle, close] + (tool == .console ? console.parts : [network]) + [resizer]
     }
 }
 
@@ -301,7 +340,10 @@ final class DeveloperPanelView: NSView {
 @MainActor
 final class DeveloperPanelController {
     let model = ConsoleModel()
+    let network = NetworkToolController()
     let view: DeveloperPanelView
+    /// The tool the user chose. The Console shows in its place while a page makes no requests.
+    private var chosenTool = DeveloperPanelView.Tool.console
     /// The window's content, which gives the panel its place beside the page.
     weak var chrome: ChromeView? {
         didSet { apply(profile.settings.value) }
@@ -317,8 +359,10 @@ final class DeveloperPanelController {
         self.window = window
         self.button = button
         profile = window.profile
-        view = DeveloperPanelView(model: model)
+        view = DeveloperPanelView(model: model, network: network.view)
         button.target = window
+        view.tools.onChange = { [weak self] index in self?.choose(DeveloperPanelView.Tool(rawValue: index)) }
+        network.view.onReloadPage = { [weak window] in window?.reload(nil) }
         view.clear.onPress = { [weak self] in self?.clear() }
         view.onClear = { [weak self] in self?.clear() }
         view.dockToggle.onPress = { [weak self] in self?.toggleDock() }
@@ -333,13 +377,36 @@ final class DeveloperPanelController {
     }
 
     /// Follow the console of the tab in front, or none when there is no tab.
-    func follow(_ tab: BrowserTab?) { model.attach(tab?.console) }
+    func follow(_ tab: BrowserTab?) {
+        model.attach(tab?.console)
+        followNetwork(of: tab)
+    }
+
+    /// Follow the requests of the tab in front. A page the shell draws has none, and the Console
+    /// then stands in for the Network tool until a page that makes requests is in front again.
+    func followNetwork(of tab: BrowserTab?) {
+        network.follow(tab)
+        showTool()
+    }
+
+    private func choose(_ tool: DeveloperPanelView.Tool?) {
+        guard let tool else { return }
+        chosenTool = tool
+        showTool()
+    }
+
+    private func showTool() {
+        view.networkIsAvailable = network.isAvailable
+        view.tool = chosenTool == .network && !network.isAvailable ? .console : chosenTool
+        network.isShowing = isOpen && view.tool == .network
+    }
 
     /// Stop listening to the feed and the profile. The window calls this as it closes.
     func close() {
         observation?.cancel()
         observation = nil
         model.attach(nil)
+        network.close()
     }
 
     private func apply(_ settings: Settings) {
@@ -355,6 +422,9 @@ final class DeveloperPanelController {
         chrome?.developerDock = isOpen ? dock : nil
         chrome?.layoutSubtreeIfNeeded()
         button.isOn = isOpen
+        // Requests are recorded only while the panel is open.
+        if wasOpen, !isOpen { network.stopRecording() }
+        showTool()
     }
 
     /// The size the panel is shown at now.
@@ -385,7 +455,8 @@ final class DeveloperPanelController {
     func toggle() {
         let opens = !isOpen
         profile.settings.update { $0.developerPanelIsOpen = opens }
-        if opens { view.console.focus() }
+        guard opens else { return }
+        if view.tool == .network { network.view.focus() } else { view.console.focus() }
     }
 
     func toggleDock() {
@@ -393,7 +464,10 @@ final class DeveloperPanelController {
         profile.settings.update { $0.developerPanelDock = next }
     }
 
-    func clear() { model.clear() }
+    /// Empty the tool in front.
+    func clear() {
+        if view.tool == .network { network.clear() } else { model.clear() }
+    }
 
     /// Show the panel at a size while its edge is dragged. The size is kept when the drag ends.
     func resize(to size: CGFloat) {
@@ -444,5 +518,5 @@ extension BrowserWindow {
 
     @objc func toggleConsole(_ sender: Any?) { developer.toggle() }
     @objc func toggleConsoleDock(_ sender: Any?) { developer.toggleDock() }
-    @objc func clearConsole(_ sender: Any?) { developer.clear() }
+    @objc func clearConsole(_ sender: Any?) { developer.model.clear() }
 }

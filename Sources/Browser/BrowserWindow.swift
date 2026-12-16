@@ -559,7 +559,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         case .focus: applyFocus(of: tab)
         case .history, .load: refreshControls()
         case .console: developer.follow(tab)
-        case .page: break
+        case .page, .network: developer.followNetwork(of: tab)
         }
     }
 

@@ -41,6 +41,8 @@ enum NavigationAction: Sendable, Equatable {
 /// Keep the mutable DOM, layout tree and device queue off the window's event loop.
 actor Content {
     private let session: BrowserSession
+    /// The tab's request log, handed to every document it loads. It records nothing until asked.
+    private let networkLog: NetworkLog
     private var page: Page?
     private var layout: LayoutEngine?
     private var paintedLayout: LayoutEngine?
@@ -48,8 +50,9 @@ actor Content {
     private var pendingFragment: String?
     private var renderer: MetalRenderer?
 
-    init(session: BrowserSession = BrowserSession()) {
+    init(session: BrowserSession = BrowserSession(), networkLog: NetworkLog = NetworkLog()) {
         self.session = session
+        self.networkLog = networkLog
     }
 
     func navigate(to url: URL, action: NavigationAction = .direct, viewportWidth: Double = 0) async throws
@@ -71,7 +74,13 @@ actor Content {
             case .initiatedBy(let document): .initiatedBy(document)
             case .userReload: .userReload(page?.navigationContext ?? .sameSite)
             }
-        let loaded = try await Page.load(url, source: source, session: session, viewportWidth: viewportWidth)
+        let loaded = try await Page.load(
+            url,
+            source: source,
+            session: session,
+            viewportWidth: viewportWidth,
+            networkLog: networkLog
+        )
         try Task.checkCancellation()
         page?.close()
         page = loaded
@@ -218,6 +227,8 @@ final class Viewport: NSView, NSMenuItemValidation {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     let content: Content
+    /// The requests of the documents this viewport loads. It stays off until the Network tool asks.
+    let networkLog = NetworkLog()
     let surface = CALayer()
     let focusOverlay = CAShapeLayer()
     let scroller = ViewportScroller()
@@ -276,7 +287,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var hasPage = false
 
     init(frame: NSRect = .zero, session: BrowserSession = BrowserSession()) {
-        content = Content(session: session)
+        content = Content(session: session, networkLog: networkLog)
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .never

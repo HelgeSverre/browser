@@ -922,7 +922,7 @@ extension ViewportTests {
         #expect(
             children(of: panel).map(seen) == [
                 Seen(identifier: "developer-tools", role: .tabGroup, label: "Developer tools"),
-                Seen(identifier: "console-clear", role: .button, label: "Clear Console"),
+                Seen(identifier: "developer-panel-clear", role: .button, label: "Clear Console"),
                 Seen(identifier: "developer-panel-dock", role: .button, label: "Dock at the Side"),
                 Seen(identifier: "developer-panel-close", role: .button, label: "Close Developer Panel"),
                 Seen(identifier: "console-filter", role: .textField, label: "Filter messages"),
@@ -932,7 +932,7 @@ extension ViewportTests {
                 Seen(identifier: "developer-panel-resize", role: .splitter, label: "Resize developer panel"),
             ]
         )
-        // Only the Console is built: the other tools are there, dimmed, and say when they come.
+        // A page the shell draws makes no requests, and Elements is not built: both are dimmed and say why.
         let tools = children(of: panel.tools)
         #expect(
             tools.map(seen) == [
@@ -944,7 +944,7 @@ extension ViewportTests {
         let pills = tools.compactMap { $0 as? PillButton }
         #expect(pills.map { $0.isAccessibilityEnabled() } == [true, false, false])
         #expect(pills.map { $0.isAccessibilitySelected() } == [true, false, false])
-        #expect(pills[1].accessibilityHelp() == "Network comes in a later version")
+        #expect(pills[1].accessibilityHelp() == "This page makes no requests")
         #expect(pills[2].accessibilityHelp() == "Elements comes in a later version")
         panel.tools.select(1)
         #expect(panel.tools.selectedIndex == 0)

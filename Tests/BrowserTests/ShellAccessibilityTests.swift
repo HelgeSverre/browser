@@ -51,18 +51,26 @@ enum WindowState: Hashable, Sendable, CaseIterable, CustomTestStringConvertible 
     case dragPreview
     /// The address of a hovered link over a web page.
     case linkStatus
+    /// The developer panel on the Network tool, over a web page with requests.
+    case network
+    /// The same with nothing recorded.
+    case networkEmpty
+    /// The pane about a selected request, on one of its tabs.
+    case networkDetail(NetworkDetail.Tab)
     case settings(InternalPage.SettingsSection)
 
     static var allCases: [WindowState] {
         [
             .tabs, .folderLists, .overflow, .emptyProfile, .panel, .emptyPanel, .suggestions, .tabSearch,
             .tabMenu, .groupMenu, .bookmarkMenu, .windowMenu, .groupEditor, .bookmarkEditor, .tooltip,
-            .dragPreview, .linkStatus,
-        ] + InternalPage.SettingsSection.allCases.map(WindowState.settings)
+            .dragPreview, .linkStatus, .network, .networkEmpty,
+        ] + NetworkDetail.Tab.allCases.map(WindowState.networkDetail)
+            + InternalPage.SettingsSection.allCases.map(WindowState.settings)
     }
 
     var testDescription: String {
         if case .settings(let section) = self { return "settings \(section.rawValue)" }
+        if case .networkDetail(let tab) = self { return "network \(tab.title)" }
         return "\(self)"
     }
 }
@@ -223,6 +231,24 @@ extension ViewportTests {
             let link = try #require(web.viewport.frameData?.links.first)
             web.viewport.mouseMoved(with: try mouse(.mouseMoved, in: web.viewport, at: link.rect))
             #expect(window.linkStatus.phase == .shown)
+        case .network, .networkEmpty, .networkDetail:
+            let web = window.openTab()
+            web.addressText = "https://example.test/links"
+            web.go()
+            await web.loading?.value
+            let network = FakeNetwork()
+            let requests = network.loadSamplePage()
+            web.networkFeed = network.feed()
+            window.toggleConsole(nil)
+            let panel = window.developer.view
+            panel.tools.select(DeveloperPanelView.Tool.network.rawValue)
+            #expect(panel.tool == .network && panel.superview != nil)
+            if state == .networkEmpty { window.developer.clear() }
+            if case .networkDetail(let tab) = state {
+                panel.network.table.select(AnyHashable(requests[3]))
+                panel.network.detail.tabs.select(tab.rawValue)
+                #expect(!panel.network.detail.isHidden && panel.network.detail.tab == tab)
+            }
         case .settings(let section):
             window.showSettings()
             try #require(window.selectedTab).show(.settings(section))
