@@ -213,12 +213,18 @@ struct JavaScriptTests {
         let backing = try context.evaluate(
             "const detached = new ArrayBuffer(2); const detachedTyped = new Uint8Array(detached); const detachedData = new DataView(detached); detached"
         )
+        try context.evaluate("const iterator = detachedTyped.values()")
         try context.interpreter.detachArrayBuffer(backing)
         #expect(
             try context.evaluate("detachedTyped[0] === undefined && detachedTyped.length === 0").description
                 == "true"
         )
         #expect(throws: JSError.self) { try context.evaluate("detachedData.getUint8(0)") }
+        #expect(throws: JSError.self) { try context.evaluate("iterator.next()") }
+        #expect(throws: JSError.self) { try context.evaluate("Uint8Array.from(detachedTyped)") }
+        #expect(throws: JSError.self) {
+            try context.evaluate("Uint8Array.from.call(function() { return detachedTyped; }, [])")
+        }
     }
 
     @Test("host buffer-source bridges preserve view ranges and reject detached storage")

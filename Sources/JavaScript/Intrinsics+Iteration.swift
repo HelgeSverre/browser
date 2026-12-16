@@ -79,7 +79,14 @@ extension JSInterpreter {
             }
             guard let target = state.target else { return interpreter.iteratorResult(.undefined, done: true) }
             let index = state.index
-            guard Double(index) < (try interpreter.lengthOfArrayLike(target)) else {
+            let length: Double
+            if let view = target.typedArray {
+                guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+                length = Double(view.length)
+            } else {
+                length = try interpreter.lengthOfArrayLike(target)
+            }
+            guard Double(index) < length else {
                 state.target = nil
                 return interpreter.iteratorResult(.undefined, done: true)
             }
@@ -97,10 +104,16 @@ extension JSInterpreter {
         }
         defineTag(arrayIteratorPrototype, "Array Iterator")
 
-        func arrayIterator(_ name: String, _ kind: JSIterationState.Kind) -> JSObject {
+        func arrayIterator(_ name: String, _ kind: JSIterationState.Kind, typed: Bool = false) -> JSObject {
             makeBuiltin(name, 0) { interpreter, this, _, _ in
+                let target = try interpreter.toObject(this)
+                if typed {
+                    guard let view = target.typedArray, !view.isDetached else {
+                        throw JSError.type("TypedArray.prototype.\(name) requires an attached typed array")
+                    }
+                }
                 let iterator = interpreter.makeObject(prototype: arrayIteratorPrototype)
-                iterator.iteration = JSIterationState(target: try interpreter.toObject(this), kind: kind)
+                iterator.iteration = JSIterationState(target: target, kind: kind)
                 return .object(iterator)
             }
         }
@@ -110,6 +123,10 @@ extension JSInterpreter {
         arrayPrototype.defineOwn("keys", .hidden(.object(arrayIterator("keys", .keys))))
         arrayPrototype.defineOwn("entries", .hidden(.object(arrayIterator("entries", .entries))))
         symbolMethod(arrayPrototype, symbols.iterator, values)
+
+        let typedValues = arrayIterator("values", .values, typed: true)
+        typedArrayPrototype.defineOwn("values", .hidden(.object(typedValues)))
+        symbolMethod(typedArrayPrototype, symbols.iterator, typedValues)
 
         let stringIteratorPrototype = makeObject(prototype: iteratorPrototype)
         method(stringIteratorPrototype, "next", 0) { interpreter, this, _, _ in
