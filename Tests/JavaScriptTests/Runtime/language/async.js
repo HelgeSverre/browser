@@ -1,0 +1,183 @@
+describe("async functions", () => {
+    test("await resumes in Promise-job order and preserves the receiver", () => {
+        const trace = [];
+        async function increment(value) {
+            trace.push("start:" + value);
+            const resolved = await Promise.resolve(value);
+            trace.push("resume:" + resolved);
+            return resolved + 1;
+        }
+        const promise = increment(4);
+        trace.push("after-call");
+        return Promise.all([
+            promise.then(value => trace.push("result:" + value)),
+            (async value => await value * 2)(Promise.resolve(3)).then(value => trace.push("arrow:" + value)),
+            (async source => {
+                if (await source.ready) return (await source.value).render();
+                return "not-ready";
+            })({
+                ready: Promise.resolve(true),
+                value: Promise.resolve({ render() { return "member"; } })
+            }).then(value => trace.push("branch:" + value))
+        ]).then(() => {
+            expect(trace).toEqual([
+                "start:4", "after-call", "resume:4", "result:5", "arrow:6", "branch:member"
+            ]);
+        });
+    });
+
+    test("rejections, thenables, and captured assignment references resume correctly", () => {
+        const trace = [];
+        const target = { value: 1 };
+        function reference() { trace.push("reference"); return target; }
+        async function rejected() { await Promise.reject("reason"); }
+        async function adopted() { return await { then(resolve) { resolve("thenable"); } }; }
+        async function add() { reference().value += await Promise.resolve(2); return target.value; }
+        return rejected().catch(reason => trace.push("reject:" + reason))
+            .then(() => adopted())
+            .then(value => trace.push("adopt:" + value))
+            .then(() => add())
+            .then(value => trace.push("sum:" + value))
+            .then(() => {
+            expect(trace).toEqual(["reject:reason", "adopt:thenable", "reference", "sum:3"]);
+            });
+    });
+
+    test("expressions and parameter initialization failures return promises", () => {
+        const expression = async function (value) { return await value; };
+        async function defaults(value = missing) { return value; }
+        return expression(Promise.resolve("expression"))
+            .then(value => {
+                expect(value).toBe("expression");
+                return defaults();
+            })
+            .then(
+                () => { throw new Error("expected rejection"); },
+                error => expect(error.name).toBe("ReferenceError")
+            );
+    });
+
+    test("awaited try, catch, and finally preserve the final completion", () => {
+        const trace = [];
+        async function caught() {
+            try {
+                await Promise.reject("reason");
+            } catch (error) {
+                trace.push(error);
+                return await Promise.resolve("caught");
+            } finally {
+                trace.push(await Promise.resolve("finally"));
+            }
+        }
+        async function overridden() {
+            try {
+                return await Promise.resolve("try");
+            } finally {
+                return await Promise.resolve("finally");
+            }
+        }
+        return caught()
+            .then(value => trace.push(value))
+            .then(() => overridden())
+            .then(value => {
+                expect(trace).toEqual(["reason", "finally", "caught"]);
+                expect(value).toBe("finally");
+            });
+    });
+
+    test("awaited loop bodies retain control flow and iteration bindings", () => {
+        const callbacks = [];
+        async function collect() {
+            let sum = 0;
+            for (let index = 0; index < 4; index++) {
+                if (await Promise.resolve(index === 1)) continue;
+                callbacks.push(() => index);
+                sum += await Promise.resolve(index);
+                if (index === 3) break;
+            }
+            return sum;
+        }
+        async function functionScoped() {
+            {
+                var value = await Promise.resolve("visible");
+            }
+            return value;
+        }
+        async function strictAssignment() {
+            "use strict";
+            await Promise.resolve();
+            undeclared = 1;
+        }
+        return collect().then(sum => {
+            expect(sum).toBe(5);
+            expect(callbacks[0]() + callbacks[2]()).toBe(3);
+            return functionScoped();
+        }).then(value => {
+            expect(value).toBe("visible");
+            return strictAssignment();
+        }).then(
+            () => { throw new Error("expected rejection"); },
+            error => expect(error.name).toBe("ReferenceError")
+        );
+    });
+
+    test("conditionally suspended loops stay iterative and honor abrupt completion", () => {
+        async function conditionalLoop() {
+            let count = 0;
+            while (count < 2048) {
+                if (false) await Promise.resolve();
+                count++;
+            }
+            return count;
+        }
+        async function doBreak() {
+            let count = 0;
+            do {
+                if (false) await Promise.resolve();
+                count++;
+                break;
+            } while (true);
+            return count;
+        }
+        async function initialized() {
+            for (let count = await Promise.resolve(0); count < 2; count++) {
+                if (false) await Promise.resolve();
+            }
+            return "done";
+        }
+        return conditionalLoop()
+            .then(value => {
+                expect(value).toBe(2048);
+                return doBreak();
+            })
+            .then(value => {
+                expect(value).toBe(1);
+                return initialized();
+            })
+            .then(value => expect(value).toBe("done"));
+    });
+
+    test("flat values before a late await resume without recursive growth", () => {
+        const prefix = "0,".repeat(512);
+        const sequence = eval("(async function () { return (" + prefix + "await Promise.resolve(7)); })()");
+        const array = eval("(async function () { return [" + prefix + "await Promise.resolve(9)]; })()");
+        const arguments = eval("(async function () { function last() { return arguments[arguments.length - 1]; } return last(" + prefix + "await Promise.resolve(11)); })()");
+        return Promise.all([sequence, array, arguments]).then(values => {
+            expect(values[0]).toBe(7);
+            expect(values[1][512]).toBe(9);
+            expect(values[2]).toBe(11);
+        });
+    });
+
+    test("strict assignments after suspension reject consistently", () => {
+        async function assignProperty() {
+            "use strict";
+            const object = Object.freeze({ value: 1 });
+            object.value = await Promise.resolve(2);
+        }
+        return assignProperty().then(
+            () => { throw new Error("expected rejection"); },
+            error => expect(error.name).toBe("TypeError")
+        );
+    });
+});

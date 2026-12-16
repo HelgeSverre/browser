@@ -5,6 +5,8 @@ final class JSParser {
     final class FunctionState {
         var strict: Bool
         let isFunction: Bool
+        var isAsync = false
+        var allowsAwait = false
         var usesArguments = false
         /// The body has its own `"use strict"` directive.
         var hasStrictDirective = false
@@ -285,6 +287,9 @@ final class JSParser {
     }
 
     private func checkBindingName(_ name: String) throws {
+        if state.isAsync, name == "await" {
+            throw JSSyntaxFailure("'await' cannot be bound in an async function")
+        }
         if state.strict, name == "eval" || name == "arguments" {
             throw JSSyntaxFailure("'\(name)' cannot be bound in strict mode code")
         }
@@ -436,7 +441,8 @@ final class JSParser {
             return try classDeclaration()
         case .keyword("import"), .keyword("export"): throw JSSyntaxFailure.unsupported("module syntax")
         case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
-            throw JSSyntaxFailure.unsupported("an async function")
+            advance()
+            return try functionDeclaration(position, isAsync: true)
         case .keyword("return"): return try returnStatement()
         case .keyword("if"): return try ifStatement()
         case .keyword("while"):
@@ -709,7 +715,7 @@ final class JSParser {
         return false
     }
 
-    private func functionDeclaration(_ position: Position) throws -> JSStatement {
+    private func functionDeclaration(_ position: Position, isAsync: Bool = false) throws -> JSStatement {
         advance()
         if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator function") }
         guard case .identifier(let name) = current.kind else {
@@ -722,7 +728,7 @@ final class JSParser {
             guard position == .list || !state.strict else {
                 throw JSSyntaxFailure("a function declaration cannot be labelled in strict mode code")
             }
-            let node = try function(name: name, isMethod: false)
+            let node = try function(name: name, isMethod: false, isAsync: isAsync)
             try declareFunction(node)
             return .function(node)
         case .ifBody:
@@ -732,7 +738,7 @@ final class JSParser {
             let scope = BlockState()
             state.blocks.append(scope)
             defer { state.blocks.removeLast() }
-            let node = try function(name: name, isMethod: false)
+            let node = try function(name: name, isMethod: false, isAsync: isAsync)
             try declareFunction(node)
             return .block(JSBlockNode(statements: [.function(node)], declarations: scope.declarations))
         case .body: throw JSSyntaxFailure("a function declaration cannot be a statement body")
@@ -959,12 +965,18 @@ final class JSParser {
     // MARK: Functions
 
     /// Parses the parameter list and body of a function. The `function` keyword and name are consumed.
-    private func function(name: String?, isMethod: Bool, kind: JSFunctionNode.Kind = .normal) throws
+    private func function(
+        name: String?,
+        isMethod: Bool,
+        kind: JSFunctionNode.Kind = .normal,
+        isAsync: Bool = false
+    ) throws
         -> JSFunctionNode
     {
         try nested {
             let outer = state
             let inner = FunctionState(strict: outer.strict, isFunction: true)
+            inner.isAsync = isAsync
             inner.allowsSuperProperty = isMethod
             inner.allowsSuperCall = kind == .derivedConstructor
             inner.allowsNewTarget = true
@@ -975,9 +987,11 @@ final class JSParser {
             node.kind = kind
             node.name = name
             node.isMethod = isMethod
+            node.isAsync = isAsync
             try expect("(")
             try formalParameters(of: node)
             inner.parameters = Set(node.parameters)
+            inner.allowsAwait = isAsync
             guard consume("{") else { throw JSSyntaxFailure("expected function body") }
             try finish(node, state: inner)
             return node
@@ -1255,16 +1269,22 @@ final class JSParser {
     private enum ArrowHead {
         case identifier(String)
         case list
+        case asyncIdentifier(String)
+        case asyncList
     }
 
     /// Recognises `name =>` and `(...) =>` without consuming anything.
     private func arrowHead() throws -> ArrowHead? {
-        if case .identifier("async") = current.kind,
-            !tokens[min(index + 1, tokens.count - 1)].newlineBefore
-        {
-            if peek() == .keyword("function") { throw JSSyntaxFailure.unsupported("an async function") }
-            if case .identifier = peek(), peek(2) == .punctuator("=>") {
-                throw JSSyntaxFailure.unsupported("an async arrow function")
+        if case .identifier("async") = current.kind, !tokens[min(index + 1, tokens.count - 1)].newlineBefore {
+            if case .identifier(let name) = peek(), peek(2) == .punctuator("=>") {
+                return .asyncIdentifier(name)
+            }
+            if peek() == .punctuator("(") {
+                let saved = index
+                index += 1
+                defer { index = saved }
+                guard let head = try arrowHead() else { return nil }
+                if case .list = head { return .asyncList }
             }
         }
         if case .identifier(let name) = current.kind, peek() == .punctuator("=>") {
@@ -1303,12 +1323,29 @@ final class JSParser {
             }
             let node = JSFunctionNode()
             node.isArrow = true
+            let isAsync: Bool =
+                switch head {
+                case .asyncIdentifier, .asyncList: true
+                case .identifier, .list: false
+                }
+            node.isAsync = isAsync
+            inner.isAsync = isAsync
             switch head {
             case .identifier(let name):
                 advance()
                 node.parameters = [name]
                 node.length = 1
             case .list:
+                advance()
+                try formalParameters(of: node)
+            case .asyncIdentifier(let name):
+                advance()
+                advance()
+                node.parameters = [name]
+                node.length = 1
+            case .asyncList:
+                advance()
+                guard isPunctuator("(") else { throw JSSyntaxFailure("expected async arrow parameters") }
                 advance()
                 try formalParameters(of: node)
             }
@@ -1318,6 +1355,7 @@ final class JSParser {
             advance()
             inner.parameters = Set(node.parameters)
             for name in node.parameters { try checkBindingName(name) }
+            inner.allowsAwait = isAsync
             if consume("{") {
                 try finish(node, state: inner)
             } else {
@@ -1475,6 +1513,10 @@ final class JSParser {
     }
 
     private func unary() throws -> JSExpression {
+        if case .identifier("await") = current.kind, state.allowsAwait {
+            advance()
+            return .await(try recursing { try unary() })
+        }
         if isPunctuator("++") || isPunctuator("--") {
             let delta: Double = isPunctuator("++") ? 1 : -1
             advance()
@@ -1617,6 +1659,9 @@ final class JSParser {
     private func primary() throws -> JSExpression {
         switch current.kind {
         case .keyword("function"): return try functionExpression()
+        case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
+            advance()
+            return try functionExpression(isAsync: true)
         case .keyword("class"): return try classExpression()
         case .keyword("super"): return try superExpression()
         case .keyword("import"): throw JSSyntaxFailure.unsupported("module syntax")
@@ -1655,7 +1700,7 @@ final class JSParser {
         }
     }
 
-    private func functionExpression() throws -> JSExpression {
+    private func functionExpression(isAsync: Bool = false) throws -> JSExpression {
         advance()
         if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator function") }
         var name: String?
@@ -1664,7 +1709,7 @@ final class JSParser {
             name = value
             advance()
         }
-        let node = try function(name: name, isMethod: false)
+        let node = try function(name: name, isMethod: false, isAsync: isAsync)
         node.bindsOwnName = name != nil
         return .function(node)
     }

@@ -30,6 +30,7 @@ struct LanguageSemanticsTests {
             "class A { m() { return this.#missing; } }", "class A { #x; #x; }",
             "class A { #x; m() { delete this.#x; } }", "class A { x = arguments; }",
             "class A { static { return; } }", "class A { constructor; }", "var object = {}; object.#x;",
+            "async function invalid(await) {}", "async await => await await", "async (await) => await 1",
         ]
     )
     func earlyErrors(_ source: String) throws {
