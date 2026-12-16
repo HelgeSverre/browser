@@ -60,6 +60,7 @@ final class ScriptBridge {
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
+    private lazy var nodeInterfaces = NodeInterfaces(self)
     let ruleInterfaces: RuleInterfaces
     let textEncoding: TextEncodingInstaller
     var styleSheetObjects:
@@ -99,7 +100,7 @@ final class ScriptBridge {
         ruleInterfaces = RuleInterfaces(context)
         textEncoding = TextEncodingInstaller(context: context)
         messages = ScriptMessageQueue(context: context)
-        let host = JSObject()
+        let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
         document.documentWindow = windowTarget
         objects[ObjectIdentifier(document)] = host
         nodes[ObjectIdentifier(host)] = document
@@ -293,7 +294,7 @@ final class ScriptBridge {
         let id = ObjectIdentifier(target)
         if let cached = objects[id] { return .object(cached) }
         guard let node = target as? Node else { return .null }
-        let object = JSObject()
+        let object = context.makeHostObject(prototype: nodeInterfaces.prototype(for: node))
         objects[id] = object
         nodes[ObjectIdentifier(object)] = node
         eventListeners.install(on: object, target: node)

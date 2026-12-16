@@ -75,33 +75,69 @@ extension ScriptBridge {
         }
         guard !node.tag.hasPrefix("#") else { return }
         installClassList(on: object, node: node)
-        object.defineHostFunction("getAttribute") { [weak node] arguments in
-            guard let node else { return .null }
-            guard let name = arguments.first else { throw JSError.type("Missing attribute name") }
-            return node[name.description].map(JSValue.string) ?? .null
+    }
+
+    func installNodePrototype(on prototype: JSHostInterface) {
+        prototype.method("getRootNode", length: 0) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            var root = try wrappedNode(from: receiver)
+            // Both roots coincide without shadow trees. Converting the dictionary
+            // can still run a getter that changes the tree.
+            switch arguments.first {
+            case nil, .undefined?, .null?: break
+            case .object(let options)?: _ = try context.property("composed", of: .object(options))
+            default: throw JSError.type("Expected GetRootNodeOptions")
+            }
+            while let parent = root.parent { root = parent }
+            return wrap(root)
         }
-        object.defineHostFunction("hasAttribute") { [weak node] arguments in
-            guard let node else { return .boolean(false) }
-            guard let name = arguments.first else { throw JSError.type("Missing attribute name") }
-            return .boolean(node[name.description] != nil)
+    }
+
+    func installElementPrototype(on prototype: JSHostInterface) {
+        installElementSelectors(on: prototype)
+        prototype.getter("localName") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .string(try wrappedElement(from: receiver).tag)
         }
-        object.defineHostFunction("setAttribute") { [weak self, weak node] arguments in
-            guard let self, let node else { return .undefined }
+        prototype.method("getAttribute", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try wrappedElement(from: receiver)
+            return node[try attributeName(from: arguments)].map(JSValue.string) ?? .null
+        }
+        prototype.method("hasAttribute", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try wrappedElement(from: receiver)
+            return .boolean(node[try attributeName(from: arguments)] != nil)
+        }
+        prototype.method("setAttribute", length: 2) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try wrappedElement(from: receiver)
             guard arguments.count >= 2 else { throw JSError.type("Missing attribute name or value") }
-            let name = arguments[0].description
-            let value = arguments[1].description
+            let name = try context.string(arguments[0])
+            let value = try context.string(arguments[1])
             guard node.setAttribute(name, value: value) else {
                 throw JSHostException("InvalidCharacterError", "Invalid attribute name")
             }
             needsLayout = true
             return .undefined
         }
-        object.defineHostFunction("removeAttribute") { [weak self, weak node] arguments in
-            guard let self, let node else { return .undefined }
-            guard let name = arguments.first else { throw JSError.type("Missing attribute name") }
-            if node.removeAttribute(name.description) { needsLayout = true }
+        prototype.method("removeAttribute", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let node = try wrappedElement(from: receiver)
+            if node.removeAttribute(try attributeName(from: arguments)) { needsLayout = true }
             return .undefined
         }
+    }
+
+    private func attributeName(from arguments: [JSValue]) throws -> String {
+        guard let name = arguments.first else { throw JSError.type("Missing attribute name") }
+        return try context.string(name)
+    }
+
+    func wrappedElement(from value: JSValue) throws -> Node {
+        let node = try wrappedNode(from: value)
+        guard !node.tag.hasPrefix("#") else { throw JSError.type("value is not an Element") }
+        return node
     }
 
     func wrappedNode(from value: JSValue?) throws -> Node {
