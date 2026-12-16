@@ -127,6 +127,60 @@ struct FocusTargetTests {
         #expect(second.last?.rects.first?.minY == below.minY - 300)
     }
 
+    @Test func hitRegionsUseTheDeepestVisibleElementAndActionableAncestors() throws {
+        let document = parse(
+            """
+            <a id=link href="/next"><span id=descendant>Several words that wrap onto later lines</span></a>
+            <span id=programmatic tabindex=-1>Programmatic target</span>
+            """)
+        let result = LayoutEngine.render(
+            document, css: "body { margin:0; font:16px/20px monospace }",
+            viewport: CGSize(width: 80, height: 120))
+        let link = try #require(document.descendants.first { $0["id"] == "link" })
+        let descendant = try #require(document.descendants.first { $0["id"] == "descendant" })
+        let programmatic = try #require(document.descendants.first { $0["id"] == "programmatic" })
+        let wrapped = result.hitRegions.filter { $0.nodeID == ObjectIdentifier(descendant) }
+
+        #expect(wrapped.count > 1)
+        #expect(wrapped.allSatisfy { $0.linkID == ObjectIdentifier(link) })
+        #expect(wrapped.allSatisfy { $0.cursor == "pointer" })
+        #expect(result.focusTargets.map(\.id) == [ObjectIdentifier(link)])
+        #expect(result.programmaticFocusTargets.map(\.id) == [ObjectIdentifier(link), ObjectIdentifier(programmatic)])
+        let point = CGPoint(x: wrapped[0].rect.midX, y: wrapped[0].rect.midY)
+        #expect(result.hitRegions.last(where: { $0.rect.contains(point) })?.nodeID == ObjectIdentifier(descendant))
+    }
+
+    @Test func hitRegionsRespectPointerEventsInertnessVisibilityAndClipping() throws {
+        let document = parse(
+            """
+            <div style="pointer-events:none"><span id=skipped>Skipped</span><span id=restored style="pointer-events:auto; cursor:crosshair">Restored</span></div>
+            <button id=disabled disabled>Disabled</button>
+            <div inert><span id=inert>Inert</span></div>
+            <span id=hidden style="visibility:hidden">Hidden</span>
+            <div style="position:relative; overflow:hidden; width:20px; height:10px"><span id=clipped style="position:absolute; top:20px">Clipped</span></div>
+            """)
+        let result = LayoutEngine.render(
+            document, css: "body { margin:0; font:16px/20px monospace }",
+            viewport: CGSize(width: 180, height: 120))
+        func id(_ value: String) throws -> ObjectIdentifier {
+            ObjectIdentifier(try #require(document.descendants.first { $0["id"] == value }))
+        }
+        let restored = try id("restored")
+        let disabled = try id("disabled")
+        let skipped = try id("skipped")
+        let inert = try id("inert")
+        let hidden = try id("hidden")
+        let clipped = try id("clipped")
+
+        #expect(result.hitRegions.contains { $0.nodeID == restored && $0.cursor == "crosshair" })
+        #expect(result.hitRegions.contains { $0.nodeID == disabled && $0.focusID == nil })
+        #expect(!result.hitRegions.contains { $0.nodeID == skipped })
+        #expect(!result.hitRegions.contains { $0.nodeID == inert })
+        #expect(!result.hitRegions.contains { $0.nodeID == hidden })
+        #expect(!result.hitRegions.contains { $0.nodeID == clipped })
+        #expect(!result.programmaticFocusTargets.map(\.id).contains(disabled))
+    }
+
     private func parse(_ body: String) -> Node {
         HTMLParser.parse("<!doctype html><body>" + body + "</body>")
     }

@@ -49,7 +49,11 @@ extension Engine {
         let canvasSource = html?.hasBackground != true
             ? html?.children.first { $0.node.tag == "body" } : html
         let viewportSpace = PaintSpace(scale: scale)
-        func visit(_ box: Box, at point: CGPoint, in parent: PaintSpace) {
+        func visit(
+            _ box: Box, at point: CGPoint, in parent: PaintSpace,
+            clippingTo hitClip: CGRect = canvas, inheritedCursor: String = "", inheritedPointerEvents: String = "",
+            inheritedVisibility: String = ""
+        ) {
             let space = parent.translated(by: box)
             var local = box.frame.offsetBy(dx: point.x, dy: point.y)
             if box["position"] == "relative" {
@@ -60,8 +64,22 @@ extension Engine {
             let rect = space.map(local)
             let bounds = space.snapped(local)
             if !box.isGenerated { result.frames[ObjectIdentifier(box.node)] = rect }
-            if ["hidden", "collapse"].contains(box["visibility"]) { return }
-            interactions.record(box.node, bounds: rect)
+            let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
+            if !box.isGenerated {
+                interactions.register(
+                    box.node, cursor: box["cursor"].isEmpty ? inheritedCursor : box["cursor"],
+                    pointerEvents: box["pointer-events"].isEmpty ? inheritedPointerEvents : box["pointer-events"],
+                    visibility: visibility)
+            }
+            if ["hidden", "collapse"].contains(visibility) { return }
+            let cursor = box["cursor"].isEmpty ? inheritedCursor : box["cursor"]
+            let pointerEvents = box["pointer-events"].isEmpty ? inheritedPointerEvents : box["pointer-events"]
+            if !box.isGenerated {
+                interactions.record(
+                    box.node, bounds: rect, usesOwnBounds: box.display != "inline",
+                    cursor: cursor, pointerEvents: pointerEvents, visibility: visibility)
+                interactions.recordHit(box.node, bounds: rect, clippingTo: hitClip, cursor: cursor, pointerEvents: pointerEvents)
+            }
             let start = commands.count
             // Transparent boxes retain their hit regions and focusability.
             defer {
@@ -93,7 +111,9 @@ extension Engine {
             let content = box.contentBox(in: local)
             let origin = space.map(content).origin
             for (fragment, target) in box.interactionFragments {
-                interactions.record(target, fragment: fragment.offsetBy(dx: origin.x, dy: origin.y))
+                let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
+                interactions.record(target, fragment: rect)
+                interactions.recordHit(target, bounds: rect, clippingTo: hitClip, cursor: cursor, pointerEvents: pointerEvents)
             }
             let clip = ["hidden","clip","scroll","auto"].contains(box["overflow"]) || box.isReplaced && radius > 0
             if clip { commands.append(.clip(bounds, radius: radius)) }
@@ -137,9 +157,14 @@ extension Engine {
             let ordered = box.children.sorted { ($0.paintOrder) < ($1.paintOrder) }
             for item in ordered {
                 if item["position"] == "fixed" {
-                    visit(item, at: .zero, in: viewportSpace)
+                    visit(item, at: .zero, in: viewportSpace, clippingTo: canvas,
+                          inheritedCursor: cursor, inheritedPointerEvents: pointerEvents,
+                          inheritedVisibility: visibility)
                 } else {
-                    visit(item, at: content.origin, in: space)
+                    visit(item, at: content.origin, in: space,
+                          clippingTo: clip ? hitClip.intersection(rect) : hitClip,
+                          inheritedCursor: cursor, inheritedPointerEvents: pointerEvents,
+                          inheritedVisibility: visibility)
                 }
             }
             if clip { commands.append(.restore) }

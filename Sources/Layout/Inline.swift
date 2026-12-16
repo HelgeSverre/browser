@@ -442,8 +442,8 @@ private struct InlineLineAccumulator {
                     baseline: baseline,
                     width: itemWidth
                 )
-                if let target = interactionTarget(for: box.node) {
-                    container.interactionFragments.append((CGRect(x: x, y: cursor, width: itemWidth, height: height), target))
+                if let owner = interactionOwner(for: box.node) {
+                    container.interactionFragments.append((CGRect(x: x, y: cursor, width: itemWidth, height: height), owner))
                 }
                 x += itemWidth
                 trackedX = spaced ? trackedX + itemWidth.layoutUnit(.up) : x
@@ -453,8 +453,8 @@ private struct InlineLineAccumulator {
                 let outerTop = position.group.offset + position.top
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
                 box.frame.size = CGSize(width: max(0, itemWidth - box.margin.horizontal), height: itemHeight)
-                if let target = interactionTarget(for: box.node) {
-                    container.interactionFragments.append((box.frame, target))
+                if let owner = interactionOwner(for: box.node) {
+                    container.interactionFragments.append((box.frame, owner))
                 }
                 x += itemWidth
                 trackedX = x
@@ -626,10 +626,10 @@ private struct InlineLineAccumulator {
         }
     }
 
-    private func interactionTarget(for node: DOM.Node) -> DOM.Node? {
+    private func interactionOwner(for node: DOM.Node) -> DOM.Node? {
         var current: DOM.Node? = node
         while let candidate = current {
-            if candidate.canReceiveInteraction { return candidate }
+            if !candidate.tag.hasPrefix("#") { return candidate }
             current = candidate.parent
         }
         return nil

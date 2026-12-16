@@ -18,6 +18,8 @@ public struct LayoutResult {
     public var contentHeight: Double
     public var links: [LinkRegion]
     public internal(set) var focusTargets: [FocusTarget] = []
+    package var hitRegions: [HitRegion] = []
+    package var programmaticFocusTargets: [FocusTarget] = []
 }
 
 /// Native popup controls reserve different space for overlay and classic scrollbars.
