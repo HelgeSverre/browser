@@ -198,7 +198,11 @@ public final class JSObject: CustomStringConvertible {
         self.usesIntrinsicPrototype = true
     }
 
-    init(prototype: JSObject?, kind: Kind = .ordinary) {
+    package convenience init(prototype: JSObject?) {
+        self.init(prototype: prototype, kind: .ordinary)
+    }
+
+    init(prototype: JSObject?, kind: Kind) {
         self.kind = kind
         self.prototype = prototype
     }

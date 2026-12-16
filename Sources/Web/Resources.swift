@@ -7,6 +7,7 @@ struct Resources: Sendable {
     let session: BrowserSession
     private var remainingRequests = 96
     private var remainingBytes = 64 * 1024 * 1024
+    private var moduleRequests: Set<URL> = []
 
     init(base: URL, session: BrowserSession) {
         self.base = base
@@ -51,20 +52,43 @@ struct Resources: Sendable {
         return result
     }
 
-    /// Parser-blocking scripts see cookie changes and policies from earlier elements.
-    mutating func script(_ path: String, policy: ResourceRequestPolicy) async throws -> String {
+    /// An external module is keyed by its request URL, even if a redirect
+    /// changes the base URL used for import.meta and dependency resolution.
+    mutating func script(_ path: String, kind: ScriptKind, policy: ScriptPolicy) async throws -> Response? {
+        guard !path.isEmpty, let url = URL(string: path, relativeTo: base)?.absoluteURL else {
+            throw URLError(.badURL)
+        }
+        let boundary = policy.externalScriptRequestPolicy(for: kind)
+        guard boundary.allows(url) else { throw BrowserSessionError.policyRejected }
+        var credentials: ScriptCredentials?
+        if case .module(let mode) = kind {
+            guard moduleRequests.insert(url).inserted else { return nil }
+            credentials = mode
+        }
         guard remainingRequests > 0, remainingBytes > 0 else { throw URLError(.dataLengthExceedsMaximum) }
         remainingRequests -= 1
-        guard let url = URL(string: path, relativeTo: base)?.absoluteURL else { throw URLError(.badURL) }
-        let response = try await load(url, policy: policy)
+        let response = try await load(url, policy: boundary, credentials: credentials)
         remainingBytes -= response.data.count
         guard remainingBytes >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
-        return String(decoding: response.data, as: UTF8.self)
+        return response
     }
 
-    private func load(_ url: URL, policy: ResourceRequestPolicy? = nil) async throws -> Response {
-        guard policy?.allows(url) ?? true else { throw BrowserSessionError.policyRejected }
-        let response = try await request(url, policy: policy)
+    private func load(
+        _ url: URL,
+        policy: ResourceRequestPolicy? = nil,
+        credentials: ScriptCredentials? = nil
+    ) async throws -> Response {
+        let response: Response
+        if let credentials, !base.isFileURL {
+            response = try await session.fetchForScript(
+                url,
+                from: base,
+                credentials: credentials,
+                requestPolicy: policy
+            )
+        } else {
+            response = try await request(url, policy: policy)
+        }
         guard (200..<300).contains(response.status) else { throw URLError(.badServerResponse) }
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
         return response

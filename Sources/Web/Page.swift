@@ -239,7 +239,7 @@ public final class Page {
             : nil
         scripts = bridge
         bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
-        var deferred: [(Node, ScriptPolicy)] = []
+        var deferred: [(DocumentScript, ScriptPolicy)] = []
         for node in elements {
             try Task.checkCancellation()
             switch node.tag {
@@ -264,15 +264,11 @@ public final class Page {
                     bridge?.policy = policy
                 }
             case "script":
-                if let bridge, let kind = node.scriptKind {
-                    guard kind == .classic else {
-                        record(.unsupportedScript)
-                        continue
-                    }
-                    if node["src"] != nil, node["defer"] != nil, node["async"] == nil {
-                        deferred.append((node, policy))
+                if let bridge, let script = DocumentScript(node) {
+                    if script.deferred {
+                        deferred.append((script, policy))
                     } else {
-                        try await execute(node, using: bridge, policy: policy, resources: &resources)
+                        try await execute(script, using: bridge, policy: policy, resources: &resources)
                     }
                 }
             default: break
@@ -284,8 +280,8 @@ public final class Page {
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
         if let bridge {
-            for (node, policy) in deferred {
-                try await execute(node, using: bridge, policy: policy, resources: &resources)
+            for (script, policy) in deferred {
+                try await execute(script, using: bridge, policy: policy, resources: &resources)
             }
         }
         try await runTask(using: bridge, session: session) {
@@ -417,18 +413,27 @@ public final class Page {
     }
 
     private func execute(
-        _ node: Node,
+        _ script: DocumentScript,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
         resources: inout Resources
     ) async throws {
         let source: String
-        if let path = node["src"] {
+        let base: URL
+        switch script.source {
+        case .external(let path):
+            guard !script.requiresIntegrityCheck else {
+                record(.scriptPolicyRejected)
+                return
+            }
             do {
-                let sameOriginOnly = node["crossorigin"] != nil || node["integrity"] != nil
-                let boundary = policy.externalScriptRequestPolicy(sameOriginOnly: sameOriginOnly)
-                source = try await resources.script(path, policy: boundary)
-            } catch BrowserSessionError.policyRejected {
+                guard let response = try await resources.script(path, kind: script.kind, policy: policy)
+                else {
+                    return
+                }
+                source = String(decoding: response.data, as: UTF8.self)
+                base = response.url
+            } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
                 record(.scriptPolicyRejected)
                 return
             } catch {
@@ -436,14 +441,20 @@ public final class Page {
                 record(.resourceLoadFailure)
                 return
             }
-        } else {
+        case .inline(let text):
             guard policy.allowsInlineScript else {
                 record(.scriptPolicyRejected)
                 return
             }
-            source = node.textContent
+            source = text
+            base = url
         }
-        try await runTask(using: bridge, session: resources.session) { try bridge.evaluate(source) }
+        try await runTask(using: bridge, session: resources.session) {
+            switch script.kind {
+            case .classic: try bridge.evaluate(source)
+            case .module: try bridge.evaluateModule(source, base: base)
+            }
+        }
     }
 
     private func runTask(
@@ -483,6 +494,8 @@ public final class Page {
         }
         do {
             try operation()
+        } catch let diagnostic as JSSyntaxDiagnostic {
+            record(diagnostic.unsupported ? .unsupportedScript : .scriptSyntaxFailure)
         } catch JSError.syntax {
             record(.scriptSyntaxFailure)
         } catch {
@@ -545,16 +558,5 @@ public final class Page {
 extension BrowserSession {
     fileprivate func applyDocumentCookies(_ writes: [String], for url: URL) {
         for value in writes { setDocumentCookie(value, for: url) }
-    }
-}
-
-extension Node {
-    fileprivate enum ScriptKind { case classic, module }
-
-    fileprivate var scriptKind: ScriptKind? {
-        let type = self["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        if type == "module" { return .module }
-        guard type.isEmpty || ScriptPolicy.javaScriptTypes.contains(type) else { return nil }
-        return self["nomodule"] == nil ? .classic : nil
     }
 }

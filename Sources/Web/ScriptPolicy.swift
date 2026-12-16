@@ -1,7 +1,7 @@
 import Foundation
 import Networking
 
-/// Enforced CSP decisions for classic script elements and script-initiated connections.
+/// Enforced CSP decisions for script elements and script-initiated connections.
 ///
 /// This focused policy supports `script-src-elem`, `script-src` and
 /// `default-src`. Every serialized policy must allow a script. It deliberately
@@ -48,21 +48,29 @@ struct ScriptPolicy: Sendable {
         sourceLists.allSatisfy(\.allowsInline)
     }
 
-    /// Classic scripts without a CORS setting use no-cors fetching. Keep
-    /// CORS-mode, credentialless and integrity-bound loads on the same origin
-    /// until their request and verification algorithms are implemented.
-    func externalScriptRequestPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {
+    /// Module scripts use CORS, so their responses never depend on the
+    /// embedding exceptions for opaque classic scripts.
+    func externalScriptRequestPolicy(for kind: ScriptKind) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
+                let permitsRemote: Bool =
+                    switch kind {
+                    case .classic(let sameOriginOnly): !sameOriginOnly && embedderPolicy != "credentialless"
+                    case .module: true
+                    }
                 guard
                     matchesOrigin(url, documentURL)
-                        || (!sameOriginOnly && embedderPolicy != "credentialless"
+                        || (permitsRemote
                             && documentURL.isWebAddress && url.isWebAddress
                             && url.user == nil && url.password == nil)
                 else { return false }
                 return sourceLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
             },
             checkResponse: { response in
+                if case .module = kind {
+                    return !(200..<300).contains(response.status)
+                        || Self.javaScriptTypes.contains(Self.mimeType(of: response))
+                }
                 let local = matchesOrigin(response.url, documentURL)
                 guard local || allowsEmbedding(response) else { return false }
                 guard (200..<300).contains(response.status) else { return true }
@@ -84,11 +92,14 @@ struct ScriptPolicy: Sendable {
         }
     }
 
-    private static func allowsScriptType(_ response: Response, opaque: Bool) -> Bool {
-        let type =
-            response.headerValues(for: "Content-Type").last?
+    private static func mimeType(of response: Response) -> String {
+        response.headerValues(for: "Content-Type").last?
             .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first?
             .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+    }
+
+    private static func allowsScriptType(_ response: Response, opaque: Bool) -> Bool {
+        let type = mimeType(of: response)
         if javaScriptTypes.contains(type) { return true }
         // Only accept an explicitly recognized script type for opaque bodies
         // until the broader opaque response blocking algorithm is available.

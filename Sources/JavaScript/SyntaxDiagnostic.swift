@@ -5,6 +5,7 @@ package struct JSSyntaxDiagnostic: Error, CustomStringConvertible {
     package let line: Int
     package let column: Int
     package let message: String
+    package let unsupported: Bool
 
     package var description: String {
         "\(sourceName):\(line):\(column): \(JSError.syntax(message))"
@@ -39,6 +40,12 @@ final class JSParseLocations {
             }
             afterCR = scalar == "\r"
         }
-        return JSSyntaxDiagnostic(sourceName: name, line: line, column: column, message: failure.reason)
+        return JSSyntaxDiagnostic(
+            sourceName: name,
+            line: line,
+            column: column,
+            message: failure.reason,
+            unsupported: failure.unsupported
+        )
     }
 }
