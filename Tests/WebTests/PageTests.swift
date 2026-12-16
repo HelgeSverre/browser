@@ -139,6 +139,47 @@ import Web
         )
     }
 
+    @Test func computedStyleSerializesWhiteSpaceAndFloatAfterSiblingRemoval() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  section { white-space: pre; }
+                  .item { float: LEFT; float: unsupported; }
+                  .item:last-child { float: right; white-space: pre-line; }
+                </style>
+                <section><i id=first class=item></i><i id=last class=item></i></section>
+                <script>
+                  const first = document.getElementById('first');
+                  const last = document.getElementById('last');
+                  const resolved = getComputedStyle(first);
+                  const read = () => [resolved.whiteSpace, resolved.getPropertyValue('white-space'),
+                    resolved.cssFloat, resolved.getPropertyValue('float')].join('|');
+                  const before = read();
+                  last.remove();
+                  const after = read();
+                  first.style.whiteSpace = 'pre-wrap';
+                  first.style.whiteSpace = 'invalid';
+                  first.style.textWrapMode = 'nowrap';
+                  first.style.cssFloat = 'inline-end';
+                  first.style.cssFloat = 'invalid';
+                  const edited = read();
+                  first.removeAttribute('style');
+                  first.style.position = 'absolute';
+                  document.title = [before, after, edited, read()].join('/');
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(session: BrowserSession())
+
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title == "pre|pre|left|left/pre-line|pre-line|right|right/pre|pre|inline-end|inline-end/"
+                + "pre-line|pre-line|none|none"
+        )
+    }
+
     @Test func scriptMutatesLayoutAndCookies() async throws {
         let session = BrowserSession()
         let page = Page(
