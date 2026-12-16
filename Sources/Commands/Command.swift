@@ -67,8 +67,11 @@ public struct Command: Sendable {
         append("Arguments:", positionals.map { ($0.name, $0.help) })
         let optionRows = options.map { option in
             var label = option.spellings.joined(separator: ", ")
-            if case .option(let valueName, let repeatable) = option.kind {
+            switch option.kind {
+            case .option(let valueName, let repeatable):
                 label += " <\(valueName)>" + (repeatable ? "..." : "")
+            case .values(let names): label += names.map { " <\($0)>" }.joined()
+            default: break
             }
             return (label, option.help)
         }
