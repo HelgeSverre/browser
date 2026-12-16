@@ -30,6 +30,27 @@ struct GridTests {
         #expect(second.frame.width == 200)
     }
 
+    @Test("percentage tracks resolve against the container before gaps", arguments: [200.0, 320.0])
+    func percentageTracksIncludeGaps(width: Double) {
+        let engine = makeEngine()
+        let grid = box(
+            "div",
+            style: [
+                "display": "grid", "grid-template-columns": "50% 50%", "column-gap": "10px",
+            ],
+            engine: engine
+        )
+        let first = box("div", engine: engine, parent: grid)
+        let second = box("div", engine: engine, parent: grid)
+        grid.children = [first, second]
+
+        _ = engine.grid(grid, width: width, height: nil)
+
+        #expect(Double(first.frame.width) == width / 2)
+        #expect(Double(second.frame.minX) == width / 2 + 10)
+        #expect(Double(second.frame.width) == width / 2)
+    }
+
     @Test("automatic placement fills explicit columns before implicit rows")
     func automaticPlacementCreatesRows() {
         let engine = makeEngine()

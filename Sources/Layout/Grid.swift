@@ -304,7 +304,9 @@ extension Engine {
         let usable = max(0, basis - gap * Double(max(0, tracks.count - 1)))
         return tracks.map { track in
             switch track {
-            case .percentage(let percent): return usable * percent
+            // Percentages resolve against the grid container's content box.
+            // Gaps are added afterward and can make the grid overflow.
+            case .percentage(let percent): return basis * percent
             default: return gridMinimum(track, basis: usable)
             }
         }
