@@ -32,15 +32,6 @@ extension ScriptBridge {
                 self?.wrap(node?.parent) ?? .null
             }
         )
-        object.defineHostFunction("appendChild") { [weak self, weak node] arguments in
-            guard let self, let node else { return .undefined }
-            let child = try wrappedNode(from: arguments.first)
-            guard node.insertChildren([child], replacingAll: false) else {
-                throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
-            }
-            needsLayout = true
-            return wrap(child)
-        }
         object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
@@ -59,6 +50,21 @@ extension ScriptBridge {
     }
 
     func installNodePrototype(on prototype: JSHostInterface) {
+        for (name, length) in [("appendChild", 1), ("insertBefore", 2)] {
+            prototype.method(name, length: length) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
+                let parent = try wrappedNode(from: receiver)
+                guard arguments.count >= length else { throw JSError.type("Missing argument to \(name)") }
+                let child = try wrappedNode(from: arguments[0])
+                let reference: Node?
+                switch length == 2 ? arguments[1] : .null {
+                case .null, .undefined: reference = nil
+                case let value: reference = try wrappedNode(from: value)
+                }
+                try insertChildren([child], into: parent, before: reference)
+                return wrap(child)
+            }
+        }
         prototype.method("getRootNode", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             var root = try wrappedNode(from: receiver)
@@ -90,19 +96,38 @@ extension ScriptBridge {
                     _ = try self.wrapNewNode(text)
                     return text
                 }
-                let changed = !children.isEmpty || (replacingAll && !parent.children.isEmpty)
-                guard parent.insertChildren(children, replacingAll: replacingAll) else {
-                    throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
-                }
-                if changed { needsLayout = true }
+                try insertChildren(children, into: parent, replacingAll: replacingAll)
                 return .undefined
             }
         }
     }
 
+    private func insertChildren(
+        _ children: [Node],
+        into parent: Node,
+        before reference: Node? = nil,
+        replacingAll: Bool = false
+    ) throws {
+        let changed = !children.isEmpty || (replacingAll && !parent.children.isEmpty)
+        do {
+            try parent.insertChildren(children, before: reference, replacingAll: replacingAll)
+        } catch {
+            switch error {
+            case .hierarchyRequest:
+                throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
+            case .notFound: throw JSHostException("NotFoundError", "Reference node is not a child")
+            }
+        }
+        if changed { needsLayout = true }
+    }
+
     func installElementPrototype(on prototype: JSHostInterface) {
         installParentNodeMethods(on: prototype, forDocument: false)
         installElementSelectors(on: prototype)
+        prototype.getter("tagName") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .string(nodeName(of: try wrappedElement(from: receiver)))
+        }
         prototype.getter("localName") { [weak self] receiver in
             guard let self else { return .undefined }
             return .string(try wrappedElement(from: receiver).tag)
@@ -137,7 +162,7 @@ extension ScriptBridge {
         }
     }
 
-    private func attributeName(from arguments: [JSValue]) throws -> String {
+    func attributeName(from arguments: [JSValue]) throws -> String {
         guard let name = arguments.first else { throw JSError.type("Missing attribute name") }
         return try context.string(name)
     }
