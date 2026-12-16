@@ -348,6 +348,14 @@ public final class JSContext {
         globalObject.prototype = names
     }
 
+    /// Gives a host array-like object the standard Array iterator. The iterator
+    /// reads indexed properties and `length` lazily, so it also supports live
+    /// DOM collections without coupling the interpreter to the DOM.
+    package func installArrayLikeIterator(on object: JSObject) {
+        guard !invalidated, let arrayValues = interpreter.arrayValues else { return }
+        object.defineOwn(.symbol(interpreter.symbols.iterator), .hidden(.object(arrayValues)))
+    }
+
     /// Publishes a value to the persistent global object. This is intended for
     /// explicit Web IDL bindings such as `document` and `window`.
     public func setGlobal(_ name: String, value: JSValue) {

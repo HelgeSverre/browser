@@ -26,6 +26,19 @@ extension ScriptBridge {
                 }
             }
         }
+        object.defineHostFunction("getElementsByClassName") { [weak self, weak scope] arguments in
+            guard let self, let scope else { return .null }
+            guard let source = arguments.first?.description else { throw JSError.type("Missing class names") }
+            let requested = classTokens(source)
+            return makeCollection {
+                guard !requested.isEmpty else { return [] }
+                return scope.descendants.filter { node in
+                    guard node.namespace == .html else { return false }
+                    let classes = Set(classTokens(node["class"] ?? ""))
+                    return requested.allSatisfy(classes.contains)
+                }
+            }
+        }
         guard scope.tag != "#document" else { return }
         object.defineHostFunction("matches") { [weak self, weak scope] arguments in
             guard let self, let scope else { return .boolean(false) }
@@ -90,6 +103,7 @@ extension ScriptBridge {
 
         let list = JSObject()
         list.defineAccessor("length") { .number(Double(nodes().count)) }
+        context.installArrayLikeIterator(on: list)
         list.defineLiveProperties(
             keys: {
                 let elements = nodes()

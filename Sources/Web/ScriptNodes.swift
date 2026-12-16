@@ -39,6 +39,25 @@ extension ScriptBridge {
             needsLayout = true
             return wrap(child)
         }
+        object.defineHostFunction("append") { [weak self, weak node] arguments in
+            guard let self, let node else { return .undefined }
+            let children = try arguments.map { value in
+                if case .object(let object) = value, let child = nodes[ObjectIdentifier(object)] {
+                    return child
+                }
+                return try makeTextNode(self.context.string(value))
+            }
+            guard children.allSatisfy(node.canAppendChild) else {
+                throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
+            }
+            for child in children {
+                guard node.appendChild(child) else {
+                    throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
+                }
+            }
+            if !children.isEmpty { needsLayout = true }
+            return .undefined
+        }
         object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
@@ -53,6 +72,8 @@ extension ScriptBridge {
             return .undefined
         }
         guard !node.tag.hasPrefix("#") else { return }
+        let classList = makeClassList(for: node)
+        object.defineAccessor("classList", getter: { .object(classList) })
         object.defineHostFunction("getAttribute") { [weak node] arguments in
             guard let node else { return .null }
             guard let name = arguments.first else { throw JSError.type("Missing attribute name") }
@@ -89,4 +110,49 @@ extension ScriptBridge {
         }
         return node
     }
+
+    private func makeTextNode(_ text: String) throws -> Node {
+        guard nodes.count < 16_384 else { throw JSError.range("Document node limit reached") }
+        let node = Node(tag: "#text", data: text)
+        _ = wrap(node)
+        return node
+    }
+
+    private func makeClassList(for node: Node) -> JSObject {
+        func tokens() -> [String] {
+            classTokens(node["class"] ?? "")
+        }
+
+        let list = JSObject()
+        list.defineAccessor("length", getter: { .number(Double(tokens().count)) })
+        context.installArrayLikeIterator(on: list)
+        list.defineLiveProperties(
+            keys: { tokens().indices.map(String.init) },
+            value: { index in
+                guard let position = Int(index), position >= 0, String(position) == index else { return nil }
+                let values = tokens()
+                return values.indices.contains(position) ? .string(values[position]) : nil
+            }
+        )
+        list.defineHostFunction("item") { [weak self] arguments in
+            guard let value = arguments.first else { throw JSError.type("Missing token index") }
+            guard let self else { return .null }
+            let position = Int(try self.context.int32(value))
+            let values = tokens()
+            return values.indices.contains(position) ? .string(values[position]) : .null
+        }
+        list.defineHostFunction("contains") { arguments in
+            guard let token = arguments.first else { throw JSError.type("Missing token") }
+            return .boolean(tokens().contains(token.description))
+        }
+        return list
+    }
+}
+
+func classTokens(_ source: String) -> [String] {
+    source.split(whereSeparator: isASCIIWhitespace).map(String.init)
+}
+
+private func isASCIIWhitespace(_ character: Character) -> Bool {
+    character == " " || character == "\t" || character == "\n" || character == "\r" || character == "\u{0C}"
 }

@@ -38,6 +38,46 @@ import Web
         #expect(page.title == "ok")
     }
 
+    @Test func parentAppendAndLiveCollectionViewsFollowDocumentMutations() async throws {
+        let page = Page(
+            html: """
+                <section id=container class="first second"><i id=one></i></section>
+                <script>
+                  const container = document.getElementById('container');
+                  const collection = container.getElementsByTagName('i');
+                  const snapshot = document.querySelectorAll('i');
+                  const originalClasses = document.getElementsByClassName('first second');
+                  const added = document.createElement('i');
+                  added.id = 'two';
+                  const appended = container.append('start', added, 'end');
+                  let live = '';
+                  for (const node of collection) live += node.id;
+                  let classes = '';
+                  for (const token of container.classList) classes += token + ',';
+                  container.className = 'third fourth';
+                  const updatedClasses = document.getElementsByClassName('third fourth');
+                  const beforeRejectedAppend = container.textContent;
+                  const rejected = (() => {
+                    try { container.append(container); return false; }
+                    catch (error) { return error.name === 'HierarchyRequestError'; }
+                  })();
+                  if (appended === undefined && snapshot.length === 1 && collection.length === 2 &&
+                      collection.item(2) === null && live === 'onetwo' && classes === 'first,second,' &&
+                      container.classList[0] === 'third' && container.classList.item(1) === 'fourth' &&
+                      container.classList.item(2) === null && container.classList.contains('fourth') &&
+                      originalClasses.length === 0 && updatedClasses.length === 1 &&
+                      updatedClasses[0] === container && document.getElementsByClassName(' ').length === 0 &&
+                      rejected && container.textContent === beforeRejectedAppend &&
+                      container.textContent === 'startend') document.title = 'ok';
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func computedStyleUsesTheCascadeAndUpdatesLive() async throws {
         let page = Page(
             html: """
