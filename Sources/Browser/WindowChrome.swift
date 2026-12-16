@@ -144,6 +144,22 @@ final class ChromeView: NSView {
     private let bookmarks: NSView?
     /// The bookmarks panel beside the page. It is in the view only while `position` is `.side`.
     private let panel: NSView?
+    /// The developer panel. It is in the view only while `developerDock` gives it a place.
+    private let developer: NSView?
+    /// Where the developer panel is docked inside the page's place, or nil while it is closed.
+    var developerDock: DeveloperPanelLayout.Dock? {
+        didSet {
+            guard developerDock != oldValue else { return }
+            placeDeveloper()
+            needsLayout = true
+        }
+    }
+    /// The developer panel's height at the bottom or width at the side, before it is fitted.
+    var developerSize = DeveloperPanelLayout.defaultHeight {
+        didSet { if developerSize != oldValue { needsLayout = true } }
+    }
+    /// How the page's place is shared between the page and the developer panel.
+    private(set) var developerArrangement: DeveloperPanelLayout?
     private let separator = Separator()
     var panelWidth = ChromeLayout.panelWidth {
         didSet { if panelWidth != oldValue { needsLayout = true } }
@@ -156,12 +172,20 @@ final class ChromeView: NSView {
     }
     private(set) var arrangement: ChromeLayout?
 
-    init(strip: NSView, toolbar: NSView, pages: NSView, bookmarks: NSView? = nil, panel: NSView? = nil) {
+    init(
+        strip: NSView,
+        toolbar: NSView,
+        pages: NSView,
+        bookmarks: NSView? = nil,
+        panel: NSView? = nil,
+        developer: NSView? = nil
+    ) {
         self.strip = strip
         self.toolbar = toolbar
         self.pages = pages
         self.bookmarks = bookmarks
         self.panel = panel
+        self.developer = developer
         super.init(frame: .zero)
         wantsLayer = true
         // In reading order, which is also the order assistive technology meets them.
@@ -177,11 +201,23 @@ final class ChromeView: NSView {
         } else {
             panel?.removeFromSuperview()
         }
-        guard let bookmarks else { return }
-        switch position {
-        case .top: addSubview(bookmarks, positioned: .below, relativeTo: pages)
-        case .bottom: addSubview(bookmarks, positioned: .above, relativeTo: pages)
-        case .side, .hidden: bookmarks.removeFromSuperview()
+        if let bookmarks {
+            switch position {
+            case .top: addSubview(bookmarks, positioned: .below, relativeTo: pages)
+            case .bottom: addSubview(bookmarks, positioned: .above, relativeTo: pages)
+            case .side, .hidden: bookmarks.removeFromSuperview()
+            }
+        }
+        placeDeveloper()
+    }
+
+    /// Keep the developer panel right after the page in reading order, before a bar under them.
+    private func placeDeveloper() {
+        guard let developer else { return }
+        if developerDock == nil {
+            developer.removeFromSuperview()
+        } else {
+            addSubview(developer, positioned: .above, relativeTo: pages)
         }
     }
 
@@ -222,7 +258,17 @@ final class ChromeView: NSView {
         strip.frame = frames.strip
         toolbar.frame = frames.toolbar
         separator.frame = frames.separator
-        pages.frame = frames.page
+        // The developer panel takes its room from the page alone.
+        let shared = DeveloperPanelLayout.frames(
+            in: frames.page.size,
+            dock: developer == nil ? nil : developerDock,
+            size: developerSize
+        )
+        developerArrangement = shared
+        pages.frame = shared.page.offsetBy(dx: frames.page.minX, dy: frames.page.minY)
+        if let frame = shared.panel {
+            developer?.frame = frame.offsetBy(dx: frames.page.minX, dy: frames.page.minY)
+        }
         if let frame = frames.topBar ?? frames.bottomBar { bookmarks?.frame = frame }
         if let frame = frames.sidePanel { panel?.frame = frame }
     }
