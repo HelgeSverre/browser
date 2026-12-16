@@ -13,6 +13,25 @@ struct ResourceLoadingTests {
         return BrowserSession(configuration: configuration)
     }
 
+    @Test func navigatorMatchesRequestsAcrossRedirectsAndRealms() async throws {
+        let session = moduleSession()
+        let url = URL(string: "https://example.test/entry.js")!
+        _ = try await session.navigate(to: url)
+        let page = Page(
+            html: """
+                <script>navigator.userAgent = "changed"; document.title = navigator.userAgent</script>
+                <script type=module src="/shared.js"></script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title.hasPrefix("Browser"))
+        #expect(ModuleLoadingProtocol.paths == ["/entry.js", "/rewritten/main.js", "/shared.js"])
+        #expect(ModuleLoadingProtocol.userAgents.allSatisfy { $0 == page.title })
+        #expect(await DedicatedWorkerRuntime().run("navigator.userAgent") == .value(page.title))
+    }
+
     @Test("Module entries share a document map across aliases, redirects, and cycles")
     func moduleGraphLoadsEachRequestOnce() async throws {
         let session = moduleSession()
@@ -367,6 +386,9 @@ private final class ResourceSelectionProtocol: URLProtocol, @unchecked Sendable 
 private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
     private static let requests = Mutex<[URLRequest]>([])
     static var paths: [String] { requests.withLock { $0.compactMap { $0.url?.path } } }
+    static var userAgents: [String?] {
+        requests.withLock { $0.map { $0.value(forHTTPHeaderField: "User-Agent") } }
+    }
 
     static func referrer(of path: String) -> String? {
         requests.withLock { $0.first { $0.url?.path == path }?.value(forHTTPHeaderField: "Referer") }

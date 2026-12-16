@@ -123,6 +123,16 @@ public struct CookieView: Sendable {
 /// Cookie policy remains local to this context, rather than using Foundation's
 /// shared cookie store.
 public actor BrowserSession {
+    /// Shared by HTTP requests and the document and worker navigator bindings.
+    package static let platform = "macOS"
+    package static let userAgent: String = {
+        let bundle = Bundle.main
+        guard bundle.object(forInfoDictionaryKey: "CFBundleName") as? String == "Browser",
+            let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        else { return "Browser (\(platform))" }
+        return "Browser/\(version) (\(platform))"
+    }()
+
     private static let maximumRedirects = 20
     private static let maximumResponseBytes = 20 * 1_024 * 1_024
     private let session: URLSession
@@ -257,6 +267,7 @@ public actor BrowserSession {
             guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
             let sendsCredentials = script?.sendsCredentials ?? true
             var request = URLRequest(url: current)
+            request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
             request.httpShouldHandleCookies = false
             if !opaqueImport, let origin = script?.originHeader {
                 request.setValue(origin, forHTTPHeaderField: "Origin")

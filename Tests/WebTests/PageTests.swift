@@ -11,6 +11,38 @@ import Web
 @Suite struct PageTests {
     let origin = URL(string: "https://example.org/start")!
 
+    @Test func windowNavigatorHasReadOnlyIdentityAndFrozenPreferences() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const n = navigator, proto = Navigator.prototype;
+                  const get = Object.getOwnPropertyDescriptor(proto, "language").get;
+                  const languages = n.languages;
+                  window.navigator = null;
+                  n.language = "changed";
+                  let rejected = false;
+                  try { get.call(Object.create(proto)); } catch (e) { rejected = e instanceof TypeError; }
+                  if (rejected && n === window.navigator && n === clientInformation &&
+                      Object.getPrototypeOf(n) === proto &&
+                      typeof WorkerNavigator === "undefined" && n.vendor === "" && n.platform === "macOS" &&
+                      n.onLine && n.language === languages[0] && Object.isFrozen(languages) &&
+                      languages === n.languages) {
+                    try { new Navigator(); } catch (e) {
+                      if (e instanceof TypeError) document.title = languages.join(",");
+                    }
+                  }
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        let preferred = Locale.preferredLanguages
+        let expected =
+            preferred.isEmpty ? Locale.current.identifier(.bcp47) : preferred.joined(separator: ",")
+        #expect(page.title == expected)
+    }
+
     @Test func mutationObserversBatchFilteredRecordsAtTheMicrotaskCheckpoint() async throws {
         let page = Page(
             html: """

@@ -138,6 +138,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             textEncoding = TextEncodingInstaller(context: context)
             let scope = context.installHostInterface("WorkerGlobalScope")
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
+            Navigator.worker.install(in: context)
             events = WorkerEvents(
                 context: context,
                 object: context.globalObject,
