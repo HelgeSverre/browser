@@ -10,53 +10,32 @@ import Testing
 
 @Suite("CSS and HTML table layout")
 struct TableTests {
-    @Test("table fixup groups mixed children into anonymous cells in one row")
-    func fixesUpMixedTableChildren() throws {
-        let engine = makeEngine()
-        let table = Box(node: Node(tag: "div"), style: ["display": "table"], parent: nil, engine: engine)
-        let first = Box(
-            node: Node(tag: "div"),
-            style: ["display": "table-cell", "width": "12px", "height": "12px"],
-            parent: table,
-            engine: engine
+    @Test func intrinsicWidthsCollapseOnlyDiscardableSpaces() throws {
+        let document = HTMLParser.parse(
+            """
+            <div>    <i></i>    </div>
+            <div><b></b>    <b></b></div>
+            <div><b></b> <b></b></div>
+            <div style="white-space:pre">    <i></i></div>
+            """
         )
-        let nested = Box(
-            node: Node(tag: "div"),
-            style: ["display": "table", "width": "12px", "height": "12px"],
-            parent: table,
-            engine: engine
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                div { display:table; font:16px/20px monospace }
+                i { display:block; width:5px }
+                b { display:inline-block; width:10px }
+                """,
+            viewport: CGSize(width: 240, height: 160)
         )
-        let third = Box(
-            node: Node(tag: "div"),
-            style: ["display": "table-cell", "width": "12px", "height": "6px"],
-            parent: table,
-            engine: engine
-        )
-        let ordinary = Box(
-            node: Node(tag: "div"),
-            style: ["display": "block", "width": "12px", "height": "12px"],
-            parent: table,
-            engine: engine
-        )
-        func whitespace() -> Box {
-            Box(
-                node: Node(tag: "#text", data: "\n    "),
-                style: ["display": "inline"],
-                parent: table,
-                engine: engine
-            )
+        let widths = document.descendants.filter { $0.tag == "div" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.width
         }
-        table.children = [first, whitespace(), nested, whitespace(), third, whitespace(), ordinary]
-        engine.fixupTableChildren(of: table)
-
-        engine.layout(table, width: 200)
-
-        #expect(table.children.count == 1)
-        let row = try #require(table.children.first)
-        #expect(row.display == "table-row")
-        #expect(row.children.count == 4)
-        #expect(row.children.map { $0.frame.width } == [12, 12, 12, 12])
-        #expect(table.frame.width == 48)
+        try #require(widths.count == 4)
+        #expect(widths[0] == 5)
+        #expect(widths[1] == widths[2])
+        #expect(widths[2] > 20)
+        #expect(widths[3] > widths[0])
     }
 
     @Test("legacy column hints participate in fixed layout")

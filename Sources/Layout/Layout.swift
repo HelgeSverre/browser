@@ -221,7 +221,7 @@ final class Box {
     var outOfFlow: Bool { ["absolute", "fixed"].contains(self["position"]) }
     var flow: [Box] {
         children.filter {
-            !$0.outOfFlow && ($0.node.tag != "#text" || !$0.node.data.allSatisfy(\.isWhitespace))
+            !$0.outOfFlow && !$0.isCollapsibleWhitespace
         }
     }
     var extras: CGSize {
@@ -526,24 +526,32 @@ final class Engine {
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
         } else {
+            let isFlex = box.display.contains("flex")
             var row = 0.0
+            var pendingSpace: Box?
             for item in box.children where !item.outOfFlow {
+                // A collapsed space contributes once between inline boxes,
+                // never at a block boundary or as a whitespace-only flex item.
+                if item.isCollapsibleWhitespace {
+                    if !isFlex, row > 0 { pendingSpace = item }
+                    continue
+                }
                 let childWidth =
-                    box.display.contains("flex") && item.node.tag == "#text"
+                    isFlex && item.node.tag == "#text"
                     ? flexTextWidth(item)
                     : intrinsic(item, width: avail, percentagesAreAuto: percentagesAreAuto)
                         + item.margin.horizontal
-                if item.node.tag == "br"
-                    || (!item.display.hasPrefix("inline") && !box.display.contains("flex"))
-                {
+                if item.node.tag == "br" || (!item.display.hasPrefix("inline") && !isFlex) {
                     preferred = max(preferred, row, childWidth)
                     row = 0
                 } else {
+                    if let pendingSpace { row += textWidth(" ", box: pendingSpace) }
                     row += childWidth
                 }
+                pendingSpace = nil
             }
             preferred = max(preferred, row)
-            if box.display.contains("flex") {
+            if isFlex {
                 preferred += (box.value("column-gap", avail) ?? 0) * Double(max(0, box.flow.count - 1))
             }
         }

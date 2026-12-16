@@ -54,8 +54,7 @@ extension Engine {
         guard children.contains(where: { $0.node.tag == "#text" }) else { return }
         box.children = children.indices.compactMap { index in
             let child = children[index]
-            guard child.node.tag == "#text",
-                child.node.data.utf8.allSatisfy({ $0 == 32 || $0 == 9 || $0 == 10 || $0 == 13 || $0 == 12 }),
+            guard child.isCollapsibleWhitespace,
                 index == 0 ? atEdges : children[index - 1].needsTableParent,
                 index + 1 == children.count ? atEdges : children[index + 1].needsTableParent
             else { return child }
@@ -319,7 +318,7 @@ extension Engine {
                 grow(&maximum, toFit: length, at: slot.column, span: slot.columnSpan, spacing: spacing)
             case .percentage where !fixed, nil where !fixed:
                 let minimumContribution = tableMinimumContribution(of: slot.cell, width: available)
-                let maximumContribution = tableMaximumContribution(of: slot.cell, width: available)
+                let maximumContribution = intrinsic(slot.cell, width: available, percentagesAreAuto: true)
                 grow(
                     &minimum,
                     toFit: minimumContribution,
@@ -387,56 +386,18 @@ extension Engine {
     fileprivate func tableMinimumContribution(of box: Box, width: Double) -> Double {
         prepare(box, width: width)
         if let size = box.dimension("width", width, percentagesAreAuto: true) { return size }
-        if box.node.tag == "#text" {
-            return tableWhitespaceOnly(box) ? 0 : minimumTextWidth(box)
-        }
+        if box.node.tag == "#text" { return minimumTextWidth(box) }
         if box.isReplaced { return intrinsic(box, width: width, percentagesAreAuto: true) }
 
         let available = max(0, width - box.extras.width)
         var preferred = 0.0
-        for child in box.children where !child.outOfFlow && !tableWhitespaceOnly(child) {
+        for child in box.children where !child.outOfFlow {
             let childWidth = tableMinimumContribution(of: child, width: available) + child.margin.horizontal
             preferred = max(preferred, childWidth)
         }
         let constrained = max(preferred + box.extras.width, box.dimension("min-width", width) ?? 0)
         if let maximum = box.dimension("max-width", width) { return min(constrained, maximum) }
         return constrained
-    }
-
-    fileprivate func tableMaximumContribution(of box: Box, width: Double) -> Double {
-        prepare(box, width: width)
-        if let size = box.dimension("width", width, percentagesAreAuto: true) { return size }
-        if box.node.tag == "#text" {
-            return tableWhitespaceOnly(box) ? 0 : textWidth(box.node.data, box: box)
-        }
-        if box.isReplaced || box.select != nil {
-            return intrinsic(box, width: width, percentagesAreAuto: true)
-        }
-        if box.isTable { return tableWidth(box, width: width) }
-
-        let available = max(0, width - box.extras.width)
-        var preferred = 0.0
-        var row = 0.0
-        for child in box.children where !child.outOfFlow && !tableWhitespaceOnly(child) {
-            let childWidth = tableMaximumContribution(of: child, width: available) + child.margin.horizontal
-            if child.node.tag == "br" || (!child.display.hasPrefix("inline") && !box.display.contains("flex"))
-            {
-                preferred = max(preferred, row, childWidth)
-                row = 0
-            } else {
-                row += childWidth
-            }
-        }
-        preferred = max(preferred, row)
-        let constrained = max(preferred + box.extras.width, box.dimension("min-width", width) ?? 0)
-        if let maximum = box.dimension("max-width", width) { return min(constrained, maximum) }
-        return constrained
-    }
-
-    fileprivate func tableWhitespaceOnly(_ box: Box) -> Bool {
-        let collapse = box["white-space-collapse"].lowercased()
-        return box.node.tag == "#text" && box.node.data.allSatisfy(\.isWhitespace)
-            && (collapse.isEmpty || collapse == "collapse" || collapse == "preserve-breaks")
     }
 
     fileprivate func parseWidthHint(_ box: Box, basis: Double) -> DimensionHint? {
