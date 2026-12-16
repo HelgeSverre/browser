@@ -182,6 +182,7 @@ public final class Tooltip: NSObject {
     private lazy var panel: PopoverPanel = {
         let panel = PopoverPanel(content: view, mode: .passive, kind: .tooltip)
         panel.automationIdentifier = "tooltip"
+        view.automationIdentifier = "tooltip.text"
         panel.onDismiss = { [weak self] in self?.panelDidClose() }
         return panel
     }()

@@ -132,6 +132,9 @@ public class InteractiveView: KitView {
     func pressed(at point: NSPoint) {}
 
     public override func isAccessibilityElement() -> Bool { true }
+    /// A plain view reports no enabled state of its own, which assistive technology reads as
+    /// disabled, so a view that takes presses says it is enabled.
+    public override func isAccessibilityEnabled() -> Bool { true }
 }
 
 /// An `NSControl` with no cell. It inherits target-action, enabling and the key loop; the kit draws

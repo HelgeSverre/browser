@@ -122,6 +122,17 @@ public final class Label: NSTextField, ThemeFollowing {
         takesPointer ? super.hitTest(point) : nil
     }
 
+    // The cell is the element assistive technology meets, so it is the one shown, hidden or named.
+    public override func setAccessibilityElement(_ accessibilityElement: Bool) {
+        super.setAccessibilityElement(accessibilityElement)
+        cell?.setAccessibilityElement(accessibilityElement)
+    }
+
+    public override func setAccessibilityIdentifier(_ identifier: String?) {
+        super.setAccessibilityIdentifier(identifier)
+        cell?.setAccessibilityIdentifier(identifier)
+    }
+
     private func update() {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail

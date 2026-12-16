@@ -146,6 +146,23 @@ struct ComponentTests {
         }
     }
 
+    /// A plain view reports no enabled state, which assistive technology reads as disabled, so the
+    /// component and each part of it that takes a press must say that it is enabled.
+    @Test(arguments: Control.allCases)
+    func eachPartThatTakesAPressSaysItIsEnabled(control: Control) {
+        func parts(below element: any NSAccessibilityProtocol) -> [any NSAccessibilityProtocol] {
+            NSAccessibility.unignoredChildren(from: element.accessibilityChildren() ?? [])
+                .compactMap { $0 as? NSAccessibilityProtocol }
+                .flatMap { [$0] + parts(below: $0) }
+        }
+        let pressable: Set<NSAccessibility.Role> = [.button, .radioButton, .checkBox, .menuItem, .row]
+        let element = control.element(of: control.make())
+        for part in [element] + parts(below: element) {
+            guard let role = part.accessibilityRole(), pressable.contains(role) else { continue }
+            #expect(part.isAccessibilityEnabled(), "\(role.rawValue) \(part.accessibilityLabel() ?? "")")
+        }
+    }
+
     @Test(arguments: Control.allCases)
     func keepsItsAutomationIdentifier(control: Control) {
         let view = control.make()
@@ -452,5 +469,23 @@ struct ComponentTests {
         let title = Label("Start", style: .title)
         #expect(title.attributedStringValue.attribute(.kern, at: 0, effectiveRange: nil) as? CGFloat == -0.28)
         #expect(label.attributedStringValue.attribute(.kern, at: 0, effectiveRange: nil) == nil)
+    }
+
+    /// A label is met as its cell, so naming or hiding the label names or hides the cell.
+    @Test func aLabelIsNamedAndHiddenThroughTheCellAssistiveTechnologyMeets() throws {
+        let holder = NSView()
+        let label = Label("Grid layout")
+        holder.addSubview(label)
+        func met() -> [NSObject] {
+            NSAccessibility.unignoredChildren(from: holder.accessibilityChildren() ?? []).compactMap {
+                $0 as? NSObject
+            }
+        }
+        let cell = try #require(label.cell)
+        #expect(met() == [cell])
+        label.automationIdentifier = "kit.label"
+        #expect(cell.accessibilityIdentifier() == "kit.label")
+        label.setAccessibilityElement(false)
+        #expect(met().isEmpty)
     }
 }

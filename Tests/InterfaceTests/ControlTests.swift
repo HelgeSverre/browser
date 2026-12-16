@@ -138,8 +138,13 @@ struct ControlTests {
         control.automationIdentifier = "settings.colourMode"
         #expect(children.map { $0.accessibilityIdentifier() } == (0..<3).map { "settings.colourMode.\($0)" })
 
+        // The segments say they can be chosen while the control can, and refuse a press when not.
+        #expect(children.allSatisfy { $0.isAccessibilityEnabled() })
         control.isEnabled = false
         control.select(1)
+        #expect(control.selectedIndex == 0)
+        #expect(children.allSatisfy { !$0.isAccessibilityEnabled() })
+        #expect(!children[1].accessibilityPerformPress())
         #expect(control.selectedIndex == 0)
     }
 
@@ -720,6 +725,10 @@ struct ControlTests {
         picker.choose(.blue)
         #expect(picker.selected == .teal)
         #expect(picker.state(of: .teal).interaction.contains(.disabled))
+        // The discs follow the picker: they read as disabled and refuse a press.
+        #expect(swatches.allSatisfy { !$0.isAccessibilityEnabled() })
+        #expect(!swatches[0].accessibilityPerformPress())
+        #expect(picker.selected == .teal)
     }
 
     @Test func emptyStateWrapsItsMessageAndRunsItsAction() throws {
