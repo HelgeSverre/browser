@@ -151,6 +151,18 @@ public struct StyleSheet: Sendable {
         return result
     }
 
+    /// Captures the dynamic selectors that can apply to this tree. The result
+    /// can cheaply reject unrelated interaction updates without recascading.
+    package func userActionMatcher(for elements: [Node]) -> UserActionMatcher {
+        UserActionMatcher(
+            elements.flatMap { element in
+                matchingRules(for: element).compactMap { rule in
+                    guard !rule.selector.userActions.isEmpty, rule.mediaMatches(viewportWidth) else { return nil }
+                    return UserActionMatcher.Candidate(node: element, selector: rule.selector)
+                }
+            })
+    }
+
     private static func index(
         _ parsed: [Rule], actions: inout UserActionState, generated: inout Set<String>
     ) -> [String: [SelectorRule]] {
@@ -178,6 +190,43 @@ public struct StyleSheet: Sendable {
         }
         keys.append("t:\(node.tag.lowercased())")
         return keys.flatMap { rulesByKey[$0] ?? [] }.sorted { $0.sourceOrder < $1.sourceOrder }
+    }
+}
+
+package struct UserActionMatcher {
+    fileprivate struct Candidate {
+        let node: Node
+        let selector: Selector
+        let actions: UserActionState
+        var matches: Bool
+
+        init(node: Node, selector: Selector) {
+            self.node = node
+            self.selector = selector
+            actions = selector.userActions
+            matches = selector.matchesOriginating(node)
+        }
+    }
+
+    private var candidates: [Candidate]
+    private let actions: UserActionState
+
+    fileprivate init(_ candidates: [Candidate]) {
+        self.candidates = candidates
+        actions = candidates.reduce(into: []) { $0.formUnion($1.actions) }
+    }
+
+    /// Updates only selectors that observe the changed state. A false result
+    /// leaves the existing layout and display list valid.
+    package mutating func matchesChanged(for changes: UserActionState) -> Bool {
+        guard !actions.isDisjoint(with: changes) else { return false }
+        var changed = false
+        for index in candidates.indices where !candidates[index].actions.isDisjoint(with: changes) {
+            let matches = candidates[index].selector.matchesOriginating(candidates[index].node)
+            changed = changed || matches != candidates[index].matches
+            candidates[index].matches = matches
+        }
+        return changed
     }
 }
 
