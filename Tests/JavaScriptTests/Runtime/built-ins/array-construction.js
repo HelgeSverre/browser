@@ -67,6 +67,17 @@ describe("TypedArray.from", () => {
         expect(events).toEqual(["read", "read", "allocate", 2, "map", "map"]);
     });
 
+    test("reads typed array inputs through their iterator before mapping", () => {
+        const source = new Uint8Array([2, 3]);
+        const copy = Uint8Array.from(source, value => {
+            source[1] = 6;
+            return value;
+        });
+        expect(copy[1]).toBe(3);
+        source[Symbol.iterator] = null;
+        expect(Uint8Array.from(source)[1]).toBe(6);
+    });
+
     test("validates receiver and mapper before iteration, then checks the constructed view", () => {
         const source = { get [Symbol.iterator]() { throw new RangeError(); } };
         expect(() => Uint8Array.from.call(() => {}, source)).toThrow(TypeError);
