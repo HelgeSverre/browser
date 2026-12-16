@@ -401,7 +401,7 @@ extension JSInterpreter {
         case .taggedTemplate: return try evaluateTaggedTemplate(expression, in: scope)
         case .conditional, .binary, .sequence:
             return try evaluateControlExpression(expression, in: scope)
-        case .function, .await, .unary:
+        case .function, .await, .yield, .unary:
             return try evaluateFunctionExpression(expression, in: scope)
         case .dynamicImport(let specifier, let options):
             return try dynamicImport(
@@ -512,6 +512,7 @@ extension JSInterpreter {
         switch expression {
         case .function(let node): return .object(makeFunction(node, scope: scope))
         case .await: throw JSError.syntax("await outside an async function")
+        case .yield: throw JSError.syntax("yield outside a generator function")
         case .unary(let operation, let operand): return try evaluateUnary(operation, operand, in: scope)
         default: preconditionFailure("expression classification changed")
         }

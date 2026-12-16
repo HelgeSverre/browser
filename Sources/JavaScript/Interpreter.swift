@@ -102,6 +102,8 @@ final class JSInterpreter {
     var throwTypeError: JSObject?
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
+    var generatorPrototypeObject = JSObject(prototype: nil)
+    var generators: [ObjectIdentifier: JSGeneratorEntry] = [:]
     var promiseConstructor: JSObject?
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
@@ -831,7 +833,8 @@ final class JSInterpreter {
 
     static func isConstructor(_ object: JSObject) -> Bool {
         switch object.callable {
-        case .user(let node, _): return node.kind != .normal || (!node.isArrow && !node.isMethod)
+        case .user(let node, _):
+            return node.kind != .normal || (!node.isArrow && !node.isMethod && !node.isGenerator)
         case .builtin(_, let constructs): return constructs
         case .bound(let target, _, _): return isConstructor(target)
         case .proxy(let constructs): return constructs
@@ -1168,8 +1171,10 @@ final class JSInterpreter {
                 enumerable: false
             )
         )
-        if !node.isArrow, !node.isMethod {
-            let prototype = makeObject()
+        if !node.isArrow, !node.isMethod || node.isGenerator {
+            let prototype = makeObject(
+                prototype: node.isGenerator ? generatorPrototypeObject : objectPrototype
+            )
             prototype.defineOwn("constructor", .hidden(.object(function)))
             function.defineOwn(
                 "prototype",
@@ -1186,6 +1191,11 @@ final class JSInterpreter {
         this: JSValue,
         _ arguments: [JSValue]
     ) throws -> JSValue {
+        if node.isGenerator {
+            return .object(
+                try startGeneratorUser(node, closure: closure, function: function, this: this, arguments)
+            )
+        }
         if node.isAsync {
             return .object(
                 try startAsyncUser(node, closure: closure, function: function, this: this, arguments)
@@ -1281,7 +1291,7 @@ final class JSInterpreter {
     }
 
     /// Performs FunctionDeclarationInstantiation for synchronous and async user functions.
-    private func prepareUser(
+    func prepareUser(
         _ node: JSFunctionNode,
         closure: JSScope,
         function: JSObject,

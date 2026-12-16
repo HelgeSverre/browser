@@ -46,6 +46,18 @@ extension JSInterpreter {
             makeBuiltin("[Symbol.iterator]", 0) { _, this, _, _ in this }
         )
 
+        let generatorPrototype = makeObject(prototype: iteratorPrototype)
+        generatorPrototypeObject = generatorPrototype
+        method(generatorPrototype, "next", 1) { interpreter, this, arguments, _ in
+            try interpreter.resumeGenerator(this, kind: .next, arguments: arguments)
+        }
+        method(generatorPrototype, "return", 1) { interpreter, this, arguments, _ in
+            try interpreter.resumeGenerator(this, kind: .return, arguments: arguments)
+        }
+        method(generatorPrototype, "throw", 1) { interpreter, this, arguments, _ in
+            try interpreter.resumeGenerator(this, kind: .throw, arguments: arguments)
+        }
+
         let arrayIteratorPrototype = makeObject(prototype: iteratorPrototype)
         arrayIteratorPrototypeObject = arrayIteratorPrototype
         method(arrayIteratorPrototype, "next", 0) { interpreter, this, _, _ in
