@@ -90,6 +90,7 @@ final class FontBook {
         }
 
         return descriptorFont(family: "Helvetica", size: pointSize, weight: weight, italic: italic)
+            ?? systemUI(size: pointSize, weight: weight, italic: italic)
     }
 
     private func bestPageFace(named family: String, size: CGFloat, weight: Double, italic: Bool) -> CTFont? {
@@ -117,25 +118,19 @@ final class FontBook {
 
     private func systemFont(named family: String, size: CGFloat, weight: Double, italic: Bool) -> CTFont? {
         if Self.systemFamilies.contains(family) {
-            let font = NSFont.systemFont(ofSize: size, weight: Self.systemWeight(weight))
-            if italic {
-                return NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) as CTFont
-            }
-            return font as CTFont
+            return systemUI(size: size, weight: weight, italic: italic)
         }
-
         let resolved = Self.genericFamilies[family] ?? family
-        let candidate = descriptorFont(family: resolved, size: size, weight: weight, italic: italic)
-        // CoreText creates LastResort for a missing family. It is never a valid
-        // successful CSS family match, so allow subsequent fallbacks to run.
-        let actual = CTFontCopyFamilyName(candidate) as String
-        if actual == "LastResort" && Self.normalized(resolved) != "lastresort" {
-            return nil
-        }
-        return candidate
+        return descriptorFont(family: resolved, size: size, weight: weight, italic: italic)
     }
 
-    private func descriptorFont(family: String, size: CGFloat, weight: Double, italic: Bool) -> CTFont {
+    private func systemUI(size: CGFloat, weight: Double, italic: Bool) -> CTFont {
+        let font = NSFont.systemFont(ofSize: size, weight: Self.systemWeight(weight))
+        guard italic else { return font as CTFont }
+        return NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) as CTFont
+    }
+
+    private func descriptorFont(family: String, size: CGFloat, weight: Double, italic: Bool) -> CTFont? {
         let traits: [CFString: Any] = [
             kCTFontWeightTrait: Self.coreTextWeight(weight),
             kCTFontSymbolicTrait: italic ? CTFontSymbolicTraits.traitItalic.rawValue : 0,
@@ -145,8 +140,14 @@ final class FontBook {
             kCTFontTraitsAttribute: traits,
         ]
         let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
+        // An unconstrained descriptor can silently substitute another family,
+        // preempting every subsequent choice in the CSS font list.
+        let required = NSSet(object: kCTFontFamilyNameAttribute) as CFSet
         return Self.systemFontMatching.withLock {
-            CTFontCreateWithFontDescriptor(descriptor, size, nil)
+            guard let match = CTFontDescriptorCreateMatchingFontDescriptor(descriptor, required) else {
+                return nil
+            }
+            return CTFontCreateWithFontDescriptor(match, size, nil)
         }
     }
 

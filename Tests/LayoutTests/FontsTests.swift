@@ -32,7 +32,8 @@ struct FontsTests {
             italic: true
         )
         #expect(CTFontGetSize(font) == 13)
-        #expect((CTFontCopyFamilyName(font) as String) != "LastResort")
+        #expect((CTFontCopyFamilyName(font) as String) == "Menlo")
+        #expect(CTFontGetSymbolicTraits(font).contains([.traitBold, .traitItalic]))
     }
 
     @Test("system UI aliases use native macOS weights at the requested CSS size")
@@ -40,6 +41,7 @@ struct FontsTests {
         let book = FontBook(fonts: [:])
         for (family, weight, nativeWeight) in [
             ("system-ui", 400.0, NSFont.Weight.regular), ("BlinkMacSystemFont", 700.0, .bold),
+            ("Absent Family, ui-sans-serif", 700.0, .bold),
         ] {
             let font = book.font(family: family, size: 15, weight: weight, italic: false)
             let expected = NSFont.systemFont(ofSize: 15, weight: nativeWeight)
