@@ -58,10 +58,24 @@ public final class WebAssemblyInstance {
                 $0.name.utf8.elementsEqual(name.utf8)
             })
         else { return nil }
-        switch declaration.descriptor {
+        return external(for: declaration.descriptor)
+    }
+
+    /// Enumerate the validated declarations once when creating a host exports object.
+    package func mapExports<Result>(
+        _ transform: (WebAssemblyExport, WebAssemblyExternal) throws -> Result
+    ) throws -> [Result] {
+        try module.declarations.exports.map { item in
+            guard let value = external(for: item.descriptor) else { throw WebAssemblyLinkError.resourceLimit }
+            return try transform(item, value)
+        }
+    }
+
+    private func external(for descriptor: WebAssemblyExportDescriptor) -> WebAssemblyExternal? {
+        switch descriptor {
         case .function(let index): return .function(function(index))
         case .global(let index): return .global(globals[Int(index)].exported)
-        default: return storage.export(declaration.descriptor)
+        default: return storage.export(descriptor)
         }
     }
 

@@ -1,8 +1,7 @@
 import JavaScript
 
-/// HTML timers are owned by a single document. Only the embedding event loop
-/// sleeps. These entries never cross the document's isolation boundary.
-final class DocumentTimers {
+/// Each global owns a timer queue. Only the embedding event loop sleeps.
+final class ScriptTimers {
     private struct Entry {
         let id: Int32
         let callback: JSCallback
@@ -47,7 +46,7 @@ final class DocumentTimers {
         runningID = nil
     }
 
-    func runNext(in context: JSContext, window: JSObject) throws {
+    func runNext(in context: JSContext) throws {
         guard isDue, let task = pending.popLast() else { return }
         runningID = task.id
         nesting = task.level
@@ -58,7 +57,7 @@ final class DocumentTimers {
             runningID = nil
             nesting = 0
         }
-        try context.invoke(task.callback, this: .object(window), arguments: task.arguments)
+        try context.invoke(task.callback, this: .object(context.globalObject), arguments: task.arguments)
     }
 
     private func enqueue(
@@ -86,14 +85,21 @@ final class DocumentTimers {
     }
 }
 
-extension ScriptBridge {
-    func installTimers() {
+extension ScriptTimers {
+    func install(in context: JSContext) {
+        let global = context.globalObject
+        global.defineHostFunction("queueMicrotask") { [weak context] arguments in
+            guard let context else { return .undefined }
+            let callback = try context.callback(from: arguments.first ?? .undefined)
+            try context.enqueueMicrotask(callback)
+            return .undefined
+        }
         for (name, repeats) in [("setTimeout", false), ("setInterval", true)] {
-            window.defineHostFunction(name) { [weak self] arguments in
-                guard let self else { return .undefined }
+            global.defineHostFunction(name) { [weak self, weak context] arguments in
+                guard let self, let context else { return .undefined }
                 let callback = try context.callback(from: arguments.first ?? .undefined)
                 let delay = try context.int32(arguments.dropFirst().first ?? .undefined)
-                let id = try timers.schedule(
+                let id = try schedule(
                     callback,
                     delay: delay,
                     arguments: Array(arguments.dropFirst(2)),
@@ -103,9 +109,9 @@ extension ScriptBridge {
             }
         }
         for name in ["clearTimeout", "clearInterval"] {
-            window.defineHostFunction(name) { [weak self] arguments in
-                guard let self else { return .undefined }
-                timers.cancel(try context.int32(arguments.first ?? .undefined))
+            global.defineHostFunction(name) { [weak self, weak context] arguments in
+                guard let self, let context else { return .undefined }
+                cancel(try context.int32(arguments.first ?? .undefined))
                 return .undefined
             }
         }

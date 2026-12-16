@@ -198,7 +198,7 @@ struct ValidationContext {
 }
 
 extension WebAssemblyValueType {
-    static func nullable(_ heap: WebAssemblyHeapType) -> Self {
+    package static func nullable(_ heap: WebAssemblyHeapType) -> Self {
         .reference(.init(isNullable: true, heapType: heap))
     }
 

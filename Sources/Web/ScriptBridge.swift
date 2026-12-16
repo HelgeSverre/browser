@@ -3,6 +3,7 @@ import Foundation
 import HTML
 import JavaScript
 import Networking
+import WebAssemblyBindings
 
 extension JSExecutionLimits {
     /// A dense script can have many short tokens. With a 40-byte token and
@@ -20,9 +21,9 @@ final class ScriptBridge {
     }
     let document: Node
     let authorSheets: DocumentStyleSheets
-    let timers: DocumentTimers
+    let timers: ScriptTimers
     let messages: ScriptMessageQueue
-    let fetches = DocumentFetches()
+    let fetches = ScriptFetches()
     var workers: WorkerHost?
     var policy: ScriptPolicy
     private enum JobContinuation {
@@ -54,6 +55,7 @@ final class ScriptBridge {
     private lazy var nodeInterfaces = NodeInterfaces(self)
     let ruleInterfaces: RuleInterfaces
     let textEncoding: TextEncodingInstaller
+    let webAssembly: WebAssemblyHost
     var styleSheetObjects:
         [ObjectIdentifier: (source: String, href: String?, originClean: Bool, object: JSObject)] = [:]
 
@@ -81,7 +83,7 @@ final class ScriptBridge {
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
         self.policy = policy
-        timers = DocumentTimers(now: now)
+        timers = ScriptTimers(now: now)
         self.document = document
         self.authorSheets = authorSheets
         self.focus = focus
@@ -90,6 +92,7 @@ final class ScriptBridge {
         location = DocumentLocation(url: url)
         ruleInterfaces = RuleInterfaces(context)
         textEncoding = TextEncodingInstaller(context: context)
+        webAssembly = WebAssemblyHost(context: context)
         messages = ScriptMessageQueue()
         events = EventInterfaces(context: context)
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
@@ -123,9 +126,11 @@ final class ScriptBridge {
         eventListeners.installHandler("load", on: window, target: windowTarget)
         installMediaQueries()
         installComputedStyle()
-        installTimers()
+        timers.install(in: context)
         installMessaging()
-        installFetch()
+        fetches.install(in: context) { [weak self] in
+            (self?.location.url ?? url, self?.policy ?? policy)
+        }
         workers = WorkerHost(
             context: context,
             base: url,
@@ -133,12 +138,6 @@ final class ScriptBridge {
             policy: { [weak self] in self?.policy ?? policy },
             loader: workerScriptLoader
         )
-        window.defineHostFunction("queueMicrotask") { [weak self] arguments in
-            guard let self else { return .undefined }
-            let callback = try context.callback(from: arguments.first ?? .undefined)
-            try context.enqueueMicrotask(callback)
-            return .undefined
-        }
         host.defineAccessor("defaultView", getter: { [weak window] in window.map(JSValue.object) ?? .null })
         host.defineAccessor("readyState", getter: { [weak self] in .string(self?.readyState.rawValue ?? "") })
         host.defineAccessor(
@@ -215,7 +214,7 @@ final class ScriptBridge {
             try !modules.deliver(before: timers.nextDeadline, now: timers.now()),
             try !fetches.deliver(before: timers.nextDeadline, in: context)
         {
-            try timers.runNext(in: context, window: window)
+            try timers.runNext(in: context)
         }
     }
 

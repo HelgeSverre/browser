@@ -87,11 +87,13 @@ extension JSContext {
         _ name: String,
         length: Int,
         inheriting parent: JSObject? = nil,
+        on namespace: JSObject? = nil,
+        tag: String? = nil,
         initialize: @escaping (JSObject, [JSValue]) throws -> Void
     ) -> JSHostInterface {
         let prototype = interpreter.makeObject(prototype: parent ?? interpreter.objectPrototype)
-        interpreter.defineTag(prototype, name)
-        let constructor = interpreter.constructor(name, length, prototype: prototype) {
+        interpreter.defineTag(prototype, tag ?? name)
+        let constructor = interpreter.constructor(name, length, prototype: prototype, on: namespace) {
             interpreter,
             _,
             arguments,
@@ -112,6 +114,55 @@ extension JSContext {
             constructor.prototype = inherited
         }
         return JSHostInterface(prototype: prototype, interpreter: interpreter)
+    }
+
+    /// A namespaced API keeps its constructors off the global object.
+    package func installHostNamespace(_ name: String) -> JSObject {
+        let namespace = interpreter.makeObject()
+        interpreter.defineTag(namespace, name)
+        interpreter.globalObject.defineOwn(name, .hidden(.object(namespace)))
+        return namespace
+    }
+
+    package func installHostError(_ name: String, on namespace: JSObject) {
+        let prototype = interpreter.makeObject(prototype: interpreter.errorPrototype)
+        let parent = interpreter.errorPrototype["constructor"]
+        guard case .object(let constructor) = parent else { return }
+        interpreter.nativeErrorPrototypes[name] = prototype
+        _ = interpreter.installError(name, prototype: prototype, parent: constructor, on: namespace)
+    }
+
+    package func hostError(_ name: String, _ message: String) -> any Error {
+        JSThrow(value: .object(interpreter.makeError(name, message)))
+    }
+
+    package func makeHostFunction(
+        _ name: String,
+        length: Int,
+        _ call: @escaping ([JSValue]) throws -> JSValue
+    ) -> JSObject {
+        interpreter.makeBuiltin(name, length) { interpreter, _, arguments, _ in
+            try interpreter.callHost(call, arguments: arguments)
+        }
+    }
+
+    package func number(_ value: JSValue) throws -> Double {
+        try requireLive()
+        return try interpreter.toNumber(value)
+    }
+
+    package func iterate(_ value: JSValue) throws -> [JSValue] {
+        try requireLive()
+        return try interpreter.iterate(value)
+    }
+
+    package var interruptionRequested: Bool { interpreter.interruptionRequested?() == true }
+
+    package func frozenRecord(_ entries: [(String, JSValue)]) -> JSObject {
+        let record = interpreter.makeObject(prototype: nil)
+        for (name, value) in entries { record.defineConstant(name, value: value) }
+        record.extensible = false
+        return record
     }
 
     /// Creates an ordinary realm object for a host method result.

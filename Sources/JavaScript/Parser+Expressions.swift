@@ -11,6 +11,16 @@ extension JSParser {
 
     func assignment(allowIn: Bool = true) throws -> JSExpression {
         try recursing {
+            if case .identifier("yield") = current.kind, !current.escaped, state.allowsYield {
+                advance()
+                if current.newlineBefore { return .yield(nil) }
+                if consume("*") { throw JSSyntaxFailure.unsupported("yield delegation") }
+                if case .punctuator(let token) = current.kind, [";", "}", ")", "]", ",", ":"].contains(token)
+                {
+                    return .yield(nil)
+                }
+                return .yield(try assignment(allowIn: allowIn))
+            }
             if let head = try arrowHead() { return try arrowFunction(head, allowIn: allowIn) }
             let start = index
             let left = try conditional(allowIn: allowIn)
@@ -356,14 +366,15 @@ extension JSParser {
 
     private func functionExpression(isAsync: Bool = false) throws -> JSExpression {
         advance()
-        if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator function") }
+        let isGenerator = consume("*")
+        if isAsync, isGenerator { throw JSSyntaxFailure.unsupported("an async generator function") }
         var name: String?
         if case .identifier(let value) = current.kind {
             try checkIdentifier(value, token: current)
             name = value
             advance()
         }
-        let node = try function(name: name, isMethod: false, isAsync: isAsync)
+        let node = try function(name: name, isMethod: false, isAsync: isAsync, isGenerator: isGenerator)
         node.bindsOwnName = name != nil
         return .function(node)
     }
@@ -442,9 +453,10 @@ extension JSParser {
                 if !isPunctuator("}") { try expect(",") }
                 continue
             }
-            if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator method") }
+            let isGenerator = consume("*")
             var kind = JSPropertyNode.Kind.value
             let isAsync = try consumeAsyncMethodPrefix()
+            if isGenerator, isAsync { throw JSSyntaxFailure.unsupported("an async generator method") }
             let keyToken = current
             if !isAsync, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
                 ["get", "set"].contains(word)
@@ -458,6 +470,9 @@ extension JSParser {
                 }
             }
             let (key, fixedName) = try propertyKey()
+            if isGenerator && !isPunctuator("(") {
+                throw JSSyntaxFailure("expected '(' after a generator method name")
+            }
             if isAsync {
                 guard isPunctuator("(") else {
                     throw JSSyntaxFailure("expected '(' after an async method name")
@@ -466,6 +481,7 @@ extension JSParser {
                 node.inferredName = fixedName
                 properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
             } else if kind != .value {
+                if isGenerator { throw JSSyntaxFailure("a generator cannot be an accessor") }
                 let node = try function(name: nil, isMethod: true)
                 node.inferredName = fixedName.map { (kind == .getter ? "get " : "set ") + $0 }
                 let count = node.formals?.count ?? node.parameters.count
@@ -475,7 +491,7 @@ extension JSParser {
                 }
                 properties.append(JSPropertyNode(key: key, kind: kind, value: .function(node)))
             } else if isPunctuator("(") {
-                let node = try function(name: nil, isMethod: true)
+                let node = try function(name: nil, isMethod: true, isGenerator: isGenerator)
                 node.inferredName = fixedName
                 properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
             } else if consume(":") {

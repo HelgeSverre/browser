@@ -216,6 +216,7 @@ extension JSObject: JSReferenceHolder {
         if let captures { graph.visit(record: captures) }
         graph.visit(record: classElements)
         graph.visit(record: iteration)
+        graph.visit(record: generator)
         graph.visit(record: regExpIteration)
         graph.visit(record: collection)
         graph.visit(record: weakCollection)

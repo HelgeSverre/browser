@@ -1,0 +1,113 @@
+import Foundation
+import Networking
+import Testing
+import Web
+
+@Suite("WebAssembly in a script realm")
+struct ScriptWebAssemblyTests {
+    // Import e.f: i32 -> i32 and export g(x) = f(x) + 1.
+    private let callbackModule = """
+        new Uint8Array([0,97,115,109,1,0,0,0, 1,6,1,96,1,127,1,127,
+                        2,7,1,1,101,1,102,0,0, 3,2,1,0, 7,5,1,1,103,0,1,
+                        10,11,1,9,0,32,0,16,0,65,1,106,11])
+        """
+
+    @Test func asyncInstantiationCopiesViewBytesBeforeReturningAndCallsImports() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const W = WebAssembly, bytes = \(callbackModule);
+                  const input = new Uint8Array(bytes.length + 2);
+                  input.set(bytes, 1);
+                  const view = new DataView(input.buffer, 1, bytes.length);
+                  const log = [W.validate(view), W.validate(input)];
+                  W.instantiate(view, {e: {f: n => n * 2}}).then(result => {
+                    log.push(result.module instanceof W.Module, result.instance.exports.g(4));
+                    return W.instantiate(result.module, {e: {f: n => n - 3}});
+                  }).then(second => {
+                    log.push(second instanceof W.Instance, second.exports.g(10));
+                    document.title = log.join(',');
+                  });
+                  input[1] = 0xff;
+                  log.push(W.validate(view));
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "true,false,false,true,9,true,8")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func workerExportCallsPreserveScriptThrowsAndDistinguishNativeErrors() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            const W = WebAssembly, module = new W.Module(\(callbackModule));
+            const token = {};
+            const instance = new W.Instance(module, {e: {f() { throw token; }}});
+            const trap = new W.Module(new Uint8Array([0,97,115,109,1,0,0,0, 1,4,1,96,0,0, 3,2,1,0,
+                                                     7,5,1,1,102,0,0, 10,5,1,3,0,0,11]));
+            function check(type, operation) {
+              try { operation(); } catch (e) { return e instanceof Error && e instanceof type; }
+              return false;
+            }
+            let preserved = false;
+            try { instance.exports.g(1); } catch (e) { preserved = e === token; }
+            preserved && check(W.CompileError, () => new W.Module(new Uint8Array(1))) &&
+              check(W.LinkError, () => new W.Instance(module, {e: {f: 1}})) &&
+              check(W.RuntimeError, () => new W.Instance(trap).exports.f()) &&
+              Object.isFrozen(instance.exports) && Object.getPrototypeOf(instance.exports) === null
+            """
+        )
+        #expect(result == .value("true"))
+    }
+
+    @Test func importedStateRetainsItsIdentityAndAliasesRemainLive() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            const W = WebAssembly;
+            const g = new W.Global({value: 'i32', mutable: true}, 4);
+            const t = new W.Table({element: 'externref', initial: 1, maximum: 2});
+            const m = new W.Memory({initial: 1});
+            const module = new W.Module(new Uint8Array([
+              0,97,115,109,1,0,0,0, 0,3,1,97,42,
+              2,23,3, 1,101,1,103,3,127,1, 1,101,1,116,1,111,0,1, 1,101,1,109,2,0,1,
+              7,13,3, 1,103,3,0, 1,116,1,0, 1,109,2,0
+            ]));
+            const exports = new W.Instance(module, {e: {g,t,m}}).exports;
+            exports.g.value += 3;
+            const old = exports.t.grow(1, g);
+            exports.t.set(0, m);
+            W.Module.imports(module).map(i => i.kind).join() === 'global,table,memory' &&
+              W.Module.exports(module).map(i => i.name).join() === 'g,t,m' &&
+              new Uint8Array(W.Module.customSections(module, 'a')[0])[0] === 42 &&
+              exports.g === g && g.valueOf() === 7 && exports.t === t && t.length === 2 &&
+              old === 1 && t.get(0) === m && t.get(1) === g && exports.m === m
+            """
+        )
+        #expect(result == .value("true"))
+    }
+
+    @Test func memoryCanGrowButCannotBeTransferred() async {
+        let worker = DedicatedWorkerRuntime()
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            const memory = new WebAssembly.Memory({initial: 1, maximum: 2});
+            const original = memory.buffer, other = new ArrayBuffer(8);
+            new Uint8Array(original)[2] = 99;
+            let refused = false;
+            try { structuredClone([original, other], { transfer: [other, original] }); }
+            catch (e) { refused = e.name === 'DataCloneError'; }
+            refused && !other.detached && original === memory.buffer && memory.grow(1) === 1 &&
+              original.detached && memory.buffer.byteLength === 131072 && new Uint8Array(memory.buffer)[2] === 99
+            """
+        )
+        #expect(result == .value("true"))
+    }
+}

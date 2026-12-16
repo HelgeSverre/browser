@@ -46,18 +46,19 @@ extension JSInterpreter {
         makeBuiltin("get \(name)", 0, body)
     }
 
-    /// Creates a constructor, links it to `prototype` and publishes it on the global object.
+    /// Creates a constructor, links it to `prototype` and publishes it on its namespace.
     @discardableResult
     func constructor(
         _ name: String,
         _ length: Int,
         prototype: JSObject,
+        on namespace: JSObject? = nil,
         _ body: @escaping JSBuiltinBody
     ) -> JSObject {
         let function = makeBuiltin(name, length, constructs: true, body)
         function.defineOwn("prototype", .constant(.object(prototype)))
         prototype.defineOwn("constructor", .hidden(.object(function)))
-        globalObject.defineOwn(name, .hidden(.object(function)))
+        (namespace ?? globalObject).defineOwn(name, .hidden(.object(function)))
         return function
     }
 
@@ -818,9 +819,18 @@ extension JSInterpreter {
     }
 
     @discardableResult
-    private func installError(_ name: String, prototype: JSObject, parent: JSObject?) -> JSObject {
+    func installError(
+        _ name: String,
+        prototype: JSObject,
+        parent: JSObject?,
+        on namespace: JSObject? = nil
+    ) -> JSObject {
         let nativeError = JSObject.NativeError(rawValue: name)
-        let function = constructor(name, 1, prototype: prototype) { interpreter, _, arguments, newTarget in
+        let function = constructor(name, 1, prototype: prototype, on: namespace) {
+            interpreter,
+            _,
+            arguments,
+            newTarget in
             let error = interpreter.makeObject(
                 prototype: try interpreter.prototype(forNew: newTarget, default: prototype),
                 kind: .error

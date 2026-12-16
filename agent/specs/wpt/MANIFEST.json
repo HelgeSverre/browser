@@ -102,6 +102,24 @@
      []
     ]
    },
+   "wasm": {
+    "jsapi": {
+     "assertions.js": [
+      "3b370190682a3aab7426b3c31712f9b46968d9aa",
+      []
+     ],
+     "memory": {
+      "assertions.js": [
+       "1430c523882307d025c81788ac90322de5a9d66b",
+       []
+      ]
+     },
+     "wasm-module-builder.js": [
+      "9b0e26ae525a48cc3d510abb3cc916bb6113ee13",
+      []
+     ]
+    }
+   },
    "workers": {
     "modules": {
      "resources": {
@@ -539,6 +557,709 @@
       }
      ]
     ]
+   },
+   "wasm": {
+    "jsapi": {
+     "constructor": {
+      "compile.any.js": [
+       "e94ce11717369fb65ef04c6ec6a13da192893077",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/constructor/compile.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/constructor/compile.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ]
+      ],
+      "toStringTag.any.js": [
+       "c6d2cdaf662e8b91e47bbdb6422ca9f2ac58fc89",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/constructor/toStringTag.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/constructor/toStringTag.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ]
+      ]
+     },
+     "global": {
+      "toString.any.js": [
+       "359c4273b5bd7867acda44fc46a6ddc00acc976e",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/global/toString.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/global/toString.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ]
+      ],
+      "valueOf.any.js": [
+       "0695a5a61fbc6e245019a7bf42810cb84a0dfa36",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/global/valueOf.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/global/valueOf.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ]
+      ]
+     },
+     "instance": {
+      "exports.any.js": [
+       "6dcfbcee950d871cd6ee3e5af94bee39fd8f51e6",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/instance/exports.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/instance/exports.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ]
+      ],
+      "toString.any.js": [
+       "547a9ca8295f5b6813a3d179bbfd3ca9054e4970",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/instance/toString.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/instance/toString.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ]
+      ]
+     },
+     "interface.any.js": [
+      "19d29ead0a726441b1ee637a9f82d00125604763",
+      [
+       null,
+       {
+        "jsshell": true,
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker,jsshell"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/assertions.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/jsapi/interface.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker,jsshell"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/assertions.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/jsapi/interface.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker,jsshell"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/assertions.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "memory": {
+      "buffer.any.js": [
+       "fb1d1200b892be1eb7aea66db343db491e921a8d",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/memory/buffer.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/memory/buffer.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ]
+      ],
+      "constructor.any.js": [
+       "0a0be11e370877096aa543a179f6eca2633b4c81",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/assertions.js"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/memory/assertions.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/memory/constructor.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/assertions.js"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/memory/assertions.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/memory/constructor.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/assertions.js"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/memory/assertions.js"
+          ]
+         ]
+        }
+       ]
+      ],
+      "toString.any.js": [
+       "f4059f7657722759ce4fc950c4850916d102deda",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/memory/toString.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/memory/toString.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ]
+      ]
+     },
+     "module": {
+      "constructor.any.js": [
+       "9978f7e6ac8f2b11bcaca823b877ea817dfe7e9f",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/assertions.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/module/constructor.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/assertions.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/module/constructor.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/assertions.js"
+          ]
+         ]
+        }
+       ]
+      ],
+      "toString.any.js": [
+       "1c20cd6108c84e56e219f0e738e0672cd7c2d078",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/module/toString.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/module/toString.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ],
+          [
+           "script",
+           "/wasm/jsapi/wasm-module-builder.js"
+          ]
+         ]
+        }
+       ]
+      ]
+     },
+     "prototypes.any.js": [
+      "714f4f8430e5eb35ff0ed9cd1d0c80662243eb1d",
+      [
+       null,
+       {
+        "jsshell": true,
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker,jsshell"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/assertions.js"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/jsapi/prototypes.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker,jsshell"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/assertions.js"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/jsapi/prototypes.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker,jsshell"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/assertions.js"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "table": {
+      "length.any.js": [
+       "a9ef095ded44581d44dece59577577fa6fe2541a",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/table/length.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/table/length.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ]
+      ],
+      "toString.any.js": [
+       "8a09f2832c1d64594182fae4651bc9b07a508d4e",
+       [
+        null,
+        {
+         "jsshell": true,
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/table/toString.any.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ],
+       [
+        "wasm/jsapi/table/toString.any.worker.html",
+        {
+         "script_metadata": [
+          [
+           "global",
+           "window,dedicatedworker,jsshell"
+          ]
+         ]
+        }
+       ]
+      ]
+     }
+    }
    },
    "workers": {
     "modules": {

@@ -10,7 +10,9 @@ public final class WebAssemblyTableInstance {
     public let element: WebAssemblyHeapType
     public let maximum: Int?
     public var count: Int { slots.values.count }
+    package var identity: ObjectIdentifier { ObjectIdentifier(slots) }
     private let capacity: Int
+    private let fuel: Int
     private let slots: Slots
     private let retainedOwner: AnyObject?
 
@@ -42,6 +44,7 @@ public final class WebAssemblyTableInstance {
         try WebAssemblyValueType.nullable(element).checkSupported()
         self.element = element
         self.maximum = maximum
+        fuel = limits.fuel
         capacity = min(limits.maximumTableElements, maximum ?? Int(UInt32.max))
         guard minimum >= 0, minimum <= capacity, (maximum ?? 0) <= UInt32.max else {
             throw WebAssemblyLinkError.resourceLimit
@@ -57,6 +60,7 @@ public final class WebAssemblyTableInstance {
         element = table.element
         maximum = table.maximum
         capacity = table.capacity
+        fuel = table.fuel
         slots = table.slots
         retainedOwner = slots.owner
     }
@@ -88,13 +92,19 @@ public final class WebAssemblyTableInstance {
         slots.values[index] = try stored(value)
     }
 
+    @discardableResult
+    public func grow(_ delta: Int, value: WebAssemblyValue) throws -> Int32 {
+        var budget = WebAssemblyExecutionBudget(fuel: fuel) { Task.isCancelled }
+        return try grow(delta, value: value, budget: &budget)
+    }
+
     func grow(
         _ delta: Int,
         value: WebAssemblyValue,
         budget: inout WebAssemblyExecutionBudget
     ) throws -> Int32 {
         let oldSize = count
-        guard delta >= 0, oldSize + delta <= capacity else { return -1 }
+        guard delta >= 0, delta <= capacity - oldSize else { return -1 }
         let value = try stored(value)
         do {
             try budget.transfer(delta, chunkSize: 256) { range in
