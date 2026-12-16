@@ -24,7 +24,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         let first = openTab()
         NSApp.activate(ignoringOtherApps: true)
         if let input = Self.initialAddress(in: CommandLine.arguments) {
-            first.address.stringValue = input
+            first.addressText = input
             first.go()
         }
     }

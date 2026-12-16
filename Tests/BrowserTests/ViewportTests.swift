@@ -148,26 +148,64 @@ struct ViewportTests {
         let browser = makeBrowser()
         let tab = browser.openTab()
         defer { tab.close() }
-        tab.address.stringValue = "https://example.test/timer"
+        tab.addressText = "https://example.test/timer"
         tab.go()
         await tab.loading?.value
         await tab.viewport.pageTasks?.value
         await tab.viewport.drawing?.value
-        #expect(tab.window?.title == "Updated")
+        #expect(tab.title == "Updated")
         let link = try #require(tab.viewport.frameData?.links.first)
         #expect(link.rect.minY == 140)
+    }
+
+    @Test func aFailedNavigationKeepsTheCurrentPageAndIsReportedByTheTab() async throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        #expect(tab.load == .idle)
+        #expect(tab.title == "New Tab")
+        tab.addressText = "https://example.test/start"
+        tab.go()
+        #expect(tab.load == .loading)
+        await tab.loading?.value
+        #expect(tab.load == .idle)
+        #expect(tab.title == "First")
+        tab.addressText = "https://example.test/unreachable"
+        tab.go()
+        await tab.loading?.value
+        guard case .failed(let reason) = tab.load else {
+            Issue.record("expected a failed load, got \(tab.load)")
+            return
+        }
+        #expect(!reason.isEmpty)
+        #expect(tab.title == reason)
+        #expect(tab.window?.title == reason)
+        #expect(tab.current?.path == "/start")
+        #expect(tab.addressText == "https://example.test/start")
+    }
+
+    @Test func typingInTheAddressFieldAndSettingTheTabsDraftStayInStep() throws {
+        let browser = makeBrowser()
+        let tab = browser.openTab()
+        defer { tab.close() }
+        tab.focus()
+        let editor = try #require(tab.window?.firstResponder as? NSTextView)
+        editor.insertText("typed", replacementRange: editor.selectedRange())
+        #expect(tab.addressText == "typed")
+        tab.addressText = "replaced"
+        #expect(editor.string == "replaced")
     }
 
     @Test func fetchReceivesCookiesAndConsumesBodiesOnlyOnce() async throws {
         let browser = makeBrowser()
         let tab = browser.openTab()
         defer { tab.close() }
-        tab.address.stringValue = "https://example.test/fetch"
+        tab.addressText = "https://example.test/fetch"
         tab.go()
         await tab.loading?.value
         await tab.viewport.pageTasks?.value
         await tab.viewport.drawing?.value
-        #expect(tab.window?.title == "404:sent=1:TypeError:SyntaxError:received=1")
+        #expect(tab.title == "404:sent=1:TypeError:SyntaxError:received=1")
         #expect(tab.viewport.frameData?.links.first?.rect.minY == 52)
     }
 
@@ -176,11 +214,11 @@ struct ViewportTests {
         let browser = makeBrowser()
         let tab = browser.openTab()
         defer { tab.close() }
-        tab.address.stringValue = "https://example.test/rejected?\(reason)"
+        tab.addressText = "https://example.test/rejected?\(reason)"
         tab.go()
         await tab.loading?.value
         await tab.viewport.pageTasks?.value
-        #expect(tab.window?.title == "TypeError")
+        #expect(tab.title == "TypeError")
     }
 
     @Test(arguments: [false, true])
@@ -197,25 +235,25 @@ struct ViewportTests {
             try #require(condition())
         }
 
-        tab.address.stringValue = "https://example.test/pending"
+        tab.addressText = "https://example.test/pending"
         tab.go()
         await tab.loading?.value
         let viewport = tab.viewport
         await viewport.drawing?.value
-        try await waitFor { TabPages.readPending && tab.window?.title == "timer" }
+        try await waitFor { TabPages.readPending && tab.title == "timer" }
         let link = try #require(viewport.frameData?.links.first)
         try click(viewport, at: link.rect)
-        try await waitFor { tab.window?.title == "clicked" }
+        try await waitFor { tab.title == "clicked" }
         if replace {
-            tab.address.stringValue = "https://example.test/start"
+            tab.addressText = "https://example.test/start"
             tab.go()
             await tab.loading?.value
             try await waitFor { !TabPages.readPending }
-            #expect(tab.window?.title == "First")
+            #expect(tab.title == "First")
         } else {
             TabPages.finishRead()
             await viewport.pageTasks?.value
-            #expect(tab.window?.title == "clicked:received")
+            #expect(tab.title == "clicked:received")
         }
     }
 
@@ -256,7 +294,7 @@ struct ViewportTests {
         let browser = makeBrowser()
         let tab = browser.openTab()
         defer { tab.close() }
-        tab.address.stringValue = "https://example.test/rollover"
+        tab.addressText = "https://example.test/rollover"
         tab.go()
         await tab.loading?.value
         let viewport = tab.viewport
@@ -293,7 +331,7 @@ struct ViewportTests {
         let browser = makeBrowser()
         let tab = browser.openTab()
         defer { tab.close() }
-        tab.address.stringValue = "https://example.test/tab"
+        tab.addressText = "https://example.test/tab"
         tab.go()
         await tab.loading?.value
         let viewport = tab.viewport
@@ -326,7 +364,7 @@ struct ViewportTests {
         }
         try tabKey(.shift)
         await viewport.pageTasks?.value
-        #expect(window.title == "canceled")
+        #expect(tab.title == "canceled")
         #expect(viewport.focusedTargetID == middle.id)
         try tabKey()
         await viewport.pageTasks?.value
@@ -344,7 +382,7 @@ struct ViewportTests {
         let browser = makeBrowser()
         let tab = browser.openTab()
         defer { tab.close() }
-        tab.address.stringValue = "https://example.test/actions"
+        tab.addressText = "https://example.test/actions"
         tab.go()
         await tab.loading?.value
         let viewport = tab.viewport
@@ -357,30 +395,30 @@ struct ViewportTests {
         let point = CGRect(x: first.rect.minX + 2, y: first.rect.midY, width: 1, height: 1)
         viewport.mouseMoved(with: try mouse(.mouseMoved, in: viewport, at: point))
         await settle()
-        #expect(tab.window?.title == "enter")
+        #expect(tab.title == "enter")
         #expect(viewport.frameData?.links.last?.rect.minY == 32)
         viewport.mouseDown(with: try mouse(.leftMouseDown, in: viewport, at: point))
         await settle()
-        #expect(tab.window?.title == "pointer")
+        #expect(tab.title == "pointer")
         #expect(viewport.focusedTargetID == first.nodeID)
         #expect(viewport.frameData?.links.last?.rect.minY == 44)
         viewport.mouseUp(with: try mouse(.leftMouseUp, in: viewport, at: point))
         await settle()
-        #expect(tab.window?.title == "click")
+        #expect(tab.title == "click")
         #expect(viewport.frameData?.links.last?.rect.minY == 32)
         viewport.moveFocus(.forward)
         await settle()
-        #expect(tab.window?.title == "keyboard")
+        #expect(tab.title == "keyboard")
         #expect(viewport.focusedTargetID == viewport.frameData?.links.last?.nodeID)
         viewport.mouseMoved(
             with: try mouse(.mouseMoved, in: viewport, at: CGRect(x: 2, y: 74, width: 1, height: 1))
         )
         await settle()
-        #expect(tab.window?.title == "leave")
+        #expect(tab.title == "leave")
         #expect(viewport.frameData?.links.last?.rect.minY == 20)
         tab.focus()
         await settle()
-        #expect(tab.window?.title == "blur")
+        #expect(tab.title == "blur")
         #expect(viewport.focusedTargetID == nil)
     }
 
@@ -389,7 +427,7 @@ struct ViewportTests {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
         let tab = browser.openTab()
-        tab.address.stringValue = "https://example.test/links" + (pendingTimer ? "?pending" : "")
+        tab.addressText = "https://example.test/links" + (pendingTimer ? "?pending" : "")
         tab.go()
         await tab.loading?.value
         let viewport = tab.viewport
@@ -403,7 +441,7 @@ struct ViewportTests {
         await viewport.pageTasks?.value
         await viewport.drawing?.value
         #expect(browser.tabs == [tab])
-        #expect(window.title == "clicked")
+        #expect(tab.title == "clicked")
         #expect(viewport.frameData?.links.first?.rect.minY == 80)
         // Canceling click suppresses navigation, not the earlier focus on mousedown.
         #expect(viewport.focusedTargetID == link.nodeID)
@@ -427,7 +465,7 @@ struct ViewportTests {
         await viewport.pageTasks?.value
         await tab.loading?.value
         #expect(tab.current?.path == "/next")
-        #expect(window.title == "origin=key")
+        #expect(tab.title == "origin=key")
     }
 
     @Test func delayedReplacementSendsCookiesAndReplacesTheHistoryEntry() async throws {
@@ -435,14 +473,14 @@ struct ViewportTests {
         let tab = browser.openTab()
         defer { tab.close() }
         for path in ["/before", "/redirect"] {
-            tab.address.stringValue = "https://example.test\(path)"
+            tab.addressText = "https://example.test\(path)"
             tab.go()
             await tab.loading?.value
         }
         await tab.viewport.pageTasks?.value
         await tab.loading?.value
         #expect(tab.current?.path == "/next")
-        #expect(tab.window?.title == "answer=kept")
+        #expect(tab.title == "answer=kept")
         tab.previous()
         await tab.loading?.value
         #expect(tab.current?.path == "/before")
@@ -452,7 +490,7 @@ struct ViewportTests {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
         let first = browser.openTab()
-        first.address.stringValue = "https://example.test/start"
+        first.addressText = "https://example.test/start"
         first.go()
         await first.loading?.value
         await first.viewport.drawing?.value
@@ -463,14 +501,14 @@ struct ViewportTests {
         let second = try #require(browser.tabs.first { $0 !== first })
         let group = try #require(window.tabGroup)
         #expect(group.selectedWindow === window)
-        second.address.stringValue = "editing while loading"
+        second.addressText = "editing while loading"
         await second.loading?.value
-        #expect(second.address.stringValue == "editing while loading")
+        #expect(second.addressText == "editing while loading")
         #expect(second.current?.path == "/next")
-        #expect(second.window?.title == "session=shared")
+        #expect(second.title == "session=shared")
         first.viewport.scroll(by: 125)
         await first.viewport.drawing?.value
-        first.address.stringValue = "unfinished address"
+        first.addressText = "unfinished address"
         let item = NSMenuItem()
         item.tag = 9
         first.selectTab(item)
@@ -482,9 +520,9 @@ struct ViewportTests {
         second.selectTab(item)
         #expect(group.selectedWindow === window)
         #expect(first.current?.path == "/start")
-        #expect(first.address.stringValue == "unfinished address")
+        #expect(first.addressText == "unfinished address")
         #expect(first.viewport.frameData?.request.scroll == 125)
-        second.address.stringValue = "https://example.test/other"
+        second.addressText = "https://example.test/other"
         second.go()
         let pending = second.loading
         second.close()
@@ -492,7 +530,7 @@ struct ViewportTests {
         #expect(second.current?.path == "/next")
         #expect(browser.tabs == [first])
         #expect(second.viewport.frameData == nil)
-        #expect(window.title == "First")
+        #expect(first.title == "First")
     }
 
     @Test func sameDocumentFragmentPreservesLoadedPageUntilReload() async throws {
@@ -638,6 +676,10 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
         guard let url = request.url else { return }
         if url.path == "/slow" {
             Self.held.withLock { $0 = { [self] in respond(body: "received") } }
+            return
+        }
+        if url.path == "/unreachable" {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
             return
         }
         let cookie = request.value(forHTTPHeaderField: "Cookie") ?? "missing"

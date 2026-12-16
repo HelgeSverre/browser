@@ -7,12 +7,27 @@ import Web
 final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     private weak var browser: Browser?
     let viewport: Viewport
-    let address = NSTextField()
+    private let address = NSTextField()
     private let back = NSButton()
     private let forward = NSButton()
     private var history = NavigationHistory()
     private(set) var loading: Task<Void, Never>?
     var current: URL? { history.current?.url }
+
+    /// The outcome of the latest navigation. A failed one leaves the previous page in place.
+    enum Load: Equatable {
+        case idle, loading
+        case failed(String)
+    }
+
+    private(set) var load = Load.idle
+    private(set) var title = "New Tab" {
+        didSet { window?.title = title }
+    }
+    /// The tab's draft of the address field. Edits in the field are written back here.
+    var addressText = "" {
+        didSet { if address.stringValue != addressText { address.stringValue = addressText } }
+    }
 
     init(browser: Browser, session: BrowserSession) {
         self.browser = browser
@@ -25,7 +40,7 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
         )
         super.init(window: window)
         window.delegate = self
-        window.title = "New Tab"
+        window.title = title
         window.minSize = NSSize(width: 360, height: 240)
         window.isReleasedWhenClosed = false
         window.tabbingIdentifier = "Browser"
@@ -75,7 +90,7 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
             viewport.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             viewport.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
-        viewport.onError = { [weak self] error in self?.window?.title = error.localizedDescription }
+        viewport.onError = { [weak self] error in self?.fail(error) }
         viewport.onLink = { [weak self] href, disposition in
             self?.follow(href, disposition: disposition)
         }
@@ -99,6 +114,7 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
     func windowWillClose(_ notification: Notification) {
         loading?.cancel()
         loading = nil
+        if load == .loading { load = .idle }
         viewport.stop()
         browser?.didClose(self)
     }
@@ -110,7 +126,7 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
     private func apply(_ update: Page.TaskUpdate) {
         guard let current else { return }
         if let title = update.title {
-            window?.title = title.isEmpty ? current.host ?? current.absoluteString : title
+            self.title = title.isEmpty ? current.host ?? current.absoluteString : title
         }
         switch update.navigation {
         case .none: break
@@ -148,9 +164,18 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
         return true
     }
 
+    func controlTextDidChange(_ notification: Notification) {
+        addressText = address.stringValue
+    }
+
+    private func fail(_ error: Error) {
+        load = .failed(error.localizedDescription)
+        title = error.localizedDescription
+    }
+
     @objc func focus() { address.selectText(nil) }
     @objc func go() {
-        let input = address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let input = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
         guard let url = URL(string: input.contains("://") ? input : "https://" + input) else { return }
         navigate(url)
@@ -177,8 +202,9 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
         loading?.cancel()
         viewport.pausePageTasks()
         window?.makeFirstResponder(viewport)
-        window?.title = "Loading…"
-        address.stringValue = url.absoluteString
+        load = .loading
+        title = "Loading…"
+        addressText = url.absoluteString
         let width = viewport.bounds.width
         loading = Task { [weak self, content = viewport.content] in
             do {
@@ -187,8 +213,9 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
                 history.commit(page.url, replacing: entry)
                 back.isEnabled = history.previous != nil
                 forward.isEnabled = history.next != nil
-                window?.title = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
-                if address.stringValue == url.absoluteString { address.stringValue = page.url.absoluteString }
+                load = .idle
+                title = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
+                if addressText == url.absoluteString { addressText = page.url.absoluteString }
                 #if DEBUG
                     address.toolTip = page.diagnostics
                 #endif
@@ -196,9 +223,9 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 viewport.resumePageTasks()
-                window?.title = error.localizedDescription
-                if let current, address.stringValue == url.absoluteString {
-                    address.stringValue = current.absoluteString
+                fail(error)
+                if let current, addressText == url.absoluteString {
+                    addressText = current.absoluteString
                 }
             }
         }
