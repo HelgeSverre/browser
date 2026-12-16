@@ -1,4 +1,5 @@
 import Foundation
+import Graphics
 import Networking
 import Synchronization
 import Testing
@@ -76,6 +77,29 @@ struct FramePolicyTests {
             )
         }
     }
+
+    @Test("External frame content uses the child response URL and policy loader")
+    func loadsExternalFrameIntoItsOwnDocument() async throws {
+        FramePolicyProtocol.reset()
+        let session = BrowserSession(configuration: FramePolicyProtocol.configuration())
+        let page = Page(
+            html:
+                "<style>body{margin:0}iframe{display:block;width:40px;height:20px;border:0}</style><iframe src='https://child.example.test/document'></iframe>",
+            url: embedder
+        )
+        try await page.prepare(session: session)
+        let result = page.layout(viewport: CGSize(width: 80, height: 40))
+
+        #expect(
+            result.displayList.commands.contains {
+                if case .fill(let rect, let color, _) = $0 {
+                    return rect == CGRect(x: 0, y: 0, width: 40, height: 20) && color == Color(0, 1, 0, 1)
+                }
+                return false
+            }
+        )
+        #expect(FramePolicyProtocol.requests.withLock { $0 } == ["child.example.test/document"])
+    }
 }
 
 private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
@@ -132,6 +156,15 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
             response = makeResponse(url, 200)
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.path == "/document" {
+            client?.urlProtocol(
+                self,
+                didLoad: Data(
+                    "<style>body{margin:0}div{width:100%;height:20px;background:#00ff00}</style><div></div>"
+                        .utf8
+                )
+            )
+        }
         client?.urlProtocolDidFinishLoading(self)
     }
 

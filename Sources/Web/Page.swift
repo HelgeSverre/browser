@@ -22,6 +22,7 @@ public final class Page {
     public var styles: String { authorSheets.current.text }
     private var parsedSheet: (source: String, sheet: StyleSheet)?
     package var viewportWidth: Double = 0
+    var framePolicyHeaders: [String] = []
     let inlineFrameContext: InlineFrameContext
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
 
@@ -236,6 +237,7 @@ public final class Page {
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
+        framePolicyHeaders = policyHeaders
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
         authorSheets.begin(elements)
@@ -332,6 +334,7 @@ public final class Page {
         }
         navigation = bridge?.location.takeRequest()
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
+        try await loadExternalFrames(using: session)
     }
 
     package struct TaskUpdate: Sendable {
@@ -552,6 +555,8 @@ public final class Page {
         // Retain the first occurrence of each category, in encounter order.
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }
+
+    var permitsScripting: Bool { scriptingEnabled }
 
     private static func decode(_ data: Data) -> DecodedImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),

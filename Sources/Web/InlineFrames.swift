@@ -1,6 +1,8 @@
+import DOM
 import Foundation
 import Graphics
 import Layout
+import Networking
 
 /// Limits are shared by a top-level document and every inline descendant.
 final class InlineFrameBudget {
@@ -24,43 +26,115 @@ final class InlineFrameBudget {
         documents = max(0, documents - 1)
         sourceBytes = max(0, sourceBytes - bytes)
     }
+
+    func reserveAdditional(bytes: Int) -> Bool {
+        guard bytes <= Self.maximumSourceBytes - sourceBytes else { return false }
+        sourceBytes += bytes
+        return true
+    }
+
+    func releaseAdditional(bytes: Int) { sourceBytes = max(0, sourceBytes - bytes) }
 }
 
 struct InlineFrameContext {
     let budget: InlineFrameBudget
     let depth: Int
+    let ancestorURLs: [URL]
 
-    static var root: Self { Self(budget: InlineFrameBudget(), depth: 0) }
+    static var root: Self { Self(budget: InlineFrameBudget(), depth: 0, ancestorURLs: []) }
 
-    func descendant() -> Self? {
+    func descendant(embeddedBy url: URL) -> Self? {
         guard depth < InlineFrameBudget.maximumDepth else { return nil }
-        return Self(budget: budget, depth: depth + 1)
+        return Self(budget: budget, depth: depth + 1, ancestorURLs: [url] + ancestorURLs)
     }
 }
 
+enum InlineFrameSource: Equatable {
+    case blank
+    case srcdoc(String)
+    case external(String)
+}
+
 final class InlineFrameDocument {
-    let source: String
-    let sourceBytes: Int
-    let page: Page
+    var source: InlineFrameSource
+    private var sourceBytes: Int
+    var page: Page
     private let budget: InlineFrameBudget
     private var layout: LayoutEngine?
     private var closed = false
 
-    init?(source: String, parent: Page, context: InlineFrameContext) {
-        guard let childContext = context.descendant() else { return nil }
-        let sourceBytes = source.utf8.count
+    private var loadedExternalSource: String?
+
+    init?(source: InlineFrameSource, parent: Page, context: InlineFrameContext) {
+        guard let childContext = context.descendant(embeddedBy: parent.url) else { return nil }
+        let markup: String
+        switch source {
+        case .srcdoc(let value): markup = value
+        case .blank, .external: markup = ""
+        }
+        let sourceBytes = markup.utf8.count
         guard childContext.budget.reserve(bytes: sourceBytes) else { return nil }
         self.source = source
         self.sourceBytes = sourceBytes
         budget = childContext.budget
         page = Page(
-            html: source,
+            html: markup,
             url: parent.url,
             scripting: false,
             navigationContext: parent.navigationContext,
             inlineFrameContext: childContext
         )
         page.prepareInlineFrameDocument()
+    }
+
+    func loadExternal(
+        _ reference: String,
+        frame: Node,
+        parent: Page,
+        session: BrowserSession
+    ) async {
+        guard loadedExternalSource != reference,
+            let target = URL(string: reference, relativeTo: parent.url)?.absoluteURL
+        else { return }
+        let policy = FramePolicy(
+            embedderURL: parent.url,
+            ancestorURLs: parent.inlineFrameContext.ancestorURLs,
+            policyHeaders: parent.framePolicyHeaders,
+            sandbox: frame["sandbox"]
+        )
+        var reservedBytes = 0
+        do {
+            let response = try await policy.load(target, using: session)
+            try Task.checkCancellation()
+            guard source == .external(reference), frame["srcdoc"] == nil, frame["src"] == reference,
+                budget.reserveAdditional(bytes: response.data.count)
+            else { return }
+            reservedBytes = response.data.count
+            let sandbox = policy.sandbox
+            let replacement = Page(
+                html: String(decoding: response.data, as: UTF8.self),
+                url: response.url,
+                scripting: parent.permitsScripting && (sandbox?.allowsScripts == true),
+                navigationContext: response.navigationContext,
+                inlineFrameContext: parent.inlineFrameContext.descendant(embeddedBy: parent.url)!
+            )
+            replacement.viewportWidth = page.viewportWidth
+            try await replacement.prepare(
+                session: session,
+                scripting: parent.permitsScripting && (sandbox?.allowsScripts == true),
+                policyHeaders: response.headerValues(for: "Content-Security-Policy"),
+                embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
+            )
+            page.close()
+            page = replacement
+            sourceBytes += response.data.count
+            reservedBytes = 0
+            loadedExternalSource = reference
+            layout = nil
+        } catch {
+            // Keep the initial empty document when frame policy or loading rejects a navigation.
+            if reservedBytes > 0 { budget.releaseAdditional(bytes: reservedBytes) }
+        }
     }
 
     func displayList(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> DisplayList {
@@ -111,14 +185,32 @@ extension Page {
         }
         for frame in frames {
             let id = ObjectIdentifier(frame)
-            // Until iframe navigation policies are implemented, srcdoc wins and
-            // every other source exposes the initial empty document.
-            let source = frame["srcdoc"] ?? ""
+            let source: InlineFrameSource
+            if let srcdoc = frame["srcdoc"] {
+                source = .srcdoc(srcdoc)
+            } else if let src = frame["src"], !src.isEmpty {
+                source = .external(src)
+            } else {
+                source = .blank
+            }
             guard inlineFrames[id]?.source != source else { continue }
             inlineFrames.removeValue(forKey: id)?.close()
             if let child = InlineFrameDocument(source: source, parent: self, context: inlineFrameContext) {
                 inlineFrames[id] = child
             }
+        }
+    }
+
+    func loadExternalFrames(using session: BrowserSession) async throws {
+        synchronizeInlineFrames()
+        let frames = document.descendants.filter { $0.tag == "iframe" }
+        for frame in frames {
+            try Task.checkCancellation()
+            let id = ObjectIdentifier(frame)
+            guard case .external(let source) = inlineFrames[id]?.source,
+                let child = inlineFrames[id]
+            else { continue }
+            await child.loadExternal(source, frame: frame, parent: self, session: session)
         }
     }
 }

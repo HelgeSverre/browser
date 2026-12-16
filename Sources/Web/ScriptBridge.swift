@@ -295,6 +295,20 @@ final class ScriptBridge {
                 }
             )
         }
+        if node.tag == "iframe" {
+            for attribute in ["src", "srcdoc", "sandbox"] {
+                object.defineAccessor(
+                    attribute,
+                    getter: { .string(node[attribute] ?? "") },
+                    setter: { [weak self] value in
+                        let text = value.description
+                        guard node[attribute] != text else { return }
+                        node.setAttribute(attribute, value: text)
+                        self?.needsLayout = true
+                    }
+                )
+            }
+        }
         return .object(object)
     }
 }
