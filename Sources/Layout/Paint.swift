@@ -352,7 +352,7 @@ extension Box {
 }
 
 extension Box {
-    fileprivate var clipsContents: Bool {
+    var clipsContents: Bool {
         ["hidden", "clip", "scroll", "auto"].contains(self["overflow"])
     }
 

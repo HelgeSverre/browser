@@ -339,6 +339,7 @@ private enum InlineItem {
 private struct InlineLine {
     var items: [InlineItem]
     var width: Double
+    var separator: TextSource.Separator
 }
 
 private struct InlineLineAccumulator {
@@ -351,6 +352,7 @@ private struct InlineLineAccumulator {
     let prefersEvenEnding: Bool
     var items: [InlineItem] = []
     private var pending: [InlineLine] = []
+    private var separator = TextSource.Separator.block
     private var openGroups: [(group: InlineContext.Group, start: Int)] = []
     /// The measured advance of `items`. Keeping this incrementally avoids
     /// rescanning and reshaping every preceding run when adding a word.
@@ -392,7 +394,7 @@ private struct InlineLineAccumulator {
                 let part = InlineItem.text(fragment, box: box, breakBefore: false, context: context)
                 append(part, width: measure(part))
                 if index + 1 < fragments.count {
-                    flush(.soft)
+                    flush(.soft, then: .none)
                 }
             }
             return
@@ -420,7 +422,7 @@ private struct InlineLineAccumulator {
                 items = trailing
                 used = trailing.reduce(0) { $0 + measure($1) }
             } else if canBreakLongWords(item.box) {
-                flush(.soft)
+                flush(.soft, then: .none)
             }
         }
         // An unbreakable first item that cannot fit next to a float
@@ -436,18 +438,19 @@ private struct InlineLineAccumulator {
 
     enum LineBreak { case soft, forced, end }
 
-    mutating func flush(_ reason: LineBreak) {
+    mutating func flush(_ reason: LineBreak, then next: TextSource.Separator = .space) {
+        defer { separator = reason == .soft ? next : .block }
         // CSS Text §4.1.2 removes collapsible line-end spaces before alignment.
         discardTrailingCollapsedSpace()
         if reason == .soft && prefersEvenEnding {
-            pending.append(InlineLine(items: items, width: used))
+            pending.append(InlineLine(items: items, width: used, separator: separator))
             items = []
             used = 0
             if pending.count > 2 {
                 paint(pending.removeFirst())
             }
         } else if !pending.isEmpty {
-            if !items.isEmpty { pending.append(InlineLine(items: items, width: used)) }
+            if !items.isEmpty { pending.append(InlineLine(items: items, width: used, separator: separator)) }
             improveEnding()
             for line in pending { paint(line) }
             pending.removeAll(keepingCapacity: true)
@@ -511,6 +514,7 @@ private struct InlineLineAccumulator {
 
     private mutating func paint(_ line: InlineLine) {
         items = line.items
+        separator = line.separator
         used = line.width
         paintCurrentLine()
     }
@@ -531,7 +535,14 @@ private struct InlineLineAccumulator {
                 let baseline = position.group.offset + position.baseline
                 let spaced = box.spacing != TextSpacing()
                 let paintX = spaced ? trackedX : x
+                let visibleGroup = !openGroups.contains { $0.group.effects.opacity == 0 }
                 let itemWidth = engine.textWidth(string, box: box) { run, font, offset in
+                    if visibleGroup {
+                        container.textSources.append(
+                            TextSource(node: ObjectIdentifier(box.node), separator: separator)
+                        )
+                        separator = .none
+                    }
                     container.lines.append(
                         .text(
                             run,
@@ -556,6 +567,7 @@ private struct InlineLineAccumulator {
                 x += itemWidth
                 trackedX = spaced ? trackedX + itemWidth.layoutUnit(.up) : x
             case .atomic(let box, _):
+                separator = .block
                 let itemWidth = measure(item)
                 let outerTop = position.group.offset + position.top
                 box.frame.origin = CGPoint(x: x + box.margin.left, y: outerTop + box.margin.top)
