@@ -160,6 +160,8 @@ extension Engine {
     fileprivate struct GridPlacement {
         var columns: Range<Int>
         var rows: Range<Int>
+
+        var transposed: GridPlacement { GridPlacement(columns: rows, rows: columns) }
     }
 
     fileprivate struct GridAxisPlacement {
@@ -436,84 +438,113 @@ extension Engine {
         areas: [String: GridPlacement],
         flow: String
     ) -> [GridPlacement] {
-        var used: Set<GridCell> = []
-        var cursor = (row: 0, column: 0)
-        let columnFlow = flow.contains("column")
         let dense = flow.contains("dense")
-        var result: [GridPlacement] = []
-        for (index, item) in items.enumerated() {
+        // The column algorithm is the row algorithm with the axes exchanged.
+        if flow.contains("column") {
+            return placeGridRows(
+                items,
+                columns: &rows,
+                rows: &columns,
+                areas: areas.mapValues(\.transposed),
+                dense: dense
+            ).map(\.transposed)
+        }
+        return placeGridRows(items, columns: &columns, rows: &rows, areas: areas, dense: dense)
+    }
+
+    private func placeGridRows(
+        _ items: [Box],
+        columns: inout GridTrackList,
+        rows: inout GridTrackList,
+        areas: [String: GridPlacement],
+        dense: Bool
+    ) -> [GridPlacement] {
+        var used: Set<GridCell> = []
+        let candidates = items.enumerated().map { index, item in
             let area = areas[item["grid-area"]]
             let column = columns.placements[index]
             let row = rows.placements[index]
-            let columnSpan = column.span
-            let rowSpan = row.span
-            let columnRange = (area?.columns ?? column.range).map(columns.shifted)
-            let rowRange = (area?.rows ?? row.range).map(rows.shifted)
-            var placement: GridPlacement
-            if let rowRange, let columnRange {
-                placement = GridPlacement(columns: columnRange, rows: rowRange)
-            } else if let rowRange {
-                let start = gridFind(
-                    used: used,
-                    rows: rowRange,
-                    columnSpan: columnSpan,
-                    startColumn: dense ? 0 : cursor.column
-                )
-                placement = GridPlacement(columns: start..<(start + columnSpan), rows: rowRange)
-            } else if let columnRange {
-                let start = gridFindRow(
-                    used: used,
-                    columns: columnRange,
-                    rowSpan: rowSpan,
-                    startRow: dense ? 0 : cursor.row
-                )
-                placement = GridPlacement(columns: columnRange, rows: start..<(start + rowSpan))
-            } else if columnFlow {
-                let start = gridFindRow(
-                    used: used,
-                    columns: 0..<columnSpan,
-                    rowSpan: rowSpan,
-                    startRow: dense ? 0 : cursor.row
-                )
-                placement = GridPlacement(columns: 0..<columnSpan, rows: start..<(start + rowSpan))
-            } else {
-                let start = gridFind(
-                    used: used,
-                    rows: 0..<rowSpan,
-                    columnSpan: columnSpan,
-                    startColumn: dense ? 0 : cursor.column
-                )
-                placement = GridPlacement(columns: start..<(start + columnSpan), rows: 0..<rowSpan)
-                if start + columnSpan > columns.tracks.count || gridIntersects(used, placement) {
-                    let nextRow = min(Self.gridTrackLimit - rowSpan, cursor.row + 1)
-                    let nextColumn = gridFind(
-                        used: used,
-                        rows: nextRow..<(nextRow + rowSpan),
-                        columnSpan: columnSpan,
-                        startColumn: 0
-                    )
-                    placement = GridPlacement(
-                        columns: nextColumn..<(nextColumn + columnSpan),
-                        rows: nextRow..<(nextRow + rowSpan)
-                    )
-                }
-            }
-            // A cursor search above can land on a cell made occupied by earlier
-            // source-order items. Advance rows until a free rectangular area exists.
-            // Definite items may overlap. Only auto-placement searches for free space.
-            if rowRange == nil && columnRange == nil {
-                while gridIntersects(used, placement), placement.rows.upperBound < Self.gridTrackLimit {
-                    placement.rows = (placement.rows.lowerBound + 1)..<(placement.rows.upperBound + 1)
-                    if !columnFlow { placement.columns = 0..<columnSpan }
-                }
-            }
+            return (
+                columns: (area?.columns ?? column.range).map(columns.shifted),
+                rows: (area?.rows ?? row.range).map(rows.shifted),
+                columnSpan: column.span,
+                rowSpan: row.span
+            )
+        }
+        var result = [GridPlacement?](repeating: nil, count: items.count)
+
+        func occupy(_ placement: GridPlacement, at index: Int) {
             columns.extend(to: placement.columns.upperBound)
             rows.extend(to: placement.rows.upperBound)
             gridOccupy(placement, used: &used)
-            cursor = (placement.rows.lowerBound, placement.columns.upperBound)
-            result.append(placement)
+            result[index] = placement
         }
-        return result
+
+        // Fully definite items are positioned before the auto-placement cursor
+        // starts. Their cells must therefore be unavailable regardless of their
+        // order among automatic items.
+        for index in candidates.indices {
+            let candidate = candidates[index]
+            if let rowRange = candidate.rows, let columnRange = candidate.columns {
+                occupy(GridPlacement(columns: columnRange, rows: rowRange), at: index)
+            }
+        }
+
+        // Place row-locked items before starting the general cursor. In
+        // sparse mode each row remembers the last column filled in this phase.
+        var nextColumnByRow: [Int: Int] = [:]
+        for index in candidates.indices {
+            let item = candidates[index]
+            guard result[index] == nil, let lockedRows = item.rows else { continue }
+            let start = gridFind(
+                used: used,
+                rows: lockedRows,
+                columnSpan: item.columnSpan,
+                startColumn: dense ? 0 : lockedRows.compactMap { nextColumnByRow[$0] }.max() ?? 0
+            )
+            let placement = GridPlacement(columns: start..<(start + item.columnSpan), rows: lockedRows)
+            occupy(placement, at: index)
+            if !dense {
+                for row in lockedRows { nextColumnByRow[row] = placement.columns.upperBound }
+            }
+        }
+
+        // The implicit grid must accommodate every definite column and the
+        // largest automatic span, even if that item is last in source order.
+        for item in candidates {
+            columns.extend(to: item.columns?.upperBound ?? item.columnSpan)
+        }
+
+        var cursor = (row: 0, column: 0)
+        return candidates.indices.map { index in
+            if let placed = result[index] { return placed }
+            if dense { cursor = (0, 0) }
+            let item = candidates[index]
+            let placement: GridPlacement
+            if let lockedColumns = item.columns {
+                if lockedColumns.lowerBound < cursor.column { cursor.row += 1 }
+                let row = gridFindRow(
+                    used: used,
+                    columns: lockedColumns,
+                    rowSpan: item.rowSpan,
+                    startRow: cursor.row
+                )
+                placement = GridPlacement(columns: lockedColumns, rows: row..<(row + item.rowSpan))
+                cursor = (row, lockedColumns.lowerBound)
+            } else {
+                placement = gridAutoRowPlacement(
+                    used: used,
+                    columnCount: columns.tracks.count,
+                    columnSpan: item.columnSpan,
+                    rowSpan: item.rowSpan,
+                    startRow: cursor.row,
+                    startColumn: cursor.column
+                )
+                cursor = (placement.rows.lowerBound, placement.columns.upperBound)
+            }
+            occupy(placement, at: index)
+            return placement
+        }
     }
 
     fileprivate func gridLinePosition(_ value: String, explicitTrackCount: Int) -> Int? {
@@ -536,10 +567,46 @@ extension Engine {
     {
         let span = min(Self.gridTrackLimit, max(1, columnSpan))
         var column = min(Self.gridTrackLimit - span, max(0, startColumn))
-        while column + span <= Self.gridTrackLimit,
-            (0..<span).contains(where: { used.contains(GridCell(row: rows.lowerBound, column: column + $0)) })
-        { column += 1 }
+        while column + span <= Self.gridTrackLimit {
+            let placement = GridPlacement(columns: column..<(column + span), rows: rows)
+            if !gridIntersects(used, placement) { return column }
+            column += 1
+        }
         return min(Self.gridTrackLimit - span, column)
+    }
+
+    fileprivate func gridAutoRowPlacement(
+        used: Set<GridCell>,
+        columnCount: Int,
+        columnSpan: Int,
+        rowSpan: Int,
+        startRow: Int,
+        startColumn: Int
+    ) -> GridPlacement {
+        let columns = min(Self.gridTrackLimit, max(1, max(columnCount, columnSpan)))
+        let horizontalSpan = min(columns, max(1, columnSpan))
+        let verticalSpan = min(Self.gridTrackLimit, max(1, rowSpan))
+        let lastRow = Self.gridTrackLimit - verticalSpan
+        var row = min(lastRow, max(0, startRow))
+        var column = max(0, startColumn)
+
+        while row <= lastRow {
+            while column + horizontalSpan <= columns {
+                let placement = GridPlacement(
+                    columns: column..<(column + horizontalSpan),
+                    rows: row..<(row + verticalSpan)
+                )
+                if !gridIntersects(used, placement) { return placement }
+                column += 1
+            }
+            row += 1
+            column = 0
+        }
+
+        return GridPlacement(
+            columns: 0..<horizontalSpan,
+            rows: lastRow..<(lastRow + verticalSpan)
+        )
     }
 
     fileprivate func gridFindRow(used: Set<GridCell>, columns: Range<Int>, rowSpan: Int, startRow: Int) -> Int
