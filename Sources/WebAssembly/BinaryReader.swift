@@ -17,7 +17,9 @@ struct BinaryReader {
         return bytes[offset]
     }
 
-    mutating func readUnsignedLEB32(or truncated: WebAssemblyBinaryError) throws -> UInt32 {
+    mutating func readUnsignedLEB32(or truncated: WebAssemblyBinaryError = .truncatedSectionContents) throws
+        -> UInt32
+    {
         try readUnsignedLEB(
             truncated: truncated,
             overflow: .unsignedLEB32Overflow,
@@ -138,8 +140,8 @@ struct BinaryReader {
         return WebAssemblyFunctionType(parameters: parameters, results: results)
     }
 
-    mutating func readValueType() throws -> WebAssemblyValueType {
-        let byte = try readByte(or: .truncatedSectionContents)
+    mutating func readValueType(firstByte: UInt8? = nil) throws -> WebAssemblyValueType {
+        let byte = try firstByte ?? readByte(or: .truncatedSectionContents)
         switch byte {
         case 0x7f: return .i32
         case 0x7e: return .i64

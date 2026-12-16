@@ -108,3 +108,27 @@ public struct WebAssemblyDeclarations: Sendable, Equatable {
     public let exports: [WebAssemblyExport]
     public let indexSpaces: WebAssemblyIndexSpaces
 }
+
+extension WebAssemblyDeclarations {
+    var functionTypeIndices: [UInt32] {
+        let imported = imports.compactMap {
+            if case .function(let type) = $0.descriptor { return type }
+            return nil
+        }
+        return imported + definedFunctionTypeIndices
+    }
+
+    var importedGlobals: [WebAssemblyGlobalType] {
+        imports.compactMap {
+            if case .global(let global) = $0.descriptor { return global }
+            return nil
+        }
+    }
+
+    var importedTables: [WebAssemblyTableType] {
+        imports.compactMap {
+            if case .table(let table) = $0.descriptor { return table }
+            return nil
+        }
+    }
+}
