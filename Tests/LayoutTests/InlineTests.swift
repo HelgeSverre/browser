@@ -116,6 +116,42 @@ struct InlineTests {
         #expect(run.origin.y * 2 == ascent + floor((40 - ascent - descent) / 2))
     }
 
+    @Test func calculatedNumberLineHeightRemainsAMultiplierWhenInherited() throws {
+        let document = HTMLParser.parse("<body>A<br><span style='font-size:24px'>B<br>C</span></body>")
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin:0; font:16px Times; line-height:calc(5 / 4) }",
+            viewport: CGSize(width: 180, height: 120)
+        )
+        let runs = result.displayList.commands.compactMap { command -> Run? in
+            guard case .text(let text, let font, _, let origin, let spacing) = command else { return nil }
+            return (text, font, origin, spacing)
+        }
+        let second = try #require(runs.first { $0.text == "B" })
+        let third = try #require(runs.first { $0.text == "C" })
+        #expect(third.origin.y - second.origin.y == 30)
+
+        let parent = render("A<br>B", style: "line-height:calc(5 / 4)")
+        #expect(try #require(parent.runs.last?.origin.y) - #require(parent.runs.first?.origin.y) == 20)
+
+        func inheritedLength(_ lineHeight: String) throws -> Double {
+            let fixedDocument = HTMLParser.parse("<body><span style='font-size:24px'>D<br>E</span></body>")
+            let fixed = LayoutEngine.render(
+                fixedDocument,
+                css: "body { margin:0; font:16px Times; line-height:\(lineHeight) }",
+                viewport: CGSize(width: 180, height: 120)
+            )
+            let fixedRuns = fixed.displayList.commands.compactMap { command -> Run? in
+                guard case .text(let text, let font, _, let origin, let spacing) = command else { return nil }
+                return (text, font, origin, spacing)
+            }
+            let fourth = try #require(fixedRuns.first { $0.text == "D" })
+            let fifth = try #require(fixedRuns.first { $0.text == "E" })
+            return fifth.origin.y - fourth.origin.y
+        }
+        #expect(try inheritedLength("200%") == inheritedLength("32px"))
+    }
+
     @Test func inlineFlexSharesItsFirstBaselineWithSurroundingText() throws {
         let line = render("A<span style='display:inline-flex'>B</span><br>C", style: "line-height:1")
         func baseline(_ text: String) throws -> CGFloat {

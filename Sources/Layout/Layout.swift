@@ -293,7 +293,7 @@ final class Box {
         let line = style["line-height"] ?? ""
         fontMetrics = FontMetrics(font, scale: engine.scale)
         var computed = style
-        if let factor = Double(line), factor >= 0, factor * fontSize <= 33_554_431 {
+        if let factor = lengths.number(line), factor >= 0, factor * fontSize <= 33_554_431 {
             // A unitless multiplier is inherited and applied to each element's own font.
             lineHeight = (factor * fontSize).layoutUnit(scale: engine.scale)
         } else if let pixels = lengths.resolve(line, basis: fontSize), (0...33_554_431).contains(pixels) {
