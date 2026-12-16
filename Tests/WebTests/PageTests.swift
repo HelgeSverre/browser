@@ -956,6 +956,8 @@ import Web
         #expect(script.first { $0.text == "path" }?.frames.first?.functionName == "inner")
         #expect(entries.map(\.offset) == entries.map(\.offset).sorted())
         #expect(page.detailedDiagnosticSummary?.contains("bad input") == false)
+        try await page.prepare(session: BrowserSession())
+        #expect(page.console.snapshot.first { $0.category == .css }?.position == css.position)
     }
 
     @Test func consoleDoesNotInspectObjectsOrMixDocuments() async throws {
@@ -989,6 +991,11 @@ import Web
             html: """
                 <script>
                   for (let i = 0; i < 256; i++) console.log(i);
+                  function recurse(n) {
+                    if (n === 0) { console.trace(); return; }
+                    recurse(n - 1);
+                  }
+                  recurse(17);
                   console.log('a'.repeat(2047) + '🌿', 'tail');
                 </script>
                 """,
@@ -997,7 +1004,8 @@ import Web
         try await another.prepare(session: session)
         let recent = another.console.snapshot
         #expect(recent.count == 256)
-        #expect(recent.first?.text == "1")
+        #expect(recent.first?.text == "2")
+        #expect(recent.first { $0.text == "Trace" }?.frames.count == 16)
         #expect(recent.last?.text == String(repeating: "a", count: 2047))
         #expect(page.console.snapshot == entries)
     }
@@ -1017,6 +1025,9 @@ import Web
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "finished")
+        let site = try #require(page.console.snapshot.first { $0.errorClass == "TypeError" }?.position)
+        #expect(site.resource == "path")
+        #expect(site.address == "https://example.org/path?token=value#private")
         #expect(page.diagnostics == [.scriptSyntaxFailure, .scriptRuntimeFailure, .resourceLoadFailure])
         #expect(
             page.diagnosticSummary == "Script syntax failure, Script runtime failure, Resource load failure"
