@@ -282,7 +282,7 @@ struct ResourceLoadingTests {
         let page = Page(
             html: """
                 <style>
-                :root { --selected-image: url(custom.png) }
+                :root { --selected-image: var(--asset); --asset: url(custom.png); --unused: url(unused.png) }
                 .visible { background-image: url(visible.png) }
                 .variable { background-image: var(--selected-image) }
                 .absent { background-image: url(absent.png) }

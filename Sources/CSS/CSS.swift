@@ -94,9 +94,9 @@ public struct StyleSheet: Sendable {
     /// can become active without another document load. Only match selectors
     /// for rules that actually reference a background resource.
     package func referencedResources(in nodes: [Node]) -> (images: Set<String>, fonts: [FontFaceRule]) {
-        var images = Set<String>()
+        var imageValues: [String: Set<String>] = [:]
         var fontValues = Set<String>()
-        var pending: [String: [(selector: Selector, urls: Set<String>)]] = [:]
+        var pending: [String: [(selector: Selector, declaration: Declaration)]] = [:]
 
         func collect(_ declarations: [Declaration], for selector: Selector? = nil) {
             for declaration in declarations {
@@ -104,13 +104,14 @@ public struct StyleSheet: Sendable {
                 if name == "font-family", !fontFaces.isEmpty {
                     fontValues.insert(declaration.value)
                 } else if name == "background-image" || name.hasPrefix("--") {
-                    let urls = Set(cssResourceURLs(in: declaration.value).map(\.value))
-                    guard !urls.isEmpty else { continue }
-                    if name == "background-image", let selector {
-                        pending[selector.indexKey, default: []].append((selector, urls))
+                    let value = declaration.value
+                    guard value.contains("(") else { continue }
+                    let folded = value.lowercased()
+                    guard folded.contains("url(") || folded.contains("var(") else { continue }
+                    if let selector {
+                        pending[selector.indexKey, default: []].append((selector, declaration))
                     } else {
-                        // Custom properties can be substituted in another rule.
-                        images.formUnion(urls)
+                        imageValues[name, default: []].insert(value)
                     }
                 }
             }
@@ -130,10 +131,23 @@ public struct StyleSheet: Sendable {
                     guard !selector.userActions.isEmpty || selector.matchesOriginating(node) else {
                         return false
                     }
-                    images.formUnion(candidate.urls)
+                    let declaration = candidate.declaration
+                    imageValues[declaration.name, default: []].insert(declaration.value)
                     return true
                 }
                 if pending[key]?.isEmpty == true { pending[key] = nil }
+            }
+        }
+
+        // A URL in a custom property only becomes a potential image through
+        // substitution. Consume each property once, even for cyclic definitions.
+        var images = Set<String>()
+        var needed = ["background-image"]
+        while let name = needed.popLast() {
+            guard let values = imageValues.removeValue(forKey: name) else { continue }
+            for value in values {
+                images.formUnion(cssResourceURLs(in: value).map(\.value))
+                needed.append(contentsOf: value.referencedCustomProperties)
             }
         }
 
