@@ -113,6 +113,48 @@ struct TableTests {
         #expect(cells[0].frame.width + cells[1].frame.width == 300)
     }
 
+    @Test("automatic table columns preserve an unwrapped cell's minimum width", arguments: [320.0, 520.0], [false, true])
+    func preservesUnwrappedMinimumWidth(width: Double, nonbreakingSpace: Bool) {
+        let label = nonbreakingSpace ? "unbroken\u{a0}label" : "unbroken label"
+        let table = Node(tag: "table", attributes: ["width": "\(width)"])
+        let row = Node(tag: "tr")
+        let fixedPhrase = Node(tag: "td", attributes: nonbreakingSpace ? [:] : ["style": "white-space: nowrap"])
+        fixedPhrase.append(Node(tag: "#text", data: label))
+        let prose = Node(tag: "td")
+        prose.append(Node(tag: "#text", data: String(repeating: "short words ", count: 24)))
+        row.append(fixedPhrase); row.append(prose); table.append(row)
+
+        let engine = makeEngine()
+        let tableBox = engine.build(table)
+        _ = engine.table(tableBox, width: width)
+        let cells = tableBox.children[0].children
+        let labelWidth = engine.textWidth(label, box: cells[0].children[0])
+
+        #expect(cells[0].frame.width >= labelWidth)
+        #expect(abs(cells[0].frame.width + cells[1].frame.width - width) < 0.001)
+    }
+
+    @Test("automatic table columns distribute width between word and full-content measures")
+    func distributesAutomaticColumnsBetweenIntrinsicMeasures() {
+        let prose = "alpha beta gamma delta epsilon zeta"
+        let table = Node(tag: "table")
+        let row = Node(tag: "tr")
+        let first = Node(tag: "td")
+        first.append(Node(tag: "#text", data: prose))
+        let second = Node(tag: "td")
+        second.append(Node(tag: "#text", data: "side"))
+        row.append(first); row.append(second); table.append(row)
+
+        let engine = makeEngine()
+        let tableBox = engine.build(table)
+        _ = engine.table(tableBox, width: 160)
+        let cells = tableBox.children[0].children
+        let fullWidth = engine.textWidth(prose, box: cells[0].children[0])
+
+        #expect(cells[0].frame.width < fullWidth)
+        #expect(abs(cells[0].frame.width + cells[1].frame.width - 160) < 0.001)
+    }
+
     @Test("vertical-align and legacy valign position cell content within a row")
     func alignsCellContentsVertically() {
         let table = Node(tag: "table", attributes: ["width": "200"])

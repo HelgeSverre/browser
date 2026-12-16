@@ -264,61 +264,59 @@ private extension Engine {
 
     func tableColumns(for grid: TableGrid, table: Box, available: Double, spacing: Double) -> [Double] {
         guard grid.columnCount > 0 else { return [] }
-        var columns = grid.columnHints.map { $0 ?? 0 }
+        var minimum = grid.columnHints.map { $0 ?? 0 }
+        var maximum = minimum
         let requested = tableWidthHint(table, basis: available)
 
         // Fully specified columns constrain spanning cells. Excess content overflows.
         if let requested, grid.columnHints.allSatisfy({ $0 != nil }) {
-            let declared = trackTotal(columns, gap: spacing)
-            if declared >= requested { return columns }
+            let declared = trackTotal(minimum, gap: spacing)
+            if declared >= requested { return minimum }
         }
 
         let fixed = table["table-layout"] == "fixed" && requested != nil
         let candidates = fixed ? grid.slots.filter { $0.row == 0 } : grid.slots
-        var percentageTargets = Array<Double?>(repeating: nil, count: columns.count)
+        var percentageTargets = Array<Double?>(repeating: nil, count: minimum.count)
         for slot in candidates {
             let widthHint = parseWidthHint(slot.cell, basis: available)
             if case .percentage(let percentage) = widthHint, let requested {
                 let target = requested * percentage / 100 / Double(slot.columnSpan)
-                for index in slot.column..<min(columns.count, slot.column + slot.columnSpan) {
+                for index in slot.column..<min(minimum.count, slot.column + slot.columnSpan) {
                     percentageTargets[index] = max(percentageTargets[index] ?? 0, target)
                 }
             }
-            // A percentage is a preferred share of available table space.
-            // It cannot be measured as an unconstrained intrinsic width, or a
-            // `width=100%` spacer recursively becomes the full table width.
-            let hint: Double?
             switch widthHint {
-            case .length(let length): hint = length
-            case .percentage: hint = nil
-            case nil:
-                // Descendant percentages have no definite basis until the tracks are assigned.
-                hint = fixed ? nil : intrinsic(slot.cell, width: available, percentagesAreAuto: true)
+            case .length(let length):
+                grow(&minimum, toFit: length, at: slot.column, span: slot.columnSpan, spacing: spacing)
+                grow(&maximum, toFit: length, at: slot.column, span: slot.columnSpan, spacing: spacing)
+            case .percentage where !fixed, nil where !fixed:
+                let minimumContribution = tableMinimumContribution(of: slot.cell, width: available)
+                let maximumContribution = intrinsic(slot.cell, width: available, percentagesAreAuto: true)
+                grow(&minimum, toFit: minimumContribution, at: slot.column, span: slot.columnSpan, spacing: spacing)
+                grow(&maximum, toFit: max(minimumContribution, maximumContribution), at: slot.column, span: slot.columnSpan, spacing: spacing)
+            case .percentage, nil:
+                break
             }
-            guard let hint else { continue }
-            grow(&columns, toFit: hint, at: slot.column, span: slot.columnSpan, spacing: spacing)
         }
-        let spacingWidth = Double(max(0, columns.count - 1)) * spacing
+
+        let spacingWidth = Double(max(0, minimum.count - 1)) * spacing
         let budget = max(0, (requested ?? available) - spacingWidth)
-        let sum = columns.reduce(0, +)
-        if sum > budget {
-            var rigid = Set(columns.indices.filter { grid.columnHints[$0] != nil })
-            for slot in candidates where slot.columnSpan == 1 {
-                if case .length = parseWidthHint(slot.cell, basis: available) {
-                    rigid.insert(slot.column)
+        let minimumTotal = minimum.reduce(0, +)
+        let maximumTotal = maximum.reduce(0, +)
+        var columns = maximum
+        if !fixed && budget < maximumTotal {
+            if budget <= minimumTotal {
+                columns = minimum
+            } else {
+                let progress = (budget - minimumTotal) / (maximumTotal - minimumTotal)
+                columns = zip(minimum, maximum).map { lower, upper in
+                    lower + (upper - lower) * progress
                 }
             }
-            let fixedWidth = rigid.reduce(0.0) { $0 + columns[$1] }
-            if fixedWidth < budget && sum > fixedWidth {
-                let ratio = (budget - fixedWidth) / (sum - fixedWidth)
-                for index in columns.indices where !rigid.contains(index) { columns[index] *= ratio }
-            }
         }
+
         let natural = trackTotal(columns, gap: spacing)
-        let target: Double
-        if let requested { target = max(requested, natural) }
-        else { target = max(natural, fixed ? available : 0) }
-        var extra = max(0, target - natural)
+        var extra = max(0, (requested ?? natural) - natural)
         if extra > 0 {
             let needs = columns.indices.map { max(0, (percentageTargets[$0] ?? columns[$0]) - columns[$0]) }
             let totalNeed = needs.reduce(0, +)
@@ -340,6 +338,25 @@ private extension Engine {
             }
         }
         return columns
+    }
+
+    /// The smallest outer width at which a cell can lay out without wrapping
+    /// an unbreakable inline segment.
+    func tableMinimumContribution(of box: Box, width: Double) -> Double {
+        prepare(box, width: width)
+        if let size = box.dimension("width", width, percentagesAreAuto: true) { return size }
+        if box.node.tag == "#text" { return minimumTextWidth(box) }
+        if box.isReplaced { return intrinsic(box, width: width, percentagesAreAuto: true) }
+
+        let available = max(0, width - box.extras.width)
+        var preferred = 0.0
+        for child in box.children where !child.outOfFlow {
+            let childWidth = tableMinimumContribution(of: child, width: available) + child.margin.horizontal
+            preferred = max(preferred, childWidth)
+        }
+        let constrained = max(preferred + box.extras.width, box.dimension("min-width", width) ?? 0)
+        if let maximum = box.dimension("max-width", width) { return min(constrained, maximum) }
+        return constrained
     }
 
     enum WidthHint {

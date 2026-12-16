@@ -12,6 +12,18 @@ extension Engine {
         return textWidth(string, box: box)
     }
 
+    /// Use the same text transformation and break opportunities as line layout.
+    func minimumTextWidth(_ box: Box) -> Double {
+        let mode = whitespaceMode(of: box)
+        guard mode.wraps else { return flexTextWidth(box) }
+        let text = textTransform(box.node.data, style: box["text-transform"])
+        var width = 0.0
+        for piece in inlinePieces(text, mode: mode) {
+            if case let .word(word) = piece { width = max(width, textWidth(word, box: box)) }
+        }
+        return width
+    }
+
     /// Measures shaped text in CSS pixels.  Tracking is encoded in the
     /// attributed string so glyph shaping and the display command agree.
     func textWidth(_ text: String, box: Box) -> Double {
