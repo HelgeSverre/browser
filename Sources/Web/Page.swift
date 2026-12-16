@@ -239,7 +239,11 @@ public final class Page {
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
         authorSheets.begin(elements)
-        let scripting = scripting && elements.contains { $0.tag == "script" && $0.scriptKind != nil }
+        let scripting =
+            scripting
+            && elements.contains {
+                ($0.tag == "script" && $0.scriptKind != nil) || ($0.tag == "body" && $0["onload"] != nil)
+            }
         let sheets = Set(
             elements.compactMap { node in
                 DocumentStyleSheets.isStyleSheet(node) ? node["href"] : nil
@@ -312,6 +316,19 @@ public final class Page {
                             resources: &resources
                         )
                     }
+                }
+            case "body":
+                guard let bridge, let handler = node["onload"] else { break }
+                guard policy.allowsInlineEventHandler else {
+                    record(.scriptPolicyRejected)
+                    break
+                }
+                do {
+                    try bridge.installBodyLoadHandler(handler)
+                } catch JSError.budgetExceeded {
+                    record(.scriptResourceLimit)
+                } catch {
+                    record(.scriptSyntaxFailure)
                 }
             default: break
             }

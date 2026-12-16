@@ -89,6 +89,14 @@ extension ScriptBridge {
         )
     }
 
+    /// Compiles a body content attribute through the realm's Function constructor,
+    /// then assigns it through the matching Window IDL event-handler attribute.
+    func installBodyLoadHandler(_ source: String) throws {
+        let constructor = try context.callback(from: window["Function"] ?? .undefined)
+        let handler = try context.invoke(constructor, arguments: [.string("event"), .string(source)])
+        window["onload"] = handler
+    }
+
     /// All listeners see one object. A retained event reads live DOM state,
     /// including a null currentTarget after dispatch completes.
     private func wrap(_ event: DOMEvent) -> JSObject {

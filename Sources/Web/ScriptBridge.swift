@@ -105,6 +105,7 @@ final class ScriptBridge {
         installDocumentFocus(on: host)
         installStyleSheets(on: host)
         installListeners(on: window, target: windowTarget)
+        installEventHandler("onload", on: window, target: windowTarget, type: "load")
         installMediaQueries()
         installComputedStyle()
         installTimers()
