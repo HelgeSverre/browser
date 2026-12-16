@@ -24,9 +24,11 @@ struct TabStripLayout: Equatable {
         let id: GroupID
         /// Nil when the group shows its tabs without a label.
         let chip: CGRect?
-        /// The line under the chip and the group's visible tabs. Under a collapsed group it sits
-        /// right below the chip.
+        /// The line under the chip and the group's visible tabs. A collapsed group keeps the frame,
+        /// right below its chip, as the extent of the group, but draws no line.
         let line: CGRect
+        /// Whether the line is drawn. A collapsed group is only its chip.
+        let isUnderlined: Bool
     }
 
     /// The shown tabs in strip order. Tabs of a collapsed group are left out.
@@ -169,7 +171,8 @@ struct TabStripLayout: Equatable {
                     y: entry.group.isCollapsed ? chipY + chipHeight : tabY + tabHeight + lineGap,
                     width: end - start,
                     height: lineThickness
-                )
+                ),
+                isUnderlined: !entry.group.isCollapsed
             )
         }
         let end = min(x, limit)

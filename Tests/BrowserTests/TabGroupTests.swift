@@ -169,10 +169,11 @@ extension ViewportTests {
         #expect(!window.content(of: tabs[2]).isHidden && window.content(of: tabs[0]).isHidden)
         #expect(strip.tabIDs == [tabs[2].id])
         #expect(chip.title == "Reading" && chip.count == 2)
-        // The collapsed group keeps its line, right under the chip.
+        // The collapsed group is its chip alone: the line under it is gone.
         let folded = try #require(strip.arrangement.groups.first)
-        #expect(strip.line(for: reading)?.frame == folded.line)
-        #expect(folded.line.minY == folded.chip?.maxY && folded.line.width == folded.chip?.width)
+        strip.layoutSubtreeIfNeeded()
+        #expect(!folded.isUnderlined && strip.line(for: reading)?.isHidden == true)
+        #expect(folded.line.width == folded.chip?.width)
 
         // A release away from the chip changes nothing.
         let away = CGPoint(x: frame.midX, y: frame.maxY + 40)

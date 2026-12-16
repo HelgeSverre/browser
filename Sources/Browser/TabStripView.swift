@@ -362,7 +362,7 @@ final class TabStripView: NSView {
         for (id, chip) in chips {
             let group = arrangement.groups.first { $0.id == id }
             chip.isHidden = group?.chip == nil
-            lines[id]?.isHidden = group == nil
+            lines[id]?.isHidden = group?.isUnderlined != true
             guard let group else { continue }
             if let frame = group.chip { put(chip, at: frame) }
             if let line = lines[id] { put(line, at: group.line) }

@@ -144,11 +144,12 @@ struct TabStripLayoutTests {
         #expect(group.line.minX == chip.minX)
         #expect(group.line.maxX == layout.tabs[ids[2]]?.maxX)
         #expect(group.line.minY == first.maxY + 2 && group.line.height == 2)
-        // A collapsed group is its chip with the line right under it.
+        // A collapsed group is its chip alone: the extent stays under it, but no line is drawn.
         let closed = layout.groups[1]
         #expect(closed.chip == CGRect(x: group.line.maxX + 8, y: 8, width: 60, height: 22))
         #expect(closed.line == CGRect(x: group.line.maxX + 8, y: 30, width: 60, height: 2))
         #expect(layout.newTab.minX == closed.line.maxX + 8)
+        #expect(group.isUnderlined && !closed.isUnderlined)
     }
 
     @Test func chipsKeepTheirWidthWhileTheTabsOfEveryRunShrinkAlike() throws {
