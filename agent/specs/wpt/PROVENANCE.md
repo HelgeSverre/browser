@@ -4,6 +4,8 @@ The [upstream checkout](https://github.com/web-platform-tests/wpt/tree/67800dc28
 
 Run `swift test --filter WebPlatformTests` from the browser checkout. The runner serves the selection in memory using an isolated URL session. It supplies the [reporting callback](https://web-platform-tests.org/writing-tests/testharness-api.html#reporting-api) at `/resources/testharnessreport.js`. Reftests use an 800 × 600 viewport at scale 1 and exact RGBA equality. This selection supports single-origin, single-variant pages with no special server behavior and one equality reference per reftest.
 
+The Swift runner also loads the original [transferable cases](tests/html/webappapis/structured-clone/structured-clone-battery-of-tests-with-transferables.js) with their [battery harness](tests/html/webappapis/structured-clone/structured-clone-battery-of-tests-harness.js). It selects the two fixed-length ArrayBuffer subtests by name and verifies both results for `structuredClone` and both window `postMessage` overloads. This selection excludes other transferable types and resizable buffers.
+
 To refresh, copy only the selected files and their dependencies from one upstream revision. In a separate WPT checkout at that same revision, run the following with `selection` set to the absolute directory containing this file.
 
 ```sh

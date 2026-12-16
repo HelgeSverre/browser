@@ -176,7 +176,7 @@ extension JSInterpreter {
         else { throw JSError.range("\(operation) is outside the backing buffer") }
     }
 
-    private func makeUint8Array(
+    func makeUint8Array(
         bufferObject: JSObject,
         byteOffset: Int,
         length: Int,
@@ -324,7 +324,7 @@ extension JSInterpreter {
 }
 
 extension JSInterpreter {
-    private func makeDataView(
+    func makeDataView(
         bufferObject: JSObject,
         byteOffset: Int,
         byteLength: Int,
@@ -480,9 +480,9 @@ extension JSInterpreter {
         for (name, value) in [("buffer", 0), ("byteOffset", 1), ("byteLength", 2), ("length", 3)] {
             let getter = getter(typedArrayPrototype, name) { interpreter, this, _, _ in
                 let view = try interpreter.typedArray(of: this, operation: "TypedArray.prototype.\(name)")
+                if value == 0 { return .object(view.bufferObject) }
                 guard !view.isDetached else { return .number(0) }
                 switch value {
-                case 0: return .object(view.bufferObject)
                 case 1: return .number(Double(view.byteOffset))
                 case 2: return .number(Double(view.byteLength))
                 default: return .number(Double(view.length))
@@ -569,12 +569,9 @@ extension JSInterpreter {
         for (name, value) in [("buffer", 0), ("byteOffset", 1), ("byteLength", 2)] {
             let getter = getter(dataViewPrototype, name) { interpreter, this, _, _ in
                 let view = try interpreter.dataView(of: this, operation: "DataView.prototype.\(name)")
-                guard !view.isDetached else { return value == 0 ? .object(view.bufferObject) : .number(0) }
-                switch value {
-                case 0: return .object(view.bufferObject)
-                case 1: return .number(Double(view.byteOffset))
-                default: return .number(Double(view.byteLength))
-                }
+                if value == 0 { return .object(view.bufferObject) }
+                guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+                return .number(Double(value == 1 ? view.byteOffset : view.byteLength))
             }
             dataViewPrototype.defineOwn(
                 name,
