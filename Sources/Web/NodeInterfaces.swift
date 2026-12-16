@@ -6,6 +6,7 @@ struct NodeInterfaces {
     private let document: JSObject
     private let html: JSObject
     private let canvas: JSObject
+    private let meta: JSObject
     private let svg: JSObject
     private let mathML: JSObject
     private let text: JSObject
@@ -48,6 +49,11 @@ struct NodeInterfaces {
             bridge.installDataset(on: $0, namespace: .mathML)
         }
         canvas = bridge.canvases.installElement(inheriting: html)
+        meta = context.installHostInterface(
+            "HTMLMetaElement",
+            inheriting: html,
+            configure: bridge.installMetaPrototype
+        )
     }
 
     func prototype(for node: Node) -> JSObject {
@@ -57,10 +63,45 @@ struct NodeInterfaces {
         case "#comment": comment
         default:
             switch node.namespace {
-            case .html: node.tag == "canvas" ? canvas : html
+            case .html:
+                switch node.tag {
+                case "canvas": canvas
+                case "meta": meta
+                default: html
+                }
             case .svg: svg
             case .mathML: mathML
             }
         }
+    }
+}
+
+extension ScriptBridge {
+    fileprivate func installMetaPrototype(_ prototype: JSHostInterface) {
+        for property in ["name", "httpEquiv", "content", "media", "scheme"] {
+            let attribute = property == "httpEquiv" ? "http-equiv" : property
+            prototype.accessor(
+                property,
+                get: { [weak self] receiver in
+                    guard let self else { return .undefined }
+                    let node = try wrappedMetaElement(from: receiver)
+                    return .string(node[attribute] ?? "")
+                },
+                set: { [weak self] receiver, value in
+                    guard let self else { return }
+                    let node = try wrappedMetaElement(from: receiver)
+                    node.setAttribute(attribute, value: try context.string(value))
+                    needsLayout = true
+                }
+            )
+        }
+    }
+
+    fileprivate func wrappedMetaElement(from receiver: JSValue) throws -> Node {
+        let node = try wrappedElement(from: receiver)
+        guard node.namespace == .html, node.tag == "meta" else {
+            throw JSError.type("Expected an HTMLMetaElement")
+        }
+        return node
     }
 }
