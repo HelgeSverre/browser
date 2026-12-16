@@ -473,14 +473,16 @@ extension ViewportTests {
         let menu = window.tabMenu(for: first.id)
         #expect(
             menu.items.map(\.title) == [
-                "New Tab", "", "Close Tab", "Move Tab to New Window", "", "Add to New Group",
+                "New Tab", "", "Reload Tab", "Duplicate Tab", "", "Add to New Group",
+                "Move Tab to New Window", "", "Close Tab", "Close Other Tabs",
             ]
         )
         #expect(window.strip.selected == second.id)
-        menu.performActionForItem(at: 3)
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: "Move Tab to New Window"))
         #expect(browser.windows.count == 2)
         #expect(first.host !== window && first.host != nil)
-        window.tabMenu(for: second.id).performActionForItem(at: 2)
+        let other = window.tabMenu(for: second.id)
+        other.performActionForItem(at: other.indexOfItem(withTitle: "Close Tab"))
         #expect(browser.tabs == [first])
     }
 

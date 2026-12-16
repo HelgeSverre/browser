@@ -566,7 +566,11 @@ extension ViewportTests {
         // It still offers Close to assistive technology, once, like a full tab.
         for index in [2, 7] {
             let item = try #require(strip.item(for: tabs[index].id))
-            #expect(item.accessibilityCustomActions()?.map(\.name) == ["Close", "Move Left", "Move Right"])
+            #expect(
+                item.accessibilityCustomActions()?.map(\.name) == [
+                    "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Close Others",
+                ]
+            )
         }
         let close = try #require(
             strip.item(for: tabs[7].id)?.accessibilityCustomActions()?.first { $0.name == "Close" }
@@ -591,7 +595,11 @@ extension ViewportTests {
         let strip = window.tabStrip
         func action(_ name: String, on id: TabID) throws -> NSAccessibilityCustomAction {
             let item = try #require(strip.item(for: id))
-            #expect(item.accessibilityCustomActions()?.map(\.name) == ["Close", "Move Left", "Move Right"])
+            #expect(
+                item.accessibilityCustomActions()?.map(\.name) == [
+                    "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Close Others",
+                ]
+            )
             return try #require(item.accessibilityCustomActions()?.first { $0.name == name })
         }
 

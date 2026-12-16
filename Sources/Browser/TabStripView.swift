@@ -26,6 +26,8 @@ final class TabStripView: NSView {
     /// Assistive technology asks to step a tab one place towards the start (-1) or the end (1).
     /// The answer is whether the tab moved.
     var onStep: (TabID, Int) -> Bool = { _, _ in false }
+    /// Assistive technology asks to run a command on a tab. The answer is whether it ran.
+    var onTabCommand: (TabID, TabCommand) -> Bool = { _, _ in false }
 
     /// Whether a group that shows its tabs also shows its name. Without labels such a group is only
     /// underlined. A collapsed group keeps a chip holding its tab count, so it can be opened again.
@@ -225,8 +227,8 @@ final class TabStripView: NSView {
     }
 
     /// What a tab offers assistive technology beside its press and the item's own Close: a step
-    /// either way, so reordering needs no pointer. An item that shows only its mark offers no
-    /// Close of its own, so the strip adds it.
+    /// either way, so reordering needs no pointer, then the commands of the tab's menu. An item
+    /// that shows only its mark offers no Close of its own, so the strip adds it.
     private func moreActions(for id: TabID, closes: Bool) -> [NSAccessibilityCustomAction] {
         var actions: [NSAccessibilityCustomAction] = []
         if closes {
@@ -240,6 +242,13 @@ final class TabStripView: NSView {
         for (name, offset) in [("Move Left", -1), ("Move Right", 1)] {
             actions.append(
                 NSAccessibilityCustomAction(name: name) { [weak self] in self?.onStep(id, offset) ?? false }
+            )
+        }
+        for command in TabCommand.allCases {
+            actions.append(
+                NSAccessibilityCustomAction(name: command.actionName) { [weak self] in
+                    self?.onTabCommand(id, command) ?? false
+                }
             )
         }
         return actions

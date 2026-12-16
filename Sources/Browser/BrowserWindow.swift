@@ -233,6 +233,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         configureTabGroups()
         configureTabReordering()
         configureTabSearch()
+        configureTabCommands()
         window.rightClickTarget = tabStrip
         let root = ThemeBridge.installRoot(in: window, accent: profile.settings.value.accent)
         let chrome = ChromeView(
@@ -443,9 +444,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         add("New Tab", #selector(newTab(_:)))
         guard id.flatMap({ tabs[$0] }) != nil else { return menu }
         menu.addItem(.separator())
-        add("Close Tab", #selector(closeTabFromMenu(_:)))
-        add("Move Tab to New Window", #selector(moveTabFromMenu(_:)))
+        for command in [TabCommand.reload, .duplicate] { add(command.title, command.action) }
         if let id { addGroupItems(to: menu, for: id) }
+        add("Move Tab to New Window", #selector(moveTabFromMenu(_:)))
+        menu.addItem(.separator())
+        add("Close Tab", #selector(closeTabFromMenu(_:)))
+        add(TabCommand.closeOthers.title, TabCommand.closeOthers.action)
         return menu
     }
 
@@ -523,6 +527,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(moveTabFromMenu(_:)) { return tabs.count > 1 }
+        if let enabled = validateTabCommand(item) { return enabled }
         if item.action == #selector(toggleBookmarksPanel(_:)) {
             item.state = bookmarksPosition == .side ? .on : .off
         }

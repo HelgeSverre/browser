@@ -36,6 +36,7 @@ struct MenuCommand {
 enum MenuCommands {
     static let all =
         about + Browser.commands + BrowserWindow.commands + BrowserWindow.bookmarkCommands
+        + BrowserWindow.tabCommands
         + BrowserWindow.tabGroupCommands + BrowserWindow.tabSearchCommands + standard
 
     private static let about = [
