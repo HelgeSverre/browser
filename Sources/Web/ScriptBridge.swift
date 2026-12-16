@@ -56,6 +56,7 @@ final class ScriptBridge {
     var datasets: [ObjectIdentifier: JSObject] = [:]
     let datasetPrototype: JSObject
     private lazy var nodeInterfaces = NodeInterfaces(self)
+    lazy var canvases = CanvasBindings(self)
     let ruleInterfaces: RuleInterfaces
     let textEncoding: TextEncodingInstaller
     let webAssembly: WebAssemblyHost
@@ -256,6 +257,7 @@ final class ScriptBridge {
         workers = nil
         modules.cancelDynamicImports()
         mutationObservers.close()
+        canvases.close()
         context.invalidate()
         objects.removeAll()
         nodes.removeAll()

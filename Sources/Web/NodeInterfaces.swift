@@ -5,6 +5,7 @@ import JavaScript
 struct NodeInterfaces {
     private let document: JSObject
     private let html: JSObject
+    private let canvas: JSObject
     private let svg: JSObject
     private let mathML: JSObject
     private let text: JSObject
@@ -46,6 +47,7 @@ struct NodeInterfaces {
         mathML = context.installHostInterface("MathMLElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .mathML)
         }
+        canvas = bridge.canvases.installElement(inheriting: html)
     }
 
     func prototype(for node: Node) -> JSObject {
@@ -55,7 +57,7 @@ struct NodeInterfaces {
         case "#comment": comment
         default:
             switch node.namespace {
-            case .html: html
+            case .html: node.tag == "canvas" ? canvas : html
             case .svg: svg
             case .mathML: mathML
             }
