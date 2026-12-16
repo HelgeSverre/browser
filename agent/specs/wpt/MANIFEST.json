@@ -107,8 +107,64 @@
      ]
     },
     "css-syntax": {
+     "anb-parsing.html": [
+      "7fcc06e2c7e8e1908badf6117a7b8c3f1576cf76",
+      [
+       null,
+       {}
+      ]
+     ],
+     "anb-serialization.html": [
+      "787700cebf39e5cc4fa0d5a2934a7e52bec6da32",
+      [
+       null,
+       {}
+      ]
+     ],
+     "charset-is-not-a-rule.html": [
+      "ff8d3298b6216f7cedb29939554a30c65eac4bf0",
+      [
+       null,
+       {}
+      ]
+     ],
+     "decimal-point-before-exponent.html": [
+      "a2f45cc070b02dedcbe4257938b90202837b4882",
+      [
+       null,
+       {}
+      ]
+     ],
+     "decimal-points-in-numbers.html": [
+      "e59468678bee6b2e6f128844744da6e2100480ea",
+      [
+       null,
+       {}
+      ]
+     ],
      "declarations-trim-whitespace.html": [
       "a7d69d149e7bbf854efc2ef19af132af372ff521",
+      [
+       null,
+       {}
+      ]
+     ],
+     "ident-three-code-points.html": [
+      "36faef9357746f4492d00a3fbb1e33ffd2021bb4",
+      [
+       null,
+       {}
+      ]
+     ],
+     "inclusive-ranges.html": [
+      "ac486bde569842417910cf75f33607f1d2e5de52",
+      [
+       null,
+       {}
+      ]
+     ],
+     "input-preprocessing.html": [
+      "14d3be29569c7dd87e615ba35e627e5ba067bb09",
       [
        null,
        {}
@@ -123,6 +179,20 @@
      ],
      "invalid-shape-block-balancing.html": [
       "409f8ac7fa38cb7e6fbf61ae4eccad83d9d0b893",
+      [
+       null,
+       {}
+      ]
+     ],
+     "parse-invalid-input.html": [
+      "f6fb6b1465cf7dca30e3cc1863a2fb032f51b2b3",
+      [
+       null,
+       {}
+      ]
+     ],
+     "trailing-braces.html": [
+      "ac2e8e61b9942d96493269b18f7dc2d0860ff3aa",
       [
        null,
        {}
@@ -144,6 +214,20 @@
      ],
      "var-with-blocks.html": [
       "915a2467e3ada9a8773f2981f309966040ac0fca",
+      [
+       null,
+       {}
+      ]
+     ],
+     "vertical-tab-is-not-whitespace.html": [
+      "1fab3905f1a5ef5b259569b727ee63192e9b41d1",
+      [
+       null,
+       {}
+      ]
+     ],
+     "whitespace.html": [
+      "bc7aa7ebda518a42a32a154c3ed13f00be86429a",
       [
        null,
        {}
