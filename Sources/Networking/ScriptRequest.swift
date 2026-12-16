@@ -22,14 +22,29 @@ package struct HTTPOrigin: Equatable, Sendable {
     }
 }
 
+/// The supported Fetch methods and the optional UTF-8 body of a string POST.
+package enum FetchMethod: Sendable {
+    case get
+    case post(Data?)
+
+    package var name: String {
+        switch self {
+        case .get: "GET"
+        case .post: "POST"
+        }
+    }
+}
+
 /// Tracks the Fetch redirect chain separately from the site used for cookies.
 struct ScriptRequest {
+    private(set) var method: FetchMethod
     let origin: HTTPOrigin
     let credentials: ScriptCredentials
     private var previous: HTTPOrigin?
     private(set) var originHeader: String?
 
-    init(documentURL: URL, credentials: ScriptCredentials) throws {
+    init(documentURL: URL, credentials: ScriptCredentials, method: FetchMethod = .get) throws {
+        self.method = method
         guard let origin = HTTPOrigin(documentURL) else { throw BrowserSessionError.policyRejected }
         self.origin = origin
         self.credentials = credentials
@@ -39,6 +54,7 @@ struct ScriptRequest {
         guard url.user == nil, url.password == nil, let target = HTTPOrigin(url) else {
             throw BrowserSessionError.policyRejected
         }
+        if case .post = method, target != origin { throw BrowserSessionError.policyRejected }
         if let previous, previous != origin, previous != target {
             // Once a cross-origin redirect taints the request, returning to
             // the document's origin cannot restore basic response access.
@@ -47,6 +63,25 @@ struct ScriptRequest {
             originHeader = origin.serialized
         }
         previous = target
+    }
+
+    func apply(to request: inout URLRequest) {
+        request.httpMethod = method.name
+        switch method {
+        case .get:
+            if let originHeader { request.setValue(originHeader, forHTTPHeaderField: "Origin") }
+        case .post(let body):
+            // A same-origin POST sends Origin without switching to a CORS response.
+            request.setValue(origin.serialized, forHTTPHeaderField: "Origin")
+            if let body {
+                request.httpBody = body
+                request.setValue("text/plain;charset=UTF-8", forHTTPHeaderField: "Content-Type")
+            }
+        }
+    }
+
+    mutating func redirect(status: Int) {
+        if case .post = method, [301, 302, 303].contains(status) { method = .get }
     }
 
     var sendsCredentials: Bool {

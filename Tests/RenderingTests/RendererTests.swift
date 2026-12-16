@@ -10,6 +10,100 @@ import XCTest
 @testable import Rendering
 
 final class RendererTests: XCTestCase {
+    func testImageRenderingInheritsAndKeepsIntegralEnlargementsSharp() throws {
+        let colors: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]
+        let source = try rgbaImage(width: 2, height: 1, pixels: colors)
+        let red = Array(colors[..<4])
+        let blue = Array(colors[4...])
+        let viewport = CGSize(width: 6, height: 9)
+        let result = LayoutEngine.render(
+            HTMLParser.parse(
+                "<div><img src=bitmap><img src=bitmap class=crisp><img src=bitmap class=smooth></div>"
+            ),
+            css: """
+                body { margin: 0 }
+                div { image-rendering: pixelated }
+                img { display: block; width: 6px; height: 3px }
+                .crisp { image-rendering: crisp-edges }
+                .smooth { image-rendering: auto }
+                """,
+            viewport: viewport,
+            images: ["bitmap": source]
+        )
+        let reference = DisplayList(
+            size: viewport,
+            commands: [.image(source, CGRect(x: 0, y: 6, width: 6, height: 3))]
+        )
+        func compare(_ rendered: CGImage, defaultImage: CGImage) {
+            for x in 0..<6 {
+                XCTAssertEqual(pixel(rendered, x: x, y: 1), x < 3 ? red : blue)
+                XCTAssertEqual(pixel(rendered, x: x, y: 4), x < 3 ? red : blue)
+                XCTAssertEqual(pixel(rendered, x: x, y: 7), pixel(defaultImage, x: x, y: 7))
+            }
+            XCTAssertNotEqual(pixel(defaultImage, x: 2, y: 7), red)
+        }
+        compare(
+            try SoftwareRenderer.render(result.displayList),
+            defaultImage: try SoftwareRenderer.render(reference)
+        )
+        try requireMetal()
+        let gpu = try MetalRenderer()
+        compare(try gpu.render(result.displayList), defaultImage: try gpu.render(reference))
+    }
+
+    func testImageRenderingScalesCanvasBeforeClippingItsPixels() throws {
+        let canvas = try XCTUnwrap(CanvasBitmap(width: 2, height: 1, availableBytes: 8))
+        let colors: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]
+        XCTAssertTrue(
+            canvas.replace(
+                colors,
+                width: 2,
+                height: 1,
+                at: .zero,
+                dirty: CGRect(x: 0, y: 0, width: 2, height: 1)
+            )
+        )
+        let viewport = CGSize(width: 10, height: 6)
+        let layout = LayoutEngine(
+            HTMLParser.parse("<div><canvas></canvas><canvas class=crisp></canvas></div>"),
+            sheet: LayoutEngine.styleSheet(
+                css: """
+                    body { margin: 0 }
+                    div { width: 7px; overflow: hidden; image-rendering: pixelated }
+                    canvas { display: block; width: 9px; height: 3px }
+                    .crisp { image-rendering: crisp-edges }
+                    """,
+                scriptingEnabled: true,
+                viewportWidth: viewport.width
+            ),
+            viewport: viewport,
+            images: [:],
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay,
+            canvasProvider: { _ in (CGSize(width: 2, height: 1), canvas.image) }
+        )
+        let list = layout.paint(scroll: 0).displayList
+        let red = Array(colors[..<4])
+        let blue = Array(colors[4...])
+        func compare(_ rendered: CGImage) {
+            XCTAssertEqual(pixel(rendered, x: 3, y: 1), red)
+            let transition = pixel(rendered, x: 4, y: 1)
+            XCTAssertEqual(transition[1], 0)
+            XCTAssertEqual(transition[3], 255)
+            XCTAssertTrue((126...129).contains(transition[0]) && (126...129).contains(transition[2]))
+            XCTAssertEqual(pixel(rendered, x: 6, y: 1), blue)
+            for x in 0..<7 {
+                XCTAssertTrue([red, blue].contains(pixel(rendered, x: x, y: 4)))
+            }
+            XCTAssertEqual(pixel(rendered, x: 7, y: 1), [255, 255, 255, 255])
+            XCTAssertEqual(pixel(rendered, x: 7, y: 4), [255, 255, 255, 255])
+        }
+        compare(try SoftwareRenderer.render(list))
+        try requireMetal()
+        compare(try MetalRenderer().render(list))
+    }
+
     func testRangeControlPaintsNormalizedValuesWithinItsContentBox() throws {
         let cases: [(attributes: String, fraction: Double)] = [
             ("", 0.5),
