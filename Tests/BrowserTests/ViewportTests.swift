@@ -89,6 +89,53 @@ struct ViewportTests {
         #expect(link.rect.minY == 140)
     }
 
+    private func click(_ viewport: Viewport, at down: CGRect, releasingAt up: CGRect? = nil,
+                       modifiers: NSEvent.ModifierFlags = []) throws {
+        let window = try #require(viewport.window)
+        func event(_ type: NSEvent.EventType, in rect: CGRect) throws -> NSEvent {
+            let point = viewport.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+            return try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        viewport.mouseDown(with: try event(.leftMouseDown, in: down))
+        viewport.mouseUp(with: try event(.leftMouseUp, in: up ?? down))
+    }
+
+    @Test(arguments: [false, true])
+    func linkActivationInterruptsWaitingAndHonorsCancellation(pendingTimer: Bool) async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        tab.address.stringValue = "https://example.test/links" + (pendingTimer ? "?pending" : "")
+        tab.go()
+        await tab.loading?.value
+        let viewport = tab.viewport
+        await viewport.drawing?.value
+        if !pendingTimer { await viewport.pageTasks?.value }
+        let window = try #require(tab.window)
+        let first = try #require(viewport.frameData?.links.first)
+        let link = try #require(viewport.frameData?.links.last)
+        try click(viewport, at: first.rect, releasingAt: link.rect)
+        try click(viewport, at: link.rect, modifiers: .command)
+        await viewport.pageTasks?.value
+        await viewport.drawing?.value
+        #expect(browser.tabs == [tab])
+        #expect(window.title == "clicked")
+        #expect(viewport.frameData?.links.first?.rect.minY == 80)
+
+        viewport.moveFocus(.forward)
+        let enter = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\\r", charactersIgnoringModifiers: "\\r", isARepeat: false,
+            keyCode: UInt16(kVK_Return)))
+        viewport.keyDown(with: enter)
+        await viewport.pageTasks?.value
+        await tab.loading?.value
+        #expect(tab.current?.path == "/next")
+        #expect(window.title == "origin=key")
+    }
+
     @Test func delayedReplacementSendsCookiesAndReplacesTheHistoryEntry() async throws {
         let browser = makeBrowser()
         let tab = browser.openTab()
@@ -117,11 +164,7 @@ struct ViewportTests {
         await first.viewport.drawing?.value
         let window = try #require(first.window)
         let link = try #require(first.viewport.frameData?.links.first)
-        let position = first.viewport.convert(CGPoint(x: link.rect.midX, y: link.rect.midY), to: nil)
-        let click = try #require(NSEvent.mouseEvent(
-            with: .leftMouseDown, location: position, modifierFlags: .command, timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-        first.viewport.mouseDown(with: click)
+        try click(first.viewport, at: link.rect, modifiers: .command)
         let second = try #require(browser.tabs.first { $0 !== first })
         let group = try #require(window.tabGroup)
         #expect(group.selectedWindow === window)
@@ -277,6 +320,29 @@ private final class TabPages: URLProtocol, @unchecked Sendable {
               document.cookie = 'answer=kept; Path=/';
               location.replace('/next');
             }, 0)</script>
+            """
+        case "/links":
+            """
+            <title>Ready</title><style>body { margin:0 } .tall { height:80px }</style>
+            <div id=gap></div><a href="/next">First</a> <a id=other href="/next">Second</a>
+            <script>
+              let ready = true;
+              const pending = location.search ? setTimeout(() => { ready = false; }, 2000) : 0;
+              const other = document.querySelector("#other");
+              other.addEventListener("click", event => {
+                event.preventDefault();
+                clearTimeout(pending);
+                if (ready && event.metaKey && event.button === 0 && event.target === other) {
+                  setTimeout(() => {
+                    document.title = "clicked";
+                    document.getElementById("gap").className = "tall";
+                  }, 0);
+                }
+              });
+              document.addEventListener("click", event => {
+                if (event.detail === 0) document.cookie = "origin=key; Path=/";
+              });
+            </script>
             """
         case "/timer":
             """

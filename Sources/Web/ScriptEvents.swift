@@ -1,6 +1,23 @@
 import DOM
 import JavaScript
 
+package struct LinkActivation: Sendable {
+    let documentID: ObjectIdentifier
+    let nodeID: ObjectIdentifier
+    package var mouse = MouseEventDetails()
+
+    package init(documentID: ObjectIdentifier, nodeID: ObjectIdentifier) {
+        self.documentID = documentID
+        self.nodeID = nodeID
+    }
+
+    func dispatch(to node: Node) throws -> Bool {
+        let event = DOMEvent(type: mouse.button == 0 ? "click" : "auxclick", bubbles: true, cancelable: true)
+        event.mouse = mouse
+        return try node.dispatchEvent(event)
+    }
+}
+
 extension ScriptBridge {
     /// Removal and duplicate detection use capture, regardless of once or passive.
     struct Listener: Hashable {
@@ -60,6 +77,14 @@ extension ScriptBridge {
         let object = JSObject()
         eventObjects.setObject(object, forKey: event)
         object.defineAccessor("type", getter: { .string(event.type) })
+        if let mouse = event.mouse {
+            object.defineAccessor("button", getter: { .number(Double(mouse.button)) })
+            object.defineAccessor("detail", getter: { .number(Double(mouse.detail)) })
+            object.defineAccessor("metaKey", getter: { .boolean(mouse.metaKey) })
+            object.defineAccessor("shiftKey", getter: { .boolean(mouse.shiftKey) })
+            object.defineAccessor("ctrlKey", getter: { .boolean(mouse.ctrlKey) })
+            object.defineAccessor("altKey", getter: { .boolean(mouse.altKey) })
+        }
         object.defineAccessor("bubbles", getter: { .boolean(event.bubbles) })
         object.defineAccessor("cancelable", getter: { .boolean(event.cancelable) })
         object.defineAccessor("eventPhase", getter: { .number(Double(event.eventPhase.rawValue)) })

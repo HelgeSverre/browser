@@ -206,28 +206,48 @@ public final class Page {
         package let needsLayout: Bool
         package let title: String?
         package let navigation: DocumentNavigation?
+        package let link: (href: String, target: String?)?
+    }
+
+    /// Static documents can follow a link directly. Keep the realm in the
+    /// input path while pending work could still install a new listener.
+    package var activationDocumentID: ObjectIdentifier? {
+        guard let scripts, !scripts.listeners.isEmpty || scripts.nextTaskDeadline != nil else { return nil }
+        return ObjectIdentifier(document)
     }
 
     package var nextTaskDeadline: ContinuousClock.Instant? { scripts?.nextTaskDeadline }
 
-    /// Run one due task on the document owner's executor, rechecking the realm
-    /// after each suspension in case the tab has committed another document.
+    /// User input and timers share the cookie view and microtask checkpoint.
+    /// Recheck the realm after suspensions that can replace the document.
     package func runDueTask(
-        session: BrowserSession, isolation: isolated (any Actor)? = #isolation
+        session: BrowserSession, activation: LinkActivation? = nil,
+        isolation: isolated (any Actor)? = #isolation
     ) async throws -> TaskUpdate? {
-        guard let bridge = scripts, bridge.hasDueTask else { return nil }
+        guard let bridge = scripts else { return nil }
+        if let activation {
+            guard activation.documentID == ObjectIdentifier(document) else { return nil }
+        } else if !bridge.hasDueTask { return nil }
         let cookies = await session.cookieView(for: url)
         try Task.checkCancellation()
         guard scripts === bridge else { return nil }
         bridge.needsLayout = false
         bridge.titleChanged = false
+        var link: (href: String, target: String?)?
         let writes = performTask(using: bridge, cookies: cookies) {
-            try bridge.runNextTask()
+            if let activation {
+                guard let node = document.descendants.first(where: { ObjectIdentifier($0) == activation.nodeID }),
+                      node.tag == "a", !node.excludedFromInteraction,
+                      try activation.dispatch(to: node), let href = node["href"] else { return }
+                link = (href, node["target"])
+            } else {
+                try bridge.runNextTask()
+            }
         }
         if bridge.location.rejected { record(.navigationPolicyRejected) }
         let update = TaskUpdate(
             needsLayout: bridge.needsLayout, title: bridge.titleChanged ? title : nil,
-            navigation: bridge.location.takeRequest())
+            navigation: bridge.location.takeRequest(), link: link)
         if !writes.isEmpty { await session.applyDocumentCookies(writes, for: url) }
         try Task.checkCancellation()
         return scripts === bridge ? update : nil
