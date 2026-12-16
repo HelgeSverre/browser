@@ -177,6 +177,8 @@ final class Viewport: NSView {
     var onForward: () -> Void = {}
     var onFocusExit: () -> Void = {}
     var onError: (Error) -> Void = { _ in }
+    /// The link under the pointer changed, or the pointer moved over it. Nil when it is over none.
+    var onLinkHover: (LinkHover?) -> Void = { _ in }
     private(set) var frameData: Frame?
     private(set) var drawing: Task<Void, Never>?
     private(set) var pageTasks: Task<Void, Never>?
@@ -194,6 +196,9 @@ final class Viewport: NSView {
     private var revealFocus = false
     private var pointer: MouseEventDetails?
     private var hoveredTargetID: ObjectIdentifier?
+    private var linkHover: LinkHover? {
+        didSet { if linkHover != oldValue { onLinkHover(linkHover) } }
+    }
     private var retargetedPointer = false
     private var hasPage = false
 
@@ -250,6 +255,7 @@ final class Viewport: NSView {
         scroller.synchronize(in: bounds, range: scrollRange, offset: 0)
         clearFocus()
         hoveredTargetID = nil
+        linkHover = nil
         pointer = nil
         retargetedPointer = false
     }
@@ -430,6 +436,7 @@ final class Viewport: NSView {
         mouse.buttons = 0
         pointer = nil
         hoveredTargetID = nil
+        linkHover = nil
         enqueue(.pointer(.cancel, target: nil, focus: nil, mouse: mouse))
     }
 
@@ -450,6 +457,7 @@ final class Viewport: NSView {
         let mouse = event.mouseDetails(at: convert(event.locationInWindow, from: nil))
         pointer = nil
         hoveredTargetID = nil
+        linkHover = nil
         enqueue(.pointer(.boundary, target: nil, focus: nil, mouse: mouse))
     }
 
@@ -494,6 +502,7 @@ final class Viewport: NSView {
         retargetedPointer = false
         guard let frame = frameData else { return }
         let hit = pointer == nil ? nil : frame.hit(at: point)
+        linkHover = frame.linkHover(over: hit, at: point)
         if pointer != nil { NSCursor.forCSS(hit?.cursor).set() }
         if phase == .move, !frame.hasScripts, hoveredTargetID == hit?.nodeID { return }
         hoveredTargetID = hit?.nodeID
@@ -510,6 +519,7 @@ final class Viewport: NSView {
         guard let pointer else { return }
         let point = CGPoint(x: pointer.clientX, y: pointer.clientY)
         let hit = bounds.contains(point) ? frame.hit(at: point) : nil
+        linkHover = frame.linkHover(over: hit, at: point)
         if window?.isKeyWindow == true { NSCursor.forCSS(hit?.cursor).set() }
         if previous?.scroll != frame.request.scroll || previous?.size != frame.request.size {
             retargetedPointer = false

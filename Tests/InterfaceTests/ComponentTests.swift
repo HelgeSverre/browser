@@ -398,10 +398,12 @@ struct ComponentTests {
     @Test func decorationsStayOutOfTheAccessibilityTree() {
         let views: [NSView] = [
             IconView(.star), LetterTile("a", hue: .blue), Separator(), GroupLine(hue: .blue),
+            StatusPill(prefix: "https://", primary: "example.org", tail: "/guides"),
         ]
         for view in views {
             #expect(!view.isAccessibilityElement())
             #expect(view.hitTest(NSPoint(x: 1, y: 1)) == nil)
+            #expect(NSAccessibility.unignoredChildren(from: view.accessibilityChildren() ?? []).isEmpty)
         }
     }
 

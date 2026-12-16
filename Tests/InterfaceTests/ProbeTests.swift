@@ -372,6 +372,25 @@ struct ProbeTests {
         #expect(ends[0] == 0 && ends[1] == 0 && ends[2] == 0, "\(ends)")
     }
 
+    @Test(arguments: Scheme.allCases)
+    func statusPillFill(scheme: Scheme) throws {
+        // A line too long for the pill, so it is cut and the text runs to the trailing padding.
+        let pill = StatusPill(
+            prefix: "https://",
+            primary: "example.org",
+            tail: "/guides/layout/level-2/sections/track-sizing"
+        )
+        pill.frame = NSRect(x: 20, y: 18, width: (pill.fittingSize.width * 0.75).rounded(), height: 24)
+        let (bitmap, theme) = try render(scheme, size: NSSize(width: 360, height: 60), [pill])
+        // In the padding before the first run and after the last, half way up.
+        expectClose(try pixel(bitmap, in: pill, x: 5, y: 12), theme.palette.surface, "status pill start")
+        expectClose(
+            try pixel(bitmap, in: pill, x: pill.frame.width - 5, y: 12),
+            theme.palette.surface,
+            "status pill end"
+        )
+    }
+
     @Test func aSubtreeCanShowTheOtherScheme() throws {
         // Dark and light halves in one window, as the gallery shows them.
         let halves = Scheme.allCases.map { scheme in

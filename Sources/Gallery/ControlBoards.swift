@@ -191,6 +191,8 @@ extension Board {
             $0.palette.hover
         }
         canvas.space(TooltipStyle.gap + shown.frame.height + 28)
+
+        statusPills(canvas)
     }
 
     /// Menus, a dropdown's list, address suggestions and a folder's list on their raised surfaces.

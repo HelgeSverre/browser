@@ -802,6 +802,18 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 """
             case "/start":
                 "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
+            case "/hover":
+                """
+                <title>Hover</title>
+                <style>body { margin:0 } a, div { display:block; height:40px } .rest { height:4000px }</style>
+                <a href="guide/layout?view=single#top">Guide</a><div></div>
+                <a class=rest href="mailto:hello@example.test">Write</a>
+                <script>
+                  document.addEventListener("mousedown", event => {
+                    document.title = "down " + Math.round(event.clientX) + " " + Math.round(event.clientY);
+                  });
+                </script>
+                """
             case "/redirect":
                 """
                 <script>setTimeout(() => {
