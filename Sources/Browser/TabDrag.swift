@@ -129,6 +129,106 @@ enum TabDrop {
     }
 }
 
+/// Where a tab dragged out of its strip goes, as a pure function of where the pointer holds it and
+/// of the windows on the screen.
+extension TabDrop {
+    /// What is dragged: one tab, or a whole group by its chip.
+    enum Piece: Equatable {
+        case tab(TabID)
+        case group(GroupID)
+    }
+
+    /// One window as a drag across windows meets it. Rectangles are in screen coordinates.
+    struct Place {
+        /// The whole window, which hides what is behind it.
+        var window: CGRect
+        /// The window's tab strip.
+        var strip: CGRect
+        var tabs: TabStrip
+        /// The layout of that window's strip, as `slots(forTab:in:arranged:)` takes it.
+        var arranged: (TabStrip) -> TabStripLayout
+    }
+
+    /// What takes a dragged piece.
+    enum Destination: Equatable {
+        /// The strip it was pressed in, where it moves along as any drag does.
+        case strip
+        /// A place outside the strips that took it, such as the bookmarks bar.
+        case outside
+        /// Another window's strip. The window is counted from the front among the places asked
+        /// about. The slot holds the index and group the tab is adopted at, and its frame there.
+        case window(Int, Slot)
+        /// A window of its own with this frame, before it is fitted to a screen.
+        case newWindow(CGRect)
+    }
+
+    /// A strip with a tab from another window taken in as a new tab is: last, loose and unpinned.
+    /// Nil when the strip already holds the tab.
+    static func arrival(of id: TabID, in strip: TabStrip) -> TabStrip? {
+        guard !strip.tabs.contains(where: { $0.id == id }) else { return nil }
+        var arrived = strip
+        arrived.insert(id, after: nil, select: false, placement: .endOfStrip)
+        return arrived
+    }
+
+    /// What takes a piece held at a point of the screen.
+    ///
+    /// The window under the pointer is the frontmost one whose frame holds it. In order:
+    /// 1. Over its own strip the piece moves along it.
+    /// 2. A place outside the strips that took the piece keeps it.
+    /// 3. Over another window's strip a tab lands in the slot nearest to where it is held, among
+    ///    the slots it would have as a tab of that strip. It arrives unpinned, so it has no slot
+    ///    among that window's pinned tabs, and it joins a group by the rule of any drag.
+    /// 4. Anywhere level with its own strip, up to a strip's height above or below it, the piece
+    ///    still moves along that strip, so a drag that strays is not a tear-off.
+    /// 5. Anywhere else a tab is torn off into a window as large as the one it leaves, placed so
+    ///    the start of its strip is under the tab. The only tab of a window has no window to
+    ///    leave, so it stays in its strip.
+    ///
+    /// A group stays in its own strip.
+    ///
+    /// - Parameters:
+    ///   - grab: From the piece's leading edge to the pointer.
+    ///   - width: The width of the piece as it is held.
+    ///   - source: Which of `places` the piece was pressed in.
+    ///   - places: The windows on the screen, front to back.
+    ///   - isTakenOutside: Whether a place outside the strips takes the piece at the pointer.
+    static func destination(
+        of piece: Piece,
+        at pointer: CGPoint,
+        grab: CGFloat,
+        width: CGFloat,
+        from source: Int,
+        among places: [Place],
+        isTakenOutside: Bool = false
+    ) -> Destination {
+        guard case .tab(let id) = piece, places.indices.contains(source) else { return .strip }
+        let home = places[source]
+        let front = places.firstIndex { $0.window.contains(pointer) }
+        if front == source, home.strip.contains(pointer) { return .strip }
+        if isTakenOutside { return .outside }
+        if let front, front != source, places[front].strip.contains(pointer),
+            let arrived = arrival(of: id, in: places[front].tabs),
+            let slot = slot(
+                at: pointer.x - places[front].strip.minX - grab + width / 2,
+                among: slots(forTab: id, in: arrived, arranged: places[front].arranged)
+            )
+        {
+            return .window(front, slot)
+        }
+        let level = (home.strip.minY - home.strip.height)...(home.strip.maxY + home.strip.height)
+        guard !level.contains(pointer.y), home.tabs.tabs.count > 1 else { return .strip }
+        return .newWindow(
+            CGRect(
+                x: pointer.x - grab - (home.strip.minX - home.window.minX),
+                y: pointer.y - (home.strip.midY - home.window.minY),
+                width: home.window.width,
+                height: home.window.height
+            )
+        )
+    }
+}
+
 /// Reordering tabs: drops from the strip, and single steps for the menu commands and for
 /// assistive technology.
 extension BrowserWindow {
