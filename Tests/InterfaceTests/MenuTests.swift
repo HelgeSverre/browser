@@ -218,6 +218,14 @@ struct MenuTests {
         #expect(
             indented.fittingSize.width - flat.fittingSize.width == 2 * ListPanelStyle.indentation
         )
+        // The title itself is drawn that much further in.
+        func titleX(_ menu: MenuView) throws -> CGFloat {
+            menu.frame = NSRect(origin: .zero, size: NSSize(width: 400, height: menu.fittingSize.height))
+            menu.layoutSubtreeIfNeeded()
+            let labels = menu.list.subviews.flatMap(\.subviews).compactMap { $0 as? Label }
+            return try #require(labels.first { $0.text.hasPrefix("A long") }).frame.minX
+        }
+        #expect(try titleX(indented) - titleX(flat) == 2 * ListPanelStyle.indentation)
         #expect(
             MenuView([.item(MenuItem(id: 0, title: "Go"))], label: "").fittingSize.width
                 == MenuStyle.minimumWidth
@@ -398,6 +406,12 @@ struct MenuTests {
         // The menu opened by the pointer has no highlight, and the keys stay with the first.
         #expect(highlighted(popup) == ["Lists", nil])
         #expect(popup.activeDepth == 0)
+        // Moving on with the keyboard closes it at once; the pointer back on the item opens it again.
+        try press(.down, in: popup)
+        #expect(highlighted(popup) == ["Settings"])
+        try point(at: "Lists", in: first)
+        host.scheduler.advance(by: MenuStyle.submenuDelay)
+        #expect(highlighted(popup) == ["Lists", nil])
         // It opens beside its item: after the first menu, its first item level with that item.
         let parent = first.panel.window.convertToScreen(first.panel.surface.frame)
         let second = popup.levels[1]
