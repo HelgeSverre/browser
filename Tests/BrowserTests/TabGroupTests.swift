@@ -64,7 +64,7 @@ extension ViewportTests {
         page.search.keyboardFocus = .always
         try #require(window.address.onLeave(.forward))
         if NSApp.isFullKeyboardAccessEnabled {
-            #expect(host.firstResponder === bar.bookmarksPanel)
+            #expect(host.firstResponder === bar.downloads)
         } else {
             #expect(host.firstResponder === page.search)
         }
@@ -82,6 +82,8 @@ extension ViewportTests {
         #expect(editedField(in: host) === bar.address.keyView)
         let editor = try #require(host.firstResponder as? NSTextView)
         editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        #expect(host.firstResponder === bar.downloads)
+        host.sendEvent(try typed("\t", code: kVK_Tab, in: host))
         #expect(host.firstResponder === bar.bookmarksPanel)
         host.sendEvent(try typed("\t", code: kVK_Tab, in: host))
         try #require(host.firstResponder === bar.more)
