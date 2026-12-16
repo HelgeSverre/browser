@@ -28,6 +28,7 @@ extension ScriptFetches {
                     referrer: (options.referrerPolicy ?? referrerPolicy).map {
                         RequestReferrer(client, policy: $0)
                     },
+                    method: options.method,
                     credentials: options.credentials,
                     policy: policy.connectionPolicy(sameOriginOnly: options.sameOriginOnly),
                     inspector: policy.network?.source(
@@ -46,9 +47,10 @@ extension ScriptFetches {
     }
 }
 
-/// Only issue simple GETs. Unsupported request options must never silently
+/// Unsupported request options must never silently
 /// turn a caller's request into one with different access or credentials.
 private struct FetchOptions {
+    var method = FetchMethod.get
     var credentials: ScriptCredentials = .sameOrigin
     var sameOriginOnly = false
     var referrerPolicy: ReferrerPolicy?
@@ -65,9 +67,14 @@ private struct FetchOptions {
             func string(_ key: String, default fallback: String) throws -> String {
                 try field(key).map(context.string) ?? fallback
             }
-            switch try field("body") {
-            case nil, .null: break
-            default: throw JSError.type("GET request cannot have a body")
+            let body = try field("body")
+            let rawMethod = try string("method", default: "GET")
+            guard rawMethod.utf8.allSatisfy({ $0 < 128 }) else { throw JSError.type("Invalid method") }
+            switch (rawMethod.uppercased(), body) {
+            case ("GET", nil), ("GET", .null): break
+            case ("POST", nil), ("POST", .null): method = .post(nil)
+            case ("POST", .string(let text)): method = .post(Data(text.utf8))
+            default: throw JSError.type("Unsupported fetch method or body")
             }
             let mode = try string("mode", default: "cors")
             let referrer = try string("referrer", default: "about:client")
@@ -80,7 +87,6 @@ private struct FetchOptions {
                     rawValue: string("credentials", default: "same-origin")
                 ),
                 mode == "cors" || mode == "same-origin",
-                try string("method", default: "GET").uppercased() == "GET",
                 try string("redirect", default: "follow") == "follow",
                 try string("integrity", default: "").isEmpty,
                 try field("headers") == nil, try field("signal") == nil
@@ -90,6 +96,7 @@ private struct FetchOptions {
             self.credentials = credentials
             referrerPolicy = referrer.isEmpty ? .noReferrer : policy
             sameOriginOnly = mode == "same-origin"
+            if case .post = method { sameOriginOnly = true }
         default:
             throw JSError.type("Invalid request options")
         }
