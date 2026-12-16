@@ -1,8 +1,31 @@
 /// Integer-indexed views over the byte storage owned by an ArrayBuffer.
-enum JSTypedElementKind {
-    case uint8
+package enum JSTypedElementKind: String, CaseIterable, Sendable {
+    case uint8 = "Uint8Array"
+    case uint8Clamped = "Uint8ClampedArray"
+    case int32 = "Int32Array"
+    case uint32 = "Uint32Array"
 
-    var byteWidth: Int { 1 }
+    var byteWidth: Int {
+        switch self {
+        case .uint8, .uint8Clamped: 1
+        case .int32, .uint32: 4
+        }
+    }
+
+    func read(from buffer: JSArrayBuffer, at offset: Int) throws -> Double {
+        switch self {
+        case .uint8, .uint8Clamped: return Double(try buffer.byte(at: offset))
+        case .int32: return Double(Int32(bitPattern: try buffer.word(at: offset)))
+        case .uint32: return Double(try buffer.word(at: offset))
+        }
+    }
+
+    func byteLength(for length: Int) throws -> Int {
+        guard length >= 0, length <= JSArrayBuffer.maximumByteLength / byteWidth else {
+            throw JSError.range("\(rawValue) length exceeds the supported limit")
+        }
+        return length * byteWidth
+    }
 }
 
 final class JSTypedArray {
@@ -31,15 +54,21 @@ final class JSTypedArray {
 
     func element(at index: Int) throws -> Double? {
         guard !isDetached, index >= 0, index < length else { return nil }
-        switch elementKind {
-        case .uint8: return Double(try buffer.byte(at: byteOffset + index))
-        }
+        return try elementKind.read(from: buffer, at: byteOffset + index * elementKind.byteWidth)
     }
 
-    func setElement(at index: Int, to value: UInt8) throws -> Bool {
-        guard !isDetached, index >= 0, index < length else { return false }
-        try buffer.replaceByte(value, at: byteOffset + index)
-        return true
+    func setElement(at index: Int, to value: Double) throws {
+        guard !isDetached, index >= 0, index < length else { return }
+        let offset = byteOffset + index * elementKind.byteWidth
+        switch elementKind {
+        case .uint8:
+            try buffer.replaceByte(UInt8(truncatingIfNeeded: JSNumber.toUint32(value)), at: offset)
+        case .uint8Clamped:
+            let clamped = value.isNaN ? 0 : min(max(value, 0), 255)
+            try buffer.replaceByte(UInt8(clamped.rounded(.toNearestOrEven)), at: offset)
+        case .int32, .uint32:
+            try buffer.replaceWord(JSNumber.toUint32(value), at: offset)
+        }
     }
 }
 
@@ -154,14 +183,6 @@ extension JSInterpreter {
         return Int(index)
     }
 
-    private func uint8Value(_ value: JSValue) throws -> UInt8 {
-        let number = try toNumber(value)
-        guard number.isFinite, number != 0 else { return 0 }
-        var remainder = number.rounded(.towardZero).truncatingRemainder(dividingBy: 256)
-        if remainder < 0 { remainder += 256 }
-        return UInt8(remainder)
-    }
-
     private func checkedViewRange(
         _ buffer: JSArrayBuffer,
         byteOffset: Int,
@@ -174,42 +195,67 @@ extension JSInterpreter {
         else { throw JSError.range("\(operation) is outside the backing buffer") }
     }
 
-    func makeUint8Array(
+    func makeTypedArray(
+        _ kind: JSTypedElementKind,
         bufferObject: JSObject,
         byteOffset: Int,
         length: Int,
         prototype: JSObject? = nil
     ) throws -> JSObject {
-        let buffer = try attachedArrayBuffer(of: .object(bufferObject), operation: "Uint8Array")
-        try checkedViewRange(buffer, byteOffset: byteOffset, byteLength: length, operation: "Uint8Array")
-        let object = makeObject(prototype: prototype ?? uint8ArrayPrototype, kind: .typedArray)
+        let buffer = try attachedArrayBuffer(of: .object(bufferObject), operation: kind.rawValue)
+        try checkedViewRange(
+            buffer,
+            byteOffset: byteOffset,
+            byteLength: kind.byteLength(for: length),
+            operation: kind.rawValue
+        )
+        let object = makeObject(
+            prototype: prototype ?? typedArrayIntrinsics[kind]?.prototype,
+            kind: .typedArray
+        )
         object.typedArray = JSTypedArray(
             bufferObject: bufferObject,
             buffer: buffer,
             byteOffset: byteOffset,
             length: length,
-            elementKind: .uint8
+            elementKind: kind
         )
         return object
     }
 
-    private func makeUint8Array(length: Int, prototype: JSObject? = nil) throws -> JSObject {
-        guard length <= JSArrayBuffer.maximumByteLength else {
-            throw JSError.range("Uint8Array length exceeds the supported limit")
+    private func allocateTypedArray(_ kind: JSTypedElementKind, length: Int, prototype: JSObject) throws
+        -> JSObject
+    {
+        let size = try kind.byteLength(for: length)
+        let buffer = try makeArrayBuffer(copying: Array(repeating: 0, count: size))
+        return try makeTypedArray(
+            kind,
+            bufferObject: buffer,
+            byteOffset: 0,
+            length: length,
+            prototype: prototype
+        )
+    }
+
+    func makeTypedArray(_ kind: JSTypedElementKind, copying bytes: [UInt8]) throws -> JSObject {
+        guard bytes.count.isMultiple(of: kind.byteWidth) else {
+            throw JSError.range("invalid typed array buffer length")
         }
-        let buffer = try makeArrayBuffer(copying: Array(repeating: 0, count: length))
-        return try makeUint8Array(bufferObject: buffer, byteOffset: 0, length: length, prototype: prototype)
-    }
-
-    func makeUint8Array(copying bytes: [UInt8]) throws -> JSObject {
         let buffer = try makeArrayBuffer(copying: bytes)
-        return try makeUint8Array(bufferObject: buffer, byteOffset: 0, length: bytes.count)
+        return try makeTypedArray(
+            kind,
+            bufferObject: buffer,
+            byteOffset: 0,
+            length: bytes.count / kind.byteWidth
+        )
     }
 
-    func uint8ArraySource(of value: JSValue, operation: String) throws -> JSBufferSource {
-        let object = try requireObject(value, operation)
-        guard let view = object.typedArray, view.elementKind == .uint8 else {
-            throw JSError.type("\(operation) requires a Uint8Array")
+    func typedArraySource(_ kind: JSTypedElementKind, of value: JSValue, operation: String) throws
+        -> JSBufferSource
+    {
+        let view = try typedArray(of: value, operation: operation)
+        guard view.elementKind == kind else {
+            throw JSError.type("\(operation) requires a \(kind.rawValue)")
         }
         return try bufferSource(of: value, operation: operation)
     }
@@ -226,72 +272,187 @@ extension JSInterpreter {
         return view
     }
 
-    private func valuesForTypedArraySet(_ value: JSValue) throws -> [UInt8] {
-        if let source = try? typedArray(of: value, operation: "TypedArray.prototype.set") {
-            guard !source.isDetached else { throw JSError.type("ArrayBuffer is detached") }
-            var values: [UInt8] = []
-            values.reserveCapacity(source.length)
-            for index in 0..<source.length {
-                guard let element = try source.element(at: index) else {
-                    throw JSError.type("ArrayBuffer is detached")
-                }
-                values.append(UInt8(element))
-            }
-            return values
+    /// Copy element values without consulting user-defined properties. Only set
+    /// snapshots aliased input. Slice must observe preceding writes by a custom species.
+    private func copyElements(
+        from source: JSTypedArray,
+        range: Range<Int>,
+        to target: JSTypedArray,
+        offset: Int = 0,
+        snapshot: Bool = false
+    ) throws {
+        guard !source.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+        let start = source.byteOffset + range.lowerBound * source.elementKind.byteWidth
+        let end = start + range.count * source.elementKind.byteWidth
+        let shared = source.buffer === target.buffer
+        if source.elementKind == target.elementKind && (snapshot || !shared) {
+            let bytes = try source.buffer.copiedBytes(in: start..<end)
+            try target.buffer.replaceBytes(
+                bytes,
+                at: target.byteOffset + offset * target.elementKind.byteWidth
+            )
+            return
         }
-        let source = try toObject(value)
-        let length = try lengthOfArrayLike(source)
-        guard length <= Double(JSArrayBuffer.maximumByteLength) else {
+        let input: JSArrayBuffer
+        let inputOffset: Int
+        if snapshot && shared {
+            input = try JSArrayBuffer(copying: source.buffer.copiedBytes(in: start..<end))
+            inputOffset = 0
+        } else {
+            input = source.buffer
+            inputOffset = start
+        }
+        for index in 0..<range.count {
+            try step()
+            let byteIndex = inputOffset + index * source.elementKind.byteWidth
+            let value = try source.elementKind.read(from: input, at: byteIndex)
+            try target.setElement(at: offset + index, to: value)
+        }
+    }
+
+    private func setTypedArray(_ target: JSTypedArray, source: JSValue, offset: Double) throws {
+        guard offset >= 0 else { throw JSError.range("negative typed array offset") }
+        guard !target.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+        let object = try toObject(source)
+        if let view = object.typedArray {
+            guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+            guard offset <= Double(target.length - view.length) else {
+                throw JSError.range("typed array source is too large")
+            }
+            try copyElements(
+                from: view,
+                range: 0..<view.length,
+                to: target,
+                offset: Int(offset),
+                snapshot: true
+            )
+            return
+        }
+        let length = Int(try lengthOfArrayLike(object))
+        guard offset <= Double(target.length - length) else {
             throw JSError.range("typed array source is too large")
         }
-        var values: [UInt8] = []
-        values.reserveCapacity(Int(length))
-        for index in 0..<Int(length) {
-            values.append(try uint8Value(get(source, String(index))))
+        for index in 0..<length {
+            try step()
+            try target.setElement(at: Int(offset) + index, to: toNumber(get(object, String(index))))
         }
-        return values
+    }
+
+    /// Iterable inputs are collected before construction. Array-like properties are
+    /// read one at a time, interleaved with any mapping and writes.
+    private func typedArrayElements(_ source: JSValue) throws -> (Int, (Int) throws -> JSValue) {
+        let method = try getValue(source, .symbol(symbols.iterator))
+        if JSInterpreter.isNullish(method) {
+            let object = try toObject(source)
+            let length = Int(try lengthOfArrayLike(object))
+            return (length, { index in try self.get(object, String(index)) })
+        }
+        let iterator = try getIterator(source, method: method)
+        var values: [JSValue] = []
+        while let next = try iteratorStep(iterator) {
+            guard values.count < JSArrayBuffer.maximumByteLength else {
+                throw JSError.range("typed array source is too large")
+            }
+            values.append(next)
+        }
+        return (values.count, { values[$0] })
+    }
+
+    private func typedArrayFrom(_ this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+        guard case .object(let constructor) = this, JSInterpreter.isConstructor(constructor) else {
+            throw JSError.type("TypedArray.from requires a constructor")
+        }
+        let mapped = try arrayFromMapper(arguments, operation: "TypedArray.from")
+        let (length, element) = try typedArrayElements(arguments.at(0))
+        let target = try constructObject(constructor, [.number(Double(length))])
+        guard let view = target.typedArray, !view.isDetached, view.length >= length else {
+            throw JSError.type("TypedArray.from requires a typed array of sufficient length")
+        }
+        for index in 0..<length {
+            try step()
+            let value = try mapped(element(index), Double(index))
+            _ = try typedArraySet(target, index: index, value: value)
+        }
+        return .object(target)
     }
 
     private func typedArrayConstructor(
-        _ arguments: [JSValue],
+        _ kind: JSTypedElementKind,
+        arguments: [JSValue],
         newTarget: JSObject?,
         default prototype: JSObject
     ) throws -> JSObject {
-        guard let newTarget else { throw JSError.type("Uint8Array requires 'new'") }
-        let instancePrototype = try self.prototype(forNew: newTarget, default: prototype)
+        guard let newTarget else { throw JSError.type("\(kind.rawValue) requires 'new'") }
         let first = arguments.at(0)
-        if case .undefined = first { return try makeUint8Array(length: 0, prototype: instancePrototype) }
-        if case .number = first {
-            return try makeUint8Array(
-                length: viewIndex(first, operation: "Uint8Array length"),
-                prototype: instancePrototype
+        guard case .object(let object) = first else {
+            let count = try viewIndex(first, operation: kind.rawValue)
+            return try allocateTypedArray(
+                kind,
+                length: count,
+                prototype: self.prototype(forNew: newTarget, default: prototype)
             )
         }
-        if case .object(let bufferObject) = first, bufferObject.arrayBuffer != nil {
-            let buffer = try attachedArrayBuffer(of: first, operation: "Uint8Array")
-            let byteOffset = try viewIndex(arguments.at(1), operation: "Uint8Array byteOffset")
-            guard byteOffset <= buffer.byteLength else {
-                throw JSError.range("Uint8Array byteOffset is out of range")
-            }
+        let instancePrototype = try self.prototype(forNew: newTarget, default: prototype)
+        if let buffer = object.arrayBuffer {
+            let offset = try viewIndex(arguments.at(1), operation: kind.rawValue)
+            guard offset.isMultiple(of: kind.byteWidth) else { throw JSError.range("misaligned byte offset") }
             let length: Int
             if case .undefined = arguments.at(2) {
-                length = buffer.byteLength - byteOffset
+                guard !buffer.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+                guard buffer.byteLength.isMultiple(of: kind.byteWidth), offset <= buffer.byteLength else {
+                    throw JSError.range("invalid typed array buffer length")
+                }
+                length = (buffer.byteLength - offset) / kind.byteWidth
             } else {
-                length = try viewIndex(arguments.at(2), operation: "Uint8Array length")
+                length = try viewIndex(arguments.at(2), operation: kind.rawValue)
             }
-            try checkedViewRange(buffer, byteOffset: byteOffset, byteLength: length, operation: "Uint8Array")
-            return try makeUint8Array(
-                bufferObject: bufferObject,
-                byteOffset: byteOffset,
+            return try makeTypedArray(
+                kind,
+                bufferObject: object,
+                byteOffset: offset,
                 length: length,
                 prototype: instancePrototype
             )
         }
-        let values = try valuesForTypedArraySet(first)
-        let result = try makeUint8Array(length: values.count, prototype: instancePrototype)
-        let view = try typedArray(of: .object(result), operation: "Uint8Array construction")
-        for (index, value) in values.enumerated() { _ = try view.setElement(at: index, to: value) }
+        if let source = object.typedArray {
+            guard !source.isDetached else { throw JSError.type("ArrayBuffer is detached") }
+            let result = try allocateTypedArray(kind, length: source.length, prototype: instancePrototype)
+            let target = try typedArray(of: .object(result), operation: kind.rawValue)
+            try copyElements(from: source, range: 0..<source.length, to: target)
+            return result
+        }
+        let (length, element) = try typedArrayElements(first)
+        let result = try allocateTypedArray(kind, length: length, prototype: instancePrototype)
+        for index in 0..<length {
+            try step()
+            _ = try typedArraySet(result, index: index, value: element(index))
+        }
         return result
+    }
+
+    private func typedArrayRange(_ this: JSValue, _ arguments: [JSValue], copy: Bool) throws -> JSValue {
+        let object = try requireObject(this, "TypedArray")
+        let source = try typedArray(of: this, operation: "TypedArray")
+        if copy && source.isDetached { throw JSError.type("ArrayBuffer is detached") }
+        let length = source.isDetached ? 0 : Double(source.length)
+        let first = Int(try relativeIndex(arguments.at(0), length: length, fallback: 0))
+        let end = Int(try relativeIndex(arguments.at(1), length: length, fallback: length))
+        let count = max(end - first, 0)
+        guard let defaultConstructor = typedArrayIntrinsics[source.elementKind]?.constructor else {
+            throw JSError.type("missing typed array constructor")
+        }
+        let species = try speciesConstructor(object, default: defaultConstructor)
+        let offset = source.byteOffset + first * source.elementKind.byteWidth
+        let size = JSValue.number(Double(count))
+        let args: [JSValue] = copy ? [size] : [.object(source.bufferObject), .number(Double(offset)), size]
+        let result = try constructObject(species, args)
+        guard let target = result.typedArray, !target.isDetached, !copy || target.length >= count else {
+            throw JSError.type("invalid typed array species result")
+        }
+        if copy && count > 0 {
+            try copyElements(from: source, range: first..<end, to: target)
+        }
+        return .object(result)
     }
 
     func typedArrayGet(_ object: JSObject, index: Int) throws -> JSValue {
@@ -301,7 +462,8 @@ extension JSInterpreter {
 
     func typedArraySet(_ object: JSObject, index: Int, value: JSValue) throws -> Bool {
         guard let view = object.typedArray else { return false }
-        return try view.setElement(at: index, to: uint8Value(value))
+        try view.setElement(at: index, to: toNumber(value))
+        return true
     }
 
     func typedArrayIndex(_ key: JSPropertyKey) -> JSIntegerIndexedKey? {
@@ -449,25 +611,49 @@ extension JSInterpreter {
 
     func installTypedViews() {
         let typedArrayPrototype = typedArrayPrototype
-        let uint8ArrayPrototype = uint8ArrayPrototype
         let dataViewPrototype = dataViewPrototype
 
-        let uint8Array = constructor("Uint8Array", 3, prototype: uint8ArrayPrototype) {
-            interpreter,
-            _,
-            arguments,
-            newTarget in
-            .object(
-                try interpreter.typedArrayConstructor(
-                    arguments,
-                    newTarget: newTarget,
-                    default: uint8ArrayPrototype
-                )
-            )
+        let typedArray = makeConstructor("TypedArray", 0, prototype: typedArrayPrototype) { _, _, _, _ in
+            throw JSError.type("TypedArray is an abstract constructor")
         }
-        uint8Array.defineOwn("BYTES_PER_ELEMENT", .constant(.number(1)))
-        uint8ArrayPrototype.defineOwn("BYTES_PER_ELEMENT", .constant(.number(1)))
-        defineTag(uint8ArrayPrototype, "Uint8Array")
+        method(typedArray, "from", 1) { interpreter, this, arguments, _ in
+            try interpreter.typedArrayFrom(this, arguments)
+        }
+        let species = makeBuiltin("get [Symbol.species]", 0) { _, this, _, _ in this }
+        typedArray.defineOwn(
+            .symbol(symbols.species),
+            JSProperty(slot: .accessor(getter: species, setter: nil), writable: false, enumerable: false)
+        )
+        let tag = makeBuiltin("get [Symbol.toStringTag]", 0) { _, this, _, _ in
+            guard case .object(let object) = this, let view = object.typedArray else { return .undefined }
+            return .string(view.elementKind.rawValue)
+        }
+        typedArrayPrototype.defineOwn(
+            .symbol(symbols.toStringTag),
+            JSProperty(slot: .accessor(getter: tag, setter: nil), writable: false, enumerable: false)
+        )
+        for kind in JSTypedElementKind.allCases {
+            let prototype = makeObject(prototype: typedArrayPrototype)
+            let concrete = constructor(kind.rawValue, 3, prototype: prototype) {
+                interpreter,
+                _,
+                arguments,
+                newTarget in
+                .object(
+                    try interpreter.typedArrayConstructor(
+                        kind,
+                        arguments: arguments,
+                        newTarget: newTarget,
+                        default: prototype
+                    )
+                )
+            }
+            concrete.prototype = typedArray
+            let width = JSProperty.constant(.number(Double(kind.byteWidth)))
+            concrete.defineOwn("BYTES_PER_ELEMENT", width)
+            prototype.defineOwn("BYTES_PER_ELEMENT", width)
+            typedArrayIntrinsics[kind] = (prototype, concrete)
+        }
 
         for (name, value) in [("buffer", 0), ("byteOffset", 1), ("byteLength", 2), ("length", 3)] {
             let getter = getter(typedArrayPrototype, name) { interpreter, this, _, _ in
@@ -487,40 +673,15 @@ extension JSInterpreter {
         }
         method(typedArrayPrototype, "set", 1) { interpreter, this, arguments, _ in
             let target = try interpreter.typedArray(of: this, operation: "TypedArray.prototype.set")
-            guard !target.isDetached else { throw JSError.type("ArrayBuffer is detached") }
-            let offset = try interpreter.viewIndex(
-                arguments.at(1),
-                operation: "TypedArray.prototype.set offset"
-            )
-            guard offset <= target.length else {
-                throw JSError.range("typed array offset is out of range")
-            }
-            let values = try interpreter.valuesForTypedArraySet(arguments.at(0))
-            guard values.count <= target.length - offset else {
-                throw JSError.range("typed array source is too large")
-            }
-            for (index, value) in values.enumerated() {
-                guard try target.setElement(at: offset + index, to: value) else {
-                    throw JSError.type("ArrayBuffer is detached")
-                }
-            }
+            let offset = try interpreter.toIntegerOrInfinity(arguments.at(1))
+            try interpreter.setTypedArray(target, source: arguments.at(0), offset: offset)
             return .undefined
         }
+        method(typedArrayPrototype, "slice", 2) { interpreter, this, arguments, _ in
+            try interpreter.typedArrayRange(this, arguments, copy: true)
+        }
         method(typedArrayPrototype, "subarray", 2) { interpreter, this, arguments, _ in
-            let object = try interpreter.requireObject(this, "TypedArray.prototype.subarray")
-            let view = try interpreter.typedArray(of: this, operation: "TypedArray.prototype.subarray")
-            guard !view.isDetached else { throw JSError.type("ArrayBuffer is detached") }
-            let length = Double(view.length)
-            let first = Int(try interpreter.relativeIndex(arguments.at(0), length: length, fallback: 0))
-            let final = Int(try interpreter.relativeIndex(arguments.at(1), length: length, fallback: length))
-            return .object(
-                try interpreter.makeUint8Array(
-                    bufferObject: view.bufferObject,
-                    byteOffset: view.byteOffset + first,
-                    length: max(final - first, 0),
-                    prototype: object.prototype
-                )
-            )
+            try interpreter.typedArrayRange(this, arguments, copy: false)
         }
 
         constructor("DataView", 3, prototype: dataViewPrototype) {

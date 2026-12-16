@@ -33,6 +33,7 @@ public enum ScrollbarStyle: Sendable, Equatable {
 }
 
 public final class LayoutEngine {
+    package typealias CanvasProvider = (Node) -> (size: CGSize, bitmap: CGImage?)
     package typealias EmbeddedContentProvider = (ObjectIdentifier, CGSize, Double, ScrollbarStyle) ->
         DisplayList?
 
@@ -103,6 +104,7 @@ public final class LayoutEngine {
         fontSources: [LoadedFont],
         scale: Double,
         scrollbarStyle: ScrollbarStyle,
+        canvasProvider: CanvasProvider? = nil,
         embeddedContentProvider: EmbeddedContentProvider? = nil
     ) {
         engine = Engine(
@@ -113,6 +115,7 @@ public final class LayoutEngine {
             scale: scale
         )
         engine.scrollbarStyle = scrollbarStyle
+        engine.canvasProvider = canvasProvider
         self.embeddedContentProvider = embeddedContentProvider
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
@@ -282,13 +285,14 @@ final class Box {
     var color: Color
     var image: DecodedImage?
     var select: SelectControl?
-    var isReplaced: Bool { image != nil || node.tag == "svg" || node.tag == "iframe" }
+    private(set) var canvasSize: CGSize?
+    var isReplaced: Bool { image != nil || canvasSize != nil || node.tag == "svg" || node.tag == "iframe" }
     var iframeViewportSize: CGSize? {
         node.tag == "iframe" ? CGSize(width: 300, height: 150) : nil
     }
     private let aspectRatio: CSSAspectRatio
     var naturalSize: CGSize? {
-        return node.tag == "svg" ? SVGImage.intrinsicSize(node) : image?.naturalSize
+        return node.tag == "svg" ? SVGImage.intrinsicSize(node) : canvasSize ?? image?.naturalSize
     }
 
     /// Only a standalone author ratio can use the border box. Natural ratios
@@ -453,6 +457,10 @@ final class Box {
         self.style = computed
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         if let source = node.imageSource { image = engine.images[source] }
+        if node.tag == "canvas", node.namespace == .html, let canvas = engine.canvasProvider?(node) {
+            canvasSize = canvas.size
+            image = canvas.bitmap.map(DecodedImage.init)
+        }
     }
 }
 
@@ -484,6 +492,7 @@ final class Engine {
     var scrollbarStyle: ScrollbarStyle = .overlay
     var sheet: StyleSheet
     let images: [String: DecodedImage]
+    var canvasProvider: LayoutEngine.CanvasProvider?
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]
@@ -807,9 +816,10 @@ final class Engine {
         let specifiedHeight =
             forcedHeight ?? box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
         let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
+        let specifiedWidth = forcedWidth ?? preferred ?? box.dimension("width", width)
         var outer =
-            forcedWidth ?? preferred ?? box.dimension("width", width)
-            ?? transferredWidth ?? (shrinkToFit ? intrinsic(box, width: available) : available)
+            specifiedWidth ?? transferredWidth
+            ?? (shrinkToFit ? intrinsic(box, width: available, maxContent: box.canvasSize != nil) : available)
         if forcedWidth == nil {
             outer = max(
                 box.dimension("min-width", width) ?? 0,
@@ -833,7 +843,7 @@ final class Engine {
         if box.node.tag == "#text" {
             natural = inline([(box, nil)], in: box, y: 0, width: w)
         } else if box.isReplaced {
-            natural = h ?? box.iframeViewportSize?.height ?? 0
+            natural = h ?? box.iframeViewportSize?.height ?? box.canvasSize?.height ?? 0
         } else if let diameter = box.radioDiameter {
             natural = diameter
         } else if box.display.contains("grid") {

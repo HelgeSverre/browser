@@ -19,7 +19,7 @@ package enum JSStructuredCloneValue: Sendable, Equatable {
 
 package enum JSStructuredCloneNode: Sendable, Equatable {
     package enum ViewKind: Sendable, Equatable {
-        case uint8Array
+        case typedArray(JSTypedElementKind)
         case dataView
     }
 
@@ -268,7 +268,7 @@ final class JSStructuredCloneSerializer {
             }
             let buffer = try reference(to: view.bufferObject)
             let binary = JSStructuredCloneNode.view(
-                object.kind == .dataView ? .dataView : .uint8Array,
+                object.typedArray.map { .typedArray($0.elementKind) } ?? .dataView,
                 buffer: buffer,
                 byteOffset: view.byteOffset,
                 byteLength: view.byteLength
@@ -335,11 +335,12 @@ struct JSStructuredCloneReconstructor {
             case .view(let kind, let buffer, let offset, let length):
                 let object: JSObject
                 switch kind {
-                case .uint8Array:
-                    object = try interpreter.makeUint8Array(
+                case .typedArray(let element):
+                    object = try interpreter.makeTypedArray(
+                        element,
                         bufferObject: objects[buffer],
                         byteOffset: offset,
-                        length: length
+                        length: length / element.byteWidth
                     )
                 case .dataView:
                     object = try interpreter.makeDataView(
@@ -385,7 +386,11 @@ struct JSStructuredCloneReconstructor {
                     throw JSStructuredCloneError.invalidGraph
                 }
                 continue
-            case .view(_, let buffer, let offset, let count):
+            case .view(let kind, let buffer, let offset, let count):
+                if case .typedArray(let element) = kind {
+                    guard offset.isMultiple(of: element.byteWidth), count.isMultiple(of: element.byteWidth)
+                    else { throw JSStructuredCloneError.invalidGraph }
+                }
                 guard buffer >= 0, buffer < index, case .arrayBuffer(let bytes) = clone.nodes[buffer],
                     offset >= 0, offset <= bytes.count, count >= 0, count <= bytes.count - offset
                 else { throw JSStructuredCloneError.invalidGraph }

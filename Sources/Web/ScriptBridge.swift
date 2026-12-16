@@ -53,7 +53,10 @@ final class ScriptBridge {
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
+    var datasets: [ObjectIdentifier: JSObject] = [:]
+    let datasetPrototype: JSObject
     private lazy var nodeInterfaces = NodeInterfaces(self)
+    lazy var canvases = CanvasBindings(self)
     let ruleInterfaces: RuleInterfaces
     let textEncoding: TextEncodingInstaller
     let webAssembly: WebAssemblyHost
@@ -93,6 +96,7 @@ final class ScriptBridge {
         self.viewportWidth = viewportWidth
         self.computedStyle = computedStyle
         location = DocumentLocation(url: url)
+        datasetPrototype = context.installHostInterface("DOMStringMap")
         ruleInterfaces = RuleInterfaces(context)
         textEncoding = TextEncodingInstaller(context: context)
         webAssembly = WebAssemblyHost(context: context)
@@ -253,9 +257,11 @@ final class ScriptBridge {
         workers = nil
         modules.cancelDynamicImports()
         mutationObservers.close()
+        canvases.close()
         context.invalidate()
         objects.removeAll()
         nodes.removeAll()
+        datasets.removeAll()
         styleSheetObjects.removeAll()
     }
 

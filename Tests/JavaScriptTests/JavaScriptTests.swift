@@ -213,12 +213,18 @@ struct JavaScriptTests {
         let backing = try context.evaluate(
             "const detached = new ArrayBuffer(2); const detachedTyped = new Uint8Array(detached); const detachedData = new DataView(detached); detached"
         )
+        try context.evaluate("const iterator = detachedTyped.values()")
         try context.interpreter.detachArrayBuffer(backing)
         #expect(
             try context.evaluate("detachedTyped[0] === undefined && detachedTyped.length === 0").description
                 == "true"
         )
         #expect(throws: JSError.self) { try context.evaluate("detachedData.getUint8(0)") }
+        #expect(throws: JSError.self) { try context.evaluate("iterator.next()") }
+        #expect(throws: JSError.self) { try context.evaluate("Uint8Array.from(detachedTyped)") }
+        #expect(throws: JSError.self) {
+            try context.evaluate("Uint8Array.from.call(function() { return detachedTyped; }, [])")
+        }
     }
 
     @Test("host buffer-source bridges preserve view ranges and reject detached storage")
@@ -233,6 +239,15 @@ struct JavaScriptTests {
         #expect(throws: JSError.self) {
             try context.replaceUint8ArrayBytes([68], in: view, at: 2, operation: "test")
         }
+
+        let clamped = try context.makeUint8ClampedArray(copying: [0, 1, 2, 3])
+        context.setGlobal("clamped", value: clamped)
+        let part = try context.evaluate("clamped[2] = 300; clamped.subarray(1, 3)")
+        #expect(try context.uint8ClampedArrayBytes(part, operation: "test") == [1, 255])
+        #expect(throws: JSError.self) { try context.uint8ClampedArrayBytes(view, operation: "test") }
+        #expect(throws: JSError.self) { try context.uint8ArrayByteLength(part, operation: "test") }
+        try context.detachArrayBuffer(context.evaluate("clamped.buffer"))
+        #expect(throws: JSError.self) { try context.uint8ClampedArrayBytes(part, operation: "test") }
 
         let backing = try context.evaluate("bytes.buffer")
         try context.interpreter.detachArrayBuffer(backing)

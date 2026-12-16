@@ -5,6 +5,7 @@ import JavaScript
 struct NodeInterfaces {
     private let document: JSObject
     private let html: JSObject
+    private let canvas: JSObject
     private let svg: JSObject
     private let mathML: JSObject
     private let text: JSObject
@@ -19,6 +20,7 @@ struct NodeInterfaces {
             configure: bridge.installNodePrototype
         )
         document = context.installHostInterface("Document", inheriting: node) { interface in
+            bridge.installParentNodeMethods(on: interface, forDocument: true)
             interface.method("createEvent", length: 1) { [weak bridge] receiver, arguments in
                 guard let bridge, case .object(let object) = receiver,
                     bridge.nodes[ObjectIdentifier(object)] === bridge.document, let argument = arguments.first
@@ -36,9 +38,16 @@ struct NodeInterfaces {
             inheriting: node,
             configure: bridge.installElementPrototype
         )
-        html = context.installHostInterface("HTMLElement", inheriting: element)
-        svg = context.installHostInterface("SVGElement", inheriting: element)
-        mathML = context.installHostInterface("MathMLElement", inheriting: element)
+        html = context.installHostInterface("HTMLElement", inheriting: element) {
+            bridge.installDataset(on: $0, namespace: .html)
+        }
+        svg = context.installHostInterface("SVGElement", inheriting: element) {
+            bridge.installDataset(on: $0, namespace: .svg)
+        }
+        mathML = context.installHostInterface("MathMLElement", inheriting: element) {
+            bridge.installDataset(on: $0, namespace: .mathML)
+        }
+        canvas = bridge.canvases.installElement(inheriting: html)
     }
 
     func prototype(for node: Node) -> JSObject {
@@ -48,7 +57,7 @@ struct NodeInterfaces {
         case "#comment": comment
         default:
             switch node.namespace {
-            case .html: html
+            case .html: node.tag == "canvas" ? canvas : html
             case .svg: svg
             case .mathML: mathML
             }

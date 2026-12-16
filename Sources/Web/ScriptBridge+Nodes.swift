@@ -35,30 +35,11 @@ extension ScriptBridge {
         object.defineHostFunction("appendChild") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
-            guard node.appendChild(child) else {
+            guard node.insertChildren([child], replacingAll: false) else {
                 throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
             }
             needsLayout = true
             return wrap(child)
-        }
-        object.defineHostFunction("append") { [weak self, weak node] arguments in
-            guard let self, let node else { return .undefined }
-            let children = try arguments.map { value in
-                if case .object(let object) = value, let child = nodes[ObjectIdentifier(object)] {
-                    return child
-                }
-                return try makeTextNode(self.context.string(value))
-            }
-            guard children.allSatisfy(node.canAppendChild) else {
-                throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
-            }
-            for child in children {
-                guard node.appendChild(child) else {
-                    throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
-                }
-            }
-            if !children.isEmpty { needsLayout = true }
-            return .undefined
         }
         object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
@@ -93,7 +74,34 @@ extension ScriptBridge {
         }
     }
 
+    func installParentNodeMethods(on prototype: JSHostInterface, forDocument: Bool) {
+        for (name, replacingAll) in [("append", false), ("replaceChildren", true)] {
+            prototype.method(name, length: 0) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
+                let parent = try wrappedNode(from: receiver)
+                guard forDocument ? parent === document : parent.isElement else {
+                    throw JSError.type("Invalid \(name) receiver")
+                }
+                let children = try arguments.map { value in
+                    if case .object(let object) = value, let child = self.nodes[ObjectIdentifier(object)] {
+                        return child
+                    }
+                    let text = Node(tag: "#text", data: try self.context.string(value))
+                    _ = try self.wrapNewNode(text)
+                    return text
+                }
+                let changed = !children.isEmpty || (replacingAll && !parent.children.isEmpty)
+                guard parent.insertChildren(children, replacingAll: replacingAll) else {
+                    throw JSHostException("HierarchyRequestError", "Cannot insert this node here")
+                }
+                if changed { needsLayout = true }
+                return .undefined
+            }
+        }
+    }
+
     func installElementPrototype(on prototype: JSHostInterface) {
+        installParentNodeMethods(on: prototype, forDocument: false)
         installElementSelectors(on: prototype)
         prototype.getter("localName") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -144,13 +152,6 @@ extension ScriptBridge {
         guard case .object(let object) = value, let node = nodes[ObjectIdentifier(object)] else {
             throw JSError.type("value is not a Node")
         }
-        return node
-    }
-
-    private func makeTextNode(_ text: String) throws -> Node {
-        guard nodes.count < 16_384 else { throw JSError.range("Document node limit reached") }
-        let node = Node(tag: "#text", data: text)
-        _ = wrap(node)
         return node
     }
 }
