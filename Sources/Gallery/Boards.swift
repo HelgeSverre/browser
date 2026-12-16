@@ -44,7 +44,7 @@ extension Board {
             columns: 7
         )
 
-        canvas.section("Hues: solid, with the tint and ink of a label beside it")
+        canvas.section("Hues")
         grid(
             Hue.allCases.map { hue in
                 let sample = Swatch(radius: 8) { $0.hue(hue).solid }
