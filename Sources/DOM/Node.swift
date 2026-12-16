@@ -18,6 +18,7 @@ public final class Node: DOMEventTarget {
     public var attributes: [String: String]
     public var children: [Node]
     public weak var parent: Node?
+    package var userActionState: UserActionState = []
     package weak var documentWindow: DOMEventTarget?
 
     override func eventParent(for event: DOMEvent) -> DOMEventTarget? {

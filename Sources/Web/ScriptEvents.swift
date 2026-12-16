@@ -90,6 +90,7 @@ extension ScriptBridge {
         object.defineAccessor("eventPhase", getter: { .number(Double(event.eventPhase.rawValue)) })
         object.defineAccessor("defaultPrevented", getter: { .boolean(event.defaultPrevented) })
         object.defineAccessor("target", getter: { [weak self] in self?.wrap(event.target) ?? .null })
+        object.defineAccessor("relatedTarget", getter: { [weak self] in self?.wrap(event.relatedTarget) ?? .null })
         object.defineAccessor("currentTarget", getter: { [weak self] in self?.wrap(event.currentTarget) ?? .null })
         object.defineHostFunction("preventDefault") { _ in
             event.preventDefault()

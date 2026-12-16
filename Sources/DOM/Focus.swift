@@ -1,4 +1,28 @@
+/// Live element state shared by selector matching and user input.
+package struct UserActionState: OptionSet, Sendable {
+    package let rawValue: UInt8
+
+    package init(rawValue: UInt8) { self.rawValue = rawValue }
+
+    package static let hover = Self(rawValue: 1 << 0)
+    package static let active = Self(rawValue: 1 << 1)
+    package static let focus = Self(rawValue: 1 << 2)
+    package static let focusVisible = Self(rawValue: 1 << 3)
+    package static let focusWithin = Self(rawValue: 1 << 4)
+}
+
 package extension Node {
+    /// Inclusive element ancestors in target-to-root order.
+    var elementAncestors: [Node] {
+        var path: [Node] = []
+        var current: Node? = self
+        while let node = current {
+            if !node.tag.hasPrefix("#") { path.append(node) }
+            current = node.parent
+        }
+        return path
+    }
+
     var canReceiveInteraction: Bool {
         tag != "#text" && (self["tabindex"] != nil || naturallyFocusable)
     }

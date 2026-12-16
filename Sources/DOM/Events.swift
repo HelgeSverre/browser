@@ -54,6 +54,7 @@ public final class DOMEvent {
     public let bubbles: Bool
     public let cancelable: Bool
     package var mouse: MouseEventDetails?
+    package var relatedTarget: DOMEventTarget?
 
     public fileprivate(set) var target: DOMEventTarget?
     public fileprivate(set) var currentTarget: DOMEventTarget?
