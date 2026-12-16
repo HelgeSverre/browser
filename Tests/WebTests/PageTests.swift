@@ -591,6 +591,73 @@ import Web
         #expect(page.title == "ready!!")
     }
 
+    @Test func bodyLoadHandlersUseWindowSemanticsAndKeepListenerOrder() async throws {
+        let session = BrowserSession()
+        let now = ContinuousClock.now
+        let page = Page(
+            html: """
+                <title>start</title>
+                <script>addEventListener('load', () => { document.title += 'A'; });</script>
+                <body onload="document.title += this === window && event.target === document ? 'B' : '!'; setTimeout(() => { document.title += 'T'; }, 0)">
+                <script>addEventListener('load', () => { document.title += 'L'; });</script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session, now: { now })
+        #expect(page.title == "startABL")
+        #expect(try await page.runDueTask(session: session)?.needsLayout == false)
+        #expect(page.title == "startABLT")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func windowLoadHandlersReplaceAndRemoveCallbacks() async throws {
+        let page = Page(
+            html: """
+                <title>start</title><script>
+                  window.onload = () => { document.title += 'old'; };
+                  window.onload = null;
+                  window.onload = function(event) {
+                    document.title += this === window && event.target === document ? 'W' : '!';
+                  };
+                  addEventListener('load', () => { document.title += 'L'; });
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "startWL")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func bodyLoadHandlersRespectScriptingAndPolicyFailures() async throws {
+        let markup = "<title>safe</title><body onload=\"document.title = 'loaded'\">"
+        let standalone = Page(html: markup, url: origin)
+        try await standalone.prepare(session: BrowserSession())
+        #expect(standalone.title == "loaded")
+        #expect(standalone.diagnostics.isEmpty)
+
+        let disabled = Page(html: markup, url: origin)
+        try await disabled.prepare(session: BrowserSession(), scripting: false)
+        #expect(disabled.title == "safe")
+        #expect(disabled.diagnostics.isEmpty)
+
+        let rejected = Page(html: markup, url: origin)
+        try await rejected.prepare(
+            session: BrowserSession(),
+            policyHeaders: ["script-src-attr 'none'"]
+        )
+        #expect(rejected.title == "safe")
+        #expect(rejected.diagnostics == [.scriptPolicyRejected])
+
+        let syntax = Page(html: "<body onload='const ='>", url: origin)
+        try await syntax.prepare(session: BrowserSession())
+        #expect(syntax.diagnostics == [.scriptSyntaxFailure])
+
+        let runtime = Page(html: "<body onload='throw new Error()'>", url: origin)
+        try await runtime.prepare(session: BrowserSession())
+        #expect(runtime.diagnostics == [.scriptRuntimeFailure])
+    }
+
     @Test func microtasksShareThePromiseQueueBeforeTheNextScriptAndLoad() async throws {
         let page = Page(
             html: """

@@ -3,13 +3,14 @@ import Networking
 
 /// Enforced CSP decisions for script elements and script-initiated connections.
 ///
-/// This focused policy supports `script-src-elem`, `script-src` and
-/// `default-src`. Every serialized policy must allow a script. It deliberately
-/// declines nonce, hash and `strict-dynamic` policies because this engine does
-/// not yet validate element nonces or script digests.
+/// This focused policy supports `script-src-elem`, `script-src-attr`,
+/// `script-src` and `default-src`. Every serialized policy must allow a script.
+/// It deliberately declines nonce, hash and `strict-dynamic` policies because
+/// this engine does not yet validate element nonces or script digests.
 struct ScriptPolicy: Sendable {
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
+    private var attributeLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
     private let embedderPolicy: String?
 
@@ -27,6 +28,11 @@ struct ScriptPolicy: Sendable {
         {
             sourceLists.append(CSPSourceList(tokens: scripts))
         }
+        if let attributes = directives["script-src-attr"] ?? directives["script-src"]
+            ?? directives["default-src"]
+        {
+            attributeLists.append(CSPSourceList(tokens: attributes))
+        }
         if let connections = directives["connect-src"] ?? directives["default-src"] {
             connectionLists.append(CSPSourceList(tokens: connections))
         }
@@ -41,6 +47,10 @@ struct ScriptPolicy: Sendable {
 
     var allowsInlineScript: Bool {
         sourceLists.allSatisfy(\.allowsInline)
+    }
+
+    var allowsInlineEventHandler: Bool {
+        attributeLists.allSatisfy(\.allowsInline)
     }
 
     /// Module scripts use CORS, so their responses never depend on the
