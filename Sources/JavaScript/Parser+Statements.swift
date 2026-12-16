@@ -1,0 +1,586 @@
+extension JSParser {
+    // MARK: Statements
+
+    func statementList(directives: Bool, until isEnd: (JSToken.Kind) -> Bool) throws -> [JSStatement] {
+        var statements: [JSStatement] = []
+        var inPrologue = directives
+        var directiveTokens: [Int] = []
+        while !isEnd(current.kind) {
+            guard current.kind != .eof else { throw JSSyntaxFailure("unexpected end of input") }
+            let start = index
+            if inPrologue, case .string(let text) = current.kind {
+                let token = current
+                statements.append(try statement(.list))
+                let endsStatement =
+                    index == start + 1 || (index == start + 2 && tokens[start + 1].kind == .punctuator(";"))
+                if endsStatement {
+                    directiveTokens.append(start)
+                    if text == "use strict", !token.escaped {
+                        state.strict = true
+                        state.hasStrictDirective = true
+                        if directiveTokens.contains(where: { tokens[$0].legacyOctal }) {
+                            throw JSSyntaxFailure("octal escape in strict mode code")
+                        }
+                    }
+                } else {
+                    inPrologue = false
+                }
+                continue
+            }
+            inPrologue = false
+            statements.append(try statement(.list))
+        }
+        return statements
+    }
+
+    private func statement(_ position: Position) throws -> JSStatement {
+        try recursing { try unguardedStatement(position) }
+    }
+
+    private func unguardedStatement(_ position: Position) throws -> JSStatement {
+        switch current.kind {
+        case .punctuator(";"):
+            advance()
+            return .empty
+        case .punctuator("{"):
+            advance()
+            return .block(try block())
+        case .keyword("var"): return try variableStatement(.var)
+        case .keyword("const"):
+            guard position == .list else { throw JSSyntaxFailure("a declaration cannot be a statement body") }
+            return try variableStatement(.const)
+        case .identifier("let") where position == .list && isLetDeclaration():
+            return try variableStatement(.let)
+        case .identifier("let") where peek() == .punctuator("["):
+            // An expression statement cannot start with `let [`.
+            throw JSSyntaxFailure("a declaration cannot be a statement body")
+        case .keyword("function"): return try functionDeclaration(position)
+        case .keyword("class"):
+            guard position == .list else { throw JSSyntaxFailure("a declaration cannot be a statement body") }
+            return try classDeclaration()
+        case .keyword("import"), .keyword("export"): throw JSSyntaxFailure.unsupported("module syntax")
+        case .identifier("async") where peek() == .keyword("function") && !tokens[index + 1].newlineBefore:
+            advance()
+            return try functionDeclaration(position, isAsync: true)
+        case .keyword("return"): return try returnStatement()
+        case .keyword("if"): return try ifStatement()
+        case .keyword("while"):
+            advance()
+            try expect("(")
+            let condition = try expression()
+            try expect(")")
+            return .while(condition, try loopBody())
+        case .keyword("do"):
+            advance()
+            let body = try loopBody()
+            guard consumeKeyword("while") else { throw JSSyntaxFailure("expected 'while'") }
+            try expect("(")
+            let condition = try expression()
+            try expect(")")
+            _ = consume(";")
+            return .doWhile(body, condition)
+        case .keyword("for"): return try forStatement()
+        case .keyword("break"), .keyword("continue"): return try jumpStatement()
+        case .keyword("throw"):
+            advance()
+            guard !current.newlineBefore else { throw JSSyntaxFailure("line break after 'throw'") }
+            let value = try expression()
+            try consumeSemicolon()
+            return .throw(value)
+        case .keyword("try"): return try tryStatement()
+        case .keyword("switch"): return try switchStatement()
+        case .keyword("with"):
+            guard !state.strict else { throw JSSyntaxFailure("'with' in strict mode code") }
+            advance()
+            try expect("(")
+            let object = try expression()
+            try expect(")")
+            return .with(object, try statement(.body))
+        case .keyword("debugger"):
+            advance()
+            try consumeSemicolon()
+            return .debugger
+        case .identifier(let name) where peek() == .punctuator(":"):
+            return try labeledStatement(name, position: position)
+        default:
+            let value = try expression()
+            try consumeSemicolon()
+            return .expression(value)
+        }
+    }
+
+    func block(catchParameters: [String] = [], catchIsSimple: Bool = true) throws -> JSBlockNode {
+        try nested {
+            let scope = BlockState(catchParameters: catchParameters, catchIsSimple: catchIsSimple)
+            state.blocks.append(scope)
+            defer { state.blocks.removeLast() }
+            let statements = try statementList(directives: false) { $0 == .punctuator("}") }
+            advance()
+            return JSBlockNode(statements: statements, declarations: scope.declarations)
+        }
+    }
+
+    private func returnStatement() throws -> JSStatement {
+        guard state.isFunction, !state.isStaticBlock else {
+            throw JSSyntaxFailure("'return' outside a function")
+        }
+        advance()
+        var value: JSExpression?
+        if !isPunctuator(";"), !isPunctuator("}"), current.kind != .eof, !current.newlineBefore {
+            value = try expression()
+        }
+        try consumeSemicolon()
+        return .return(value)
+    }
+
+    private func variableStatement(_ kind: JSVariableKind) throws -> JSStatement {
+        advance()
+        let declarators = try variableDeclarations(kind, allowIn: true)
+        try consumeSemicolon()
+        return .variable(kind, declarators)
+    }
+
+    private func variableDeclarations(_ kind: JSVariableKind, allowIn: Bool, inForHead: Bool = false) throws
+        -> [JSVariableDeclarator]
+    {
+        var declarators: [JSVariableDeclarator] = []
+        repeat {
+            let pattern = try bindingPattern { name in
+                if kind == .var {
+                    try self.declareVar(name)
+                } else {
+                    try self.declareLexical(name, isConstant: kind == .const)
+                }
+            }
+            var name = ""
+            if case .target(.identifier(let identifier)) = pattern { name = identifier }
+            var initializer: JSExpression?
+            if consume("=") {
+                initializer = try assignment(allowIn: allowIn)
+                if !name.isEmpty { initializer?.inferName(name) }
+            } else if kind == .const || name.isEmpty, !inForHead {
+                throw JSSyntaxFailure("missing initializer in a declaration")
+            }
+            declarators.append(
+                JSVariableDeclarator(
+                    name: name,
+                    pattern: name.isEmpty ? pattern : nil,
+                    initializer: initializer
+                )
+            )
+        } while consume(",")
+        return declarators
+    }
+
+    /// Parses a binding pattern and reports each name it binds to `declare`.
+    func bindingPattern(_ declare: (String) throws -> Void) throws -> JSPattern {
+        try recursing {
+            if consume("[") {
+                var elements: [JSPatternElement?] = []
+                var rest: JSPattern?
+                while !consume("]") {
+                    if consume(",") {
+                        elements.append(nil)
+                        continue
+                    }
+                    if consume("...") {
+                        rest = try bindingPattern(declare)
+                        guard consume("]") else { throw JSSyntaxFailure("a rest element must be last") }
+                        break
+                    }
+                    elements.append(try bindingElement(declare))
+                    if !isPunctuator("]") { try expect(",") }
+                }
+                return .array(elements, rest: rest)
+            }
+            if consume("{") {
+                var properties: [JSPatternProperty] = []
+                var rest: JSPattern?
+                while !consume("}") {
+                    if consume("...") {
+                        let name = try bindingIdentifier()
+                        try declare(name)
+                        rest = .target(.identifier(name))
+                        guard consume("}") else { throw JSSyntaxFailure("a rest element must be last") }
+                        break
+                    }
+                    let keyToken = current
+                    let (key, _) = try propertyKey()
+                    if consume(":") {
+                        properties.append(JSPatternProperty(key: key, element: try bindingElement(declare)))
+                    } else {
+                        guard case .identifier(let name) = keyToken.kind else {
+                            throw JSSyntaxFailure("expected ':'")
+                        }
+                        try checkIdentifier(name, token: keyToken)
+                        try checkBindingName(name)
+                        try declare(name)
+                        var initializer: JSExpression?
+                        if consume("=") {
+                            initializer = try assignment()
+                            initializer?.inferName(name)
+                        }
+                        properties.append(
+                            JSPatternProperty(
+                                key: key,
+                                element: JSPatternElement(
+                                    pattern: .target(.identifier(name)),
+                                    initializer: initializer
+                                )
+                            )
+                        )
+                    }
+                    if !isPunctuator("}") { try expect(",") }
+                }
+                return .object(properties, rest: rest)
+            }
+            let name = try bindingIdentifier()
+            try declare(name)
+            return .target(.identifier(name))
+        }
+    }
+
+    func bindingElement(_ declare: (String) throws -> Void) throws -> JSPatternElement {
+        let pattern = try bindingPattern(declare)
+        var initializer: JSExpression?
+        if consume("=") {
+            initializer = try assignment()
+            if case .target(.identifier(let name)) = pattern { initializer?.inferName(name) }
+        }
+        return JSPatternElement(pattern: pattern, initializer: initializer)
+    }
+
+    /// Reinterprets an array or object literal as an assignment pattern.
+    private func toPattern(_ expression: JSExpression) throws -> JSPattern {
+        switch expression {
+        case .identifier, .member, .privateMember:
+            try checkTarget(expression, operation: "=")
+            return .target(expression)
+        case .array(let values):
+            var elements: [JSPatternElement?] = []
+            var rest: JSPattern?
+            for (position, value) in values.enumerated() {
+                guard let value else {
+                    elements.append(nil)
+                    continue
+                }
+                if case .spread(let inner) = value {
+                    guard position == values.count - 1 else {
+                        throw JSSyntaxFailure("a rest element must be last")
+                    }
+                    rest = try toPattern(inner)
+                } else {
+                    elements.append(try toPatternElement(value))
+                }
+            }
+            return .array(elements, rest: rest)
+        case .object(let properties):
+            var members: [JSPatternProperty] = []
+            var rest: JSPattern?
+            for (position, property) in properties.enumerated() {
+                switch property.kind {
+                case .value, .prototype:
+                    if case .function(let node) = property.value, node.isMethod {
+                        throw JSSyntaxFailure("invalid assignment target")
+                    }
+                    members.append(
+                        JSPatternProperty(key: property.key, element: try toPatternElement(property.value))
+                    )
+                case .spread:
+                    guard position == properties.count - 1 else {
+                        throw JSSyntaxFailure("a rest element must be last")
+                    }
+                    switch property.value {
+                    case .identifier, .member, .privateMember: rest = try toPattern(property.value)
+                    default: throw JSSyntaxFailure("invalid rest target")
+                    }
+                case .getter, .setter: throw JSSyntaxFailure("invalid assignment target")
+                }
+            }
+            return .object(members, rest: rest)
+        default: throw JSSyntaxFailure("invalid assignment target")
+        }
+    }
+
+    private func toPatternElement(_ expression: JSExpression) throws -> JSPatternElement {
+        switch expression {
+        case .assignment(let target, "=", let initializer):
+            return JSPatternElement(pattern: try toPattern(target), initializer: initializer)
+        case .destructure(let pattern, let initializer):
+            return JSPatternElement(pattern: pattern, initializer: initializer)
+        default: return JSPatternElement(pattern: try toPattern(expression), initializer: nil)
+        }
+    }
+
+    /// The target of an assignment or of a `for-in` or `for-of` head that began at token `start`.
+    func assignmentPattern(_ expression: JSExpression, from start: Int) throws -> JSPattern {
+        switch expression {
+        case .array, .object:
+            guard !isParenthesized(from: start) else { throw JSSyntaxFailure("invalid assignment target") }
+            let pattern = try toPattern(expression)
+            guard !spreadsBeforeComma.contains(where: { $0 >= start && $0 < index }) else {
+                throw JSSyntaxFailure("a rest element must be last")
+            }
+            deferredErrors.removeAll { $0.index >= start && $0.index < index }
+            return pattern
+        default:
+            try checkTarget(expression, operation: "=")
+            return .target(expression)
+        }
+    }
+
+    private var isContextualOf: Bool {
+        if case .identifier("of") = current.kind { return !current.escaped }
+        return false
+    }
+
+    private func functionDeclaration(_ position: Position, isAsync: Bool = false) throws -> JSStatement {
+        guard !isAsync || position == .list else {
+            throw JSSyntaxFailure("an async function declaration must be in a statement list")
+        }
+        advance()
+        if isPunctuator("*") { throw JSSyntaxFailure.unsupported("a generator function") }
+        guard case .identifier(let name) = current.kind else {
+            throw JSSyntaxFailure("expected function name")
+        }
+        try checkIdentifier(name, token: current)
+        advance()
+        switch position {
+        case .list, .labelledItem:
+            guard position == .list || !state.strict else {
+                throw JSSyntaxFailure("a function declaration cannot be labelled in strict mode code")
+            }
+            let node = try function(name: name, isMethod: false, isAsync: isAsync)
+            try declareFunction(node)
+            return .function(node)
+        case .ifBody:
+            guard !state.strict else {
+                throw JSSyntaxFailure("a function declaration cannot be a statement body in strict mode code")
+            }
+            let scope = BlockState()
+            state.blocks.append(scope)
+            defer { state.blocks.removeLast() }
+            let node = try function(name: name, isMethod: false, isAsync: isAsync)
+            try declareFunction(node)
+            return .block(JSBlockNode(statements: [.function(node)], declarations: scope.declarations))
+        case .body: throw JSSyntaxFailure("a function declaration cannot be a statement body")
+        }
+    }
+
+    private func ifStatement() throws -> JSStatement {
+        // An `else if` chain is parsed iteratively so that its length does not consume parser depth.
+        var arms: [(JSExpression, JSStatement)] = []
+        var alternative: JSStatement?
+        while true {
+            advance()
+            try expect("(")
+            let condition = try expression()
+            try expect(")")
+            arms.append((condition, try statement(.ifBody)))
+            guard consumeKeyword("else") else { break }
+            if isKeyword("if") { continue }
+            alternative = try statement(.ifBody)
+            break
+        }
+        var result = alternative
+        for (condition, consequent) in arms.reversed() { result = .if(condition, consequent, result) }
+        return result ?? .empty
+    }
+
+    private func loopBody() throws -> JSStatement {
+        state.loopDepth += 1
+        defer { state.loopDepth -= 1 }
+        return try statement(.body)
+    }
+
+    private func forStatement() throws -> JSStatement {
+        advance()
+        if case .identifier("await") = current.kind { throw JSSyntaxFailure.unsupported("for-await-of") }
+        try expect("(")
+        let head = BlockState()
+        state.blocks.append(head)
+        defer { state.blocks.removeLast() }
+
+        var initializer: JSStatement?
+        var perIteration: [JSLexicalName] = []
+        if consume(";") {
+            // No initializer.
+        } else if isKeyword("var") || isKeyword("const") || isLetDeclaration() {
+            let kind: JSVariableKind = isKeyword("var") ? .var : (isKeyword("const") ? .const : .let)
+            advance()
+            let declarators = try variableDeclarations(kind, allowIn: false, inForHead: true)
+            if isKeyword("in") || isContextualOf {
+                let isOf = isContextualOf
+                guard declarators.count == 1 else {
+                    throw JSSyntaxFailure("a for-in or for-of head declares exactly one binding")
+                }
+                let hasInitializer = declarators[0].initializer != nil
+                guard
+                    !hasInitializer
+                        || (!isOf && kind == .var && !state.strict && declarators[0].pattern == nil)
+                else { throw JSSyntaxFailure("a for-in or for-of declaration cannot have an initializer") }
+                advance()
+                let object = isOf ? try assignment() : try expression()
+                try expect(")")
+                let loop = JSStatement.forIn(
+                    kind: kind,
+                    target: declarators[0].pattern ?? .target(.identifier(declarators[0].name)),
+                    object: object,
+                    body: try loopBody(),
+                    isOf: isOf
+                )
+                guard hasInitializer else { return loop }
+                return .block(JSBlockNode(statements: [.variable(.var, declarators), loop]))
+            }
+            if declarators.contains(where: { $0.initializer == nil && (kind == .const || $0.pattern != nil) })
+            {
+                throw JSSyntaxFailure("missing initializer in a declaration")
+            }
+            try expect(";")
+            initializer = .variable(kind, declarators)
+            if kind != .var { perIteration = head.declarations.lexicals }
+        } else {
+            let start = index
+            let startsWithLet = current.kind == .identifier("let")
+            let value = try expression(allowIn: false)
+            if isKeyword("in") || isContextualOf {
+                let isOf = isContextualOf
+                if isOf, startsWithLet { throw JSSyntaxFailure("a for-of head cannot start with 'let'") }
+                if isOf, case .identifier("async") = value, !tokens[start].escaped, index == start + 1 {
+                    throw JSSyntaxFailure("a for-of head cannot start with 'async of'")
+                }
+                let target = try assignmentPattern(value, from: start)
+                advance()
+                let object = isOf ? try assignment() : try expression()
+                try expect(")")
+                return .forIn(kind: nil, target: target, object: object, body: try loopBody(), isOf: isOf)
+            }
+            try expect(";")
+            initializer = .expression(value)
+        }
+        let test = isPunctuator(";") ? nil : try expression()
+        try expect(";")
+        let update = isPunctuator(")") ? nil : try expression()
+        try expect(")")
+        return .for(
+            initializer: initializer,
+            test: test,
+            update: update,
+            body: try loopBody(),
+            perIteration: perIteration
+        )
+    }
+
+    private func jumpStatement() throws -> JSStatement {
+        let isBreak = isKeyword("break")
+        advance()
+        var label: String?
+        if case .identifier(let name) = current.kind, !current.newlineBefore {
+            guard let target = state.labels.last(where: { $0.name == name }) else {
+                throw JSSyntaxFailure("undefined label '\(name)'")
+            }
+            guard isBreak || target.isLoop else {
+                throw JSSyntaxFailure("'continue' must target an iteration statement")
+            }
+            label = name
+            advance()
+        } else if isBreak {
+            guard state.loopDepth + state.switchDepth > 0 else {
+                throw JSSyntaxFailure("'break' outside a loop or switch")
+            }
+        } else {
+            guard state.loopDepth > 0 else { throw JSSyntaxFailure("'continue' outside a loop") }
+        }
+        try consumeSemicolon()
+        return isBreak ? .break(label) : .continue(label)
+    }
+
+    private func labeledStatement(_ name: String, position: Position) throws -> JSStatement {
+        try checkIdentifier(name, token: current)
+        guard !state.labels.contains(where: { $0.name == name }) else {
+            throw JSSyntaxFailure("label '\(name)' has already been declared")
+        }
+        advance()
+        advance()
+        var cursor = index
+        while case .identifier = tokens[cursor].kind, cursor + 1 < tokens.count,
+            tokens[cursor + 1].kind == .punctuator(":")
+        {
+            cursor += 2
+        }
+        let isLoop = [.keyword("for"), .keyword("while"), .keyword("do")].contains(tokens[cursor].kind)
+        state.labels.append((name, isLoop))
+        defer { state.labels.removeLast() }
+        // A label keeps the position of a statement list. Anywhere else its item is a plain statement,
+        // so a labelled function cannot be the body of an `if`, a loop or a `with`.
+        return .labeled(
+            name,
+            try statement(position == .list || position == .labelledItem ? .labelledItem : .body)
+        )
+    }
+
+    private func tryStatement() throws -> JSStatement {
+        advance()
+        try expect("{")
+        let body = try block()
+        var parameter: JSPattern?
+        var handler: JSBlockNode?
+        var finalizer: JSBlockNode?
+        if consumeKeyword("catch") {
+            var names: [String] = []
+            if consume("(") {
+                parameter = try bindingPattern { names.append($0) }
+                guard Set(names).count == names.count else {
+                    throw JSSyntaxFailure("duplicate name in a catch parameter")
+                }
+                try expect(")")
+            }
+            try expect("{")
+            handler = try block(catchParameters: names, catchIsSimple: parameter?.isIdentifier ?? true)
+        }
+        if consumeKeyword("finally") {
+            try expect("{")
+            finalizer = try block()
+        }
+        guard handler != nil || finalizer != nil else {
+            throw JSSyntaxFailure("expected 'catch' or 'finally'")
+        }
+        return .try(body, parameter: parameter, handler: handler, finalizer: finalizer)
+    }
+
+    private func switchStatement() throws -> JSStatement {
+        advance()
+        try expect("(")
+        let discriminant = try expression()
+        try expect(")")
+        try expect("{")
+        return try nested {
+            let scope = BlockState()
+            state.blocks.append(scope)
+            state.switchDepth += 1
+            defer {
+                state.blocks.removeLast()
+                state.switchDepth -= 1
+            }
+            var cases: [JSSwitchCase] = []
+            var hasDefault = false
+            while !consume("}") {
+                var test: JSExpression?
+                if consumeKeyword("case") {
+                    test = try expression()
+                } else if consumeKeyword("default") {
+                    guard !hasDefault else { throw JSSyntaxFailure("more than one 'default' clause") }
+                    hasDefault = true
+                } else {
+                    throw JSSyntaxFailure("expected 'case' or 'default'")
+                }
+                try expect(":")
+                let body = try statementList(directives: false) {
+                    $0 == .punctuator("}") || $0 == .keyword("case") || $0 == .keyword("default")
+                }
+                cases.append(JSSwitchCase(test: test, body: body))
+            }
+            return .switch(discriminant, cases, scope.declarations)
+        }
+    }
+}
