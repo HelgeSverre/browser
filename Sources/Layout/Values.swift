@@ -38,7 +38,27 @@ struct CSSLength {
     var rootFontSize: Double = 16
     var zeroAdvance: Double? = nil
 
+    enum Value: Equatable {
+        case number(Double)
+        case length(Double)
+
+        var rawValue: Double {
+            switch self {
+            case .number(let value), .length(let value): return value
+            }
+        }
+    }
+
     func resolve(_ value: String, basis: Double) -> Double? {
+        switch evaluate(value, basis: basis) {
+        case .length(let length): return min(33_554_431, max(-33_554_431, length))
+        case .number(0): return 0
+        default: return nil
+        }
+    }
+
+    /// Preserve a number-valued calculation for properties such as line-height.
+    func evaluate(_ value: String, basis: Double) -> Value? {
         guard !value.isEmpty, value.utf8.count <= 65_536 else { return nil }
         var parser = LengthExpressionParser(
             value,
@@ -48,36 +68,8 @@ struct CSSLength {
             viewport: viewport,
             percentageBasis: basis
         )
-        guard let result = parser.parse() else { return nil }
-        switch result {
-        case .length(let value): return Self.bounded(value)
-        // CSS permits a unitless zero wherever a length is expected.
-        case .number(let value) where value == 0: return 0
-        case .number: return nil
-        }
-    }
-
-    /// Resolves a CSS `<number>` without turning it into a length.
-    ///
-    /// A number-valued `calc()` remains a multiplier for properties such as
-    /// `line-height`, whose inherited value keeps that distinction.
-    func number(_ value: String) -> Double? {
-        guard !value.isEmpty, value.utf8.count <= 65_536 else { return nil }
-        var parser = LengthExpressionParser(
-            value,
-            fontSize: fontSize,
-            rootFontSize: rootFontSize,
-            zeroAdvance: zeroAdvance,
-            viewport: viewport,
-            percentageBasis: 0
-        )
-        guard case .number(let result) = parser.parse() else { return nil }
-        return Self.bounded(result)
-    }
-
-    private static func bounded(_ value: Double) -> Double? {
-        guard value.isFinite else { return nil }
-        return min(33_554_431, max(-33_554_431, value))
+        guard let result = parser.parse(), result.rawValue.isFinite else { return nil }
+        return result
     }
 }
 
@@ -245,16 +237,7 @@ private func clamp(_ value: Double) -> Double { min(1, max(0, value)) }
 
 private struct LengthExpressionParser {
     private var depth = 0
-    enum Value: Equatable {
-        case number(Double)
-        case length(Double)
-
-        var rawValue: Double {
-            switch self {
-            case .number(let value), .length(let value): return value
-            }
-        }
-    }
+    typealias Value = CSSLength.Value
     private enum Token: Equatable {
         case number(Double, String)
         case symbol(Character)
