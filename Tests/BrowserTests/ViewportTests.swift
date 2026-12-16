@@ -290,11 +290,11 @@ struct ViewportTests {
         let browser = makeBrowser()
         let tab = browser.openTab()
         defer { tab.close() }
-        tab.address.stringValue = "https://example.test/bytes"
+        tab.addressText = "https://example.test/bytes"
         tab.go()
         await tab.loading?.value
         await tab.viewport.pageTasks?.value
-        #expect(tab.window?.title == "bytes:TypeError")
+        #expect(tab.title == "bytes:TypeError")
     }
 
     @Test(arguments: ["cors", "connect", "fallback", "method", "mode"])
