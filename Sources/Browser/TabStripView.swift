@@ -9,6 +9,8 @@ final class TabStripView: NSView {
     struct Content: Equatable {
         var title: String
         var isLoading = false
+        var progress: Double?
+        var icon: NSImage?
     }
 
     var onSelect: (TabID) -> Void = { _ in }
@@ -170,13 +172,12 @@ final class TabStripView: NSView {
                 // The pointer goes through the strip; these serve assistive technology and automation.
                 item.onSelect = { [weak self] in self?.onSelect(id) }
                 item.onClose = { [weak self] in self?.onClose(id) }
-                // The tab speaks for its tile and title; they are not elements of their own.
-                item.setAccessibilityChildren([])
                 item.moreActions = moreActions(for: id, closes: item.isPinned)
             }
             item.title = title
-            item.leading = .letter(title, Self.hue(for: title))
+            item.leading = content[id]?.icon.map(Leading.image) ?? .letter(title, Self.hue(for: title))
             item.isLoading = content[id]?.isLoading ?? false
+            item.progress = content[id]?.progress
             item.isSelected = id == selected
             item.isWindowActive = isWindowActive
             item.setAccessibilityParent(self)

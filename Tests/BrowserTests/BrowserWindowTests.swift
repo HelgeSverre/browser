@@ -7,6 +7,47 @@ import Testing
 
 /// Window cases share the viewport suite, so every AppKit test in the target runs in one series.
 extension ViewportTests {
+    @Test func loadingTabRevealsItsPageIconOrRestoresItsLetter() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let item = try #require(window.tabStrip.item(for: tab.id))
+        tab.open(try #require(URL(string: "https://example.test/marked")))
+        #expect(item.isLoading)
+        let progress = item.accessibilityChildren()?.first as? NSView
+        #expect(progress?.accessibilityValue() as? Double == 0)
+        #expect(progress?.accessibilityRole() == .progressIndicator)
+        #expect(progress?.accessibilityLabel() == "Loading")
+        #expect(progress?.accessibilityIdentifier() == "tab-1.progress")
+        await settle(tab)
+        #expect(!item.isLoading)
+        guard case .image(let image) = item.leading else {
+            Issue.record("Expected the declared image after navigation")
+            return
+        }
+        #expect(image.size.width == 2)
+        window.bookmarkThisPage(nil)
+        window.pinToFavorites(nil)
+        await load("/control", in: tab)
+        #expect(item.leading == .letter("Control", TabStripView.hue(for: "Control")))
+        #expect(window.bookmarks.bar.items.first?.view.button.leading == .image(image))
+        #expect(window.bookmarks.panel.tree.nodes.first?.leading == .image(image))
+        let start = window.openTab(beside: tab)
+        let page = try #require(window.content(of: start) as? StartPage)
+        #expect(page.tiles.first?.icon === image)
+        let suggestions = window.address.suggestions
+        suggestions.update(for: "Marked", under: window.address)
+        guard let index = suggestions.rows.firstIndex(where: { $0.kind == .bookmark }),
+            case .row(let row) = suggestions.list.items[index]
+        else {
+            Issue.record("Expected a bookmark suggestion")
+            return
+        }
+        #expect(row.leading == .image(image))
+        suggestions.close()
+    }
+
     private func settle(_ tab: BrowserTab) async {
         await tab.loading?.value
         await tab.viewport.pageTasks?.value

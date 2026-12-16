@@ -107,6 +107,9 @@ public final class TabItem: InteractiveView {
     public var isLoading = false {
         didSet { update() }
     }
+    public var progress: Double? {
+        didSet { slot.spinner?.progress = progress }
+    }
 
     /// Shows the audio mark after the title.
     public var isAudible = false {
@@ -151,6 +154,7 @@ public final class TabItem: InteractiveView {
         label.text = title
         slot.leading = leading
         slot.isLoading = isLoading
+        slot.spinner?.progress = progress
         invalidateIntrinsicContentSize()
         needsLayout = true
         needsDisplay = true
@@ -258,6 +262,12 @@ public final class TabItem: InteractiveView {
     public override func accessibilitySubrole() -> NSAccessibility.Subrole? { .tabButtonSubrole }
     public override func accessibilityLabel() -> String? { title }
     public override func accessibilityValue() -> Any? { isSelected ? 1 : 0 }
+
+    public override func accessibilityChildren() -> [Any]? {
+        guard let spinner = slot.spinner else { return [] }
+        spinner.automationIdentifier = automationIdentifier(suffix: "progress")
+        return [spinner]
+    }
 
     public override func accessibilityPerformPress() -> Bool {
         onSelect?()

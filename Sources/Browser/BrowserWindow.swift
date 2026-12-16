@@ -41,6 +41,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private weak var browser: Browser?
     private let session: BrowserSession
     let profile: UserProfile
+    let icons: PageIcons
     private var settingsObservation: Profile.Observation?
     /// Where the profile wants the bookmarks, limited to the places the window can show them.
     private(set) var bookmarksPosition: ChromeLayout.Position {
@@ -186,6 +187,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         self.browser = browser
         self.session = session
         self.profile = profile
+        icons = browser.icons
         bookmarksPosition = ChromeLayout.supported(profile.settings.value.bookmarksPosition)
         if bookmarksPosition != .side { positionWithoutPanel = bookmarksPosition }
         panelWidth = ChromeLayout.panelWidth(for: profile.settings.value.sidePanelWidth)
@@ -419,7 +421,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
     private func refreshStrip() {
         tabStrip.show(
             strip,
-            content: tabs.mapValues { TabStripView.Content(title: $0.title, isLoading: $0.load == .loading) }
+            content: tabs.mapValues { tab in
+                TabStripView.Content(
+                    title: tab.title,
+                    isLoading: tab.load == .loading,
+                    progress: tab.load == .loading ? tab.progress.fraction : nil,
+                    icon: tab.icon
+                )
+            }
         )
         for case let page as StartPage in internalViews.values { page.stripDidChange() }
     }
@@ -454,6 +463,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
 
     func tab(_ tab: BrowserTab, changed change: BrowserTab.Change) {
         guard tabs[tab.id] === tab else { return }
+        if change == .history, let url = tab.current, tab.page == nil, icons[url] !== tab.icon {
+            icons[url] = tab.icon
+            for window in browser?.windows ?? [self] {
+                window.bookmarks.bar.refreshIcons()
+                window.bookmarks.panel.refreshIcons(for: url)
+                for case let page as StartPage in window.internalViews.values { page.refreshIcons() }
+            }
+        }
         if change == .title || change == .load { refreshStrip() }
         if change == .page { showContent(of: tab) }
         guard tab === shown else { return }

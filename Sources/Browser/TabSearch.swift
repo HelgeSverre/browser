@@ -16,6 +16,7 @@ final class TabSearch: NSObject {
         var host: String?
         /// The name of the tab's group.
         var group: String?
+        var icon: NSImage?
     }
 
     static let width: CGFloat = 360
@@ -118,7 +119,8 @@ final class TabSearch: NSObject {
                     ListRow(
                         id: entry.id,
                         title: entry.title,
-                        leading: .letter(entry.title, TabStripView.hue(for: entry.title)),
+                        leading: entry.icon.map(Leading.image)
+                            ?? .letter(entry.title, TabStripView.hue(for: entry.title)),
                         detail: entry.host,
                         trailing: entry.group,
                         identifier: "tab-search-row-\(place + 1)"
@@ -238,7 +240,8 @@ extension BrowserWindow {
                 title: tab.title,
                 address: url?.absoluteString ?? "",
                 host: url?.host,
-                group: group.flatMap { $0.isEmpty ? nil : $0 }
+                group: group.flatMap { $0.isEmpty ? nil : $0 },
+                icon: tab.icon
             )
         }
     }

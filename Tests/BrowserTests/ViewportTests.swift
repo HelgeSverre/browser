@@ -800,6 +800,11 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                 <title>Escape</title><a href="about:settings">Settings</a>
                 <script>setTimeout(() => { location.href = "about:settings"; }, 0)</script>
                 """
+            case "/marked":
+                """
+                <title>Marked</title>
+                <link rel=icon href="data:image/gif;base64,R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwKADs=">
+                """
             case "/start":
                 "<title>First</title><a href='/next'>Next</a><div style='height:2400px'></div>"
             case "/redirect":

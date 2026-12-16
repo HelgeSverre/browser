@@ -46,16 +46,19 @@ actor Content {
         self.session = session
     }
 
-    func navigate(to url: URL, action: NavigationAction = .direct, viewportWidth: Double = 0) async throws
-        -> (url: URL, title: String, diagnostics: String?)
-    {
+    func navigate(
+        to url: URL,
+        action: NavigationAction = .direct,
+        viewportWidth: Double = 0,
+        progress: @escaping Page.ProgressHandler = { _ in }
+    ) async throws -> (url: URL, title: String, diagnostics: String?, icon: CGImage?) {
         if action != .userReload, action != .scriptReload, let page,
             page.url.fragment != nil || url.fragment != nil,
             page.url.hasSameDocumentURL(as: url)
         {
             pendingFragment = url.fragment
             page.updateFragment(to: url)
-            return (url, page.title, page.diagnosticSummary)
+            return (url, page.title, page.diagnosticSummary, page.icon)
         }
         let source: NavigationSource =
             switch action {
@@ -64,13 +67,19 @@ actor Content {
             case .initiatedBy(let document): .initiatedBy(document)
             case .userReload: .userReload(page?.navigationContext ?? .sameSite)
             }
-        let loaded = try await Page.load(url, source: source, session: session, viewportWidth: viewportWidth)
+        let loaded = try await Page.load(
+            url,
+            source: source,
+            session: session,
+            viewportWidth: viewportWidth,
+            progress: progress
+        )
         try Task.checkCancellation()
         page?.close()
         page = loaded
         layout = nil
         pendingFragment = loaded.url.fragment
-        return (loaded.url, loaded.title, loaded.diagnosticSummary)
+        return (loaded.url, loaded.title, loaded.diagnosticSummary, loaded.icon)
     }
 
     func close() {

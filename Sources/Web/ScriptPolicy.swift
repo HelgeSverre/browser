@@ -11,6 +11,7 @@ struct ScriptPolicy: Sendable {
     private let documentURL: URL
     private var sourceLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
+    private var imageLists: [CSPSourceList] = []
     private let embedderPolicy: String?
 
     init(documentURL: URL, headerValues: [String], embedderPolicy: String? = nil) {
@@ -30,6 +31,23 @@ struct ScriptPolicy: Sendable {
         if let connections = directives["connect-src"] ?? directives["default-src"] {
             connectionLists.append(CSPSourceList(tokens: connections))
         }
+        if let images = directives["img-src"] ?? directives["default-src"] {
+            imageLists.append(CSPSourceList(tokens: images))
+        }
+    }
+
+    var iconRequestPolicy: ResourceRequestPolicy {
+        ResourceRequestPolicy(
+            checkRequest: { url in
+                guard url.user == nil, url.password == nil,
+                    url.scheme?.lowercased() == "data" || (url.isFileURL && documentURL.isFileURL)
+                        || (url.isWebAddress
+                            && (embedderPolicy != "credentialless" || matchesCSPOrigin(url, documentURL)))
+                else { return false }
+                return imageLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+            },
+            checkResponse: { matchesCSPOrigin($0.url, documentURL) || allowsEmbedding($0) }
+        )
     }
 
     func connectionPolicy(sameOriginOnly: Bool) -> ResourceRequestPolicy {
