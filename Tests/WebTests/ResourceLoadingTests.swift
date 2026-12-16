@@ -6,6 +6,31 @@ import Web
 
 @Suite("Subresource loading", .serialized)
 struct ResourceLoadingTests {
+    @Test("Only font faces referenced by author declarations are fetched")
+    func unusedFontFacesAreNotFetched() async throws {
+        FontSelectionProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FontSelectionProtocol.self]
+        let page = Page(
+            html: """
+                <style>
+                @font-face { font-family: Retained; src: url(retained.woff2) }
+                @font-face { font-family: Unused; src: url(unused.woff2) }
+                @font-face { font-family: Shorthand; src: url(shorthand.woff2) }
+                p { font-family: Retained }
+                .card:hover::before { font-family: Retained }
+                .caption { font: italic 12px Shorthand }
+                </style>
+                <p>text</p>
+                """,
+            url: URL(string: "https://resources.example.test/")!
+        )
+        try await page.prepare(session: BrowserSession(configuration: configuration))
+        #expect(page.diagnostics.isEmpty)
+        let requested = Set(FontSelectionProtocol.requested.withLock { $0 })
+        #expect(requested == ["retained.woff2", "shorthand.woff2"])
+    }
+
     @Test("Each free slot admits a request even while earlier ones are pending", arguments: [false, true])
     func rollingRequests(cancel: Bool) async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -31,6 +56,29 @@ struct ResourceLoadingTests {
             let diagnostics = try await task.value
             #expect(diagnostics.isEmpty)
         }
+    }
+}
+
+private final class FontSelectionProtocol: URLProtocol, @unchecked Sendable {
+    static let requested = Mutex<[String]>([])
+
+    static func reset() { requested.withLock { $0.removeAll() } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        Self.requested.withLock { $0.append(request.url?.lastPathComponent ?? "") }
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: ["Content-Type": "font/woff2"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data([0, 1, 2, 3]))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }
 

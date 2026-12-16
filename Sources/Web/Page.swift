@@ -396,9 +396,15 @@ public final class Page {
 
     private func loadAssets(using resources: inout Resources) async throws {
         let faces = styleSheet.fontFaces
-        let fontURLs = Set(faces.map(\.source))
+        let allFontURLs = Set(faces.map(\.source))
+        let nodes = document.descendants
+        let references = CSSFontReferences(
+            [styles] + nodes.filter { $0.tag == "style" }.map(\.textContent)
+                + nodes.compactMap { $0["style"] }
+        )
+        let fontURLs = Set(faces.lazy.filter { references.contains($0.family) }.map(\.source))
         var sources = Set(cssResourceURLs(in: styles).map(\.value))
-        sources.subtract(fontURLs)
+        sources.subtract(allFontURLs)
         for element in document.descendants {
             if let image = element.imageSource { sources.insert(image) }
             if let inline = element["style"] {
