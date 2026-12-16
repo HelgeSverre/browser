@@ -19,7 +19,7 @@ struct WebAssemblyExecutionTests {
 
     @Test("start initializes mutable state once and nested calls retain the caller's operands")
     func instantiate() throws {
-        let binary = try module([
+        let binary = try wasmTestModule([
             (1, [2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 0, 0]),
             (2, [1, 1, 101, 1, 104, 0, 0]),  // e.h
             (3, [3, 0, 0, 1]),
@@ -28,7 +28,7 @@ struct WebAssemblyExecutionTests {
             (8, [3]),
             (
                 10,
-                code([
+                wasmCode([
                     [0, 0x20, 0, 0x23, 0, 0x10, 2, 0x24, 0, 0x10, 2, 0x0b],
                     [0, 0x20, 0, 0x10, 0, 0x0f, 0, 0x0b],
                     [0, 0x23, 0, 0x10, 0, 0x24, 0, 0x0b],
@@ -142,12 +142,12 @@ struct WebAssemblyExecutionTests {
 
     @Test("a global keeps an exported function callable until its last owner releases it")
     func referenceLifetime() throws {
-        let binary = try module([
+        let binary = try wasmTestModule([
             (1, [1, 0x60, 0, 1, 0x7f]),
             (3, [1, 0]),
             (6, [1, 0x70, 1, 0xd2, 0, 0x0b]),
             (7, [1, 1, 103, 3, 0]),
-            (10, code([[0, 0x23, 0, 0xd1, 0x0b]])),
+            (10, wasmCode([[0, 0x23, 0, 0xd1, 0x0b]])),
         ])
         weak var observed: WebAssemblyInstance?
         func getGlobal() throws -> WebAssemblyGlobalInstance {
@@ -175,21 +175,21 @@ struct WebAssemblyExecutionTests {
 
     @Test("guest imports switch to the callee's globals while sharing the caller's call limit")
     func guestImports() throws {
-        let reader = try module([
+        let reader = try wasmTestModule([
             (1, [1, 0x60, 0, 1, 0x7f]),
             (2, [1, 1, 101, 1, 103, 3, 0x7f, 1]),
             (3, [1, 0]),
             (7, [1, 1, 102, 0, 0]),
-            (10, code([[0, 0x23, 0, 0x0b]])),
+            (10, wasmCode([[0, 0x23, 0, 0x0b]])),
         ])
         let shared = WebAssemblyGlobalInstance(.i32(9), mutable: true)
         let provider = try WebAssemblyInstance(module: reader, imports: { _ in .global(shared) })
-        let caller = try module([
+        let caller = try wasmTestModule([
             (1, [1, 0x60, 0, 1, 0x7f]),
             (2, [1, 1, 101, 1, 102, 0, 0]),
             (3, [1, 0]),
             (7, [1, 1, 102, 0, 1]),
-            (10, code([[0, 0x10, 0, 0x0b]])),
+            (10, wasmCode([[0, 0x10, 0, 0x0b]])),
         ])
         func consumer(depth: Int) throws -> WebAssemblyInstance {
             try WebAssemblyInstance(
@@ -210,7 +210,7 @@ struct WebAssemblyExecutionTests {
 
     @Test("indirect calls consume live imported memory initialized by an active segment")
     func indirectCallFromMemory() throws {
-        let binary = try module([
+        let binary = try wasmTestModule([
             (1, [1, 0x60, 1, 0x7f, 1, 0x7f]),
             (2, [1, 1, 101, 1, 109, 2, 0, 1]),
             (3, [2, 0, 0]),
@@ -219,7 +219,7 @@ struct WebAssemblyExecutionTests {
             (9, [1, 0, 0x41, 0, 0x0b, 1, 0]),
             (
                 10,
-                code([
+                wasmCode([
                     [0, 0x20, 0, 0x41, 2, 0x6c, 0x0b],
                     [0, 0x20, 0, 0x28, 2, 0, 0x41, 0, 0x11, 0, 0, 0x0b],
                 ])
@@ -244,16 +244,8 @@ struct WebAssemblyExecutionTests {
     private func function(signature: [UInt8] = [0x60, 0, 0], body: [UInt8]) throws
         -> WebAssemblyValidatedModule
     {
-        try module([(1, [1] + signature), (3, [1, 0]), (7, [1, 1, 102, 0, 0]), (10, code([body]))])
-    }
-
-    private func code(_ bodies: [[UInt8]]) -> [UInt8] {
-        [UInt8(bodies.count)] + bodies.flatMap { [UInt8($0.count)] + $0 }
-    }
-
-    private func module(_ sections: [(UInt8, [UInt8])]) throws -> WebAssemblyValidatedModule {
-        var bytes: [UInt8] = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
-        for (id, payload) in sections { bytes += [id, UInt8(payload.count)] + payload }
-        return try WebAssemblyModule(bytes: bytes).validate()
+        try wasmTestModule([
+            (1, [1] + signature), (3, [1, 0]), (7, [1, 1, 102, 0, 0]), (10, wasmCode([body])),
+        ])
     }
 }
