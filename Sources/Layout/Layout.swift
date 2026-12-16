@@ -748,8 +748,8 @@ final class Engine {
             preferred = max(0, ratio.width(forHeight: height) - box.extras.width)
         } else if let control = box.select {
             preferred = control.widestLabel
-        } else if let diameter = box.radioDiameter {
-            preferred = diameter
+        } else if let size = box.nativeControlSize {
+            preferred = size.width
         } else if let size = box.naturalSize {
             preferred = size.width
         } else if let iframeViewportSize = box.iframeViewportSize {
@@ -777,7 +777,7 @@ final class Engine {
         prepare(box, width: width)
         if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
         if box.node.tag == "#text" { return minimumTextWidth(box) }
-        if box.isReplaced || box.isTable || box.display.contains("flex") {
+        if box.isReplaced || box.isTable || box.display.contains("flex") || box.usesNativeRange {
             return intrinsic(box, width: width, percentagesAreAuto: true, maxContent: true)
         }
         let available = max(0, width - box.extras.width)
@@ -811,15 +811,16 @@ final class Engine {
         let preferred = box["width"] == "max-content" ? intrinsic(box, width: width, maxContent: true) : nil
         let shrinkToFit =
             box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
-            || box.select != nil || box.node.tag == "img"
+            || box.select != nil || box.node.tag == "img" || box.usesNativeRange
         let ratio = box.preferredRatio
         let specifiedHeight =
             forcedHeight ?? box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
         let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
         let specifiedWidth = forcedWidth ?? preferred ?? box.dimension("width", width)
+        let useIntrinsicWidth = box.canvasSize != nil || box.usesNativeRange
         var outer =
             specifiedWidth ?? transferredWidth
-            ?? (shrinkToFit ? intrinsic(box, width: available, maxContent: box.canvasSize != nil) : available)
+            ?? (shrinkToFit ? intrinsic(box, width: available, maxContent: useIntrinsicWidth) : available)
         if forcedWidth == nil {
             outer = max(
                 box.dimension("min-width", width) ?? 0,
@@ -844,8 +845,8 @@ final class Engine {
             natural = inline([(box, nil)], in: box, y: 0, width: w)
         } else if box.isReplaced {
             natural = h ?? box.iframeViewportSize?.height ?? box.canvasSize?.height ?? 0
-        } else if let diameter = box.radioDiameter {
-            natural = diameter
+        } else if let size = box.nativeControlSize {
+            natural = size.height
         } else if box.display.contains("grid") {
             natural = grid(box, width: w, height: h)
         } else if box.display.contains("flex") {

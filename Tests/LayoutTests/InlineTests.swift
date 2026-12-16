@@ -63,6 +63,31 @@ struct InlineTests {
         #expect(frames.map(\.minX) == [5, 26, 34])
     }
 
+    @Test func rangeControlReservesAnIndependentDefaultWidthAndHeight() {
+        let document = HTMLParser.parse(
+            """
+            <input type=range>
+            <input type=range style='display:inline; width:73px'>
+            <input type=range style='height:31px'>
+            <input type=range style='appearance:none; width:64px; height:11px'>
+            """
+        )
+        let result = LayoutEngine.render(
+            document,
+            css: "body { margin: 0 } input { margin: 0 }",
+            viewport: CGSize(width: 500, height: 100)
+        )
+        let sizes = document.descendants.filter { $0.tag == "input" }.compactMap {
+            result.frames[ObjectIdentifier($0)]?.size
+        }
+        #expect(
+            sizes == [
+                CGSize(width: 129, height: 16), CGSize(width: 73, height: 16), CGSize(width: 129, height: 31),
+                CGSize(width: 64, height: 11),
+            ]
+        )
+    }
+
     @Test(arguments: [100, 131])
     func centerAlignmentYieldsToAuthorStyles(width: Int) throws {
         let line = render("<center>AA</center><center style='text-align:right'>AA</center>", width: width)
