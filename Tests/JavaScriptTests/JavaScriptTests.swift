@@ -100,6 +100,18 @@ struct JavaScriptTests {
         try limited.evaluate("result.catch(() => { caught = true; })")
         try limited.performMicrotaskCheckpoint()
         #expect(try limited.evaluate("caught").description == "false")
+        try limited.evaluate(
+            """
+            async function consume() {
+                for (const item of "a" + "b".repeat(128)) {
+                    if (item === "a") await item;
+                }
+            }
+            consume().catch(() => { caught = true; });
+            """
+        )
+        #expect(try limited.performMicrotaskCheckpoint().uncaughtErrors == [limit])
+        #expect(try limited.evaluate("caught").description == "false")
         #expect(throws: JSError.self) { try limited.evaluate("while (true) { }") }
         #expect(throws: JSError.self) {
             try limited.evaluate("function recurse() { return recurse(); } recurse()")

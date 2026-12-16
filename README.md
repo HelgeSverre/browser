@@ -8,6 +8,7 @@ A macOS browser written from scratch in Swift, with its own HTML, CSS, JavaScrip
 ![Swift 6.2](https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white)
 ![macOS 15 or later](https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey?logo=apple)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
+[![MIT licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="agent/design/screenshots/shell-dark.png">
@@ -153,7 +154,7 @@ Whole-site captures, screenshots and assets stay outside Git. With the local inp
 
 ## Roadmap
 
-Follow the [project board](https://github.com/users/HelgeSverre/projects/3) and [issues](https://github.com/HelgeSverre/browser/issues).
+Follow the [project board](https://github.com/users/HelgeSverre/projects/3) and [issues](https://github.com/HelgeSverre/browser/issues). Contributions are closed for now; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 1. [helgesver.re](https://github.com/HelgeSverre/browser/milestone/1) — zero changed RGBA pixels against Chrome for the pinned static homepage, plus live and responsive checks.
 2. [crescat.io](https://github.com/HelgeSverre/browser/milestone/4) — responsive landing page, media and navigation.
@@ -165,3 +166,7 @@ Follow the [project board](https://github.com/users/HelgeSverre/projects/3) and 
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md) first. It covers the project board, keeping the engine independent of test sites and how regression tests are written. The [board commands](agent/board.md), [engineering notes](agent/README.md) and [research](agent/research) have the detail.
+
+## License
+
+[MIT](LICENSE). Vendored specifications, test suites and fonts under [agent/specs](agent/specs) and [agent/fixtures/acid](agent/fixtures/acid) keep their own licenses, recorded next to them.

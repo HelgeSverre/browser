@@ -24,6 +24,8 @@ extension Engine {
             in: box,
             items: items,
             basis: width,
+            available: width,
+            gap: columnGap,
             minimum: areas.values.map { $0.columns.upperBound }.max() ?? 0
         )
         var rowAxis = gridAxis(
@@ -31,6 +33,8 @@ extension Engine {
             in: box,
             items: items,
             basis: height ?? width,
+            available: height,
+            gap: rowGap,
             minimum: areas.values.map { $0.rows.upperBound }.max() ?? 0
         )
         let placements = gridPlacements(
@@ -40,8 +44,14 @@ extension Engine {
             areas: areas,
             flow: box["grid-auto-flow"]
         )
+        columnAxis.collapseEmptyTracks(placements, span: \.columns)
+        rowAxis.collapseEmptyTracks(placements, span: \.rows)
         let columns = columnAxis.tracks
         let rows = rowAxis.tracks
+        let columnCount = columnAxis.visibleTrackCount
+        let rowCount = rowAxis.visibleTrackCount
+        let columnGutters = columnGap * Double(max(0, columnCount - 1))
+        let rowGutters = rowGap * Double(max(0, rowCount - 1))
 
         // Resolve fixed bases before querying intrinsic widths. An intrinsic pass
         // gives automatic tracks their min-content-ish base. The full spec has a
@@ -64,11 +74,11 @@ extension Engine {
         }
         // A finite max track such as `minmax(15rem, 20rem)` grows through its
         // growth limit before free space is handed to flexible `fr` tracks.
-        gridMaximizeFinite(&columnSizes, tracks: columns, available: width, gap: columnGap)
-        gridMaximizeFinite(&rowSizes, tracks: rows, available: height ?? 0, gap: rowGap)
-        gridExpandFlexible(&columnSizes, tracks: columns, available: width, gap: columnGap)
+        gridMaximizeFinite(&columnSizes, tracks: columns, available: width, gutters: columnGutters)
+        gridMaximizeFinite(&rowSizes, tracks: rows, available: height ?? 0, gutters: rowGutters)
+        gridExpandFlexible(&columnSizes, tracks: columns, available: width, gutters: columnGutters)
         if gridUsesStretchContent(box["justify-content"]) {
-            gridStretchAutomatic(&columnSizes, tracks: columns, available: width, gap: columnGap)
+            gridStretchAutomatic(&columnSizes, tracks: columns, available: width, gutters: columnGutters)
         }
 
         // Lay out at the final column widths before resolving auto rows. This is
@@ -86,33 +96,32 @@ extension Engine {
                 rowSizes[row] = max(rowSizes[row], Double(item.frame.height) + item.margin.vertical)
             }
         }
-        gridExpandFlexible(&rowSizes, tracks: rows, available: height ?? 0, gap: rowGap)
+        gridExpandFlexible(&rowSizes, tracks: rows, available: height ?? 0, gutters: rowGutters)
         if let height, gridUsesStretchContent(box["align-content"]) {
-            gridStretchAutomatic(&rowSizes, tracks: rows, available: height, gap: rowGap)
+            gridStretchAutomatic(&rowSizes, tracks: rows, available: height, gutters: rowGutters)
         }
 
-        let contentWidth = trackTotal(columnSizes, gap: columnGap)
-        let contentHeight = trackTotal(rowSizes, gap: rowGap)
+        let contentWidth = columnSizes.reduce(columnGutters, +)
+        let contentHeight = rowSizes.reduce(rowGutters, +)
         let columnOrigin = Self.distributeContent(
             box["justify-content"],
             free: max(0, width - contentWidth),
-            count: columnSizes.count,
+            count: columnCount,
             baseGap: columnGap
         )
         let rowOrigin = Self.distributeContent(
             box["align-content"],
             free: max(0, (height ?? contentHeight) - contentHeight),
-            count: rowSizes.count,
+            count: rowCount,
             baseGap: rowGap
         )
 
+        let columnStarts = gridStarts(columnSizes, tracks: columns, gap: columnOrigin.gap)
+        let rowStarts = gridStarts(rowSizes, tracks: rows, gap: rowOrigin.gap)
         for (index, item) in items.enumerated() {
             let placement = placements[index]
-            let x =
-                columnOrigin.start
-                + gridBefore(placement.columns.lowerBound, sizes: columnSizes, gap: columnOrigin.gap)
-            let y =
-                rowOrigin.start + gridBefore(placement.rows.lowerBound, sizes: rowSizes, gap: rowOrigin.gap)
+            let x = columnOrigin.start + columnStarts[placement.columns.lowerBound]
+            let y = rowOrigin.start + rowStarts[placement.rows.lowerBound]
             let cellWidth = trackSpan(columnSizes, range: placement.columns, gap: columnOrigin.gap)
             let cellHeight = trackSpan(rowSizes, range: placement.rows, gap: rowOrigin.gap)
             let horizontal = gridSelf(item, axis: .column, container: box)
@@ -194,8 +203,31 @@ extension Engine {
     fileprivate struct GridTrackList {
         var tracks: [GridTrack]
         let implicit: GridTrack
+        let autoFit: Range<Int>?
         let offset: Int
         let placements: [GridAxisPlacement]
+
+        var visibleTrackCount: Int { autoFit == nil ? tracks.count : tracks.count { $0 != .collapsed } }
+
+        mutating func collapseEmptyTracks(
+            _ placements: [GridPlacement],
+            span: KeyPath<GridPlacement, Range<Int>>
+        ) {
+            guard let autoFit else { return }
+            // Each occupied span opens and closes a run along this axis.
+            var boundaries = [Int](repeating: 0, count: autoFit.count + 1)
+            for placement in placements {
+                let overlap = placement[keyPath: span].clamped(to: autoFit)
+                guard !overlap.isEmpty else { continue }
+                boundaries[overlap.lowerBound - autoFit.lowerBound] += 1
+                boundaries[overlap.upperBound - autoFit.lowerBound] -= 1
+            }
+            var occupied = 0
+            for (index, track) in autoFit.enumerated() {
+                occupied += boundaries[index]
+                if occupied == 0 { tracks[track] = .collapsed }
+            }
+        }
 
         func shifted(_ range: Range<Int>) -> Range<Int> {
             let start = min(Engine.gridTrackLimit - 1, max(0, range.lowerBound + offset))
@@ -213,9 +245,17 @@ extension Engine {
         case flex(Double)
         case minmax(GridTrack, GridTrack)
         case fit(Double)
+        case collapsed
         case auto
         case minContent
         case maxContent
+
+        var flexFactor: Double? {
+            switch self {
+            case .flex(let factor), .minmax(_, .flex(let factor)): return factor
+            default: return nil
+            }
+        }
 
         var isIntrinsic: Bool {
             switch self {
@@ -239,36 +279,100 @@ extension Engine {
         return box.length(token, basis) ?? 0
     }
 
-    fileprivate func gridTracks(_ template: String, basis: Double, fontSize: Double, depth: Int = 0)
-        -> [GridTrack]
-    {
-        guard !template.isEmpty, template != "none", depth < Self.gridNestingLimit else { return [] }
-        let tokens = gridTrackTokens(template)
-        var result: [GridTrack] = []
-        for token in tokens where !token.hasPrefix("[") {
+    fileprivate func gridTracks(
+        _ template: String,
+        basis: Double,
+        available: Double?,
+        gap: Double,
+        fontSize: Double,
+        depth: Int = 0
+    ) -> (tracks: [GridTrack], autoFit: Range<Int>?) {
+        guard !template.isEmpty, template != "none", depth < Self.gridNestingLimit else { return ([], nil) }
+        var tracks: [GridTrack] = []
+        var autoRepeat: (range: Range<Int>, fit: Bool)?
+        for token in gridTrackTokens(template) where !token.hasPrefix("[") {
             if token.hasPrefix("repeat(") && token.hasSuffix(")") {
-                let inside = String(token.dropFirst(7).dropLast())
-                let pieces = gridCommaParts(inside)
+                let pieces = gridCommaParts(String(token.dropFirst(7).dropLast()))
                 guard pieces.count == 2 else { continue }
-                let repeated = gridTracks(pieces[1], basis: basis, fontSize: fontSize, depth: depth + 1)
-                guard !repeated.isEmpty else { continue }
-                let times: Int
-                if pieces[0] == "auto-fill" || pieces[0] == "auto-fit" {
-                    let lower = max(1, repeated.reduce(0) { $0 + gridMinimum($1, basis: basis) })
-                    times = Int(min(Double(Self.gridTrackLimit), max(1, basis / lower)))
-                } else {
-                    times = min(Self.gridTrackLimit, max(0, Int(pieces[0]) ?? 0))
-                }
+                let group = gridTracks(
+                    pieces[1],
+                    basis: basis,
+                    available: available,
+                    gap: gap,
+                    fontSize: fontSize,
+                    depth: depth + 1
+                ).tracks
+                guard !group.isEmpty else { continue }
+                let start = tracks.count
+                let automatic = pieces[0] == "auto-fill" || pieces[0] == "auto-fit"
+                let times = automatic ? 1 : min(Self.gridTrackLimit, max(0, Int(pieces[0]) ?? 0))
                 for _ in 0..<times {
-                    guard result.count < Self.gridTrackLimit else { break }
-                    result.append(contentsOf: repeated.prefix(Self.gridTrackLimit - result.count))
+                    guard tracks.count < Self.gridTrackLimit else { break }
+                    tracks.append(contentsOf: group.prefix(Self.gridTrackLimit - tracks.count))
+                }
+                if automatic, autoRepeat == nil {
+                    autoRepeat = (start..<tracks.count, pieces[0] == "auto-fit")
                 }
             } else {
-                result.append(gridTrack(token, basis: basis, fontSize: fontSize))
+                tracks.append(gridTrack(token, basis: basis, fontSize: fontSize))
             }
-            if result.count >= Self.gridTrackLimit { break }
+            if tracks.count >= Self.gridTrackLimit { break }
         }
-        return result
+        guard let autoRepeat else { return (tracks, nil) }
+
+        let group = Array(tracks[autoRepeat.range])
+        let maxExtra = (Self.gridTrackLimit - tracks.count) / group.count
+        var surrounding = tracks
+        surrounding.removeSubrange(autoRepeat.range)
+        let times = gridAutoRepeatCount(
+            group,
+            surrounding: surrounding,
+            available: available,
+            gap: gap,
+            limit: maxExtra + 1
+        )
+        let end = autoRepeat.range.upperBound
+        let extra = (1..<times).flatMap { _ in group }
+        tracks.insert(contentsOf: extra, at: end)
+        let fit = autoRepeat.fit ? autoRepeat.range.lowerBound..<(end + extra.count) : nil
+        return (tracks, fit)
+    }
+
+    private func gridAutoRepeatCount(
+        _ group: [GridTrack],
+        surrounding: [GridTrack],
+        available: Double?,
+        gap: Double,
+        limit: Int
+    ) -> Int {
+        guard let available, available.isFinite, gap.isFinite, limit > 1 else { return 1 }
+        var stride = gap * Double(group.count)
+        for track in group {
+            guard let size = gridRepeatSize(track, basis: available), size.isFinite else { return 1 }
+            stride += max(1, size)
+        }
+        var occupied = gap * Double(surrounding.count)
+        for track in surrounding {
+            guard let size = gridRepeatSize(track, basis: available), size.isFinite else { return 1 }
+            occupied += size
+        }
+        // Each stride includes a trailing gutter; the whole track list has one fewer gutter.
+        let count = (available - occupied + gap) / stride
+        guard count >= 1 else { return 1 }
+        return Int(min(Double(limit), count.rounded(.down)))
+    }
+
+    private func gridRepeatSize(_ track: GridTrack, basis: Double) -> Double? {
+        switch track {
+        case .fixed, .percentage:
+            return gridMinimum(track, basis: basis)
+        case .minmax(let minimum, let maximum):
+            let lower = gridRepeatSize(minimum, basis: basis)
+            guard let upper = gridRepeatSize(maximum, basis: basis) else { return lower }
+            return max(lower ?? 0, upper)
+        default:
+            return nil
+        }
     }
 
     fileprivate func gridTrack(_ token: String, basis: Double, fontSize: Double) -> GridTrack {
@@ -312,23 +416,28 @@ extension Engine {
         _ sizes: inout [Double],
         tracks: [GridTrack],
         available: Double,
-        gap: Double
+        gutters: Double
     ) {
-        guard available > 0 else { return }
-        let used = trackTotal(sizes, gap: gap)
+        let used = sizes.reduce(gutters, +)
         guard used < available else { return }
-        let flexible = tracks.enumerated().compactMap { index, track -> (Int, Double)? in
-            switch track {
-            case .flex(let value): return (index, value)
-            case .minmax(_, let maximum):
-                if case .flex(let value) = maximum { return (index, value) }
-                return nil
-            default: return nil
-            }
+        let flexible = tracks.enumerated().compactMap { index, track -> (index: Int, factor: Double)? in
+            guard let factor = track.flexFactor, factor > 0, factor.isFinite else { return nil }
+            return (index, factor)
         }
-        let total = flexible.reduce(0) { $0 + $1.1 }
-        guard total > 0 else { return }
-        let unit = (available - used) / total
+        guard !flexible.isEmpty else { return }
+
+        // A flexible track's base is a floor for its share, not an additional cost.
+        var space = available - used + flexible.reduce(0) { $0 + sizes[$1.index] }
+        var factors = flexible.reduce(0) { $0 + $1.factor }
+        // Freeze the tracks with the largest minimum per fraction first. Each
+        // freeze can only reduce the unit for the remaining tracks.
+        for track in flexible.sorted(by: { sizes[$0.index] / $0.factor > sizes[$1.index] / $1.factor }) {
+            let hypothetical = space / max(1, factors)
+            guard hypothetical * track.factor < sizes[track.index] else { break }
+            space -= sizes[track.index]
+            factors -= track.factor
+        }
+        let unit = space / max(1, factors)
         for (index, factor) in flexible { sizes[index] = max(sizes[index], unit * factor) }
     }
 
@@ -341,10 +450,10 @@ extension Engine {
         _ sizes: inout [Double],
         tracks: [GridTrack],
         available: Double,
-        gap: Double
+        gutters: Double
     ) {
         guard available > 0 else { return }
-        let free = available - trackTotal(sizes, gap: gap)
+        let free = available - sizes.reduce(gutters, +)
         guard free > 0 else { return }
         let automatic = tracks.enumerated().compactMap { index, track in track == .auto ? index : nil }
         guard !automatic.isEmpty else { return }
@@ -356,10 +465,10 @@ extension Engine {
         _ sizes: inout [Double],
         tracks: [GridTrack],
         available: Double,
-        gap: Double
+        gutters: Double
     ) {
         guard available > 0 else { return }
-        var free = max(0, available - trackTotal(sizes, gap: gap))
+        var free = max(0, available - sizes.reduce(gutters, +))
         var candidates = tracks.enumerated().compactMap { index, track -> (Int, Double)? in
             guard let limit = gridMaximum(track, basis: available), index < sizes.count, limit > sizes[index]
             else { return nil }
@@ -395,17 +504,22 @@ extension Engine {
         in container: Box,
         items: [Box],
         basis: Double,
+        available: Double?,
+        gap: Double,
         minimum: Int
     ) -> GridTrackList {
         let name = axis == .column ? "column" : "row"
         let auto = container["grid-auto-\(name)s"]
         let implicit = gridTrack(auto.isEmpty ? "auto" : auto, basis: basis, fontSize: container.fontSize)
-        var tracks = gridTracks(
+        let template = gridTracks(
             container["grid-template-\(name)s"],
             basis: basis,
+            available: available,
+            gap: gap,
             fontSize: container.fontSize
         )
-        while tracks.count < minimum { tracks.append(implicit) }
+        var tracks = template.tracks
+        while tracks.count < min(minimum, Self.gridTrackLimit) { tracks.append(implicit) }
 
         // Resolve all lines against the explicit grid before growing it in either direction.
         let property = "grid-\(name)"
@@ -426,7 +540,13 @@ extension Engine {
         let offset = min(Self.gridTrackLimit - tracks.count, max(0, -first))
         if offset > 0 { tracks.insert(contentsOf: repeatElement(implicit, count: offset), at: 0) }
         if tracks.isEmpty { tracks.append(implicit) }
-        return GridTrackList(tracks: tracks, implicit: implicit, offset: offset, placements: placements)
+        return GridTrackList(
+            tracks: tracks,
+            implicit: implicit,
+            autoFit: template.autoFit.map { ($0.lowerBound + offset)..<($0.upperBound + offset) },
+            offset: offset,
+            placements: placements
+        )
     }
 
     fileprivate func gridPlacements(
@@ -634,9 +754,16 @@ extension Engine {
         }
     }
 
-    fileprivate func gridBefore(_ index: Int, sizes: [Double], gap: Double) -> Double {
-        guard index > 0 else { return 0 }
-        return sizes.prefix(index).reduce(0, +) + gap * Double(index)
+    private func gridStarts(_ sizes: [Double], tracks: [GridTrack], gap: Double) -> [Double] {
+        var end = 0.0
+        var gutter = 0.0
+        return zip(sizes, tracks).map { size, track in
+            guard track != .collapsed else { return end }
+            let start = end + gutter
+            end = start + size
+            gutter = gap
+            return start
+        }
     }
 
     fileprivate func gridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {

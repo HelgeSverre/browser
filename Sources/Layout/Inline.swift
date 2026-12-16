@@ -742,20 +742,41 @@ private struct InlineLineAccumulator {
 
     private func appendTextDecorations(for box: Box, x: Double, baseline: Double, width: Double) {
         let declaration = (box["text-decoration"] + " " + box["text-decoration-line"]).lowercased()
-        guard !declaration.contains("none"), width > 0 else { return }
+        let underline = declaration.contains("underline")
+        let strike = declaration.contains("line-through")
+        guard width > 0, underline || strike, !declaration.contains("none") else { return }
         let color = parseColor(box["text-decoration-color"]) ?? box.color
-        let thickness = max(
-            1 / 64,
-            box.value("text-decoration-thickness", box.fontSize)
-                ?? Double(CTFontGetUnderlineThickness(box.font))
-        )
-        if declaration.contains("underline") {
-            let position = baseline - Double(CTFontGetUnderlinePosition(box.font))
+        // CSS Text Decoration §2.4 rounds strokes in device pixels. For auto,
+        // choose a tenth of an em, as in Blink's TextDecorationThickness.
+        let scale = engine.scale
+        let requested = box["text-decoration-thickness"]
+        let thicknessPixels: Double
+        if requested.lowercased() == "from-font", CTFontGetUnderlineThickness(box.font) > 0 {
+            thicknessPixels = (CTFontGetUnderlineThickness(box.font) * scale).rounded()
+        } else if let length = box.length(requested, box.fontSize), length >= 0 {
+            thicknessPixels = (length * scale).rounded()
+        } else {
+            thicknessPixels = box.fontSize * scale / 10
+        }
+        let thickness = max(1, thicknessPixels.rounded(.down)) / scale
+        if underline {
+            let offset = box.value("text-underline-offset", box.fontSize)
+            let gap = max(1, ceil(thicknessPixels / 2)) / scale
+            let distance: Double
+            switch box["text-underline-position"].lowercased() {
+            case "from-font":
+                distance = -CTFontGetUnderlinePosition(box.font) + (offset ?? 0)
+            case "under":
+                distance = box.fontMetrics.descent + (offset ?? gap)
+            default:
+                distance = offset ?? gap
+            }
+            let position = baseline + (distance * scale).rounded() / scale
             container.lines.append(
                 .fill(CGRect(x: x, y: position, width: width, height: thickness), color, radius: 0)
             )
         }
-        if declaration.contains("line-through") {
+        if strike {
             let position = baseline - Double(CTFontGetXHeight(box.font)) * 0.35
             container.lines.append(
                 .fill(CGRect(x: x, y: position, width: width, height: thickness), color, radius: 0)
