@@ -365,7 +365,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/class/method-static/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
 | `language/expressions/class/method/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
 | `language/expressions/class/method/forbidden-ext/b2` | 3 | 3 | 0 | 0 |
-| `language/expressions/class/subclass-builtins` | 36 | 36 | 34 | 2 |
+| `language/expressions/class/subclass-builtins` | 36 | 38 | 32 | 2 |
 | `language/expressions/coalesce` | 24 | 44 | 2 | 0 |
 | `language/expressions/comma` | 6 | 10 | 1 | 0 |
 | `language/expressions/compound-assignment` | 455 | 788 | 0 | 0 |
@@ -492,7 +492,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/name-binding` | 6 | 12 | 0 | 0 |
 | `language/statements/class/strict-mode` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass` | 39 | 66 | 9 | 2 |
-| `language/statements/class/subclass-builtins` | 36 | 36 | 34 | 2 |
+| `language/statements/class/subclass-builtins` | 36 | 38 | 32 | 2 |
 | `language/statements/class/subclass/builtin-objects/Array` | 5 | 10 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/ArrayBuffer` | 2 | 0 | 0 | 4 |
 | `language/statements/class/subclass/builtin-objects/Boolean` | 2 | 4 | 0 | 0 |
@@ -505,7 +505,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/subclass/builtin-objects/NativeError` | 18 | 36 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Number` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Object` | 4 | 8 | 0 | 0 |
-| `language/statements/class/subclass/builtin-objects/Promise` | 2 | 0 | 0 | 4 |
+| `language/statements/class/subclass/builtin-objects/Promise` | 2 | 4 | 0 | 0 |
 | `language/statements/class/subclass/builtin-objects/Proxy` | 1 | 0 | 0 | 2 |
 | `language/statements/class/subclass/builtin-objects/RegExp` | 3 | 0 | 0 | 6 |
 | `language/statements/class/subclass/builtin-objects/Set` | 2 | 4 | 0 | 0 |
@@ -560,7 +560,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 84 | 0 | 50 |
-| **Total** | 22363 | 28175 | 13719 | 806 |
+| **Total** | 22363 | 28183 | 13715 | 802 |
 
 ## Skipped
 
@@ -594,7 +594,6 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: Float16Array | 10 |
 | feature: for-of | 8 |
 | feature: AggregateError | 4 |
-| feature: Promise | 4 |
 | feature: SharedArrayBuffer | 4 |
 | feature: WeakRef | 4 |
 | feature: __proto__ | 2 |
@@ -608,7 +607,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | unsupported-syntax | 513 |
 | harness | 80 |
 | limit | 64 |
-| exception: ReferenceError | 53 |
+| exception: ReferenceError | 49 |
 | syntax-error | 40 |
 | assertion | 36 |
 | exception: SyntaxError | 16 |

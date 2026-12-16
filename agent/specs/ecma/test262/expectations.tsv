@@ -726,10 +726,6 @@ language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-sub
 language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	strict	unsupported-syntax
 language/statements/class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js	sloppy	unsupported-syntax
 language/statements/class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js	strict	unsupported-syntax
-language/statements/class/subclass/builtin-objects/Promise/regular-subclassing.js	sloppy	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Promise/regular-subclassing.js	strict	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Promise/super-must-be-called.js	sloppy	exception: ReferenceError
-language/statements/class/subclass/builtin-objects/Promise/super-must-be-called.js	strict	exception: ReferenceError
 language/statements/class/subclass/builtin-objects/Proxy/no-prototype-throws.js	sloppy	assertion
 language/statements/class/subclass/builtin-objects/Proxy/no-prototype-throws.js	strict	assertion
 language/statements/class/subclass/builtin-objects/RegExp/lastIndex.js	sloppy	exception: ReferenceError

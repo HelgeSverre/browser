@@ -287,7 +287,10 @@ struct JavaScriptTests {
         _ = try context.evaluate(
             """
             var trace = [];
-            new Promise(resolve => resolve({ then(resolve, reject) { resolve('thenable'); reject('late'); } }))
+            new Promise(resolve => resolve({ then(resolve, reject) {
+                resolve({ then(resolve) { resolve('thenable'); } });
+                reject('late');
+            } }))
                 .then(value => { trace.push(value); return value + '!'; })
                 .finally(() => trace.push('finally'))
                 .then(value => trace.push(value));
@@ -356,5 +359,37 @@ struct JavaScriptTests {
         try context.enqueueMicrotask(succeeding)
         #expect(try context.performMicrotaskCheckpoint().jobsRun == 2)
         #expect(nested == JSJobCheckpoint(jobsRun: 0, pendingJobs: 1, uncaughtErrors: [], reachedJobLimit: false))
+
+        let fanout = JSContext(limits: .init(maximumSteps: 10_000, maximumQueuedJobs: 2, maximumJobsPerCheckpoint: 10))
+        var repeating: JSCallback?
+        fanout.setHostFunction("enqueueTwice") { _ in
+            let callback = try #require(repeating)
+            try fanout.enqueueMicrotask(callback)
+            try fanout.enqueueMicrotask(callback)
+            return .undefined
+        }
+        repeating = try fanout.callback(
+            from: fanout.evaluate("function repeat() { enqueueTwice(); } repeat"))
+        try fanout.enqueueMicrotask(try #require(repeating))
+        let overflow = try fanout.performMicrotaskCheckpoint()
+        #expect(overflow.uncaughtErrors == [.budgetExceeded("maximumQueuedJobs reached")])
+        #expect(overflow.pendingJobs == 2)
+    }
+
+    @Test("invalidating a context discards queued callbacks before releasing its realm")
+    func invalidatedContextDiscardsQueuedJobs() throws {
+        let context = JSContext()
+        weak var payload: JSObject?
+        do {
+            let object = JSObject()
+            payload = object
+            context.setGlobal("payload", value: .object(object))
+            let callback = try context.callback(
+                from: context.evaluate("function retainPayload() { return payload; } retainPayload"))
+            try context.enqueueMicrotask(callback)
+        }
+        context.invalidate()
+        #expect(payload == nil)
+        #expect(throws: JSError.self) { try context.performMicrotaskCheckpoint() }
     }
 }
