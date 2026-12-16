@@ -245,7 +245,8 @@ public final class Page {
         source: NavigationSource = .direct,
         session: BrowserSession = BrowserSession(),
         scripting: Bool = true,
-        viewportWidth: Double = 0
+        viewportWidth: Double = 0,
+        networkLog: NetworkLog? = nil
     ) async throws -> sending Page {
         var target = url
         var navigationSource = source
@@ -257,7 +258,8 @@ public final class Page {
                 source: navigationSource,
                 session: session,
                 scripting: scripting,
-                viewportWidth: viewportWidth
+                viewportWidth: viewportWidth,
+                navigation: networkLog?.navigate()
             )
             try Task.checkCancellation()
             switch page.navigation {
@@ -284,13 +286,29 @@ public final class Page {
         source: NavigationSource,
         session: BrowserSession,
         scripting: Bool,
-        viewportWidth: Double
+        viewportWidth: Double,
+        navigation: NetworkLog.Navigation?
     ) async throws -> sending Page {
+        let network = DocumentNetwork(navigation: navigation)
+        let initiator: URL? = if case .initiatedBy(let origin) = source { origin } else { nil }
+        let inspector = network.source(.document, from: initiator)
         let response: Response
         if url.isFileURL {
-            response = Response(data: try Data(contentsOf: url), url: url, status: 200, mimeType: "text/html")
+            let hop = inspector.begin(url)
+            do {
+                response = Response(
+                    data: try Data(contentsOf: url),
+                    url: url,
+                    status: 200,
+                    mimeType: "text/html"
+                )
+                hop.finish(response)
+            } catch {
+                hop.fail(error)
+                throw error
+            }
         } else {
-            response = try await session.navigate(to: url, source: source)
+            response = try await session.navigate(to: url, source: source, inspector: inspector)
         }
         try Task.checkCancellation()
         guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
@@ -306,7 +324,8 @@ public final class Page {
             scripting: scripting,
             policyHeaders: response.headerValues(for: "Content-Security-Policy"),
             referrerHeaders: response.headerValues(for: "Referrer-Policy"),
-            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first
+            embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
+            network: network
         )
         return page
     }
@@ -317,13 +336,34 @@ public final class Page {
         policyHeaders: [String] = [],
         referrerHeaders: [String] = [],
         embedderPolicy: String? = nil,
+        networkLog: NetworkLog? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    ) async throws {
+        try await prepare(
+            session: session,
+            scripting: scripting,
+            policyHeaders: policyHeaders,
+            referrerHeaders: referrerHeaders,
+            embedderPolicy: embedderPolicy,
+            network: DocumentNetwork(navigation: networkLog?.navigate()),
+            now: now
+        )
+    }
+
+    func prepare(
+        session: BrowserSession,
+        scripting: Bool,
+        policyHeaders: [String],
+        referrerHeaders: [String],
+        embedderPolicy: String?,
+        network: DocumentNetwork,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
-        console = PageConsole()
+        console = network.console
         permitsScripting = scriptingEnabled && scripting
         frameClock = now
-        var resources = Resources(base: url, session: session)
+        var resources = Resources(base: url, session: session, network: network)
         let elements = document.descendants
         // A fresh console must see warnings even when preparing the same DOM again.
         parsedAuthorSheets.removeAll()
@@ -338,13 +378,16 @@ public final class Page {
                 DocumentStyleSheets.isStyleSheet(node) ? node["href"] : nil
             }
         )
-        let fetched = try await resources.fetch(sheets).filter { Self.supportsStyleSheet($0.value) }
+        let fetched = try await resources.fetch(sheets, kind: { _ in .styleSheet }).filter {
+            Self.supportsStyleSheet($0.value)
+        }
         if fetched.count != sheets.count { record(.resourceLoadFailure) }
         var policy = ScriptPolicy(
             documentURL: url,
             headerValues: policyHeaders,
             embedderPolicy: embedderPolicy
         )
+        policy.network = network
         if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }
         let bridge = needsScripts ? try installScripts(policy: policy) : nil
         var deferred: [(DocumentScript, ScriptPolicy)] = []
@@ -425,6 +468,7 @@ public final class Page {
             }
         }
         try await runTask(using: bridge, session: session) {
+            if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markDOMContentLoaded() }
             try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
         }
         // Frame load events are observable by the embedding document and must
@@ -436,6 +480,7 @@ public final class Page {
         try await runTask(using: bridge, session: session) {
             bridge?.readyState = .complete
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
+            if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markLoad() }
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
         }
         startFrameNavigations(using: session)
@@ -701,7 +746,7 @@ public final class Page {
         let (cssImages, faces) = styleSheet.referencedResources(in: nodes)
         let sources = cssImages.union(nodes.compactMap(\.imageSource))
         let requested = sources.union(faces.map(\.source))
-        let files = try await resources.fetch(requested)
+        let files = try await resources.fetch(requested) { sources.contains($0) ? .image : .font }
         if files.count != requested.count { record(.resourceLoadFailure) }
         loadedFonts = faces.compactMap { rule in
             guard let file = files[rule.source] else { return nil }
@@ -795,10 +840,6 @@ public final class Page {
         let sourceName: String
         switch script.source {
         case .external(let path):
-            guard !script.requiresIntegrityCheck else {
-                record(.scriptPolicyRejected)
-                return
-            }
             do {
                 let response = try await resources.script(path, kind: script.kind, policy: policy)
                 source = String(decoding: response.data, as: UTF8.self)
@@ -841,6 +882,12 @@ public final class Page {
     ) async throws {
         let moduleLoader = bridge.modules
         guard !script.requiresIntegrityCheck else {
+            if case .external(let path) = script.source,
+                let target = URL(string: path, relativeTo: url)?.absoluteURL
+            {
+                policy.network?.source(.script, from: url, policy: "Subresource integrity")
+                    .begin(target).fail(BrowserSessionError.policyRejected)
+            }
             record(.scriptPolicyRejected)
             return
         }
