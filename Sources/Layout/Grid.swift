@@ -42,8 +42,10 @@ extension Engine {
         // multi-phase spanning distribution algorithm. Equal distribution across
         // eligible tracks is a stable approximation until intrinsic contribution
         // categories are represented separately in Box.
-        var columnSizes = gridBaseSizes(columns, basis: width, gap: columnGap)
-        var rowSizes = gridBaseSizes(rows, basis: height ?? 0, gap: rowGap)
+        // Percentage minima resolve against the content box, even inside minmax().
+        // Gutters only enter the calculation when we distribute remaining space.
+        var columnSizes = columns.map { gridMinimum($0, basis: width) }
+        var rowSizes = rows.map { gridMinimum($0, basis: height ?? 0) }
         for (index, item) in items.enumerated() {
             let placement = placements[index]
             let span = placement.columns.count
@@ -297,18 +299,6 @@ extension Engine {
         case .fit(let value): return value
         case .minmax(let minimum, _): return gridMinimum(minimum, basis: basis)
         default: return 0
-        }
-    }
-
-    fileprivate func gridBaseSizes(_ tracks: [GridTrack], basis: Double, gap: Double) -> [Double] {
-        let usable = max(0, basis - gap * Double(max(0, tracks.count - 1)))
-        return tracks.map { track in
-            switch track {
-            // Percentages resolve against the grid container's content box.
-            // Gaps are added afterward and can make the grid overflow.
-            case .percentage(let percent): return basis * percent
-            default: return gridMinimum(track, basis: usable)
-            }
         }
     }
 

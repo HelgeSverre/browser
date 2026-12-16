@@ -30,13 +30,17 @@ struct GridTests {
         #expect(second.frame.width == 200)
     }
 
-    @Test("percentage tracks resolve against the container before gaps", arguments: [200.0, 320.0])
-    func percentageTracksIncludeGaps(width: Double) {
+    @Test(
+        "percentage tracks resolve against the container before gaps",
+        arguments: [200.0, 320.0],
+        ["50%", "minmax(50%, 1fr)"]
+    )
+    func percentageTracksIncludeGaps(width: Double, column: String) {
         let engine = makeEngine()
         let grid = box(
             "div",
             style: [
-                "display": "grid", "grid-template-columns": "50% 50%", "column-gap": "10px",
+                "display": "grid", "grid-template-columns": "\(column) 50%", "column-gap": "10px",
             ],
             engine: engine
         )
