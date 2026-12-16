@@ -7,21 +7,23 @@ extension ScriptBridge {
     /// sheets and grouped rules are deliberately absent until their origin,
     /// resource policy, and CSSOM grouping interfaces can be represented.
     func installStyleSheets(on documentObject: JSObject) {
-        documentObject.defineAccessor(
-            "styleSheets",
-            getter: { [weak self] in
+        let list = makeRuleList(
+            count: { [weak self] in self?.authorSheets.current.inline.count ?? 0 },
+            item: { [weak self] index in
                 guard let self else { return .null }
-                let styles = document.descendants.filter { $0.tag == "style" }
-                return makeRuleList(styles.map(styleSheet(for:)))
+                return styleSheet(for: authorSheets.current.inline[index])
             }
         )
+        documentObject.defineAccessor("styleSheets", getter: { list })
     }
 
     func installStyleSheet(on object: JSObject, node: Node) {
         object.defineAccessor(
             "sheet",
             getter: { [weak self, weak node] in
-                guard let self, let node else { return .null }
+                guard let self, let node, authorSheets.current.inline.contains(where: { $0 === node }) else {
+                    return .null
+                }
                 return styleSheet(for: node)
             }
         )
@@ -29,13 +31,16 @@ extension ScriptBridge {
 
     private func styleSheet(for node: Node) -> JSValue {
         let identifier = ObjectIdentifier(node)
-        if let cached = styleSheetObjects[identifier] { return .object(cached) }
+        let source = node.textContent
+        if let cached = styleSheetObjects[identifier], cached.source == source {
+            return .object(cached.object)
+        }
 
         let object = JSObject()
-        styleSheetObjects[identifier] = object
-        let rules = StyleSheet.cssRules(in: node.textContent, viewportWidth: viewportWidth)
+        styleSheetObjects[identifier] = (source, object)
+        let rules = StyleSheet.cssRules(in: source, viewportWidth: viewportWidth)
         let ruleObjects = rules.map(makeStyleRule)
-        let list = makeRuleList(ruleObjects.map(JSValue.object))
+        let list = makeRuleList(count: { ruleObjects.count }, item: { .object(ruleObjects[$0]) })
         object.defineAccessor("cssRules", getter: { list })
         object.defineAccessor("rules", getter: { list })
         object.defineAccessor(
@@ -98,17 +103,23 @@ extension ScriptBridge {
         return object
     }
 
-    private func makeRuleList(_ entries: [JSValue]) -> JSValue {
+    private func makeRuleList(count: @escaping () -> Int, item: @escaping (Int) -> JSValue) -> JSValue {
         let list = JSObject()
-        list.defineAccessor("length", getter: { .number(Double(entries.count)) })
-        for (index, entry) in entries.enumerated() {
-            list.defineAccessor(String(index), getter: { entry })
-        }
+        list.defineAccessor("length", getter: { .number(Double(count())) })
+        list.defineLiveProperties(
+            keys: { (0..<count()).map(String.init) },
+            value: { key in
+                guard let index = Int(key), String(index) == key, (0..<count()).contains(index) else {
+                    return nil
+                }
+                return item(index)
+            }
+        )
         list.defineHostFunction("item") { [weak self] arguments in
             guard let value = arguments.first else { throw JSError.type("Missing index") }
             guard let self else { return .null }
             let index = Int(try context.int32(value))
-            return entries.indices.contains(index) ? entries[index] : .null
+            return (0..<count()).contains(index) ? item(index) : .null
         }
         return .object(list)
     }

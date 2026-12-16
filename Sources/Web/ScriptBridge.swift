@@ -15,6 +15,7 @@ final class ScriptBridge {
 
     let context = JSContext()
     let document: Node
+    let authorSheets: DocumentStyleSheets
     let timers: DocumentTimers
     let fetches = DocumentFetches()
     var policy: ScriptPolicy
@@ -25,7 +26,12 @@ final class ScriptBridge {
     private var continuation: JobContinuation?
     var cachedNames: [String: [Node]]?
     var needsLayout = false {
-        didSet { if needsLayout { cachedNames = nil } }
+        didSet {
+            if needsLayout {
+                cachedNames = nil
+                authorSheets.invalidate()
+            }
+        }
     }
     var titleChanged = false
     let windowTarget = DOMEventTarget()
@@ -43,7 +49,7 @@ final class ScriptBridge {
     )
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
-    var styleSheetObjects: [ObjectIdentifier: JSObject] = [:]
+    var styleSheetObjects: [ObjectIdentifier: (source: String, object: JSObject)] = [:]
     let location: DocumentLocation
     let focus: DocumentFocus
     var viewportWidth: Double
@@ -53,6 +59,7 @@ final class ScriptBridge {
 
     init(
         document: Node,
+        authorSheets: DocumentStyleSheets,
         url: URL,
         policy: ScriptPolicy,
         now: @escaping @Sendable () -> ContinuousClock.Instant,
@@ -63,6 +70,7 @@ final class ScriptBridge {
         self.policy = policy
         timers = DocumentTimers(now: now)
         self.document = document
+        self.authorSheets = authorSheets
         self.focus = focus
         self.viewportWidth = viewportWidth
         self.computedStyle = computedStyle

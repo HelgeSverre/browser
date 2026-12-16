@@ -18,20 +18,22 @@ public final class Page {
     private var scripts: ScriptBridge?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
-    public private(set) var styles = "" {
-        didSet { parsedSheet = nil }
-    }
-    private var parsedSheet: StyleSheet?
+    private let authorSheets: DocumentStyleSheets
+    public var styles: String { authorSheets.current.text }
+    private var parsedSheet: (source: String, sheet: StyleSheet)?
     package var viewportWidth: Double = 0
 
     private var styleSheet: StyleSheet {
-        if let parsedSheet { return parsedSheet.resized(to: viewportWidth) }
+        let source = styles
+        if let parsedSheet, parsedSheet.source == source {
+            return parsedSheet.sheet.resized(to: viewportWidth)
+        }
         let sheet = LayoutEngine.styleSheet(
-            css: styles,
+            css: source,
             scriptingEnabled: scriptingEnabled,
             viewportWidth: viewportWidth
         )
-        parsedSheet = sheet
+        parsedSheet = (source, sheet)
         return sheet
     }
 
@@ -68,6 +70,7 @@ public final class Page {
         navigationContext: NavigationContext = .sameSite
     ) {
         self.document = HTMLParser.parse(html, scriptingEnabled: scripting)
+        authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
         self.scriptingEnabled = scripting
         self.url = url
@@ -207,10 +210,11 @@ public final class Page {
         close()
         var resources = Resources(base: url, session: session)
         let elements = document.descendants
+        authorSheets.begin(elements)
         let scripting = scripting && elements.contains { $0.tag == "script" && $0.scriptKind != nil }
         let sheets = Set(
             elements.compactMap { node in
-                node.tag == "link" && Self.isStyleSheet(node) ? node["href"] : nil
+                DocumentStyleSheets.isStyleSheet(node) ? node["href"] : nil
             }
         )
         let fetched = try await resources.fetch(sheets)
@@ -224,6 +228,7 @@ public final class Page {
             scripting && scriptingEnabled
             ? ScriptBridge(
                 document: document,
+                authorSheets: authorSheets,
                 url: url,
                 policy: policy,
                 now: now,
@@ -237,24 +242,20 @@ public final class Page {
         var deferred: [(Node, ScriptPolicy)] = []
         for node in elements {
             try Task.checkCancellation()
-            var css: String?
             switch node.tag {
             case "style":
-                let text = node.textContent.trimmingCharacters(in: .whitespacesAndNewlines)
-                if text.hasPrefix("<![CDATA["), text.hasSuffix("]]>"),
-                    elements.first(where: { $0.tag == "html" })?["xmlns"] == "http://www.w3.org/1999/xhtml"
+                authorSheets.activate(node)
+            case "link":
+                var css: String?
+                if DocumentStyleSheets.isStyleSheet(node), let path = node["href"],
+                    let response = fetched[path]
                 {
-                    css = String(text.dropFirst(9).dropLast(3))
-                } else {
-                    css = node.textContent
-                }
-            case "link" where Self.isStyleSheet(node):
-                if let path = node["href"], let response = fetched[path] {
                     css = try Self.rebaseStyleSheet(
                         String(decoding: response.data, as: UTF8.self),
                         at: response.url
                     )
                 }
+                authorSheets.activate(node, externalSource: css)
             case "meta" where node.parent?.tag == "head":
                 if node["http-equiv"]?.lowercased() == "content-security-policy",
                     let content = node["content"]
@@ -276,16 +277,8 @@ public final class Page {
                 }
             default: break
             }
-            if let css {
-                let media = node["media"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if media.isEmpty || media.lowercased() == "all" {
-                    styles += css + "\n"
-                } else {
-                    styles += "@media \(media) {\n\(css)\n}\n"
-                }
-                guard styles.utf8.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
-            }
         }
+        guard !authorSheets.current.exceededLimit else { throw URLError(.dataLengthExceedsMaximum) }
         try await runTask(using: bridge, session: session) {
             bridge?.readyState = .interactive
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
@@ -503,14 +496,11 @@ public final class Page {
             record(.scriptRuntimeFailure)
         }
         bridge.checkpoint()
-        if bridge.needsLayout { interaction.reconcile() }
+        if bridge.needsLayout {
+            if authorSheets.current.exceededLimit { record(.resourceLoadFailure) }
+            interaction.reconcile()
+        }
         return bridge.writes
-    }
-
-    private static func isStyleSheet(_ link: Node) -> Bool {
-        guard link["disabled"] == nil, let rel = link["rel"] else { return false }
-        let tokens = rel.lowercased().split { " \t\n\r\u{c}".contains($0) }
-        return tokens.contains("stylesheet") && !tokens.contains("alternate")
     }
 
     private func record(_ diagnostic: PageDiagnostic) {

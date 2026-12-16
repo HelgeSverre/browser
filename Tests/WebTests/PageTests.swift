@@ -136,6 +136,31 @@ import Web
         #expect(page.title == "2|true|.later|true|.tile, .other|blue|lime|teal|important|color|3")
     }
 
+    @Test func connectedStyleChangesUpdateTheCascadeAndRetainedSheetList() async throws {
+        let page = Page(
+            html: """
+                <style>p { color: blue }</style><p></p>
+                <script>
+                  const sheets = document.styleSheets;
+                  const text = getComputedStyle(document.querySelector('p'));
+                  const added = document.createElement("style");
+                  added.textContent = "p { color: red }";
+                  const initial = text.color;
+                  document.head.appendChild(added);
+                  const appended = text.color + '/' + sheets.length;
+                  added.textContent = "p { color: green }";
+                  const changed = text.color + '/' + added.sheet.cssRules[0].style.color;
+                  added.remove();
+                  document.title = [initial, appended, changed, text.color, sheets.length].join('|');
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "rgb(0, 0, 255)|rgb(255, 0, 0)/2|rgb(0, 128, 0)/green|rgb(0, 0, 255)|1")
+    }
+
     @Test func mediaQueriesReportOnlyMatchingStateTransitions() async throws {
         let page = Page(
             html: """
