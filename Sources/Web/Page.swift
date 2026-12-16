@@ -18,6 +18,7 @@ public final class Page {
     private(set) var scripts: ScriptBridge?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
+    private var runtimeFailures: [PageDiagnostic.RuntimeFailure] = []
     let authorSheets: DocumentStyleSheets
     public var styles: String { authorSheets.current.text }
     private var parsedSheet: (source: String, sheet: StyleSheet)?
@@ -65,6 +66,16 @@ public final class Page {
     public var diagnosticSummary: String? {
         guard !diagnostics.isEmpty else { return nil }
         return diagnostics.map(\.summary).joined(separator: ", ")
+    }
+
+    /// Only explicitly requested diagnostics include the runtime error classes.
+    package var detailedDiagnosticSummary: String? {
+        guard !runtimeFailures.isEmpty else { return diagnosticSummary }
+        return diagnostics.map { diagnostic in
+            guard diagnostic == .scriptRuntimeFailure else { return diagnostic.summary }
+            let names = runtimeFailures.map(\.rawValue).joined(separator: ", ")
+            return "\(diagnostic.summary) (\(names))"
+        }.joined(separator: ", ")
     }
 
     public convenience init(
@@ -277,7 +288,7 @@ public final class Page {
             )
             : nil
         scripts = bridge
-        bridge?.reportException = { [weak self] in self?.record(.scriptRuntimeFailure) }
+        bridge?.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
         var deferred: [(DocumentScript, ScriptPolicy)] = []
         var original = elements.makeIterator()
         var inserted: [Node] = []
@@ -725,8 +736,14 @@ public final class Page {
         } catch JSError.budgetExceeded {
             record(.scriptResourceLimit)
         } catch {
-            record(.scriptRuntimeFailure)
+            recordRuntimeFailure(error)
         }
+    }
+
+    private func recordRuntimeFailure(_ error: Error) {
+        record(.scriptRuntimeFailure)
+        let failure = PageDiagnostic.RuntimeFailure(error)
+        if !runtimeFailures.contains(failure) { runtimeFailures.append(failure) }
     }
 
     private func record(_ diagnostic: PageDiagnostic) {

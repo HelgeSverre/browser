@@ -819,11 +819,13 @@ extension JSInterpreter {
 
     @discardableResult
     private func installError(_ name: String, prototype: JSObject, parent: JSObject?) -> JSObject {
+        let nativeError = JSObject.NativeError(rawValue: name)
         let function = constructor(name, 1, prototype: prototype) { interpreter, _, arguments, newTarget in
             let error = interpreter.makeObject(
                 prototype: try interpreter.prototype(forNew: newTarget, default: prototype),
                 kind: .error
             )
+            error.nativeError = nativeError
             if case .undefined = arguments.at(0) {
             } else {
                 error.defineOwn("message", .hidden(.string(try interpreter.toString(arguments.at(0)))))

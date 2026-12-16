@@ -883,6 +883,9 @@ import Web
                 <script type='module'>import 'missing-module'; document.title='unreachable'</script>
                 <script>let malformed = ;</script>
                 <script>missingCall()</script>
+                <script>null.privateProperty</script>
+                <script>throw {name: "RangeError", message: "secret"}</script>
+                <script>missingAgain()</script>
                 <script type=" TEXT/JAVASCRIPT ">document.title='finished'</script>
                 """,
             url: URL(string: "https://user:secret@example.org/path?token=value#private")!
@@ -890,10 +893,45 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "finished")
         #expect(page.diagnostics == [.scriptSyntaxFailure, .scriptRuntimeFailure, .resourceLoadFailure])
-        let summary = try #require(page.diagnosticSummary)
-        #expect(!summary.contains("secret"))
-        #expect(!summary.contains("token"))
-        #expect(!summary.contains("malformed"))
+        #expect(
+            page.diagnosticSummary == "Script syntax failure, Script runtime failure, Resource load failure"
+        )
+        #expect(
+            page.detailedDiagnosticSummary
+                == "Script syntax failure, Script runtime failure (ReferenceError, TypeError, other exception), Resource load failure"
+        )
+    }
+
+    @Test func uncaughtExceptionsUseNativeBrandsWithoutInvokingScript() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>safe</title><script>
+                  try { missing(); } catch (e) {}
+                  function trap() { document.title = 'leak'; throw 1; }
+                  const failure = new RangeError('private');
+                  Object.defineProperty(failure, 'name', { get: trap });
+                  Object.defineProperty(failure, 'message', { get: trap });
+                  queueMicrotask(() => { throw failure; });
+                  queueMicrotask(() => { throw { toString: trap }; });
+                  addEventListener('load', () => { throw Object.assign(new Error(), {name: 'TypeError'}); });
+                  setTimeout(() => {
+                    location.href = '/next';
+                    try { null.value; } catch (e) { e.name = 'RangeError'; throw e; }
+                  }, 0);
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "safe")
+        #expect(page.detailedDiagnosticSummary == "Script runtime failure (RangeError, other exception)")
+        let update = try await page.runDueTask(session: session)
+        #expect(update?.navigation == .navigate(URL(string: "https://example.org/next")!))
+        #expect(
+            page.detailedDiagnosticSummary
+                == "Script runtime failure (RangeError, other exception, TypeError)"
+        )
     }
 
     @Test func failedResourcesAreBoundedAndDoNotRevealTheirPaths() async throws {
@@ -1003,9 +1041,10 @@ import Web
         try await syntax.prepare(session: BrowserSession())
         #expect(syntax.diagnostics == [.scriptSyntaxFailure])
 
-        let runtime = Page(html: "<body onload='throw new Error()'>", url: origin)
+        let runtime = Page(html: "<body onload='throw new SyntaxError()'>", url: origin)
         try await runtime.prepare(session: BrowserSession())
         #expect(runtime.diagnostics == [.scriptRuntimeFailure])
+        #expect(runtime.detailedDiagnosticSummary == "Script runtime failure (SyntaxError)")
     }
 
     @Test func microtasksShareThePromiseQueueBeforeTheNextScriptAndLoad() async throws {

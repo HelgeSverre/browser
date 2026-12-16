@@ -132,7 +132,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         }
 
         private func makeContext(stopped: @escaping @Sendable () -> Bool) -> JSContext {
-            let context = JSContext(limits: limits.execution)
+            let context = JSContext(limits: limits.execution, redactThrownValues: true)
             context.setInterruptionCheck(stopped)
             DOMException.install(in: context)
             textEncoding = TextEncodingInstaller(context: context)
