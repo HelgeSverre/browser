@@ -245,6 +245,8 @@ public final class SegmentedControl: KitControl {
         override func accessibilityLabel() -> String? { title }
         override func accessibilityValue() -> Any? { isSelected ? 1 : 0 }
         override func isAccessibilitySelected() -> Bool { isSelected }
+        /// A segment can be chosen while its control can.
+        override func isAccessibilityEnabled() -> Bool { (superview as? NSControl)?.isEnabled ?? true }
         /// The title is the segment's label, not a child of its own.
         override func accessibilityChildren() -> [Any]? { [] }
 
@@ -253,6 +255,7 @@ public final class SegmentedControl: KitControl {
         }
 
         override func accessibilityPerformPress() -> Bool {
+            guard isAccessibilityEnabled() else { return false }
             onPress?()
             return true
         }

@@ -246,7 +246,7 @@ extension ViewportTests {
         var tabs: [TabID?] = []
         var groups: [GroupID] = []
         strip.onContextMenu = { id, event in
-            #expect(event.window === host)
+            #expect(event?.window === host)
             tabs.append(id)
         }
         strip.onGroupMenu = { id, event in

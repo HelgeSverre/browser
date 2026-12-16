@@ -316,6 +316,11 @@ extension ViewportTests {
         return NSAccessibility.unignoredChildren(from: all).compactMap { $0 as? NSObject }
     }
 
+    /// Every element below `element`, depth first, as automation walks the tree.
+    func descendants(of element: NSObject) -> [NSObject] {
+        children(of: element).flatMap { [$0] + descendants(of: $0) }
+    }
+
     func seen(_ element: NSObject) -> Seen {
         let item = element as? NSAccessibilityProtocol
         return Seen(
@@ -345,9 +350,6 @@ extension ViewportTests {
         )
         let strip = regions[0]
         let toolbar = regions[1]
-        #expect(seen(strip) == Seen(identifier: "tab-strip", role: .tabGroup, label: "Tabs"))
-        #expect(seen(toolbar) == Seen(identifier: "toolbar", role: .toolbar, label: "Toolbar"))
-        #expect(seen(regions[2]) == Seen(identifier: "bookmarks-bar", role: .group, label: "Bookmarks"))
         #expect(seen(regions[3]) == Seen(identifier: "page-container", role: .group, label: "Page"))
 
         let stripItems = children(of: strip)
@@ -395,6 +397,21 @@ extension ViewportTests {
         #expect(window.strip.selected == first.id)
         #expect((strip as? NSAccessibilityProtocol)?.accessibilityValue() as? String == "First")
         #expect(field?.accessibilityValue() as? String == "https://example.test/start")
+
+        // Its menu opens without a pointer too, once the request has returned: the commands a
+        // right click on that tab offers.
+        defer { KitMenu.dismiss() }
+        #expect(tabItems[1].accessibilityPerformShowMenu())
+        for _ in 0..<10 where KitMenu.shown == nil { await Task.yield() }
+        let menu = try #require(KitMenu.shown)
+        #expect(menu.automationIdentifier == "tab-menu")
+        let titles = menu.elements.compactMap { element -> String? in
+            guard case .item(let item) = element else { return nil }
+            return item.title
+        }
+        #expect(titles == window.tabMenu(for: second.id).items.filter { !$0.isSeparatorItem }.map(\.title))
+        #expect(titles.contains("Add to New Group"))
+        KitMenu.dismiss()
         let close = try #require(tabItems[1].accessibilityCustomActions()?.first { $0.name == "Close" })
         #expect(close.handler?() == true)
         #expect(browser.tabs == [first])

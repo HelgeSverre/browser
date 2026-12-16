@@ -325,6 +325,7 @@ public final class TreeView: InteractiveView {
         override func accessibilityRole() -> NSAccessibility.Role? { .row }
         override func accessibilitySubrole() -> NSAccessibility.Subrole? { .outlineRow }
         override func accessibilityLabel() -> String? { row.node.title }
+        override func isAccessibilityEnabled() -> Bool { true }
         override func accessibilityDisclosureLevel() -> Int { row.depth }
         override func isAccessibilityDisclosed() -> Bool { isOpen }
         override func isAccessibilitySelected() -> Bool { isSelected }

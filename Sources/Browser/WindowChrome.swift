@@ -43,6 +43,15 @@ final class ChromeWindow: NSWindow {
         return view
     }
 
+    /// The empty toolbar only sizes the title bar, so assistive technology does not meet it. The
+    /// shell's own toolbar is in the content view.
+    override func accessibilityChildren() -> [Any]? {
+        super.accessibilityChildren()?.filter { child in
+            guard let view = child as? NSView, let content = contentView else { return true }
+            return view.isDescendant(of: content) || view.accessibilityRole() != .toolbar
+        }
+    }
+
     var isFullScreen: Bool { styleMask.contains(.fullScreen) }
 
     /// The title-bar height. A full-screen window hides its title bar, so the strip keeps the

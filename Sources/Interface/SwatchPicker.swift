@@ -237,12 +237,15 @@ public final class SwatchPicker: InteractiveView {
         override func accessibilityLabel() -> String? { "\(hue)".capitalized }
         override func accessibilityValue() -> Any? { isSelected ? 1 : 0 }
         override func isAccessibilitySelected() -> Bool { isSelected }
+        /// A colour can be chosen while its picker can.
+        override func isAccessibilityEnabled() -> Bool { (superview as? SwatchPicker)?.isEnabled ?? true }
 
         override func accessibilityIdentifier() -> String {
             superview?.automationIdentifier(suffix: "\(hue)") ?? ""
         }
 
         override func accessibilityPerformPress() -> Bool {
+            guard isAccessibilityEnabled() else { return false }
             onPress?()
             return true
         }

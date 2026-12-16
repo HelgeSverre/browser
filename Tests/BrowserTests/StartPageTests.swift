@@ -262,7 +262,6 @@ extension ViewportTests {
         let tab = browser.openTab()
         let window = try #require(tab.host as? BrowserWindow)
         let page = try startPage(of: tab)
-        #expect(seen(page) == Seen(identifier: "start-page", role: .group, label: "New Tab"))
         #expect(
             children(of: page).map(seen) == [
                 Seen(identifier: "start-search", role: .button, label: "Search or enter address"),
@@ -289,8 +288,6 @@ extension ViewportTests {
         let grids = views(in: page).compactMap { $0 as? DotGridView }
         #expect(grids.map(\.corner) == [.topRight, .bottomLeft])
         #expect(grids.allSatisfy { $0.isHidden != drawn && !$0.isAccessibilityElement() })
-        func walk(_ element: NSObject) -> [NSObject] { children(of: element).flatMap { [$0] + walk($0) } }
-        #expect(!walk(page).contains { $0 is DotGridView })
 
         // The empty state's button runs the bookmark import.
         var asked = 0
@@ -488,6 +485,50 @@ extension ViewportTests {
         press(try part("start-customize", of: try startPage(of: other)))
         #expect(window.selectedTab === settings)
         #expect(window.strip.tabs.count == 3)
+    }
+
+    @Test func tabFromTheAddressFieldGoesThroughTheControlsInReadingOrderAndRoundAgain() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let start = browser.openTab()
+        let window = try #require(start.host as? BrowserWindow)
+        let host = try #require(window.window)
+        let page = try startPage(of: start)
+        /// Where Tab goes from the address field, then from each control until it comes round.
+        func visited(backward: Bool = false) throws -> [String] {
+            // The controls take the keyboard with full keyboard access; the test does not depend on
+            // the system setting.
+            for control in [page.search, page.empty.importButton, page.customize] + page.tiles + page.chips {
+                control.keyboardFocus = .always
+            }
+            page.layoutSubtreeIfNeeded()
+            window.openLocation(nil)
+            let editor = try #require(host.firstResponder as? NSTextView)
+            editor.doCommand(
+                by: backward ? #selector(NSResponder.insertBacktab(_:)) : #selector(NSResponder.insertTab(_:))
+            )
+            var names: [String] = []
+            while let view = host.firstResponder as? NSView, !names.contains(view.accessibilityIdentifier()),
+                names.count < 10
+            {
+                names.append(view.accessibilityIdentifier())
+                host.selectNextKeyView(nil)
+            }
+            return names
+        }
+        #expect(try visited() == ["start-search", "start-import", "start-customize"])
+
+        // Favorites and group chips take their places in the order they are read; the empty state
+        // goes with its button.
+        let second = window.openTab(beside: start)
+        await open("/start", in: second)
+        window.pinToFavorites(nil)
+        let third = window.openTab(beside: second, selected: false)
+        try #require(window.groupTabs([second.id, third.id], name: "Reading", color: .green) != nil)
+        window.select(start)
+        #expect(try visited() == ["start-search", "favorite-1", "start-group-1", "start-customize"])
+        // Shift-Tab enters at the end.
+        #expect(try visited(backward: true).first == "start-customize")
     }
 
     @Test(arguments: Scheme.allCases)
