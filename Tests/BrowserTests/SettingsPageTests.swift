@@ -183,6 +183,7 @@ extension ViewportTests {
             $0.newTabOpensInSameGroup = false
             $0.bookmarksPosition = .hidden
             $0.showsFullAddress = false
+            $0.searchTemplate = "https://search.example/?q=%s"
         }
         #expect(changes == 1)
         #expect(try value("setting-color-mode", in: pages[0]) == "Dark")
@@ -194,6 +195,7 @@ extension ViewportTests {
         #expect(try value("setting-new-tab-group", in: pages[1]) == "At the end of the strip")
         #expect(try value("setting-bookmarks-position", in: pages[2]) == "Hidden")
         #expect(try value("setting-full-address", in: pages[2]) == "0")
+        #expect(try value("setting-search-address", in: pages[3]) == "https://search.example/?q=%s")
 
         // A control on one page moves the same control on the other, with one change to the store.
         try press("setting-color-mode.0", in: twin.page)
@@ -290,23 +292,30 @@ extension ViewportTests {
         // The page for the new section marks it, and the arrow keys step to its neighbours.
         let tabs = try installedPage(for: tab, settings: browser.profile.settings)
         #expect(try value("settings-nav", in: tabs) == "Tabs")
-        #expect(tabs.navigation.items.map(\.state.isSelected) == [false, true, false])
+        #expect(tabs.navigation.items.map(\.state.isSelected) == [false, true, false, false])
         tabs.navigation.keyDown(with: try arrow(kVK_DownArrow))
         #expect(tab.page == .settings(.bookmarks))
         let bookmarks = try installedPage(for: tab, settings: browser.profile.settings)
+        bookmarks.navigation.keyDown(with: try arrow(kVK_RightArrow))
+        #expect(tab.page == .settings(.search))
+        let search = try installedPage(for: tab, settings: browser.profile.settings)
         for key in [kVK_DownArrow, kVK_RightArrow] {
-            bookmarks.navigation.keyDown(with: try arrow(key))
-            #expect(tab.page == .settings(.bookmarks))
+            search.navigation.keyDown(with: try arrow(key))
+            #expect(tab.page == .settings(.search))
         }
-        bookmarks.navigation.keyDown(with: try arrow(kVK_LeftArrow))
-        #expect(tab.page == .settings(.tabs))
+        search.navigation.keyDown(with: try arrow(kVK_LeftArrow))
+        #expect(tab.page == .settings(.bookmarks))
 
         var visited: [InternalPage?] = []
         while tab.canGoBack {
             tab.previous()
             visited.append(tab.page)
         }
-        #expect(visited == [.settings(.bookmarks), .settings(.tabs), .settings(.appearance), .start])
+        #expect(
+            visited == [
+                .settings(.search), .settings(.bookmarks), .settings(.tabs), .settings(.appearance), .start,
+            ]
+        )
     }
 
     @Test func theArrowKeysAskForTheNeighbouringSectionAndStopAtTheEnds() throws {
@@ -314,8 +323,9 @@ extension ViewportTests {
             (.appearance, kVK_UpArrow, nil), (.appearance, kVK_LeftArrow, nil),
             (.appearance, kVK_DownArrow, .tabs), (.appearance, kVK_RightArrow, .tabs),
             (.tabs, kVK_UpArrow, .appearance), (.tabs, kVK_LeftArrow, .appearance),
-            (.tabs, kVK_RightArrow, .bookmarks), (.bookmarks, kVK_DownArrow, nil),
-            (.bookmarks, kVK_RightArrow, nil),
+            (.tabs, kVK_RightArrow, .bookmarks), (.bookmarks, kVK_DownArrow, .search),
+            (.bookmarks, kVK_RightArrow, .search), (.search, kVK_UpArrow, .bookmarks),
+            (.search, kVK_DownArrow, nil), (.search, kVK_RightArrow, nil),
         ]
         for (section, key, next) in cases {
             var shown: [InternalPage] = []
@@ -372,6 +382,7 @@ extension ViewportTests {
             "  RadioButton settings-nav-appearance 'Appearance' = \(selected[0])",
             "  RadioButton settings-nav-tabs 'Tabs' = \(selected[1])",
             "  RadioButton settings-nav-bookmarks 'Bookmarks' = \(selected[2])",
+            "  RadioButton settings-nav-search 'Search' = \(selected[3])",
             "ScrollArea settings-content '\(section.title)'",
             "  StaticText = \(section.title)",
         ]
@@ -416,6 +427,13 @@ extension ViewportTests {
                     "    Group 'Show the full address'",
                     "      CheckBox/Switch setting-full-address 'Show the full address' = 1",
                 ]
+            case .search:
+                [
+                    "  StaticText 'Search engine' = Search engine",
+                    "  Group 'Search engine'",
+                    "    Group 'Search address'",
+                    "      TextField setting-search-address 'Search address' = ",
+                ]
             }
         #expect(outline(of: page) == navigation + content)
 
@@ -424,7 +442,11 @@ extension ViewportTests {
         let selection = (nav as? NSAccessibilityProtocol)?.accessibilitySelectedChildren() ?? []
         #expect(selection.map { identifier($0 as? NSObject) } == ["settings-nav-" + section.rawValue])
         // Each row carries its help.
-        for row in page.controls.compactMap({ $0.superview as? SettingsRow }) {
+        let rows = page.controls.compactMap {
+            sequence(first: $0, next: \.superview).lazy.compactMap { $0 as? SettingsRow }.first
+        }
+        #expect(rows.count == page.controls.count)
+        for row in rows {
             #expect(row.accessibilityHelp()?.isEmpty == false, "Help for \(row.title)")
         }
         withExtendedLifetime(window) {}
@@ -442,21 +464,37 @@ extension ViewportTests {
                 == InternalPage.SettingsSection.allCases.map { $0 == section }
         )
 
+        // A text field being edited hands the keyboard to the window's field editor, which edits for it.
+        func focused() -> String {
+            let editor = window.firstResponder as? NSTextView
+            return identifier(
+                editor?.isFieldEditor == true ? editor?.delegate as? NSObject : window.firstResponder
+            )
+        }
+        // Tab, as the window or the field editor handles the key.
+        func tab() {
+            if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor {
+                editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+            } else {
+                window.selectNextKeyView(nil)
+            }
+        }
         var visited: [String] = []
         repeat {
-            visited.append(identifier(window.firstResponder))
-            window.selectNextKeyView(nil)
+            visited.append(focused())
+            tab()
         } while window.firstResponder !== page.navigation && visited.count < 10
         let controls: [String] =
             switch section {
             case .appearance: ["setting-color-mode", "setting-accent"]
             case .tabs: ["setting-compact-tabs", "setting-group-labels", "setting-new-tab-group"]
             case .bookmarks: ["setting-bookmarks-position", "setting-full-address"]
+            case .search: ["setting-search-address"]
             }
         #expect(visited == ["settings-nav"] + controls)
         // Every control joins the loop whatever the full keyboard access setting.
         window.selectPreviousKeyView(nil)
-        #expect(identifier(window.firstResponder) == controls.last)
+        #expect(focused() == controls.last)
         #expect(page.navigation.items.allSatisfy { !$0.state.isFocused })
     }
 
@@ -484,7 +522,7 @@ extension ViewportTests {
         let wide = try hostedPage(.tabs, settings: store, width: 1600).page
         #expect(wide.navigation.frame.origin == NSPoint(x: 40, y: 40))
         #expect(wide.navigation.frame.width == 200)
-        #expect(wide.navigation.items.map(\.frame.width) == [200, 200, 200])
+        #expect(wide.navigation.items.map(\.frame.width) == [200, 200, 200, 200])
         let cards = wide.controls.compactMap { $0.superview?.superview as? Card }
         #expect(!cards.isEmpty && cards.allSatisfy { $0.frame.width == 720 })
         #expect(cards.allSatisfy { $0.convert($0.bounds, to: wide).minX == 40 + 200 + 40 })
@@ -497,6 +535,157 @@ extension ViewportTests {
         let narrowCards = narrow.controls.compactMap { $0.superview?.superview as? Card }
         #expect(narrowCards.allSatisfy { $0.frame.width == 600 - 2 * 40 })
         #expect(narrowCards.allSatisfy { $0.convert($0.bounds, to: narrow).minY > items[0].maxY })
+    }
+
+    // MARK: Search
+
+    /// The kit field of the search address, found as automation finds its text field: the system
+    /// field's cell.
+    private func searchField(in page: SettingsPage) throws -> TextField {
+        let cell = try #require(try element("setting-search-address", in: page) as? NSCell)
+        return try #require(cell.controlView?.superview as? TextField)
+    }
+
+    /// Put the keyboard in `field` and replace its text, as typing does.
+    private func type(_ text: String, into field: TextField, in window: NSWindow) throws -> NSTextView {
+        try #require(window.makeFirstResponder(field.editor))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        return editor
+    }
+
+    private var returnKey: Selector { #selector(NSResponder.insertNewline(_:)) }
+    private var escapeKey: Selector { #selector(NSResponder.cancelOperation(_:)) }
+
+    @Test func theSearchAddressIsSavedWhenCommittedAndRefusedUnlessItIsATemplate() throws {
+        let store = UserProfile().settings
+        let (page, window) = try hostedPage(.search, settings: store)
+        let field = try searchField(in: page)
+        let row = try #require(field.superview?.superview as? SettingsRow)
+        let height = row.frame.height
+        // The field is wider than the kit's default, so a whole address shows.
+        #expect(field.frame.width == 300)
+        #expect(field.text.isEmpty && field.placeholder == "search.example/?q=%s")
+        #expect(store.value.searchTemplate == nil)
+
+        // Typing saves nothing until Return.
+        var editor = try type("https://search.example/find?q=%s", into: field, in: window)
+        #expect(store.value.searchTemplate == nil)
+        editor.doCommand(by: returnKey)
+        #expect(store.value.searchTemplate == "https://search.example/find?q=%s")
+        // Without a scheme the address is read over https, and the field shows what was saved.
+        editor = try type("search.example/?q=%s", into: field, in: window)
+        editor.doCommand(by: returnKey)
+        #expect(store.value.searchTemplate == "https://search.example/?q=%s")
+        #expect(field.text == "https://search.example/?q=%s" && field.invalidMessage == nil)
+
+        // Text without %s, or that is no web address once filled in, is marked and not saved. The
+        // message is the field's help for assistive technology, and its row makes room for it.
+        let refused = [
+            ("https://search.example/find", SearchAddressInput.missingQuery),
+            ("ftp://search.example/?q=%s", SearchAddressInput.notWebAddress),
+            ("https://?q=%s", SearchAddressInput.notWebAddress),
+        ]
+        for (text, message) in refused {
+            editor = try type(text, into: field, in: window)
+            editor.doCommand(by: returnKey)
+            #expect(field.invalidMessage == message, "\(text)")
+            #expect(field.state.isInvalid && field.editor.accessibilityHelp() == message)
+            #expect(store.value.searchTemplate == "https://search.example/?q=%s")
+        }
+        #expect(SearchAddressInput.missingQuery == "Include %s where the search text goes.")
+        page.layoutSubtreeIfNeeded()
+        #expect(row.frame.height > height && row.bounds.contains(field.convert(field.bounds, to: row)))
+        // Typing takes the mark away; Escape puts back the saved address.
+        editor.insertText("x", replacementRange: editor.selectedRange())
+        #expect(field.invalidMessage == nil && field.editor.accessibilityHelp() == nil)
+        page.layoutSubtreeIfNeeded()
+        #expect(row.frame.height == height)
+        editor.doCommand(by: escapeKey)
+        #expect(field.text == "https://search.example/?q=%s")
+
+        // Leaving the field commits what it holds, and an emptied field turns search off.
+        _ = try type("https://search.example/?q=%s&lang=en", into: field, in: window)
+        #expect(window.makeFirstResponder(nil))
+        #expect(store.value.searchTemplate == "https://search.example/?q=%s&lang=en")
+        editor = try type("", into: field, in: window)
+        editor.doCommand(by: returnKey)
+        #expect(store.value.searchTemplate == nil && field.invalidMessage == nil)
+    }
+
+    @Test func aSearchAddressChangedElsewhereShowsUnlessTheUserIsTypingIt() throws {
+        let store = UserProfile().settings
+        let (page, window) = try hostedPage(.search, settings: store)
+        let field = try searchField(in: page)
+
+        store.update { $0.searchTemplate = "https://search.example/?q=%s" }
+        #expect(field.text == "https://search.example/?q=%s")
+        // A refused entry left in the field gives way to the next saved address.
+        _ = try type("words", into: field, in: window)
+        #expect(window.makeFirstResponder(nil))
+        #expect(field.invalidMessage == SearchAddressInput.missingQuery)
+        store.update { $0.searchTemplate = "https://example.org/find?q=%s" }
+        #expect(field.text == "https://example.org/find?q=%s" && field.invalidMessage == nil)
+        store.update { $0.searchTemplate = nil }
+        #expect(field.text.isEmpty)
+
+        // While the user types, the field keeps the typing; leaving it then saves what was typed.
+        _ = try type("https://search.example/next?q=%s", into: field, in: window)
+        store.update { $0.searchTemplate = "https://example.org/?q=%s" }
+        #expect(field.text == "https://search.example/next?q=%s")
+        #expect(window.makeFirstResponder(nil))
+        #expect(store.value.searchTemplate == "https://search.example/next?q=%s")
+    }
+
+    @Test func theSearchSectionFollowsBookmarksInTheNavigationWithAnAddressOfItsOwn() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        tab.show(.settings(.appearance))
+        let page = try installedPage(for: tab, settings: browser.profile.settings)
+        #expect(page.navigation.items.map(\.section) == [.appearance, .tabs, .bookmarks, .search])
+        #expect(
+            children(of: page.navigation).map(seen).last
+                == Seen(identifier: "settings-nav-search", role: .radioButton, label: "Search")
+        )
+        #expect(InternalPage.SettingsSection.search.icon == .search)
+
+        try press("settings-nav-search", in: page)
+        #expect(tab.page == .settings(.search))
+        #expect(tab.addressText == "about:settings/search")
+        #expect(window.address.text == "about:settings/search")
+        let search = try installedPage(for: tab, settings: browser.profile.settings)
+        #expect(try value("settings-nav", in: search) == "Search")
+    }
+
+    @Test func aSavedSearchAddressGivesTheAddressFieldASearchRow() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        let host = try #require(window.window)
+        tab.show(.settings(.search))
+        let page = try installedPage(for: tab, settings: browser.profile.settings)
+        let suggestions = window.address.suggestions
+        func typeAddress(_ text: String) throws {
+            window.openLocation(nil)
+            let editor = try #require(host.firstResponder as? NSTextView)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+        }
+
+        // No address is shipped, so words that are no address offer nothing.
+        try typeAddress("garden notes")
+        #expect(!suggestions.isOpen)
+
+        let editor = try type("search.example/find?q=%s", into: try searchField(in: page), in: host)
+        editor.doCommand(by: returnKey)
+        #expect(browser.profile.settings.value.searchTemplate == "https://search.example/find?q=%s")
+        try typeAddress("garden notes")
+        #expect(suggestions.rows.map(\.kind) == [.search])
+        #expect(suggestions.rows.first?.title == "garden notes")
+        suggestions.close()
     }
 
     // MARK: Theme acceptance
@@ -654,7 +843,8 @@ extension ViewportTests {
         #expect(window.window?.firstResponder === page.navigation)
 
         // Choosing a section replaces the page, and the keyboard stays in the sections.
-        #expect((page.navigation.items.last?.accessibilityPerformPress()) == true)
+        let item = page.navigation.items.first { $0.section == .bookmarks }
+        #expect(item?.accessibilityPerformPress() == true)
         let bookmarks = try #require(window.content(of: tab) as? SettingsPage)
         #expect(bookmarks !== page && bookmarks.section == .bookmarks)
         #expect(page.superview == nil)
