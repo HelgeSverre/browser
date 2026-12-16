@@ -42,18 +42,58 @@ extension Box {
         }
 
         if radius > 0 { commands.append(.clip(rect, radius: radius)) }
+        let solid = [top, right, bottom, left].allSatisfy { $0.pattern == nil }
+        let inner = solid ? rect.inset(by: border) : rect
+        if solid {
+            // Split each corner along the line between its outer and inner
+            // vertices. A hard stop paints translucent joins exactly once.
+            for (horizontal, isTop) in [(top, true), (bottom, false)] where horizontal.width > 0 {
+                for (vertical, isLeft) in [(left, true), (right, false)] where vertical.width > 0 {
+                    let corner = CGRect(
+                        x: isLeft ? rect.minX : inner.maxX,
+                        y: isTop ? rect.minY : inner.maxY,
+                        width: vertical.width,
+                        height: horizontal.width
+                    )
+                    guard corner.intersects(viewport) else { continue }
+                    if horizontal.color == vertical.color {
+                        if horizontal.color.w > 0 {
+                            commands.append(.fill(corner, horizontal.color, radius: 0))
+                        }
+                        continue
+                    }
+                    // An upward normal gives the upper side a pixel-center
+                    // tie, matching half-pixel snapping toward increasing y.
+                    let fromLeft = isTop == isLeft
+                    let above = isTop ? horizontal.color : vertical.color
+                    let below = isTop ? vertical.color : horizontal.color
+                    if let join = Gradient(
+                        origin: SIMD2(fromLeft ? 0 : corner.width, 0),
+                        direction: SIMD2(fromLeft ? corner.height : -corner.height, -corner.width),
+                        repeating: false,
+                        stops: [(0, below.premultiplied), (0, above.premultiplied)]
+                    ) {
+                        commands.append(.gradient(join, corner))
+                    }
+                }
+            }
+        }
         for (edge, side) in [
             (CGRectEdge.minYEdge, top), (.maxXEdge, right), (.maxYEdge, bottom), (.minXEdge, left),
         ] {
             guard side.width > 0, side.color.w > 0 else { continue }
-            let strip = rect.divided(atDistance: side.width, from: edge).slice
+            let horizontal = edge == .minYEdge || edge == .maxYEdge
+            let edgeBox =
+                horizontal
+                ? CGRect(x: inner.minX, y: rect.minY, width: inner.width, height: rect.height)
+                : CGRect(x: rect.minX, y: inner.minY, width: rect.width, height: inner.height)
+            let strip = edgeBox.divided(atDistance: side.width, from: edge).slice
             let visible = strip.intersection(viewport)
             guard !visible.isEmpty else { continue }
             guard let pattern = side.pattern else {
                 commands.append(.fill(strip, side.color, radius: 0))
                 continue
             }
-            let horizontal = edge == .minYEdge || edge == .maxYEdge
             let start = horizontal ? strip.minX : strip.minY
             let lower = (horizontal ? visible.minX : visible.minY) - start
             let upper = (horizontal ? visible.maxX : visible.maxY) - start

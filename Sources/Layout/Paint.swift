@@ -38,6 +38,20 @@ struct PaintSpace {
     }
 }
 
+/// CSS 2 Appendix E. Block backgrounds are immediate. Defer the remaining
+/// phases together with their hit testing, preserving tree order within each.
+private final class FlowPaint {
+    var floats: [() -> Void] = []
+    var inline: [() -> Void] = []
+    var positioned: [(level: Int, paint: () -> Void)] = []
+
+    func finish() {
+        for paint in floats { paint() }
+        for paint in inline { paint() }
+        for item in positioned.sorted(by: { $0.level < $1.level }) { item.paint() }
+    }
+}
+
 extension Engine {
     func paint(_ root: Box, scroll: Double, scale: Double, candidates: [Node]) -> LayoutResult {
         let canvas = CGRect(origin: .zero, size: viewport)
@@ -61,7 +75,8 @@ extension Engine {
             clippingTo hitClip: CGRect = canvas,
             inheritedCursor: String = "",
             inheritedPointerEvents: String = "",
-            inheritedVisibility: String = ""
+            inheritedVisibility: String = "",
+            flow: FlowPaint? = nil
         ) {
             let space = parent.translated(by: box)
             var local = box.frame.offsetBy(dx: point.x, dy: point.y)
@@ -135,104 +150,135 @@ extension Engine {
             let content = box.contentBox(in: local)
             let origin = space.map(content).origin
             let clip =
-                ["hidden", "clip", "scroll", "auto"].contains(box["overflow"]) || box.isReplaced && radius > 0
+                box.clipsContents || box.isReplaced && radius > 0
             let contentClip = clip ? hitClip.intersection(rect) : hitClip
-            for (fragment, target) in box.interactionFragments {
-                let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
-                interactions.record(target, fragment: rect)
-                interactions.recordHit(
-                    target,
-                    bounds: rect,
-                    clippingTo: contentClip,
-                    cursor: cursor,
-                    pointerEvents: pointerEvents
-                )
-            }
             if clip { commands.append(.clip(bounds, radius: radius)) }
-            if box.node.tag == "svg", rect.intersects(canvas) {
-                let size = CGSize(
-                    width: ceil((rect.width - box.extras.width) * scale),
-                    height: ceil((rect.height - box.extras.height) * scale)
-                )
-                if box.image?.naturalSize != size {
-                    box.image = SVGImage.rasterize(
-                        box.node,
-                        size: size,
-                        currentColor: box.color,
-                        sheet: sheet
-                    ).map(DecodedImage.init)
+            func paintContents() {
+                for (fragment, target) in box.interactionFragments {
+                    let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
+                    interactions.record(target, fragment: rect)
+                    interactions.recordHit(
+                        target,
+                        bounds: rect,
+                        clippingTo: contentClip,
+                        cursor: cursor,
+                        pointerEvents: pointerEvents
+                    )
                 }
-            }
-            if let image = box.image, rect.intersects(canvas) {
-                let size = content.size
-                var area = content
-                if ["cover", "contain"].contains(box["object-fit"]) {
-                    let natural = image.naturalSize
-                    let sx = size.width / natural.width
-                    let sy = size.height / natural.height
-                    let scale = box["object-fit"] == "cover" ? max(sx, sy) : min(sx, sy)
-                    area.size = CGSize(width: natural.width * scale, height: natural.height * scale)
-                    let position = box["object-position"]
-                    area.origin.x +=
-                        (size.width - area.width)
-                        * (position.contains("left") ? 0 : position.contains("right") ? 1 : 0.5)
-                    area.origin.y +=
-                        (size.height - area.height)
-                        * (position.contains("top") ? 0 : position.contains("bottom") ? 1 : 0.5)
-                }
-                let destination = space.snapped(area)
-                commands.append(
-                    .image(image.bitmap, destination),
-                    bounds: destination,
-                    clippedTo: space.snapped(content)
-                )
-            }
-            if let control = box.select, rect.intersects(canvas),
-                let indicator = control.indicatorCommand(
-                    in: bounds.inset(by: box.border),
-                    color: box.color,
-                    scale: scale
-                )
-            {
-                commands.append(indicator)
-            }
-            let clipLabel = box.select != nil && !box.lines.isEmpty
-            if clipLabel { commands.append(.clip(space.snapped(content), radius: 0)) }
-            for command in box.lines {
-                if case .text(let text, let font, _, let point, _) = command {
-                    let outset = CTFontGetSize(font) * 2
-                    let y = point.y + origin.y
-                    if y < -outset || y > canvas.height + outset || point.x + origin.x > canvas.width + outset
-                        || text == " "
-                    {
-                        continue
+                if box.node.tag == "svg", rect.intersects(canvas) {
+                    let size = CGSize(
+                        width: ceil((rect.width - box.extras.width) * scale),
+                        height: ceil((rect.height - box.extras.height) * scale)
+                    )
+                    if box.image?.naturalSize != size {
+                        box.image = SVGImage.rasterize(
+                            box.node,
+                            size: size,
+                            currentColor: box.color,
+                            sheet: sheet
+                        ).map(DecodedImage.init)
                     }
                 }
-                commands.append(command.offset(origin))
-            }
-            if clipLabel { commands.append(.restore) }
-            for item in box.childrenInPaintOrder {
-                if item["position"] == "fixed" {
-                    visit(
-                        item,
-                        at: .zero,
-                        in: viewportSpace,
-                        clippingTo: canvas,
-                        inheritedCursor: cursor,
-                        inheritedPointerEvents: pointerEvents,
-                        inheritedVisibility: visibility
-                    )
-                } else {
-                    visit(
-                        item,
-                        at: content.origin,
-                        in: space,
-                        clippingTo: contentClip,
-                        inheritedCursor: cursor,
-                        inheritedPointerEvents: pointerEvents,
-                        inheritedVisibility: visibility
+                if let image = box.image, rect.intersects(canvas) {
+                    let size = content.size
+                    var area = content
+                    if ["cover", "contain"].contains(box["object-fit"]) {
+                        let natural = image.naturalSize
+                        let sx = size.width / natural.width
+                        let sy = size.height / natural.height
+                        let scale = box["object-fit"] == "cover" ? max(sx, sy) : min(sx, sy)
+                        area.size = CGSize(width: natural.width * scale, height: natural.height * scale)
+                        let position = box["object-position"]
+                        area.origin.x +=
+                            (size.width - area.width)
+                            * (position.contains("left") ? 0 : position.contains("right") ? 1 : 0.5)
+                        area.origin.y +=
+                            (size.height - area.height)
+                            * (position.contains("top") ? 0 : position.contains("bottom") ? 1 : 0.5)
+                    }
+                    let destination = space.snapped(area)
+                    commands.append(
+                        .image(image.bitmap, destination),
+                        bounds: destination,
+                        clippedTo: space.snapped(content)
                     )
                 }
+                if let control = box.select, rect.intersects(canvas),
+                    let indicator = control.indicatorCommand(
+                        in: bounds.inset(by: box.border),
+                        color: box.color,
+                        scale: scale
+                    )
+                {
+                    commands.append(indicator)
+                }
+                let clipLabel = box.select != nil && !box.lines.isEmpty
+                if clipLabel { commands.append(.clip(space.snapped(content), radius: 0)) }
+                for command in box.lines {
+                    if case .text(let text, let font, _, let point, _) = command {
+                        let outset = CTFontGetSize(font) * 2
+                        let y = point.y + origin.y
+                        if y < -outset || y > canvas.height + outset
+                            || point.x + origin.x > canvas.width + outset
+                            || text == " "
+                        {
+                            continue
+                        }
+                    }
+                    commands.append(command.offset(origin))
+                }
+                if clipLabel { commands.append(.restore) }
+            }
+            func paintChild(_ child: Box, flow: FlowPaint? = nil) {
+                let fixed = child["position"] == "fixed"
+                visit(
+                    child,
+                    at: fixed ? .zero : content.origin,
+                    in: fixed ? viewportSpace : space,
+                    clippingTo: fixed ? canvas : contentClip,
+                    inheritedCursor: cursor,
+                    inheritedPointerEvents: pointerEvents,
+                    inheritedVisibility: visibility,
+                    flow: flow
+                )
+            }
+
+            // Flex and grid items ignore float. In normal flow, let ordinary
+            // blocks share the queues, keeping clips and effects self-contained.
+            let layers =
+                flow
+                ?? (!box.allowsStaticIndex
+                    && box.children.contains { floatSide(of: $0) != nil && !$0.outOfFlow }
+                    ? FlowPaint() : nil)
+            if let layers {
+                if !box.lines.isEmpty || !box.interactionFragments.isEmpty || box.isReplaced
+                    || box.select != nil
+                {
+                    layers.inline.append(paintContents)
+                }
+                for child in box.childrenInPaintOrder {
+                    if let level = child.stackLevel(allowStatic: false) {
+                        if level < 0 {
+                            paintChild(child)
+                        } else {
+                            layers.positioned.append((level, { paintChild(child) }))
+                        }
+                    } else if floatSide(of: child) != nil {
+                        layers.floats.append { paintChild(child) }
+                    } else if child.display.hasPrefix("inline") {
+                        layers.inline.append { paintChild(child) }
+                    } else if child.display != "block" || child.clipsContents || child.groupEffects != nil
+                        || child.isReplaced && child["border-radius"] != ""
+                    {
+                        paintChild(child)
+                    } else {
+                        paintChild(child, flow: layers)
+                    }
+                }
+                if flow == nil { layers.finish() }
+            } else {
+                paintContents()
+                for child in box.childrenInPaintOrder { paintChild(child) }
             }
             if clip { commands.append(.restore) }
             if let style = box.style["outline-style"]?.lowercased(), style == "solid" || style == "none" {
@@ -274,18 +320,26 @@ extension Box {
 }
 
 extension Box {
+    fileprivate var clipsContents: Bool {
+        ["hidden", "clip", "scroll", "auto"].contains(self["overflow"])
+    }
+
+    fileprivate var allowsStaticIndex: Bool { display.contains("flex") || display.contains("grid") }
+
+    fileprivate func stackLevel(allowStatic: Bool) -> Int? {
+        let position = self["position"]
+        if !position.isEmpty, position != "static" { return Int(self["z-index"]) ?? 0 }
+        return allowStatic ? Int(self["z-index"]) : nil
+    }
+
     fileprivate var childrenInPaintOrder: [Box] {
         guard children.count > 1 else { return children }
-        let allowsStaticIndex = display.contains("flex") || display.contains("grid")
+        let allowStatic = allowsStaticIndex
         // CSS 2 Appendix E. Positioned siblings at auto and zero share a
         // level above ordinary flow. Stable sorting preserves their tree order.
         func order(_ child: Box) -> (level: Int, phase: Int) {
-            let position = child["position"]
-            let positioned = !position.isEmpty && position != "static"
-            if positioned || allowsStaticIndex, let index = Int(child["z-index"]) {
-                return (index, 1)
-            }
-            return (0, positioned ? 1 : 0)
+            guard let level = child.stackLevel(allowStatic: allowStatic) else { return (0, 0) }
+            return (level, 1)
         }
         return children.sorted { order($0) < order($1) }
     }

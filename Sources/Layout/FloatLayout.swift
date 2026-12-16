@@ -322,7 +322,7 @@ extension Engine {
         return child.margin
     }
 
-    fileprivate func floatSide(of box: Box) -> FloatSide? {
+    func floatSide(of box: Box) -> FloatSide? {
         switch box["float"].lowercased() {
         case "left", "inline-start": return .left
         case "right", "inline-end": return .right
