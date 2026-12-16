@@ -541,6 +541,7 @@ private struct InlineLineAccumulator {
                 let visibleGroup = !openGroups.contains { $0.group.effects.opacity == 0 }
                 let owner = interactionOwner(for: box.node) ?? interactionOwner(for: container.node)
                 let visible = visibleGroup && !["hidden", "collapse"].contains(box["visibility"])
+                let generated = box.node.parent?.tag == "#generated"
                 let itemWidth = engine.textWidth(string, box: box) { run, font, offset, width in
                     let origin = CGPoint(x: paintX + offset, y: baseline)
                     let command = DrawCommand.text(run, font, box.color, origin: origin, spacing: box.spacing)
@@ -557,13 +558,13 @@ private struct InlineLineAccumulator {
                                 height: ascent + CTFontGetDescent(font)
                             ),
                             separator: separator,
-                            selectable: visible && box.usedUserSelect != .none,
+                            selectable: visible && !generated && box.usedUserSelect != .none,
                             isVisible: visible,
                             cursor: box["cursor"],
                             pointerEvents: box["pointer-events"]
                         )
                     )
-                    if visible { separator = .none }
+                    if visible && !generated { separator = .none }
                     container.lines.append(command)
                 }
                 appendTextDecorations(

@@ -918,6 +918,13 @@ private struct CSSParser {
             }
         }
         switch name {
+        case "user-select", "-webkit-user-select":
+            let keyword = value.lowercased()
+            guard
+                ["auto", "text", "none", "all", "contain"].contains(keyword)
+                    || CSSPropertyValue.cssWideKeywords.contains(keyword) || keyword.contains("var(")
+            else { return [] }
+            return [declaration("user-select", value)]
         case "float":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return [] }
             return [declaration(name, value)]
