@@ -199,7 +199,7 @@ final class ScriptBridge {
         WebGlobals.install(in: context, isSecureContext: policy.isSecureContext)
         Navigator.window.install(in: context)
         URLBindings.install(in: context)
-        ScriptStreams.install(in: context)
+        fetches.installStreams(in: context, events: events)
         _ = mutationObservers
         _ = intersectionObservers
         _ = resizeObservers
@@ -231,7 +231,7 @@ final class ScriptBridge {
         animationFrames.install(in: context)
         installMessaging()
         fetches.install(in: context) { [weak self] in
-            (self?.location.url ?? url, self?.policy ?? policy)
+            (self?.location.url ?? url, { [weak self] in self?.documentBaseURL }, self?.policy ?? policy)
         }
         ScriptXMLHttpRequest.install(in: self)
         workers = WorkerHost(
@@ -381,6 +381,7 @@ final class ScriptBridge {
     /// event dispatch continues. A nested callback returns to its caller first.
     func checkpoint() {
         guard !context.isExecuting else { return }
+        defer { if needsLayout { reconcileStyleLinks() } }
         do {
             if needsLayout { try audio.reconcile(in: context) }
             let result = try context.performMicrotaskCheckpoint { reportException($0) }

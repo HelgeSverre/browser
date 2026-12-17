@@ -367,19 +367,25 @@ public final class Node: DOMEventTarget {
         }
         if tag == "#document" {
             var result = children
+            // Multiple arguments first move into a temporary fragment.
+            // Validate the projected document without detaching them yet.
+            if nodes.count > 1 {
+                let moved = Set(nodes.map(ObjectIdentifier.init))
+                result.removeAll { moved.contains(ObjectIdentifier($0)) }
+            }
+            let index: Int
             switch position {
             case .prepend, .before:
-                // Multiple arguments first move into a temporary fragment.
-                // Validate the projected document without detaching them yet.
-                if nodes.count > 1 {
-                    let moved = Set(nodes.map(ObjectIdentifier.init))
-                    result.removeAll { moved.contains(ObjectIdentifier($0)) }
-                }
-            case .replace(let child): result.removeAll { $0 === child }
-            case .replaceAll: result = []
+                let reference = position.reference(in: result)
+                index = reference.flatMap { node in result.firstIndex { $0 === node } } ?? result.endIndex
+            case .replace(let child):
+                guard let slot = result.firstIndex(where: { $0 === child }) else { throw .notFound }
+                result.remove(at: slot)
+                index = slot
+            case .replaceAll:
+                result = []
+                index = 0
             }
-            let reference = position.reference(in: result)
-            let index = reference.flatMap { node in result.firstIndex { $0 === node } } ?? result.endIndex
             result.insert(contentsOf: additions, at: index)
             var hasDoctype = false
             var hasElement = false
@@ -405,7 +411,16 @@ public final class Node: DOMEventTarget {
         // inserted before itself still moves through removal and reinsertion.
         let reference = position.reference(in: children)
         let next = reference === nodes.first ? reference?.nextSibling : reference
-        updateChildren(adding: additions, removing: position.removedChildren(of: self), before: next)
+        var removed = position.removedChildren(of: self)
+        var previous: Node?
+        if case .replace(let child) = position, nodes.count == 1, let replacement = nodes.first {
+            // DOM replace captures both neighbors before adopting a single
+            // node. Adoption may itself remove a sibling or the target.
+            previous = child.previousSibling
+            replacement.parent?.remove(replacement)
+            if replacement === child { removed = [] }
+        }
+        updateChildren(adding: additions, removing: removed, before: next, previousSibling: previous)
         return additions
     }
 
@@ -438,15 +453,19 @@ public final class Node: DOMEventTarget {
     }
 
     /// Queue one destination record while preserving removals from other parents.
-    private func updateChildren(adding added: [Node], removing removed: [Node] = [], before next: Node? = nil)
-    {
+    private func updateChildren(
+        adding added: [Node],
+        removing removed: [Node] = [],
+        before next: Node? = nil,
+        previousSibling: Node? = nil
+    ) {
         guard !removed.isEmpty || !added.isEmpty else { return }
         for child in removed.reversed() {
             if let index = children.lastIndex(where: { $0 === child }) { detachChild(at: index) }
         }
         for child in added { child.parent?.remove(child) }
         let index = next.flatMap { sibling in children.firstIndex { $0 === sibling } } ?? children.endIndex
-        let previous = index == 0 ? nil : children[index - 1]
+        let previous = previousSibling ?? (index == 0 ? nil : children[index - 1])
         for child in added { child.parent = self }
         children.insert(contentsOf: added, at: index)
         updateOptions(adding: added, removing: removed)

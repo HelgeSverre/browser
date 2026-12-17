@@ -247,6 +247,66 @@ struct WorkerLoadingTests {
         try await runChecks(WorkerTransport.constructorChecks, worker: inWorker ? "response.js" : nil)
     }
 
+    @Test(arguments: [false, true])
+    func requestClonesAndFetchOverridesInEachRealm(inWorker: Bool) async throws {
+        try await runChecks(WorkerTransport.requestChecks, worker: inWorker ? "request.js" : nil)
+        let requests = WorkerTransport.requests.withLock { $0 }.filter { $0.url?.path == "/dir/detail" }
+        #expect(requests.count == 1)
+        let request = try #require(requests.first)
+        #expect(request.httpMethod == "GET")
+        #expect(request.value(forHTTPHeaderField: "X-Value") == "new")
+        #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+        #expect(request.value(forHTTPHeaderField: "Referer") == nil)
+    }
+
+    @Test func requestUsesTheDocumentBaseWithoutChangingItsOrigin() async throws {
+        let page = Page(
+            html: """
+                <base href="https://other.example.test/dir/">
+                <script>
+                const request = new Request("public.txt", {mode: "same-origin"});
+                fetch(request).catch(e => document.title = request.url + " " + e.name);
+                </script>
+                """,
+            url: document
+        )
+        try await page.prepare(session: session)
+        try await drain(page, until: "https://other.example.test/dir/public.txt TypeError")
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty })
+    }
+
+    @Test func requestConversionAndNetworkFailuresPrecedeTransport() async throws {
+        let page = try await load(
+            """
+            function throwsType(f) { try { f(); } catch (e) { return e instanceof TypeError; } }
+            const token = {}, options = { get method() { throw token; } };
+            const checks = [
+              () => Request("detail"), () => new Request(), () => new Request("https://user@host.test/"),
+              () => new Request("detail", {method:"trace"}), () => new Request("detail", {method:"bad name"}),
+              () => new Request("detail", {body:"a"}), () => new Request("detail", {signal:{}}),
+              () => new Request("detail", {cache:"only-if-cached"}),
+              () => new Request("detail", {headers:{"x":"a".repeat(65536)}}),
+              () => Request.prototype.clone.call({})
+            ];
+            const guarded = new Request("detail", {mode:"no-cors", headers: new Headers({
+                "X-Value":"x", "Content-Type":"text/plain"
+            })}).headers;
+            guarded.delete("content-type");
+            const requests = [
+              new Request("detail", {method:"put"}),
+              new Request("https://other.example.test/dir/public.txt", {method:"POST", body:"x"}),
+              new Request("https://other.example.test/dir/public.txt", {headers:{"X-Value":"x"}})
+            ];
+            Promise.all([fetch("detail", options).catch(e => e === token),
+              ...requests.map(r => fetch(r).catch(e => e instanceof TypeError))])
+              .then(results => document.title = String(!guarded.has("x-value") && !guarded.has("content-type")
+                && checks.every(throwsType) && results.every(x => x === true)));
+            """
+        )
+        try await drain(page, until: "true")
+        #expect(WorkerTransport.requests.withLock { $0.isEmpty })
+    }
+
     @Test func responseInitializationConvertsArgumentsAndRejectsInvalidFields() async throws {
         let page = try await load(
             #"""
@@ -713,22 +773,30 @@ struct WorkerLoadingTests {
         #expect(!WorkerTransport.requests.withLock { $0.contains { $0.url?.path == "/dir/empty" } })
     }
 
-    @Test func ordinaryBodyReadRejectsWhenTheConnectionClosesAfterHeaders() async throws {
+    @Test(arguments: [false, true])
+    func ordinaryBodyReadRejectsAfterHeaders(aborted: Bool) async throws {
         let page = try await load(
             """
-            fetch("held.wasm").then(r => {
+            const controller = new AbortController(), reason = {};
+            fetch(new Request("held.wasm", {signal: controller.signal})).then(r => {
               const read = r.text();
               document.title = r.bodyUsed ? "reading" : "unused";
               return read;
-            }).then(() => document.title = "unexpected", e => document.title = e.name);
+            }).then(() => document.title = "unexpected", e => document.title = e === reason ? "aborted" : e.name);
             """
         )
         defer { page.close() }
         try await waitForTitle(page, "reading")
         let stream = try #require(WorkerTransport.held.withLock { $0?.transport })
         defer { WorkerTransport.held.withLock { $0 = nil } }
-        stream.client?.urlProtocol(stream, didFailWithError: URLError(.networkConnectionLost))
-        try await waitForTitle(page, "TypeError")
+        if aborted {
+            _ = try await page.evaluateConsole("controller.abort(reason)", in: page.console, session: session)
+            try await waitForTitle(page, "aborted")
+            try await waitForCancellation()
+        } else {
+            stream.client?.urlProtocol(stream, didFailWithError: URLError(.networkConnectionLost))
+            try await waitForTitle(page, "TypeError")
+        }
     }
 
     @Test func invalidModulesStillCountTowardsTheCumulativeByteLimit() async throws {
@@ -864,6 +932,40 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         check().then(report, e => report(String(e)));
         """
     }
+
+    static let requestChecks = reporting(
+        """
+          const controller = new AbortController();
+          const original = new Request("./a/../detail", {method: "get", signal: controller.signal,
+            headers: {"X-Value": "old", Cookie: "private"}});
+          if (!(original instanceof Request) || original.method !== "GET" ||
+              original.url !== "https://scripts.example.test/dir/detail" || original.mode !== "cors" ||
+              original.credentials !== "same-origin" || original.body !== null || original.bodyUsed ||
+              original.headers.has("cookie") || original.headers !== original.headers) return "metadata";
+          const copy = original.clone();
+          copy.headers.append("X-Value", "copy");
+          if (original.headers.get("x-value") !== "old" || copy.headers.get("x-value") !== "old, copy" ||
+              copy.signal === original.signal || !(copy.signal instanceof AbortSignal)) return "clone";
+          const token = {};
+          const cancelled = fetch(copy).catch(e => e);
+          controller.abort(token);
+          if (await cancelled !== token || original.signal.reason !== token || !copy.signal.aborted ||
+              await fetch(original).catch(e => e) !== token) return "abort";
+          const response = await fetch(copy, {signal: null, headers: {"X-Value": "new"},
+            credentials: "omit", referrerPolicy: "no-referrer"});
+          if (await response.text() !== "missing") return "read";
+          const bytes = new Uint8Array([65]);
+          const post = new Request("detail", {body: bytes, get method() { bytes[0] = 66; return "post"; }});
+          bytes[0] = 67;
+          const clone = post.clone(), moved = new Request(post);
+          if (!post.bodyUsed || moved.bodyUsed || await moved.text() !== "B" || !moved.bodyUsed ||
+              await moved.bytes().catch(e => e.name) !== "TypeError") return "body";
+          const reader = clone.body.getReader();
+          if (clone.bodyUsed || await clone.text().catch(e => e.name) !== "TypeError" ||
+              (await reader.read()).value[0] !== 66 || !clone.bodyUsed) return "stream";
+          return "passed";
+        """
+    )
 
     static let constructorChecks = reporting(
         """
@@ -1004,6 +1106,7 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
             headers["Content-Type"] = "application/wasm"
             binary = Data(repeating: 0, count: 16 * 1024 * 1024)
         case "/dir/response.js": body = Self.constructorChecks
+        case "/dir/request.js": body = Self.requestChecks
         case "/dir/wasm.js": body = Self.wasmChecks
         case "/dir/callback.wasm", "/dir/unavailable":
             headers["Content-Type"] = " \tApplication/WASM\t "

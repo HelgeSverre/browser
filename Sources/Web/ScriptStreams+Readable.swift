@@ -40,6 +40,7 @@ extension ScriptStream {
     private var hasDemand: Bool { readStarted && canEnqueue && (!reads.isEmpty || readable.mark > readSize) }
 
     func read() throws -> JSValue {
+        disturbed = true
         if let readError { throw readError }
         let request = try context.makePromise()
         if readClosed {
@@ -160,6 +161,7 @@ extension ScriptStream {
     }
 
     func cancel(_ reason: JSValue) throws -> JSValue {
+        disturbed = true
         if let readError { throw readError }
         let request = try context.makePromise()
         if readClosed {
@@ -170,5 +172,13 @@ extension ScriptStream {
             try forward(finish(.cancel(reason)), to: request)
         }
         return request.value
+    }
+
+    /// Fetch has already taken the byte snapshot. A reader now owns this stream.
+    func consumeBufferedBody() throws {
+        _ = try StreamReader(stream: self)
+        disturbed = true
+        try discardChunks()
+        try closeReadable()
     }
 }

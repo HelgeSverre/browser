@@ -1,3 +1,4 @@
+import Foundation
 import JavaScript
 
 extension JSHostSlot {
@@ -55,7 +56,28 @@ enum ScriptStreams {
         return state
     }
 
-    static func install(in context: JSContext) {
+    struct Readable {
+        let prototype: JSObject
+        let endpoint: JSHostSlot
+
+        func contains(_ value: JSValue) -> Bool {
+            guard case .object(let object) = value else { return false }
+            return endpoint[object] != nil
+        }
+
+        func buffered(_ bytes: Data, in context: JSContext) throws -> (JSValue, ScriptStream) {
+            let object = context.makeHostObject(prototype: prototype)
+            let owner = try context.makeObject()
+            endpoint[object] = .object(owner)
+            let stream = try ScriptStream(.readable, controller: owner, arguments: [], context: context)
+            try stream.enqueue(context.makeUint8Array(copying: Array(bytes)))
+            try stream.closeReadable()
+            return (.object(object), stream)
+        }
+    }
+
+    @discardableResult
+    static func install(in context: JSContext) -> Readable {
         installCountStrategy(in: context)
         let readSlot = JSHostSlot("readable controller")
         let writeSlot = JSHostSlot("writable controller")
@@ -78,6 +100,7 @@ enum ScriptStreams {
         }
         pair.getter("readable", readable.get)
         pair.getter("writable", writable.get)
+        return Readable(prototype: read, endpoint: readSlot)
     }
 
     private static func installCountStrategy(in context: JSContext) {

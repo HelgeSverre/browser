@@ -7,6 +7,128 @@ import Web
 
 @Suite("Linked stylesheet CSSOM", .serialized)
 struct LinkedStyleSheetTests {
+    @Test func insertedStylesApplyBeforeLoadAndInDocumentOrder() async throws {
+        let page = try await prepareLinks(
+            """
+            <base href="/folder/">
+            <link rel=modulepreload href="ignored.js">
+            <style>p { color: green }</style><p>sample</p>
+            <script>
+              const preload = document.querySelector("link");
+              const link = document.createElement("link");
+              link.rel = "stylesheet";
+              link.href = "../direct.css";
+              document.head.insertBefore(link, document.querySelector("style"));
+              document.title = [preload.rel, preload.href, link.getAttribute("href")].join("|");
+              link.addEventListener("load", () => {
+                const p = document.querySelector("p");
+                document.title += "|" + (link.sheet === document.styleSheets[0]) + "|" + getComputedStyle(p).color;
+                Promise.resolve().then(() => document.title += "|settled");
+              });
+              window.addEventListener("load", () => document.title += "|window");
+            </script>
+            """
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "modulepreload|https://origin.example.test/folder/ignored.js|../direct.css|true|rgb(0, 128, 0)|settled|window"
+        )
+        #expect(LinkedSheetProtocol.requests.withLock { $0 } == ["origin.example.test/direct.css"])
+    }
+
+    @Test func stylesheetChangesOnlyNotifyCurrentLinks() async throws {
+        let page = try await prepareLinks(
+            """
+            <p>sample</p><script>
+              const removed = document.createElement("link");
+              removed.setAttribute("rel", "stylesheet");
+              removed.setAttribute("href", "discard.css");
+              document.head.append(removed);
+              removed.remove();
+              const link = document.createElement("link");
+              document.head.appendChild(link);
+              link.setAttribute("rel", "stylesheet");
+              link.setAttribute("href", "obsolete.css");
+              link.setAttribute("href", "missing.css");
+              document.title = "start";
+              link.onerror = () => {
+                document.title += "|error:" + (link.sheet === null);
+                link.href = "direct.css";
+              };
+              link.onload = () => {
+                const p = document.querySelector("p");
+                document.title += "|load:" + getComputedStyle(p).color;
+                link.rel = "modulepreload";
+                document.title += "|" + (link.sheet === null);
+              };
+            </script>
+            """
+        )
+        #expect(page.title == "start|error:true|load:rgb(255, 0, 0)|true")
+        #expect(
+            LinkedSheetProtocol.requests.withLock { $0 } == [
+                "origin.example.test/missing.css", "origin.example.test/direct.css",
+            ]
+        )
+    }
+
+    @Test func replacingAnOutstandingSheetDiscardsItsCompletion() async throws {
+        let page = try await prepareLinks(
+            """
+            <p>sample</p><script>
+              const link = document.createElement("link");
+              link.rel = "stylesheet";
+              link.href = "direct.css";
+              link.onload = () => document.title += "|" + link.sheet.href;
+              link.onerror = () => document.title += "|error";
+              document.title = "start";
+              document.head.append(link);
+            </script>
+            """,
+            beforeDelivery: """
+                  document.querySelector("link").href = "same-redirect.css";
+                """
+        )
+        #expect(page.title == "start|https://origin.example.test/same-final.css")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func stylePolicyRejectsLinksCreatedAfterWindowLoad() async throws {
+        let page = try await prepareLinks(
+            """
+            <meta http-equiv="Content-Security-Policy" content="style-src 'none'">
+            <script>
+              window.onload = () => {
+                document.title = "ready";
+                const link = document.createElement("link");
+                link.rel = "stylesheet";
+                link.href = "direct.css";
+                link.onerror = () => document.title += "|denied";
+                document.head.append(link);
+              };
+            </script>
+            """
+        )
+        #expect(page.title == "ready|denied")
+        #expect(LinkedSheetProtocol.requests.withLock { $0.isEmpty })
+    }
+
+    private func prepareLinks(_ html: String, beforeDelivery: String? = nil) async throws -> Page {
+        LinkedSheetProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [LinkedSheetProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(html: html, url: URL(string: "https://origin.example.test/document")!)
+        try await page.prepare(session: session)
+        if let beforeDelivery {
+            _ = try await page.evaluateConsole(beforeDelivery, in: page.console, session: session)
+        }
+        try await drainImports(on: page, session: session)
+        #expect(!page.isLoadPending)
+        return page
+    }
+
     @Test("Loaded links classify redirect chains by origin")
     func linkedSheetsPreserveOriginBoundaries() async throws {
         LinkedSheetProtocol.reset()

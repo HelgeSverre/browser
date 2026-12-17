@@ -610,31 +610,6 @@ struct ResourceLoadingTests {
         #expect(page.diagnostics.isEmpty)
     }
 
-    private func drainImports(on page: Page, session: BrowserSession) async throws {
-        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(3))
-            wake.finish()
-        }
-        defer {
-            timeout.cancel()
-            wake.finish()
-        }
-        var iterator = signals.makeAsyncIterator()
-        while true {
-            let (deadline, pending) = page.observeTasks(wake)
-            if let deadline {
-                try await Task.sleep(until: deadline, clock: .continuous)
-                _ = try await page.runDueTask(session: session)
-            } else if pending {
-                let signal: Void? = await iterator.next()
-                try #require(signal != nil, "Module loader did not wake the document")
-            } else {
-                return
-            }
-        }
-    }
-
     @Test("A deferred import uses the final script URL and document cookies", arguments: ["", "type=module"])
     func dynamicImportsUseDocumentModuleMap(_ attributes: String) async throws {
         let session = moduleSession()
@@ -686,6 +661,34 @@ struct ResourceLoadingTests {
         #expect(ModuleLoadingProtocol.paths == ["/shared.js", "/middle.js", "/leaf.js"])
         #expect(ModuleLoadingProtocol.referrer(of: "/middle.js") == "https://modules.example.test/document")
         #expect(ModuleLoadingProtocol.referrer(of: "/leaf.js") == nil)
+    }
+
+    @Test("A cached import retains its turn when a later timer becomes overdue")
+    func cachedModulePrecedesLaterTimer() async throws {
+        let session = moduleSession()
+        let clock = Mutex(ContinuousClock.now)
+        let page = Page(
+            html: """
+                <script type=module>
+                import * as shared from './shared.js';
+                setTimeout(() => {
+                    import('./shared.js').then(ns => { if (ns === shared) document.title += 'import'; });
+                    setTimeout(() => { document.title += 'timer'; }, 2);
+                    document.title = 'sync';
+                }, 0);
+                </script>
+                """,
+            url: URL(string: "https://modules.example.test/document")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "sync")
+        clock.withLock { $0 += .milliseconds(10) }
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "syncimporttimer")
+        #expect(ModuleLoadingProtocol.paths == ["/shared.js"])
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test("Deferred imports inherit credentials from the referring module even with identical base URLs")
@@ -1132,5 +1135,30 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(source.utf8))
         client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+func drainImports(on page: Page, session: BrowserSession) async throws {
+    let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let timeout = Task {
+        try await Task.sleep(for: .seconds(3))
+        wake.finish()
+    }
+    defer {
+        timeout.cancel()
+        wake.finish()
+    }
+    var iterator = signals.makeAsyncIterator()
+    while true {
+        let (deadline, pending) = page.observeTasks(wake)
+        if let deadline {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            _ = try await page.runDueTask(session: session)
+        } else if pending {
+            let signal: Void? = await iterator.next()
+            try #require(signal != nil, "Resource loader did not wake the document")
+        } else {
+            return
+        }
     }
 }
