@@ -17,7 +17,7 @@ extension Node {
         elementAncestors(flattened: false)
     }
 
-    package var styleAncestors: [Node] {
+    package var flatTreeElementAncestors: [Node] {
         elementAncestors(flattened: true)
     }
 
