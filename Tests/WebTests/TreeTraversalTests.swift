@@ -113,6 +113,52 @@ import Web
         )
     }
 
+    @Test func nestedTemplateContentsShareAnInertOwnerUntilAdoption() async throws {
+        try await check(
+            "<template><i id=a>text</i><template><b></b></template></template>",
+            """
+            const outer = root.firstChild, fresh = document.createElement("template");
+            check(outer instanceof HTMLTemplateElement && fresh instanceof HTMLTemplateElement, "interface");
+            const get = Object.getOwnPropertyDescriptor(HTMLTemplateElement.prototype, "content").get;
+            const fragment = outer.content, inert = fragment.ownerDocument;
+            check(fragment instanceof DocumentFragment && get.call(outer) === fragment &&
+              fragment.parentNode === null && !outer.hasChildNodes() && !outer.textContent, "fragment");
+            check(rejects("TypeError", () => get.call(root)) &&
+              rejects("HierarchyRequestError", () => fragment.append(outer)), "receiver and cycle");
+            const item = fragment.getElementById("a"), inner = fragment.querySelector("template");
+            check(!document.getElementById("a") && !outer.querySelector("i") && !fragment.querySelector("b") &&
+              inner.content.firstElementChild.localName === "b", "scope");
+            check(inert instanceof Document && inert !== document && inert.defaultView === null &&
+              inert.documentElement === null && fresh.content.ownerDocument === inert &&
+              inner.ownerDocument === inert && inner.content.ownerDocument === inert, "owner");
+            const id = item.getAttributeNode("id"), attr = inert.createAttribute("title");
+            check(inert.createElement("template").content.ownerDocument === inert &&
+              inert.createTextNode("").ownerDocument === inert && inert.createDocumentFragment().ownerDocument === inert &&
+              id.ownerDocument === inert && attr.ownerDocument === inert, "inert factories");
+            item.setAttributeNode(attr);
+            item.removeAttribute("title");
+            item.remove();
+            check(item.ownerDocument === inert && item.firstChild.ownerDocument === inert, "detached");
+            root.append(item);
+            check(item.ownerDocument === document && item.firstChild.ownerDocument === document &&
+              id.ownerDocument === document && attr.ownerDocument === inert &&
+              document.getElementById("a") === item, "adopted");
+            fresh.content.append(item);
+            check(item.ownerDocument === inert && item.getRootNode() === fresh.content, "returned");
+
+            const host = inert.createElement("div"), shadow = host.attachShadow({mode: "closed"});
+            shadow.append(item);
+            check(shadow.ownerDocument === inert && item.ownerDocument === inert, "inert shadow");
+            root.append(host);
+            check(shadow.ownerDocument === document && item.ownerDocument === document &&
+              item.isConnected, "adopted shadow");
+            fresh.content.append(host);
+            check(shadow.ownerDocument === inert && item.ownerDocument === inert &&
+              !item.isConnected && item.getRootNode({composed:true}) === fresh.content, "returned shadow");
+            """
+        )
+    }
+
     @Test func documentFragmentsHaveIndependentLiveChildrenAndScopedQueries() async throws {
         try await check(
             "<i id=key></i>",

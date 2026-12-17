@@ -39,7 +39,24 @@ public final class Node: DOMEventTarget {
         set { attributeList.replace(with: newValue) }
     }
     public var children: [Node]
-    public weak var parent: Node?
+    public weak var parent: Node? {
+        didSet {
+            if let parent, parent.inTemplateDocument != inTemplateDocument {
+                inTemplateDocument = parent.inTemplateDocument
+            }
+        }
+    }
+    package private(set) var templateContents: Node?
+    /// Removal preserves the node document. Insertion adopts ordinary descendants
+    /// with their parent, but nested template contents remain in the inert document.
+    package var inTemplateDocument = false {
+        didSet {
+            if oldValue != inTemplateDocument {
+                shadowRoot?.inTemplateDocument = inTemplateDocument
+                for child in children { child.inTemplateDocument = inTemplateDocument }
+            }
+        }
+    }
     package var mutationRegistrations: [DOMMutationRegistration] = []
     package var userActionState: UserActionState = []
     package weak var documentWindow: DOMEventTarget?
@@ -82,6 +99,13 @@ public final class Node: DOMEventTarget {
         self.attributeList = attributes
         self.children = []
         self.data = data
+        super.init()
+        if namespace == .html, tag == "template" {
+            let content = Node.documentFragment()
+            content.documentFragmentHost = self
+            content.inTemplateDocument = true
+            templateContents = content
+        }
     }
 
     public subscript(attribute: String) -> String? {
@@ -133,6 +157,7 @@ public final class Node: DOMEventTarget {
     package func attachShadow(_ options: ShadowRootOptions) -> Node? {
         guard namespace == .html, shadowRoot == nil, isValidShadowHostName else { return nil }
         let root = Node.documentFragment()
+        root.inTemplateDocument = inTemplateDocument
         root.shadowOptions = options
         root.documentFragmentHost = self
         shadowRoot = root

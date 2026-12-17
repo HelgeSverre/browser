@@ -29,6 +29,12 @@ final class ScriptBridge {
         self?.policy.referrerPolicy ?? .noReferrer
     }
     let document: Node
+    /// All templates in this document, including nested ones, share one windowless owner.
+    lazy var templateDocument: Node = {
+        let owner = Node(tag: "#document")
+        owner.inTemplateDocument = true
+        return owner
+    }()
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
     let messages: ScriptMessageQueue
@@ -141,8 +147,8 @@ final class ScriptBridge {
         installWindowNames()
         location.install(document: host, window: window)
         host.hostState = document
-        installElementCollections(on: host, scope: document)
-        installNodeFactory(on: host)
+        installTreeTraversal(on: host)
+        installNodeFactory(on: host, for: document)
         installNodeOperations(on: host, node: document)
         installDocumentWrites(on: host)
         installDocumentFocus(on: host)
@@ -182,21 +188,6 @@ final class ScriptBridge {
                 cookies?.set(value.description)
             }
         )
-        host.defineAccessor(
-            "documentElement",
-            getter: { [weak self] in
-                self?.wrap(document.firstElementChild) ?? .null
-            }
-        )
-        for name in ["head", "body"] {
-            host.defineAccessor(
-                name,
-                getter: { [weak self] in
-                    let root = document.children.first { $0.tag == "html" }
-                    return self?.wrap(root?.children.first { $0.tag == name }) ?? .null
-                }
-            )
-        }
     }
 
     func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
@@ -333,6 +324,11 @@ final class ScriptBridge {
         object.hostState = node
         if node.isElement { installElementCollections(on: object, scope: node) }
         installNodeOperations(on: object, node: node)
+        if node.tag == "#document" {
+            installNodeFactory(on: object, for: node)
+            object.defineAccessor("defaultView", getter: { .null })
+            return .object(object)
+        }
         let setText: (JSValue) -> Void = { [weak self] value in
             let text = value.description
             if node.tag == "style" {
