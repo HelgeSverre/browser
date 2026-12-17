@@ -6,7 +6,7 @@ import Layout
 /// that never reads geometry never indexes fragments or triggers a reflow here.
 final class ClientGeometry {
     private weak var layout: LayoutEngine?
-    private var viewport: LayoutViewport?
+    private(set) var viewport: LayoutViewport?
     private var fragments: [ObjectIdentifier: [CGRect]]?
     private let rebuild: (LayoutViewport) -> LayoutEngine?
 
@@ -37,6 +37,11 @@ final class ClientGeometry {
     func invalidate() {
         layout = nil
         fragments = nil
+    }
+
+    func frameViewports() -> [ObjectIdentifier: LayoutViewport] {
+        guard let viewport else { return [:] }
+        return (layout ?? rebuild(viewport))?.embeddedViewports() ?? [:]
     }
 
     func rects(for node: Node) -> [CGRect] {

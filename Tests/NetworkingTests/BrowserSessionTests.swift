@@ -7,6 +7,44 @@ import XCTest
 
 final class BrowserSessionTests: XCTestCase {
 
+    func testCrossOriginAncestorSeparatesStorageEvenWhenTheTopOriginMatches() throws {
+        let store = BrowserSession().localStorage
+        let top = URL(string: "https://a.example.test/")!
+        let other = URL(string: "https://b.example.test/")!
+        let first = try XCTUnwrap(store.area(for: top, ancestors: []))
+        XCTAssertTrue(first.set("key", to: "private"))
+        XCTAssertEqual(store.area(for: top, ancestors: [top, top])?.get("key"), "private")
+        let nested = try XCTUnwrap(store.area(for: top, ancestors: [other, top]))
+        XCTAssertNil(nested.get("key"))
+    }
+
+    func testLocalStorageLimitsAllowReplacementAndReclaimEmptyBuckets() throws {
+        let store = BrowserSession().localStorage
+        func area(_ index: Int) throws -> LocalStorage.Area {
+            let url = try XCTUnwrap(URL(string: "https://h\(index).example.test/"))
+            return try XCTUnwrap(store.area(for: url, ancestors: []))
+        }
+
+        let first = try area(0)
+        for index in 0..<LocalStorage.maximumEntries {
+            XCTAssertTrue(first.set(String(index), to: ""))
+        }
+        XCTAssertFalse(first.set("extra", to: ""))
+        XCTAssertTrue(first.set("0", to: "updated"))
+        first.remove("1")
+        XCTAssertTrue(first.set("extra", to: ""))
+        for index in 1..<LocalStorage.maximumBuckets {
+            XCTAssertTrue(try area(index).set("", to: ""))
+        }
+        let next = try area(LocalStorage.maximumBuckets)
+        XCTAssertFalse(next.set("", to: ""))
+        XCTAssertEqual(first.get("0"), "updated")
+        first.clear()
+        XCTAssertTrue(next.set("", to: ""))
+        next.remove("")
+        XCTAssertTrue(first.set("0", to: "again"))
+    }
+
     func testBodyFailureAfterHeadersDoesNotBecomeEOF() async throws {
         let url = URL(string: "https://example.test/")!
         let session = BrowserSession(configuration: configuration())

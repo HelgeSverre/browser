@@ -41,7 +41,13 @@ final class InlineFrameDocument {
     }
 
     init?(source: InlineFrameSource, element: Node, parent: Page) {
-        guard let context = parent.inlineFrameContext.descendant(embeddedBy: parent.url) else { return nil }
+        let sandbox = FrameSandbox.parse(element["sandbox"])
+        guard
+            let context = parent.inlineFrameContext.descendant(
+                embeddedBy: parent.url,
+                sandboxedOrigin: parent.sandboxedOrigin || sandbox?.preservesOrigin != true
+            )
+        else { return nil }
         let markup = if case .srcdoc(let value, _) = source { value } else { "" }
         guard let reservation = context.budget.reserve(documents: 1, bytes: markup.utf8.count)
         else { return nil }
@@ -58,7 +64,7 @@ final class InlineFrameDocument {
         page.prepareInlineFrameDocument()
     }
 
-    func start(parent: Page, session: BrowserSession) {
+    func start(parent: Page, session: BrowserSession, initialViewport: @autoclosure () -> LayoutViewport?) {
         guard !started, document != nil else { return }
         started = true
         guard page.inlineFrameContext.budget.beginNavigation() else { return }
@@ -85,7 +91,7 @@ final class InlineFrameDocument {
             context: page.inlineFrameContext,
             session: session,
             scripting: parent.permitsScripting,
-            viewport: viewport,
+            viewport: viewport ?? initialViewport(),
             now: parent.frameClock
         )
     }
@@ -119,12 +125,21 @@ final class InlineFrameDocument {
         return update.applyLayout(to: &layout)
     }
 
+    func resize(to viewport: LayoutViewport) {
+        if page.viewportDidResize(
+            to: viewport.size,
+            scale: viewport.scale,
+            scrollbarStyle: viewport.scrollbarStyle
+        ) {
+            layout = nil
+        }
+    }
+
     func displayList(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> DisplayList {
         paint(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle).displayList
     }
 
     func paint(viewport: CGSize, scale: Double, scrollbarStyle: ScrollbarStyle) -> LayoutResult {
-        if page.viewportDidResize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle) { layout = nil }
         if let layout {
             layout.resize(to: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
         } else {
@@ -204,7 +219,12 @@ extension Page {
 
     func startFrameNavigations(using session: BrowserSession) {
         synchronizeInlineFrames()
-        for child in inlineFrames.values { child.start(parent: self, session: session) }
+        // Only new external navigations need a measurement. Share one reflow
+        // across every frame starting in this turn.
+        lazy var viewports = clientGeometry?.frameViewports()
+        for (id, child) in inlineFrames {
+            child.start(parent: self, session: session, initialViewport: viewports?[id])
+        }
     }
 
     package func inputRegions(in result: LayoutResult) -> [DocumentHitRegion] {

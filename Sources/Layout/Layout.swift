@@ -53,6 +53,30 @@ public final class LayoutEngine {
         root.clientRects(scroll: scroll, scale: engine.scale, viewport: engine.viewport)
     }
 
+    /// Report the initial layout and subsequent reflows even for clipped
+    /// frames, which never request an embedded display list.
+    package var didLayoutEmbeddedViewports: (([ObjectIdentifier: LayoutViewport]) -> Void)? {
+        didSet { didLayoutEmbeddedViewports?(embeddedViewports()) }
+    }
+
+    /// Read all embedded content boxes before navigation without painting or
+    /// entering any child document. Clipping and transforms don't affect size.
+    package func embeddedViewports() -> [ObjectIdentifier: LayoutViewport] {
+        var viewports: [ObjectIdentifier: LayoutViewport] = [:]
+        var pending = [root]
+        while let box = pending.popLast() {
+            if box.node.tag == "iframe", !box.isGenerated {
+                viewports[ObjectIdentifier(box.node)] = LayoutViewport(
+                    size: box.contentBox(in: box.frame).size,
+                    scale: engine.scale,
+                    scrollbarStyle: engine.scrollbarStyle
+                )
+            }
+            pending.append(contentsOf: box.children)
+        }
+        return viewports
+    }
+
     public var contentHeight: Double { root.frame.height }
     public convenience init(
         _ document: Node,
@@ -154,6 +178,7 @@ public final class LayoutEngine {
         root = recascade ? engine.build(root.node) : engine.reflow(root)
         engine.layout(root, width: size.width, height: size.height)
         if recascade { userActionMatcher = engine.sheet.userActionMatcher(in: root.node) }
+        didLayoutEmbeddedViewports?(embeddedViewports())
     }
     /// A canvas height extends painting below the viewport, as in a capture of the whole
     /// document. Layout, viewport units and fixed positioning keep using the viewport.
@@ -216,6 +241,7 @@ public final class LayoutEngine {
         if engine.updatePaintStyles(root, update: &update) { return true }
         root = engine.build(root.node)
         engine.layout(root, width: engine.viewport.width, height: engine.viewport.height)
+        didLayoutEmbeddedViewports?(embeddedViewports())
         return true
     }
 

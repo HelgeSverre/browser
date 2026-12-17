@@ -299,6 +299,18 @@ public final class JSObject: CustomStringConvertible {
         hostProperties = HostProperties(keys: keys, value: value, writable: writable)
     }
 
+    /// Test for an inherited ordinary property without invoking getters,
+    /// host callbacks or proxy traps. Stored prototype links are acyclic up
+    /// to the first proxy.
+    package func inheritsStoredProperty(_ name: String) -> Bool {
+        var current = prototype
+        while let holder = current, holder.proxy == nil {
+            if holder.storage[name] != nil { return true }
+            current = holder.prototype
+        }
+        return false
+    }
+
     /// String keys are managed by the host, including assignments to new names.
     /// Symbols retain ordinary property semantics.
     package func defineNamedProperties(
