@@ -481,6 +481,11 @@ extension ViewportTests {
         view.filter.text = "API.example"
         view.filter.onChange?(view.filter.text)
         #expect(cells(view.table).map(\.first) == ["prices?currency=EUR · api", "recommendations · api"])
+        #expect(
+            view.kinds.pills.map { $0.accessibilityValue() as? String } == [
+                "2", "0", "0", "0", "0", "0", "2",
+            ]
+        )
         view.filter.text = "nothing like it"
         view.filter.onChange?(view.filter.text)
         #expect(view.table.rows.isEmpty && view.table.accessibilityHelp() == "No requests match the filter")
@@ -980,6 +985,7 @@ extension ViewportTests {
 
         // The empty tool says how to record something and offers to reload the page.
         panel.clear.performPress()
+        #expect(view.kinds.pills.allSatisfy { $0.accessibilityValue() as? String == "0" })
         #expect(
             children(of: view).dropFirst(4).map { seen($0).identifier } == [
                 "network-empty-title", "network-empty-message", "network-reload",

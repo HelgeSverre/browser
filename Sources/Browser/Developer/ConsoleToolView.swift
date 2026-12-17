@@ -96,8 +96,8 @@ final class ConsoleToolView: NSView {
         levels.options = ConsoleModel.LevelFilter.allCases.map { choice in
             PillOption(
                 choice.title,
-                // An empty console shows the names alone.
-                count: hasRows ? "\(counts[choice])" : nil,
+                count: "\(counts[choice])",
+                showsCount: hasRows,
                 countTone: choice == .errors ? .error : choice == .warnings ? .warning : .neutral
             )
         }

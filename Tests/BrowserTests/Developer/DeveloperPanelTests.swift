@@ -1075,5 +1075,9 @@ extension ViewportTests {
         let identifiers = all.map { seen($0).identifier }
         #expect(Set(identifiers).count == identifiers.count)
         #expect(identifiers.count == 20)
+
+        panel.clear.performPress()
+        #expect(levels.map { $0.accessibilityValue() as? String } == ["0", "0", "0", "0"])
+        #expect(levels.map { $0.isAccessibilitySelected() } == [true, false, false, false])
     }
 }

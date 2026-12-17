@@ -16,8 +16,9 @@ public enum CountTone: Sendable, CaseIterable {
 /// One choice of a `PillBar`.
 public struct PillOption: Hashable, Sendable {
     public var title: String
-    /// Shown after the title, such as how many things the choice would show.
+    /// How many things the choice would show, read even when the pill shows only the title.
     public var count: String?
+    public var showsCount: Bool
     public var countTone: CountTone
     /// A choice that cannot be made yet is dimmed and explains itself in `help`.
     public var isEnabled: Bool
@@ -26,12 +27,14 @@ public struct PillOption: Hashable, Sendable {
     public init(
         _ title: String,
         count: String? = nil,
+        showsCount: Bool = true,
         countTone: CountTone = .neutral,
         isEnabled: Bool = true,
         help: String? = nil
     ) {
         self.title = title
         self.count = count
+        self.showsCount = showsCount
         self.countTone = countTone
         self.isEnabled = isEnabled
         self.help = help
@@ -273,7 +276,7 @@ public final class PillButton: KitControl {
     private func update() {
         title.text = option.title
         count.text = option.count ?? ""
-        count.isHidden = (option.count ?? "").isEmpty
+        count.isHidden = !option.showsCount || count.text.isEmpty
         isEnabled = option.isEnabled
         help = option.help
         invalidateIntrinsicContentSize()

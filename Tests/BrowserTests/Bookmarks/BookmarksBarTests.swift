@@ -1006,6 +1006,45 @@ extension ViewportTests {
         #expect(menu.levels.first?.list.rows.map(\.isEnabled) == [false, false])
     }
 
+    @Test func aFolderTakesTheArrowsReturnAndEscapeFromItsWindow() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, _, ids) = try windowWithBookmarks(in: browser)
+        let bar = window.bookmarks.bar
+        let folder = try #require(bar.item(for: ids["Reading"]))
+        let host = try #require(window.window)
+        var opened: String?
+        bar.onOpen = { url, _ in opened = url.path }
+        func press(_ code: UInt16, _ text: String) throws {
+            let key = try #require(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: [],
+                    timestamp: 0,
+                    windowNumber: host.windowNumber,
+                    context: nil,
+                    characters: text,
+                    charactersIgnoringModifiers: text,
+                    isARepeat: false,
+                    keyCode: code
+                )
+            )
+            NSApp.sendEvent(key)
+        }
+        #expect(folder.accessibilityPerformPress())
+        // Moving over a nested folder keeps the keys in the current list until Return.
+        for _ in 0..<3 { try press(125, "\u{F701}") }
+        #expect(bar.folders.levels.last?.list.highlightedID == AnyHashable(ids["Work"]))
+        try press(126, "\u{F700}")
+        try press(36, "\r")
+        #expect(opened == "/links" && !folder.isOpen)
+
+        #expect(folder.accessibilityPerformShowMenu())
+        NSApp.sendEvent(try escapeKeyDown(in: host))
+        #expect(!folder.isOpen)
+    }
+
     @Test func aFolderOfABarUnderThePageOpensUpward() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
@@ -1511,6 +1550,15 @@ extension ViewportTests {
                 "bookmark-row-3-3-1", "bookmark-row-3-3.open-all",
             ]
         )
+        let manage = try #require(
+            controls[2].accessibilityCustomActions()?.first { $0.name == "Manage Folder" }
+        )
+        #expect(manage.handler?() == true)
+        for _ in 0..<10 where KitMenu.shown == nil { await Task.yield() }
+        #expect(!window.bookmarks.bar.folders.isOpen)
+        #expect(KitMenu.shown?.levels.first?.view.items.contains { $0.title == "Rename…" } == true)
+        KitMenu.dismiss()
+
         // The other root is a folder like any other.
         #expect(controls[3].accessibilityPerformPress())
         #expect(controls.map { $0.isAccessibilityExpanded() } == [false, false, false, true])

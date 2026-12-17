@@ -64,6 +64,8 @@ final class BookmarkFolderMenu {
     private(set) var source: Source?
     private(set) var levels: [Level] = []
     private var alignsToBottom = false
+    private var keyMonitor: Any?
+    private var movingByKey = false
 
     private let icons: PageIcons
 
@@ -110,6 +112,23 @@ final class BookmarkFolderMenu {
             levels = []
             self.source = nil
             return
+        }
+        // The passive lists leave keyboard focus in the window they opened from.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let host = levels.first?.panel.window.parent, event.window === host,
+                KitMenu.shown == nil, event.modifierFlags.isDisjoint(with: [.command, .control]),
+                let list = levels.last?.list, let key = MenuKey(event)
+            else { return event }
+            switch key {
+            case .up, .down:
+                movingByKey = true
+                list.moveHighlight(by: key == .down ? 1 : -1)
+                movingByKey = false
+            case .choose: list.activateHighlighted()
+            case .escape: close()
+            default: return event
+            }
+            return nil
         }
         onChange()
     }
@@ -175,7 +194,7 @@ final class BookmarkFolderMenu {
         list.automationIdentifier = "\(name).menu.list"
         level.menuForRow = { [weak self] id in self?.menuForRow(id) }
         list.onHighlight = { [weak self, weak level] id in
-            guard let self, let level, let id = id?.base as? BookmarkID else { return }
+            guard let self, !movingByKey, let level, let id = id?.base as? BookmarkID else { return }
             // The pointer on a folder opens it; on a link it closes the folder that was open.
             if store.value.node(id)?.isFolder == true {
                 openFolder(id, from: level)
@@ -247,6 +266,8 @@ final class BookmarkFolderMenu {
             level.panel.dismiss()
         }
         if index == 0 {
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
             source = nil
             onChange()
         }

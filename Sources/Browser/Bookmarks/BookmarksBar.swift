@@ -26,7 +26,7 @@ final class BookmarksBar: NSView {
     var onImport: () -> Void = {}
     /// A right click on an item, or on empty bar when there is no id.
     var onContextMenu: (BookmarkID?, NSEvent) -> Void = { _, _ in }
-    /// The menu of a link asked for without a pointer, to open at a point of the bar.
+    /// The menu of a bookmark asked for without a pointer, to open at a point of the bar.
     var onShowMenu: (BookmarkID, NSPoint) -> Void = { _, _ in }
     /// The menu for a right click on a row of a folder's list.
     var menuForRow: (BookmarkID) -> NSMenu? = { _ in nil } {
@@ -133,6 +133,7 @@ final class BookmarksBar: NSView {
             }
             view.onShowMenu = { [weak self, weak view] in
                 guard let self, let view else { return }
+                folders.close()
                 onShowMenu(bookmark.id, NSPoint(x: view.frame.minX, y: view.frame.maxY))
             }
             addSubview(view)
