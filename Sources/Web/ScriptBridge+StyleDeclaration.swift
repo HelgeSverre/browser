@@ -148,7 +148,7 @@ let cssOMCommonProperties: Set<String> = [
     "margin-bottom", "margin-left", "margin-right", "margin-top", "opacity", "padding-bottom", "padding-left",
     "padding-right", "padding-top", "position", "text-wrap-mode", "visibility", "white-space",
     "white-space-collapse", "white-space-trim", "width", "z-index", "background-image",
-    "image-rendering",
+    "image-rendering", "overflow", "overflow-x", "overflow-y",
 ]
 
 func cssOMPropertyNames(_ name: String) -> [String] {

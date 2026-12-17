@@ -23,6 +23,7 @@ public struct LayoutResult {
     public var links: [LinkRegion]
     public internal(set) var focusTargets: [FocusTarget] = []
     package var overridesNativeFocus = Set<ObjectIdentifier>()
+    var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     package var hitRegions: [HitRegion] = []
     /// Ancestor clipping in viewport coordinates, before applying the observer root.
     /// An absent entry has no clip. A null entry has no intersection.
@@ -43,6 +44,7 @@ public final class LayoutEngine {
     private var engine: Engine
     private var root: Box
     private var textIndex: RenderedText?
+    private var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     private let interactionCandidates: [Node]
     private var userActionMatcher: UserActionMatcher?
     private let embeddedContentProvider: EmbeddedContentProvider?
@@ -138,6 +140,7 @@ public final class LayoutEngine {
         fontSources: [LoadedFont],
         scale: Double,
         scrollbarStyle: ScrollbarStyle,
+        scrollOffsets: ElementScrollOffsets = ElementScrollOffsets(),
         canvasProvider: CanvasProvider? = nil,
         embeddedContentProvider: EmbeddedContentProvider? = nil,
         didPaint: ((CGSize, LayoutResult) -> Void)? = nil
@@ -147,7 +150,8 @@ public final class LayoutEngine {
             sheet: sheet.resized(to: viewport.width),
             images: images,
             fonts: FontBook(sources: fontSources, viewportWidth: viewport.width),
-            scale: scale
+            scale: scale,
+            scrollOffsets: scrollOffsets
         )
         engine.scrollbarStyle = scrollbarStyle
         engine.canvasProvider = canvasProvider
@@ -156,7 +160,7 @@ public final class LayoutEngine {
         // Tree order survives reflow, scrolling and changes to paint order.
         interactionCandidates = document.descendants.filter(\.canReceiveInteraction)
         root = engine.build(document)
-        engine.layout(root, width: viewport.width, height: viewport.height)
+        engine.layoutDocument(root)
         userActionMatcher = engine.sheet.userActionMatcher(in: document)
     }
     public func resize(to size: CGSize, scale: Double? = nil, scrollbarStyle: ScrollbarStyle? = nil) {
@@ -176,7 +180,7 @@ public final class LayoutEngine {
         engine.viewport = size
         engine.sheet = engine.sheet.resized(to: size.width)
         root = recascade ? engine.build(root.node) : engine.reflow(root)
-        engine.layout(root, width: size.width, height: size.height)
+        engine.layoutDocument(root)
         if recascade { userActionMatcher = engine.sheet.userActionMatcher(in: root.node) }
         didLayoutEmbeddedViewports?(embeddedViewports())
     }
@@ -210,6 +214,7 @@ public final class LayoutEngine {
             selection: selection,
             observesGeometry: observer != nil
         )
+        if publishesGeometry { scrollPorts = result.scrollPorts }
         if publishesGeometry, let didPresent {
             didPresent(
                 self,
@@ -240,9 +245,42 @@ public final class LayoutEngine {
         var update = Engine.PaintStyleUpdate()
         if engine.updatePaintStyles(root, update: &update) { return true }
         root = engine.build(root.node)
-        engine.layout(root, width: engine.viewport.width, height: engine.viewport.height)
+        engine.layoutDocument(root)
         didLayoutEmbeddedViewports?(embeddedViewports())
         return true
+    }
+
+    package func scroll(at id: ObjectIdentifier, by delta: Double) -> Bool {
+        var port = scrollPorts[id]
+        while let current = port {
+            if current.box.overflow.allowsWheel, scroll(current, by: delta) != 0 { return true }
+            port = current.parent
+        }
+        return false
+    }
+
+    /// Reveal from the inside out. Each scroll changes the target for the next ancestor.
+    package func reveal(_ id: ObjectIdentifier, rect: CGRect) -> CGRect {
+        var port = scrollPorts[id]?.ancestor(of: id)
+        var target = rect
+        while let current = port {
+            let delta = target.verticalRevealOffset(in: current.bounds)
+            target.origin.y -= scroll(current, by: delta)
+            port = current.parent
+        }
+        return target
+    }
+
+    private func scroll(_ port: ScrollPort, by delta: Double) -> Double {
+        let box = port.box
+        let previous = box.scrollOffset
+        guard delta.isFinite, delta != 0 else { return 0 }
+        let next = min(max(0, previous + delta), box.overflowBelow)
+        guard next != previous else { return 0 }
+        box.scrollOffset = next
+        engine.scrollOffsets[box.node] = next
+        textIndex = nil
+        return next - previous
     }
 
     package enum AttributeStyleUpdate { case unchanged, paint, rebuild }
@@ -404,6 +442,9 @@ final class Box {
         }
     }
     var frame = CGRect.zero
+    let overflow: Overflow
+    var overflowBelow = 0.0
+    var scrollOffset = 0.0
     /// First baseline exported by a flex formatting context for inline layout.
     var firstFlexBaseline: Double?
     var margin = Edges(), padding = Edges(), border = Edges()
@@ -548,6 +589,7 @@ final class Box {
             word: resolvedSpacing("word-spacing")
         )
         self.style = computed
+        overflow = Overflow(style: computed)
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         if let source = node.imageSource { image = engine.images[source] }
         if node.tag == "canvas", node.namespace == .html, let canvas = engine.canvasProvider?(node) {
@@ -586,6 +628,8 @@ final class Engine {
     var sheet: StyleSheet
     let images: [String: DecodedImage]
     var canvasProvider: LayoutEngine.CanvasProvider?
+    let scrollOffsets: ElementScrollOffsets
+    private var hasScrollContainers = false
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]
@@ -603,13 +647,15 @@ final class Engine {
         sheet: StyleSheet,
         images: [String: DecodedImage],
         fonts: FontBook,
-        scale: Double = 1
+        scale: Double = 1,
+        scrollOffsets: ElementScrollOffsets = ElementScrollOffsets()
     ) {
         self.viewport = viewport
         self.scale = Self.validScale(scale)
         self.sheet = sheet
         self.images = images
         self.fonts = fonts
+        self.scrollOffsets = scrollOffsets
     }
 
     static func validScale(_ value: Double) -> Double {
@@ -947,6 +993,14 @@ final class Engine {
         return max(box.dimension("min-width", width) ?? 0, min(content + box.extras.width, maximum))
     }
 
+    func layoutDocument(_ root: Box) {
+        hasScrollContainers = false
+        layout(root, width: viewport.width, height: viewport.height)
+        // Flex and grid can measure an item several times. Clamp positions only
+        // against the final geometry, never against a speculative measurement.
+        if hasScrollContainers { root.resolveOverflow(offsets: scrollOffsets) }
+    }
+
     func layout(
         _ box: Box,
         width: Double,
@@ -1021,7 +1075,7 @@ final class Engine {
         var used = h ?? natural
         if specifiedHeight == nil, ratio != nil, !box.isReplaced,
             box["min-height"].isEmpty || box["min-height"] == "auto",
-            !["auto", "scroll", "hidden"].contains(box["overflow"])
+            !box.overflow.scrollable
         {
             used = max(used, natural)
         }
@@ -1030,6 +1084,8 @@ final class Engine {
         for child in box.children where child.outOfFlow {
             position(child, in: box, size: CGSize(width: w, height: used))
         }
+        box.overflowBelow = max(0, natural - used)
+        if box.overflow.scrollable { hasScrollContainers = true }
     }
 
     func position(_ child: Box, in box: Box, size: CGSize) {
