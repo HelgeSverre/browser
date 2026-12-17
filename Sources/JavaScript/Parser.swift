@@ -155,10 +155,14 @@ final class JSParser {
         let strict: Bool
     }
     var nonArrowStarts: Set<ArrowCandidate> = []
-    /// Errors in an object literal that do not apply if the literal turns out to be an assignment pattern.
-    var deferredErrors: [(index: Int, message: String)] = []
-    /// Positions of spread elements followed by a comma, which an assignment pattern does not allow.
-    var spreadsBeforeComma: [Int] = []
+    /// A literal can still become an assignment pattern. Keep the first error for
+    /// each interpretation until the enclosing production decides which applies.
+    struct LiteralErrors {
+        let start: Int
+        var expression: (index: Int, message: String)?
+        var pattern: String?
+    }
+    var deferredErrors: [LiteralErrors] = []
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
     var moduleRequests: [JSModuleRequest] = []
@@ -299,8 +303,18 @@ final class JSParser {
         }
     }
 
+    func deferErrors(_ errors: LiteralErrors) {
+        if errors.expression != nil || errors.pattern != nil { deferredErrors.append(errors) }
+    }
+
+    func takeLiteralErrors(from start: Int) -> LiteralErrors? {
+        guard deferredErrors.last?.start == start else { return nil }
+        return deferredErrors.removeLast()
+    }
+
     func checkDeferredErrors() throws {
-        if let first = deferredErrors.first {
+        for errors in deferredErrors {
+            guard let first = errors.expression else { continue }
             var failure = JSSyntaxFailure(first.message)
             failure.tokenIndex = first.index
             throw failure

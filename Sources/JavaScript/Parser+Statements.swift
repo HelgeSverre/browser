@@ -64,7 +64,7 @@ extension JSParser {
             return try variableStatement(.const)
         case .identifier("let") where position == .list && isLetDeclaration():
             return try variableStatement(.let)
-        case .identifier("let") where peek() == .punctuator("["):
+        case .identifier("let") where !current.escaped && peek() == .punctuator("["):
             // An expression statement cannot start with `let [`.
             throw JSSyntaxFailure("a declaration cannot be a statement body")
         case .keyword("function"): return try functionDeclaration(position)
@@ -303,21 +303,18 @@ extension JSParser {
 
     private func unguardedPattern(_ expression: JSExpression) throws -> JSPattern {
         switch expression {
-        case .identifier, .member, .privateMember:
+        case .identifier, .member, .superMember, .privateMember:
             try checkTarget(expression, operation: "=")
             return .target(expression)
         case .array(let values):
             var elements: [JSPatternElement?] = []
             var rest: JSPattern?
-            for (position, value) in values.enumerated() {
+            for value in values {
                 guard let value else {
                     elements.append(nil)
                     continue
                 }
                 if case .spread(let inner) = value {
-                    guard position == values.count - 1 else {
-                        throw JSSyntaxFailure("a rest element must be last")
-                    }
                     rest = try toPattern(inner)
                 } else {
                     elements.append(try toPatternElement(value))
@@ -327,7 +324,7 @@ extension JSParser {
         case .object(let properties):
             var members: [JSPatternProperty] = []
             var rest: JSPattern?
-            for (position, property) in properties.enumerated() {
+            for property in properties {
                 switch property.kind {
                 case .value, .prototype:
                     if case .function(let node) = property.value, node.isMethod {
@@ -337,13 +334,9 @@ extension JSParser {
                         JSPatternProperty(key: property.key, element: try toPatternElement(property.value))
                     )
                 case .spread:
-                    guard position == properties.count - 1 else {
-                        throw JSSyntaxFailure("a rest element must be last")
-                    }
-                    switch property.value {
-                    case .identifier, .member, .privateMember: rest = try toPattern(property.value)
-                    default: throw JSSyntaxFailure("invalid rest target")
-                    }
+                    let target = try toPattern(property.value)
+                    guard case .target = target else { throw JSSyntaxFailure("invalid rest target") }
+                    rest = target
                 case .getter, .setter: throw JSSyntaxFailure("invalid assignment target")
                 }
             }
@@ -367,12 +360,8 @@ extension JSParser {
         switch expression {
         case .array, .object:
             guard !isParenthesized(from: start) else { throw JSSyntaxFailure("invalid assignment target") }
-            let pattern = try toPattern(expression)
-            guard !spreadsBeforeComma.contains(where: { $0 >= start && $0 < index }) else {
-                throw JSSyntaxFailure("a rest element must be last")
-            }
-            deferredErrors.removeAll { $0.index >= start && $0.index < index }
-            return pattern
+            if let error = takeLiteralErrors(from: start)?.pattern { throw JSSyntaxFailure(error) }
+            return try toPattern(expression)
         default:
             try checkTarget(expression, operation: "=")
             return .target(expression)
@@ -516,7 +505,7 @@ extension JSParser {
             if kind != .var { perIteration = head.declarations.lexicals }
         } else {
             let start = index
-            let startsWithLet = current.kind == .identifier("let")
+            let startsWithLet = current.kind == .identifier("let") && !current.escaped
             let value = try expression(allowIn: false)
             if let iteration = try iterationKind() {
                 if iteration != .in, startsWithLet {

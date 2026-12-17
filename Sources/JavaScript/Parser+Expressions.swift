@@ -283,8 +283,16 @@ extension JSParser {
         let base: JSExpression
         if isKeyword("new") {
             base = try newExpression()
+        } else if isKeyword("super"), peek() == .punctuator("(") {
+            // SuperCall and ImportCall start call chains. Only their property
+            // and meta-property forms can start a constructor target.
+            guard state.allowsSuperCall else {
+                throw JSSyntaxFailure("'super' call outside a derived constructor")
+            }
+            advance()
+            advance()
+            base = .superCall(try arguments())
         } else if isKeyword("import"), peek() == .punctuator("(") {
-            // ImportCall is a CallExpression. A constructor target must be a MemberExpression.
             advance()
             advance()
             let specifier = try assignment()
@@ -350,7 +358,7 @@ extension JSParser {
             advance()
             return try functionExpression(isAsync: true)
         case .keyword("class"): return try classExpression()
-        case .keyword("super"): return try superExpression()
+        case .keyword("super"): return try superProperty()
         case .keyword("import"):
             advance()
             guard consume(".") else { throw JSSyntaxFailure("expected 'import.meta'") }
@@ -409,20 +417,23 @@ extension JSParser {
         return .class(try classDefinition(name: name))
     }
 
-    private func superExpression() throws -> JSExpression {
+    private func superProperty() throws -> JSExpression {
         advance()
-        if consume("(") {
-            guard state.allowsSuperCall else {
-                throw JSSyntaxFailure("'super' call outside a derived constructor")
-            }
-            return .superCall(try arguments())
-        }
         guard state.allowsSuperProperty else { throw JSSyntaxFailure("'super' outside a method") }
         if consume(".") { return .superMember(.literal(.string(try propertyName()))) }
         guard consume("[") else { throw JSSyntaxFailure("expected a property after 'super'") }
         let key = try expression()
         try expect("]")
         return .superMember(key)
+    }
+
+    private func identifierReference(_ name: String, token: JSToken) throws -> JSExpression {
+        try checkIdentifier(name, token: token)
+        if name == "arguments", state.forbidsArguments {
+            throw JSSyntaxFailure("'arguments' is not allowed in a class field initializer or static block")
+        }
+        if name == "arguments" || name == "eval" { state.usesArguments = true }
+        return .identifier(name)
     }
 
     private func primaryValue() throws -> JSExpression {
@@ -453,15 +464,9 @@ extension JSParser {
                 throw failure
             }
         case .identifier(let name):
-            try checkIdentifier(name, token: token)
-            if name == "arguments", state.forbidsArguments {
-                throw JSSyntaxFailure(
-                    "'arguments' is not allowed in a class field initializer or static block"
-                )
-            }
-            if name == "arguments" || name == "eval" { state.usesArguments = true }
+            let reference = try identifierReference(name, token: token)
             advance()
-            return .identifier(name)
+            return reference
         case .keyword("true"):
             advance()
             return .literal(.boolean(true))
@@ -478,9 +483,27 @@ extension JSParser {
         }
     }
 
-    // Like call arguments, literal elements and property values recurse through
-    // assignment(), which checks the recursion and native stack limits on entry.
+    /// Only a direct element or property value can become a nested pattern.
+    /// Computed keys, initializers and member bases keep their expression errors.
+    private func literalElement(_ errors: inout LiteralErrors, spread: Bool = false) throws -> JSExpression {
+        let start = index
+        let value = try assignment()
+        switch value {
+        case .array, .object, .assignment, .destructure:
+            if isParenthesized(from: start) {
+                errors.pattern = errors.pattern ?? "invalid assignment target"
+            } else if let inner = takeLiteralErrors(from: start) {
+                errors.expression = errors.expression ?? inner.expression
+                errors.pattern = errors.pattern ?? inner.pattern
+            }
+        default: break
+        }
+        if spread, isPunctuator(","), errors.pattern == nil { errors.pattern = "a rest element must be last" }
+        return value
+    }
+
     private func arrayLiteral() throws -> JSExpression {
+        var errors = LiteralErrors(start: index - 1)
         var values: [JSExpression?] = []
         while !consume("]") {
             if consume(",") {
@@ -488,23 +511,24 @@ extension JSParser {
                 continue
             }
             if consume("...") {
-                values.append(.spread(try assignment()))
-                if isPunctuator(",") { spreadsBeforeComma.append(index) }
+                values.append(.spread(try literalElement(&errors, spread: true)))
             } else {
-                values.append(try assignment())
+                values.append(try literalElement(&errors))
             }
             if !isPunctuator("]") { try expect(",") }
         }
+        deferErrors(errors)
         return .array(values)
     }
 
     private func objectLiteral() throws -> JSExpression {
+        var errors = LiteralErrors(start: index - 1)
         var properties: [JSPropertyNode] = []
         var hasPrototype = false
         while !consume("}") {
             if consume("...") {
-                properties.append(JSPropertyNode(key: .fixed(""), kind: .spread, value: try assignment()))
-                if isPunctuator(",") { spreadsBeforeComma.append(index) }
+                let value = try literalElement(&errors, spread: true)
+                properties.append(JSPropertyNode(key: .fixed(""), kind: .spread, value: value))
                 if !isPunctuator("}") { try expect(",") }
                 continue
             }
@@ -541,9 +565,11 @@ extension JSParser {
                 node.inferredName = fixedName
                 properties.append(JSPropertyNode(key: key, kind: .value, value: .function(node)))
             } else if consume(":") {
-                let value = try assignment()
+                let value = try literalElement(&errors)
                 if case .fixed("__proto__") = key {
-                    if hasPrototype { deferredErrors.append((index - 1, "duplicate __proto__ property")) }
+                    if hasPrototype, errors.expression == nil {
+                        errors.expression = (index - 1, "duplicate __proto__ property")
+                    }
                     hasPrototype = true
                     properties.append(JSPropertyNode(key: key, kind: .prototype, value: value))
                 } else {
@@ -554,12 +580,12 @@ extension JSParser {
                 guard case .identifier(let name) = keyToken.kind else {
                     throw JSSyntaxFailure("expected ':'")
                 }
-                try checkIdentifier(name, token: keyToken)
-                if name == "arguments" || name == "eval" { state.usesArguments = true }
-                var value = JSExpression.identifier(name)
+                var value = try identifierReference(name, token: keyToken)
                 if isPunctuator("=") {
                     // Only valid if the literal is reinterpreted as an assignment pattern.
-                    deferredErrors.append((index, "invalid shorthand property initializer"))
+                    if errors.expression == nil {
+                        errors.expression = (index, "invalid shorthand property initializer")
+                    }
                     advance()
                     let initializer = try assignment()
                     initializer.inferName(name)
@@ -569,6 +595,7 @@ extension JSParser {
             }
             if !isPunctuator("}") { try expect(",") }
         }
+        deferErrors(errors)
         return .object(properties)
     }
 

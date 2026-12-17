@@ -504,6 +504,100 @@ import Testing
         #expect(page.title == "1,2")
     }
 
+    @Test(arguments: ["open", "closed"])
+    func shadowHostsReceiveComposedEventsAtTarget(mode: String) async throws {
+        let page = Page(
+            html: """
+                <section></section><script>
+                  const host = document.querySelector("section");
+                  const root = host.attachShadow({mode:"\(mode)"}), inner = document.createElement("button");
+                  root.append(inner);
+                  const log = [], visible = root.mode === "open" ? inner : host;
+                  function record(e) {
+                    const outside = this === host;
+                    const first = outside ? visible : inner;
+                    if (e.currentTarget === this && e.target === (outside ? host : inner) &&
+                        e.srcElement === e.target && e.composedPath()[0] === first)
+                      log.push((outside ? "host" : "root") + e.eventPhase);
+                  }
+                  for (const capture of [true,false]) {
+                    host.addEventListener("note", record, capture);
+                    root.addEventListener("note", record, capture);
+                  }
+                  const local = new Event("note", {bubbles:true});
+                  inner.dispatchEvent(local);
+                  const crossing = new Event("note", {composed:true});
+                  inner.dispatchEvent(crossing);
+                  host.addEventListener("click", record);
+                  inner.click();
+                  if (local.target === null && crossing.target === host && !crossing.composedPath().length)
+                    document.title = log.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "root1,root3,host2,root1,host2,host2")
+    }
+
+    @Test func slottedEventsKeepTheirLightTargetAndOriginalPath() async throws {
+        let page = Page(
+            html: """
+                <section><i></i></section><script>
+                  const host = document.querySelector("section"), child = host.firstChild;
+                  const root = host.attachShadow({mode:"closed"}), slot = document.createElement("slot");
+                  root.append(slot);
+                  const log = [];
+                  child.addEventListener("note", e => {
+                    if (e.composedPath()[1] === host) log.push("child");
+                    slot.remove();
+                  });
+                  root.addEventListener("note", e => {
+                    const path = e.composedPath();
+                    if (e.target === child && path[1] === slot && path[2] === root) log.push("inside");
+                  });
+                  host.addEventListener("note", e => {
+                    if (e.target === child && e.eventPhase === 3 && e.composedPath()[1] === host) log.push("outside");
+                  });
+                  child.dispatchEvent(new Event("note", {bubbles:true}));
+                  document.title = log.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "child,inside,outside")
+    }
+
+    @Test func mouseTransitionsStopWhenTheAdjustedTargetsCoincide() async throws {
+        let page = Page(
+            html: """
+                <section></section><script>
+                  const host = document.querySelector("section"), root = host.attachShadow({mode:"closed"});
+                  const a = document.createElement("i"), b = document.createElement("b");
+                  root.append(a,b);
+                  const log = [];
+                  root.addEventListener("out", e => {
+                    if (e.target === a && e.relatedTarget === b) log.push("inside");
+                  });
+                  document.addEventListener("out", e => log.push(e.relatedTarget === host ? "host" : "leak"));
+                  const move = () => new MouseEvent("out", {bubbles:true, composed:true, relatedTarget:b});
+                  const local = move();
+                  a.dispatchEvent(local);
+                  host.dispatchEvent(move());
+                  document.body.dispatchEvent(move());
+                  if (local.target === null && local.relatedTarget === null) document.title = log.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "inside,host")
+    }
+
     @Test func dispatchRejectsImpostorsAndUninitializedEvents() async throws {
         let page = Page(
             html: """

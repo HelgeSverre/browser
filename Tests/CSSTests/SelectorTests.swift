@@ -96,7 +96,7 @@ import Testing
         #expect(sheet.style(for: node)["color"] == "blue")
     }
 
-    @Test func hostSelectorsAreValidButNeverMatchInDocumentScope() throws {
+    @Test func hostSelectorsMatchOnlyFromTheirOwnShadowTree() throws {
         let document = Node(tag: "#document")
         let root = Node(tag: "html", attributes: ["class": "active"])
         let child = Node(tag: "p")
@@ -116,6 +116,34 @@ import Testing
         for source in [":host()", ":host(p, q)", ":host(div p)", ":host(::before)", "p, :unknown"] {
             #expect(ElementSelector(validating: source) == nil, "\(source)")
         }
+
+        let element = Node(tag: "div", attributes: ["class": "active"])
+        root.append(element)
+        let shadow = try #require(element.attachShadow(.init(mode: .closed)))
+        let label = Node(tag: "p")
+        shadow.append(label)
+        let component = StyleSheet(
+            """
+            :host(.active) { color: red }
+            :host { color: green }
+            :host(:hover) > p { width: 12px }
+            :host(.active) p { height: 18px }
+            :is(:host, aside):has(> p) { border-top-width: 5px }
+            div, :host.active, html :host, *, *:host, :not(.missing) { color: blue !important }
+            div > p, html p { margin-top: 8px }
+            """,
+            viewportWidth: 320
+        )
+        let scoped = sheet.withShadowSheets([ObjectIdentifier(shadow): component])
+        #expect(!host.matches(element))
+        #expect(scoped.style(for: element)["color"] == "red")
+        #expect(scoped.style(for: element)["border-top-width"] == "5px")
+        #expect(scoped.style(for: label)["height"] == "18px")
+        #expect(scoped.style(for: label)["margin-top"] == nil)
+        var actions = scoped.userActionMatcher(in: document)
+        element.userActionState = .hover
+        #expect(actions.changedElements(for: .hover).contains { $0 === label })
+        #expect(scoped.style(for: label)["width"] == "12px")
     }
 
     @Test func userActionsMatchOnTheAppropriateElement() {

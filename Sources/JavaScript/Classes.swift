@@ -22,11 +22,14 @@ extension JSInterpreter {
     /// then the key expression runs, then the lookup base is captured.
     func superReference(_ key: JSExpression, in scope: JSScope) throws -> JSSuperReference {
         let receiver = try thisValue(in: scope)
-        let keyValue = try evaluate(key, in: scope)
+        return try superReference(receiver: receiver, key: evaluate(key, in: scope), in: scope)
+    }
+
+    func superReference(receiver: JSValue, key: JSValue, in scope: JSScope) throws -> JSSuperReference {
         guard let home = functionScope(of: scope)?.function?.homeObject else {
             throw JSError.syntax("'super' is only valid in a method")
         }
-        return JSSuperReference(base: prototype(of: home), receiver: receiver, key: keyValue)
+        return JSSuperReference(base: prototype(of: home), receiver: receiver, key: key)
     }
 
     func getSuper(_ reference: JSSuperReference, _ key: JSPropertyKey) throws -> JSValue {

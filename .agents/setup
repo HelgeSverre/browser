@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Linux supports portable targets such as SpecGen. Run the app and swift test on a Mac satellite.
+packages=()
+for package in just gcc libcurl4-openssl-dev libxml2-dev libedit-dev libsqlite3-dev libicu-dev libssl-dev zlib1g-dev; do
+    if ! dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed; then
+        packages+=("$package")
+    fi
+done
+if ((${#packages[@]})); then
+    echo "Installing ${packages[*]}"
+    time sudo apt-get update -qq
+    time sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
+fi
+
+version=$(<.swift-version)
+release="swift-$version-RELEASE"
+toolchain="$HOME/.local/share/$release-debian12"
+if [[ ! -x "$toolchain/usr/bin/swift" ]]; then
+    echo "Installing Swift $version"
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    url="https://download.swift.org/swift-$version-release/debian12/$release/$release-debian12.tar.gz"
+    fetch=(curl --compressed -fsSL --retry 3)
+    time "${fetch[@]}" "$url" -o "$tmp/swift.tar.gz"
+    "${fetch[@]}" "$url.sig" -o "$tmp/swift.sig"
+    "${fetch[@]}" https://www.swift.org/keys/all-keys.asc | gpg --dearmor > "$tmp/keys.gpg"
+    gpgv --keyring "$tmp/keys.gpg" "$tmp/swift.sig" "$tmp/swift.tar.gz"
+    time tar -xzf "$tmp/swift.tar.gz" -C "$tmp"
+    mkdir -p "$HOME/.local/share"
+    mv "$tmp/$release-debian12" "$toolchain"
+fi
+
+mkdir -p "$HOME/.local/bin"
+for tool in swift swiftc swift-format; do
+    ln -sfn "$toolchain/usr/bin/$tool" "$HOME/.local/bin/$tool"
+done
+swift --version
+just --version

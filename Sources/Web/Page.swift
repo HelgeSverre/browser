@@ -166,7 +166,7 @@ public final class Page {
         if let cached = computedStyles[id] { return cached }
         var inherited: [String: String] = [:]
         let sheet = styleSheet
-        for ancestor in node.styleAncestors.reversed() {
+        for ancestor in node.flatTreeElementAncestors.reversed() {
             inherited = sheet.style(for: ancestor, inheriting: inherited)
         }
         // Only the connected tree guarantees that removal invalidates the
@@ -251,7 +251,7 @@ public final class Page {
     private func isRendered(_ node: Node) -> Bool {
         var style: [String: String] = [:]
         let sheet = styleSheet
-        for element in node.styleAncestors.reversed() {
+        for element in node.flatTreeElementAncestors.reversed() {
             style = sheet.style(for: element, inheriting: style)
             if style["display"] == "none" { return false }
         }

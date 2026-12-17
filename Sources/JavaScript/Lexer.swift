@@ -536,12 +536,12 @@ final class JSLexer {
             let digits = Array(scalars[start..<index])
             if digits.contains(where: { $0 >= "8" }) {
                 index = start
-                kind = try readDecimal(allowSeparators: false)
+                kind = try readDecimal(legacyInteger: true)
             } else {
                 kind = .number(JSLexer.value(ofDigits: digits, radix: 8))
             }
         } else {
-            kind = try readDecimal(allowSeparators: true)
+            kind = try readDecimal()
         }
         if index < scalars.count {
             let next = scalars[index]
@@ -583,10 +583,10 @@ final class JSLexer {
         return digits
     }
 
-    private func readDecimal(allowSeparators: Bool) throws -> JSToken.Kind {
+    private func readDecimal(legacyInteger: Bool = false) throws -> JSToken.Kind {
         var text = String.UnicodeScalarView()
-        let integer = try readDigits(radix: 10, allowSeparators: allowSeparators)
-        if allowSeparators, !integer.isEmpty, peek(0) == "n" {
+        let integer = try readDigits(radix: 10, allowSeparators: !legacyInteger)
+        if !legacyInteger, !integer.isEmpty, peek(0) == "n" {
             return try readBigInt(integer, radix: 10)
         }
         text.append(contentsOf: integer.isEmpty ? ["0"] : integer)
@@ -595,7 +595,7 @@ final class JSLexer {
             if index < scalars.count, scalars[index] == "_" {
                 throw JSSyntaxFailure("misplaced numeric separator")
             }
-            let fraction = try readDigits(radix: 10, allowSeparators: allowSeparators)
+            let fraction = try readDigits(radix: 10)
             guard !integer.isEmpty || !fraction.isEmpty else {
                 throw JSSyntaxFailure("invalid numeric literal")
             }
@@ -609,7 +609,7 @@ final class JSLexer {
                 text.append(scalars[index])
                 index += 1
             }
-            let exponent = try readDigits(radix: 10, allowSeparators: allowSeparators)
+            let exponent = try readDigits(radix: 10)
             guard !exponent.isEmpty else { throw JSSyntaxFailure("missing exponent in a numeric literal") }
             text.append(contentsOf: exponent)
         }
