@@ -67,6 +67,7 @@ final class JSInterpreter {
     var interruptionRequested: (@Sendable () -> Bool)?
     var redactThrownValues = false
     var sourceStack: JSSourceStack?
+    var captureException: ((JSValue?) -> Void)?
     var activations = 0
     private var stackLimit = JSStackLimit()
     var callDepth = 0
@@ -85,6 +86,7 @@ final class JSInterpreter {
     let booleanPrototype: JSObject
     let symbolPrototype: JSObject
     let promisePrototype: JSObject
+    let datePrototype: JSObject
     let regExpPrototype: JSObject
     let arrayBufferPrototype: JSObject
     let typedArrayPrototype: JSObject
@@ -131,6 +133,7 @@ final class JSInterpreter {
         booleanPrototype = JSObject(prototype: objectPrototype, kind: .boolean)
         symbolPrototype = JSObject(prototype: objectPrototype)
         promisePrototype = JSObject(prototype: objectPrototype)
+        datePrototype = JSObject(prototype: objectPrototype)
         regExpPrototype = JSObject(prototype: objectPrototype)
         arrayBufferPrototype = JSObject(prototype: objectPrototype)
         typedArrayPrototype = JSObject(prototype: objectPrototype)
@@ -148,7 +151,8 @@ final class JSInterpreter {
         globalObjectScope.thisValue = .object(globalObject)
         for object in [
             objectPrototype, functionPrototype, asyncFunctionPrototype, arrayPrototype, stringPrototype,
-            numberPrototype, booleanPrototype, symbolPrototype, regExpPrototype, errorPrototype,
+            numberPrototype, booleanPrototype, symbolPrototype, datePrototype, regExpPrototype,
+            errorPrototype,
             globalObject, promisePrototype, arrayBufferPrototype, typedArrayPrototype, dataViewPrototype,
         ] {
             realm.register(object)
@@ -297,6 +301,7 @@ final class JSInterpreter {
     /// Converts an internal failure into the public error type.
     func hostError(for error: Error) -> Error {
         sourceStack?.report(error)
+        captureException?(catchValue(for: error))
         if let failure = error as? JSSyntaxFailure { return JSError.syntax(failure.message) }
         guard let thrown = error as? JSThrow else { return error }
         if redactThrownValues { return thrown.value.redactedError }

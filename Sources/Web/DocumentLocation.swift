@@ -5,18 +5,22 @@ import Networking
 package enum DocumentNavigation: Sendable, Equatable {
     case navigate(URL, replace: Bool = false)
     case reload
+    case traverse(NavigationHistory.Entry)
 }
 
-/// Host callbacks request a navigation. The embedder applies the request after
-/// the script finishes, without exposing the network or window history.
+/// Location and History refer to one active entry. Only the embedder can
+/// commit a new document. The realm may update its own entries synchronously.
 final class DocumentLocation {
-
-    private(set) var url: URL
-    private var pending: DocumentNavigation?
+    var history: NavigationHistory
+    var url: URL { history.current!.url }
+    var pending: DocumentNavigation?
+    var scrollToFragment: String?
+    var fragmentChanged: ((URL, URL) -> Void)?
     private(set) var rejected = false
 
     init(url: URL) {
-        self.url = url
+        history = NavigationHistory()
+        history.commit(url)
     }
 
     func takeRequest() -> DocumentNavigation? {
@@ -24,8 +28,10 @@ final class DocumentLocation {
         return pending
     }
 
-    func updateURL(_ url: URL) {
-        self.url = url
+    func updateFragment(_ destination: URL, replace: Bool) {
+        let old = url
+        history.update(destination, state: nil, replace: replace)
+        if old.fragment != destination.fragment { fragmentChanged?(old, destination) }
     }
 
     func install(document: JSObject, window: JSObject) {
@@ -96,8 +102,13 @@ final class DocumentLocation {
             rejected = true
             return
         }
-        if fragmentChange { url = destination }
-        pending = .navigate(destination, replace: replace)
+        if fragmentChange {
+            updateFragment(destination, replace: replace)
+            scrollToFragment = destination.fragment
+            pending = nil
+        } else {
+            pending = .navigate(destination, replace: replace)
+        }
     }
 }
 

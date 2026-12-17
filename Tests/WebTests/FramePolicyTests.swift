@@ -165,6 +165,7 @@ struct FramePolicyTests {
         let page = Page(
             html: """
                 <body><script>
+                history.replaceState('parent', '');
                 const pending = document.createElement('iframe');
                 const child = document.createElement('iframe');
                 window.onload = () => setTimeout(() => {
@@ -212,8 +213,13 @@ struct FramePolicyTests {
         let child = try #require(page.inlineFrames.values.first)
         #expect(child.page.url.absoluteString == "https://other.example.test/final")
         #expect(child.page.title == "child")
-        #expect(try await page.runDueTask(session: session)?.title == nil)
+        let childUpdate = try await page.runDueTask(session: session)
+        #expect(childUpdate?.title == nil)
+        #expect(childUpdate?.history == nil)
         #expect(child.page.title == "timer")
+        #expect(child.page.url.path == "/child-state")
+        #expect(page.url == embedder)
+        #expect(page.history.previous == nil)
         #expect(page.title == "loaded")
         while !FramePolicyProtocol.cancelled.withLock({ $0 }), ContinuousClock.now < end {
             try await Task.sleep(for: .milliseconds(5))
@@ -379,7 +385,15 @@ private final class FramePolicyProtocol: URLProtocol, @unchecked Sendable {
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         if url.path == "/final" {
-            let html = "<script>document.title='child';setTimeout(() => document.title='timer',0)</script>"
+            let html = """
+                <script>
+                  document.title = history.state === null ? 'child' : 'unexpected';
+                  setTimeout(() => {
+                    history.pushState(1, '', '/child-state');
+                    document.title = 'timer';
+                  }, 0);
+                </script>
+                """
             client?.urlProtocol(self, didLoad: Data(html.utf8))
         }
         if url.path == "/document" {

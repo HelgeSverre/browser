@@ -107,7 +107,21 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
 
     func windowDidBecomeKey(_ notification: Notification) { viewport.windowDidBecomeKey() }
 
+    private func applyHistory(_ snapshot: NavigationHistory) {
+        history = snapshot
+        back.isEnabled = history.previous != nil
+        forward.isEnabled = history.next != nil
+    }
+
     private func apply(_ update: Page.TaskUpdate) {
+        if let source = update.sourceEntry, source != history.current { return }
+        if let snapshot = update.history {
+            let previous = current
+            applyHistory(snapshot)
+            if address.stringValue == previous?.absoluteString, let current {
+                address.stringValue = current.absoluteString
+            }
+        }
         guard let current else { return }
         if let title = update.title {
             window?.title = title.isEmpty ? current.host ?? current.absoluteString : title
@@ -118,6 +132,9 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
             navigate(url, action: .initiatedBy(current), replacing: replace ? history.current : nil)
         case .reload:
             navigate(current, action: .scriptReload, replacing: history.current)
+        case .traverse(let target):
+            guard history.contains(target), target.url.isWebAddress else { return }
+            navigate(target.url, action: .initiatedBy(current), replacing: target)
         }
     }
 
@@ -181,13 +198,17 @@ final class BrowserTab: NSWindowController, NSWindowDelegate, NSTextFieldDelegat
         address.stringValue = url.absoluteString
         window?.contentView?.layoutSubtreeIfNeeded()
         let initialViewport = viewport.layoutViewport
-        loading = Task { [weak self, content = viewport.content] in
+        loading = Task { [weak self, content = viewport.content, history] in
             do {
-                let page = try await content.navigate(to: url, action: action, viewport: initialViewport)
+                let page = try await content.navigate(
+                    to: url,
+                    action: action,
+                    viewport: initialViewport,
+                    history: history,
+                    replacing: entry
+                )
                 guard let self, !Task.isCancelled else { return }
-                history.commit(page.url, replacing: entry)
-                back.isEnabled = history.previous != nil
-                forward.isEnabled = history.next != nil
+                applyHistory(page.history)
                 window?.title = page.title.isEmpty ? page.url.host ?? page.url.absoluteString : page.title
                 if address.stringValue == url.absoluteString { address.stringValue = page.url.absoluteString }
                 viewport.startPage()
