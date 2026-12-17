@@ -1405,26 +1405,33 @@ import Web
         let page = Page(
             html: """
                 <script>
-                  function size(node) {
-                    let count = 1;
-                    if (node.children) {
-                      for (const child of node.children) count += size(child);
-                    }
+                  function childCount(children) {
+                    let count = 0;
+                    for (const child of children) count += size(child);
                     return count;
                   }
+                  function size(node) {
+                    return node.children ? 1 + childCount(node.children) : 1;
+                  }
                   let tree = {};
-                  for (let i = 0; i < 120; ++i) tree = { children: [tree] };
-                  setTimeout(() => document.title += "/" + size(tree), 0);
+                  for (let i = 0; i < 160; ++i) tree = { children: [tree] };
                   document.title = String(size(tree));
+                  setTimeout(() => {
+                    const cyclic = {};
+                    cyclic.children = [cyclic];
+                    try { size(cyclic); }
+                    catch (error) { document.title += "/" + error.name; }
+                    document.title += "/" + size(tree);
+                  }, 0);
                 </script>
                 """,
             url: origin
         )
         defer { page.close() }
         try await page.prepare(session: session)
-        #expect(page.title == "121")
+        #expect(page.title == "161")
         _ = try await page.runDueTask(session: session)
-        #expect(page.title == "121/121")
+        #expect(page.title == "161/RangeError/161")
         #expect(page.diagnostics.isEmpty)
     }
 

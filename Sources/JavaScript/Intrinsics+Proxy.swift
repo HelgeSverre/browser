@@ -397,7 +397,7 @@ extension JSInterpreter {
     /// `IsArray`.
     func isArray(_ value: JSValue) throws -> Bool {
         guard case .object(var object) = value else { return false }
-        var remaining = limits.maximumCallDepth
+        var remaining = limits.maximumTraversalDepth
         while let proxy = object.proxy {
             guard let target = proxy.target else { throw JSError.type("the proxy has been revoked") }
             guard remaining > 0 else { throw JSError.range("proxy nesting is too deep") }
