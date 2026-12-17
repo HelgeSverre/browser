@@ -17,7 +17,6 @@ import Testing
             policy: ScriptPolicy(documentURL: url, headerValues: []),
             now: { .now },
             focus: DocumentFocus(document: document),
-            viewportWidth: 320,
             computedStyle: { _ in [:] }
         )
         weak var delivered: AnyObject?
