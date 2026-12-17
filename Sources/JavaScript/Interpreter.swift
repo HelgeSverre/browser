@@ -1256,12 +1256,8 @@ final class JSInterpreter {
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
         let function = makeObject(prototype: functionPrototype(for: node), kind: .function)
         var closure = scope
-        if let referrer = node.dynamicImportReferrer {
-            closure = makeScope(parent: closure)
-            closure.dynamicImportReferrer = referrer
-        }
         if node.bindsOwnName, let name = node.name {
-            closure = makeScope(parent: closure)
+            closure = makeScope(parent: scope)
             closure.bindings[name] = JSScope.Binding(
                 value: .object(function),
                 mutable: false,
@@ -1419,6 +1415,8 @@ final class JSInterpreter {
         newTarget: JSObject?
     ) throws -> (body: JSScope, function: JSScope) {
         let functionScope = makeScope(parent: closure)
+        // Parameter initializers and direct eval also use the defining script or module.
+        functionScope.dynamicImportReferrer = node.dynamicImportReferrer
         var scope = functionScope
         scope.isVarScope = true
         if !node.isArrow {

@@ -27,8 +27,12 @@ final class DocumentFocus {
         document.focusLabeledControl = { [weak self] in self?.focusFromPointer($0) }
     }
 
-    var activeElement: Node? {
-        if let focused { return focused }
+    // HTML, DocumentOrShadowRoot.activeElement. Keyboard input continues to
+    // target the focused control, even where the caller sees its host.
+    func activeElement(in tree: Node) -> Node? {
+        let candidate = (focused ?? document).retargeted(against: tree)
+        guard candidate.root(composed: false) === tree else { return nil }
+        if candidate !== document { return candidate }
         let root = document.children.first { !$0.tag.hasPrefix("#") }
         return root?.children.first { $0.tag == "body" } ?? root
     }
@@ -66,7 +70,7 @@ final class DocumentFocus {
             transition(to: nil, visible: false, preventScroll: false)
             return
         }
-        let currentPath = focused.elementAncestors
+        let currentPath = focused.flatTreeElementAncestors
         if focusedPath.elementsEqual(currentPath, by: { $0 === $1 }) { return }
         clearState(for: focusedPath)
         focusedPath = currentPath
@@ -122,7 +126,7 @@ final class DocumentFocus {
         var current: Node? = node
         while let ancestor = current {
             if ancestor === document { return true }
-            current = ancestor.parent
+            current = ancestor.flatTreeParent
         }
         return false
     }
@@ -133,7 +137,7 @@ final class DocumentFocus {
         focused = target
         isVisible = target != nil && visible
         if let target {
-            focusedPath = target.elementAncestors
+            focusedPath = target.flatTreeElementAncestors
             updateState(for: target)
         }
         generation += 1
@@ -148,12 +152,16 @@ final class DocumentFocus {
     }
 
     private func updateState(for target: Node) {
-        for node in focusedPath { node.userActionState.insert(.focusWithin) }
-        target.userActionState.insert(.focus)
-        if isVisible {
-            target.userActionState.insert(.focusVisible)
-        } else {
-            target.userActionState.remove(.focusVisible)
+        for node in focusedPath {
+            node.userActionState.insert(.focusWithin)
+            guard node === target || (node.shadowRoot != nil && target.retargeted(against: node) === node)
+            else { continue }
+            node.userActionState.insert(.focus)
+            if isVisible {
+                node.userActionState.insert(.focusVisible)
+            } else {
+                node.userActionState.remove(.focusVisible)
+            }
         }
     }
 
@@ -172,6 +180,7 @@ final class DocumentFocus {
         bubbles: Bool = false
     ) {
         let event = DOMEvent(type: type, bubbles: bubbles)
+        event.composed = true
         event.relatedTarget = relatedTarget
         _ = try? target.dispatchEvent(event)
     }
@@ -197,7 +206,7 @@ extension ScriptBridge {
             getter: { [weak self] in
                 guard let self else { return .null }
                 focus.reconcile()
-                return wrap(focus.activeElement)
+                return wrap(focus.activeElement(in: document))
             }
         )
     }

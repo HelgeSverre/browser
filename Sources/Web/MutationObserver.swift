@@ -99,6 +99,8 @@ final class MutationObserverInstaller {
         valueOptions: .strongMemory
     )
     private var pending: [ObjectIdentifier: State] = [:]
+    private var signaledSlots: [Node] = []
+    private var signaledIDs: Set<ObjectIdentifier> = []
     private var microtaskQueued = false
     private var nextCreationOrder = 0
     private let recordPrototype: JSObject
@@ -107,6 +109,11 @@ final class MutationObserverInstaller {
         self.bridge = bridge
         context = bridge.context
         recordPrototype = context.installHostInterface("MutationRecord")
+        bridge.document.signalSlotChange = { [weak self] slot in
+            guard let self, signaledIDs.insert(ObjectIdentifier(slot)).inserted else { return }
+            signaledSlots.append(slot)
+            queueDelivery()
+        }
 
         let interface = context.installHostInterface("MutationObserver", length: 1) {
             [weak self] object, arguments in
@@ -141,11 +148,14 @@ final class MutationObserverInstaller {
     }
 
     func close() {
+        bridge?.document.signalSlotChange = nil
         let live = observers.objectEnumerator()?.allObjects ?? []
         for case let observer as Observer in live {
             observer.state?.disconnect()
         }
         pending.removeAll()
+        signaledSlots.removeAll()
+        signaledIDs.removeAll()
         microtaskQueued = false
         observers.removeAllObjects()
     }
@@ -162,6 +172,10 @@ final class MutationObserverInstaller {
 
     private func schedule(_ observer: State) {
         pending[ObjectIdentifier(observer)] = observer
+        queueDelivery()
+    }
+
+    private func queueDelivery() {
         guard !microtaskQueued else { return }
         microtaskQueued = true
         do {
@@ -169,16 +183,28 @@ final class MutationObserverInstaller {
         } catch {
             microtaskQueued = false
             pending.removeAll()
+            signaledSlots.removeAll()
+            signaledIDs.removeAll()
         }
     }
 
     private func deliverPending() {
         microtaskQueued = false
         let observers = pending.values.sorted { $0.observer.creationOrder < $1.observer.creationOrder }
+        let slots = signaledSlots
+        signaledSlots.removeAll()
+        signaledIDs.removeAll()
         pending.removeAll()
         for observer in observers {
             do {
                 try observer.deliver()
+            } catch {
+                bridge?.reportException(error)
+            }
+        }
+        for slot in slots {
+            do {
+                try slot.dispatchEvent(DOMEvent(type: "slotchange", bubbles: true))
             } catch {
                 bridge?.reportException(error)
             }
