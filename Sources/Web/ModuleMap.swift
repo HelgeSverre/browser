@@ -139,7 +139,8 @@ final class ModuleMap {
             }
             graph.pending.removeLast()
             guard graph.visited.insert(identity).inserted else { continue }
-            for specifier in record.requestedSpecifiers.reversed() {
+            for request in record.requestedModules.reversed() {
+                let specifier = try request.javaScriptSpecifier()
                 let url = try resolveModuleSpecifier(specifier, relativeTo: parent.base)
                 graph.pending.append((url.absoluteString, parent))
             }

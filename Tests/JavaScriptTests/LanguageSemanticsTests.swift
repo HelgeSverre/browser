@@ -33,6 +33,9 @@ struct LanguageSemanticsTests {
             "`${/[abc/}`", "`${/x/.test('x')`",
             "class A { m() { return this.#missing; } }", "class A { #x; #x; }",
             "class A { #x; m() { delete this.#x; } }", "class A { x = arguments; }",
+            "class A { x = {arguments}; }", "class A { static { void {arguments}; } }",
+            "class A extends B { constructor() { new super(); } }",
+            "08_1", "'use strict'; 09.2_3",
             "class A { static { return; } }", "class A { constructor; }", "var object = {}; object.#x;",
             "async function invalid(await) {}", "async await => await await", "async (await) => await 1",
             "if (true) async function value() {}", "if (false) ; else async function value() {}",
@@ -52,6 +55,16 @@ struct LanguageSemanticsTests {
             try JSContext().checkSyntax(source)
             Issue.record("Accepted invalid source: \(source)")
         } catch JSError.syntax {}
+    }
+
+    @Test("Contextual grammar preserves valid expressions around declarations and calls")
+    func contextualExpressions() throws {
+        let context = JSContext()
+        try context.checkSyntax(
+            "class C extends B { constructor() { new super.X(); new (super())(); } x = {arguments: 1} }"
+        )
+        let source = #"var let = []; l\u0065t[0] = 08.1_2; for (l\u0065t.x of [09e1_0]) {} let.x + let[0]"#
+        #expect(try context.evaluate(source).description == "90000000008.12")
     }
 
     @Test("standalone modules are strict, isolate bindings, and expose host metadata")
@@ -95,20 +108,87 @@ struct LanguageSemanticsTests {
     }
 
     @Test(
-        "Valid top-level await expressions are unsupported",
+        "Top-level await expressions parse in modules",
         arguments: [
             "await value;", "await /sample/;", "(await 2) ** 3;", "export default `${await value}`;",
             "for await (const value of []) {}",
         ]
     )
-    func unsupportedTopLevelAwait(_ source: String) throws {
-        do {
-            _ = try JSContext().parseModule(source, sourceName: "module.js", importMeta: JSObject())
-            Issue.record("Accepted unsupported top-level await")
-        } catch let diagnostic as JSSyntaxDiagnostic {
-            #expect(diagnostic.message == "top-level await is not supported")
-            #expect(diagnostic.unsupported)
+    func moduleAwaitSyntax(_ source: String) throws {
+        _ = try JSContext().parseModule(source, sourceName: "module.js", importMeta: JSObject())
+    }
+
+    @Test("Module await runs siblings immediately and resumes importers once in dependency order")
+    func moduleAwaitOrder() throws {
+        let context = JSContext()
+        try context.evaluate("var log = '', release, gate = new Promise(r => release = r)")
+        let sources = [
+            "root": "import 'left'; import 'right'; log += 'z';",
+            "left": "import x from 'shared'; log += x;",
+            "right": "import 'shared'; import 'sibling'; log += 'r';",
+            "sibling": "log += 's';",
+            "shared": "log += 'a'; export default await gate;",
+        ]
+        let records = try sources.mapValues {
+            try context.parseModule($0, sourceName: "module.js", importMeta: JSObject())
         }
+        let graph = try context.makeModuleGraph(records: records) { _, name in name }
+        try graph.evaluate("root")
+        let pending = try context.makePromise()
+        try graph.evaluate("shared", resolving: pending)
+        context.setGlobal("result", value: pending.value)
+        try context.evaluate("result.then(ns => log += ns.default)")
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+        #expect(try context.evaluate("log").description == "as")
+        try context.evaluate("release('l')")
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+        #expect(try context.evaluate("log").description == "aslrzl")
+    }
+
+    @Test("An async cycle waits for its root and preserves the original rejection")
+    func moduleAwaitRejection() throws {
+        let context = JSContext()
+        try context.evaluate("var reason = {}, log = ''")
+        let sources = [
+            "root": "import 'child'; log += 'r'; await Promise.reject(reason);",
+            "child": "import 'root'; await 0; log += 'c';",
+            "parent": "import 'child'; log += 'p';",
+            "other": "import 'root'; log += 'o';",
+        ]
+        let records = try sources.mapValues {
+            try context.parseModule($0, sourceName: "module.js", importMeta: JSObject())
+        }
+        let graph = try context.makeModuleGraph(records: records) { _, name in name }
+        for entry in ["root", "parent", "child", "other"] {
+            let pending = try context.makePromise()
+            try graph.evaluate(entry, resolving: pending)
+            context.setGlobal("result", value: pending.value)
+            try context.evaluate("result.catch(e => { if (e === reason) log += '/\(entry)' })")
+        }
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+        #expect(try context.evaluate("log").description == "cr/root/child/parent/other")
+        #expect(throws: JSError.self) { try graph.evaluate("child") }
+    }
+
+    @Test("Standalone modules suspend in class definitions, templates and async loops")
+    func moduleAwaitStatements() throws {
+        let context = JSContext()
+        try context.evaluate("var total = 0")
+        try context.evaluateModule(
+            """
+            class C extends (await Object) { static [await 'step'] = 2 }
+            const Item = class { [await 'value']() { return C.step; } };
+            for await (let n of [1, Promise.resolve(3)]) {
+                total += n * new Item().value();
+            }
+            globalThis.text = `total=${await total}`;
+            """,
+            sourceName: "module.js",
+            importMeta: JSObject()
+        )
+        #expect(try context.evaluate("total").description == "0")
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+        #expect(try context.evaluate("text").description == "total=8")
     }
 
     @Test("Await expressions in async functions and await property names are supported in modules")
@@ -249,16 +329,98 @@ struct LanguageSemanticsTests {
         #expect(actual == expected)
     }
 
-    @Test("module declarations reject malformed import clauses")
+    @Test("Static requests use the specifier and decoded attributes for identity")
+    func attributedRequests() throws {
+        let context = JSContext()
+        let record = try context.parseModule(
+            #"""
+            import "data"
+              with { type: "json", "class": "a", };
+            export * as items from "data" with { class: "a", "t\u0079pe": "json" };
+            export { "value label" as answer } from "data" with { type: "other" };
+            import "data" with {};
+            import "data";
+            """#,
+            sourceName: "entry.js",
+            importMeta: JSObject()
+        )
+        #expect(record.requestedSpecifiers == ["data", "data", "data"])
+        #expect(
+            record.requestedModules.map { $0.attributes.map(\.key) } == [["class", "type"], ["type"], []]
+        )
+        #expect(
+            record.requestedModules.map { $0.attributes.map(\.value) } == [["a", "json"], ["other"], []]
+        )
+        let graph = try context.makeModuleGraph(records: ["entry": record]) { _, request in
+            Issue.record("Resolved an unsupported module request")
+            return request
+        }
+        #expect(throws: JSError.type("unsupported import attribute 'class'")) { try graph.link("entry") }
+    }
+
+    @Test("Anonymous default functions are hoisted and declarations can precede another statement")
+    func defaultDeclarationHoisting() throws {
+        let context = JSContext()
+        let source = try context.parseModule(
+            "import read from 'self'; export const result = read(); export default function() { return 4; } let x;",
+            sourceName: "self",
+            importMeta: JSObject()
+        )
+        let entry = try context.parseModule(
+            #"import { result } from 'self'; export default class {} result"#,
+            sourceName: "entry",
+            importMeta: JSObject()
+        )
+        let graph = try context.makeModuleGraph(records: ["entry": entry, "self": source]) { _, request in
+            request
+        }
+        #expect(try graph.evaluate("entry").description == "4")
+    }
+
+    @Test("Quoted export names allow well-formed Unicode including a literal replacement character")
+    func quotedModuleNames() throws {
+        let context = JSContext()
+        let source = try context.parseModule(
+            #"const a = 3; export { a as '\uD800\u{DC00}', a as '\uFFFD' };"#,
+            sourceName: "source",
+            importMeta: JSObject()
+        )
+        let entry = try context.parseModule(
+            #"import { '\u{10000}' as a, '�' as b } from 'source'; a + b;"#,
+            sourceName: "entry",
+            importMeta: JSObject()
+        )
+        let graph = try context.makeModuleGraph(records: ["entry": entry, "source": source]) { _, request in
+            request
+        }
+        #expect(try graph.evaluate("entry").description == "6")
+    }
+
+    @Test("module declarations reject malformed requests, bindings and default declarations")
     func malformedModuleDeclarations() throws {
         for source in [
             "import value * as space from 'dependency'",
             "import from 'dependency'",
+            "function f() {} async function* f() {}",
+            "var x; export default function x() {}",
+            "export function f() {} { var f; }",
+            "export default function() {}()",
+            "export default async function*() {}()",
+            "export default class {}.name",
+            "let x; export { 'x' as y };",
+            "let x; export { x as 'y', x as y };",
+            #"export { '\uDC00' as x } from 'm'"#,
+            #"import { '\u{D800}' as x } from 'm'"#,
+            #"export * as '\uD800' from 'm'"#,
+            #"import 'm' with { 't\u0079pe': 'a', type: 'b' }"#,
+            "export * from 'm' with { x: 1 }",
+            "import 'm' with { ['x']: 'y' }",
+            #"import 'm' with { x: '\1' }"#,
             "import * as space 'dependency'",
             "import { default } from 'dependency'",
             "import { class } from 'dependency'",
         ] {
-            #expect(throws: (any Error).self) {
+            #expect(throws: JSSyntaxDiagnostic.self, "\(source)") {
                 try JSContext().parseModule(source, sourceName: "entry.js", importMeta: JSObject())
             }
         }
@@ -355,6 +517,10 @@ struct LanguageSemanticsTests {
     @Test("Dynamic imports return promises and report their active referrer")
     func dynamicImports() throws {
         let noHost = JSContext()
+        try noHost.checkSyntax("import('entry', {},); new (import('entry')).constructor()")
+        for source in ["new import('entry')", "new import('entry').member", "import('entry', {}, 0)"] {
+            #expect(throws: (any Error).self) { try noHost.checkSyntax(source) }
+        }
         #expect(
             try noHost.evaluate(
                 "function later() { return import('deferred'); } 1",

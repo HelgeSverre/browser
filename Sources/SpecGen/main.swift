@@ -71,6 +71,12 @@ private struct Generator {
             "9f5e50d3abaee7d6ce09480f325c706f485ae3240912527e651954d2d6b035bf",
         "agent/specs/unicode/ScriptExtensions-17.0.0.txt":
             "ec2107e58825a1586acee8e0911ce18260394ac8b87e535ca325f1ccbeb06bc6",
+        "agent/specs/unicode/emoji-data-17.0.0.txt":
+            "2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b",
+        "agent/specs/unicode/emoji-sequences-17.0.0.txt":
+            "12cc8267dc33cbd11ed32bcf6fc5dc2ad9c7a77bae1bdfba2f41b1b9b3ead8dd",
+        "agent/specs/unicode/emoji-zwj-sequences-17.0.0.txt":
+            "5b25441daed2322b068c5e70cda522946a4f0274df864445a1965a92e5fc5cad",
     ]
 
     init(repositoryRoot: URL) throws {
@@ -120,6 +126,7 @@ private struct Generator {
                 UnicodeIdentifierProperties(start: start, continuation: continuation)
             ).utf8Data(),
             "Sources/JavaScript/UnicodeScriptData.swift": try unicode.renderScripts().utf8Data(),
+            "Sources/JavaScript/UnicodeRegExpData.swift": try unicode.renderRegExpData().utf8Data(),
         ]
     }
 
@@ -438,15 +445,6 @@ private struct Generator {
                 }
             }
             """
-    }
-
-    private func renderScalarRanges(_ ranges: [ClosedRange<UInt32>]) -> String {
-        stride(from: 0, to: ranges.count, by: 4).map { start in
-            let values = ranges[start...].prefix(4).flatMap { [$0.lowerBound, $0.upperBound] }
-            return "        "
-                + values.map { "0x" + String($0, radix: 16, uppercase: true) }
-                .joined(separator: ", ") + ","
-        }.joined(separator: "\n")
     }
 
     private func enumCases(for names: [String], prefix: String) throws -> [String] {

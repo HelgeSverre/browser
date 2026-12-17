@@ -163,6 +163,7 @@ public final class JSObject: CustomStringConvertible {
         case eval = "EvalError"
         case uri = "URIError"
         case aggregate = "AggregateError"
+        case suppressed = "SuppressedError"
     }
     var nativeError: NativeError?
     var realm: JSRealm?
@@ -666,6 +667,7 @@ final class JSScope {
 
     var parent: JSScope?
     var bindings: [String: Binding] = [:]
+    var resources: [JSDisposableResource] = []
     /// The binding object of an object environment record: the global object or a `with` target.
     var object: JSObject?
     var isWith = false
@@ -694,6 +696,7 @@ final class JSScope {
 
     func releaseReferences() {
         bindings = [:]
+        resources = []
         parent = nil
         object = nil
         thisValue = nil

@@ -153,18 +153,6 @@ language/comments/S7.4_A5.js	strict	limit
 language/comments/S7.4_A6.js	sloppy	limit
 language/comments/S7.4_A6.js	strict	limit
 language/destructuring/binding/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js	sloppy	assertion
-language/expressions/arrow-function/static-init-await-reference.js	sloppy	missing-early-error
-language/expressions/arrow-function/static-init-await-reference.js	strict	missing-early-error
-language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
-language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
-language/expressions/class/cpn-class-expr-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
-language/expressions/class/cpn-class-expr-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
-language/expressions/class/cpn-class-expr-fields-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
-language/expressions/class/cpn-class-expr-fields-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
-language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
-language/expressions/class/cpn-class-expr-fields-methods-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
-language/expressions/function/static-init-await-binding.js	sloppy	syntax-error
-language/expressions/function/static-init-await-binding.js	strict	syntax-error
 language/expressions/greater-than/S11.8.2_A4.12_T1.js	sloppy	assertion
 language/expressions/greater-than/S11.8.2_A4.12_T1.js	strict	assertion
 language/expressions/less-than/S11.8.1_A4.12_T1.js	sloppy	assertion
@@ -179,48 +167,6 @@ language/literals/regexp/S7.8.5_A2.1_T2.js	sloppy	limit
 language/literals/regexp/S7.8.5_A2.1_T2.js	strict	limit
 language/literals/regexp/S7.8.5_A2.4_T2.js	sloppy	limit
 language/literals/regexp/S7.8.5_A2.4_T2.js	strict	limit
-language/statementList/block-regexp-literal-flags.js	sloppy	syntax-error
-language/statementList/block-regexp-literal-flags.js	strict	syntax-error
-language/statementList/block-regexp-literal.js	sloppy	syntax-error
-language/statementList/block-regexp-literal.js	strict	syntax-error
-language/statementList/block-with-statment-regexp-literal-flags.js	sloppy	syntax-error
-language/statementList/block-with-statment-regexp-literal-flags.js	strict	syntax-error
-language/statementList/block-with-statment-regexp-literal.js	sloppy	syntax-error
-language/statementList/block-with-statment-regexp-literal.js	strict	syntax-error
-language/statementList/class-regexp-literal-flags.js	sloppy	syntax-error
-language/statementList/class-regexp-literal-flags.js	strict	syntax-error
-language/statementList/class-regexp-literal.js	sloppy	syntax-error
-language/statementList/class-regexp-literal.js	strict	syntax-error
-language/statementList/eval-block-regexp-literal-flags.js	sloppy	exception: SyntaxError
-language/statementList/eval-block-regexp-literal-flags.js	strict	exception: SyntaxError
-language/statementList/eval-block-regexp-literal.js	sloppy	exception: SyntaxError
-language/statementList/eval-block-regexp-literal.js	strict	exception: SyntaxError
-language/statementList/eval-block-with-statment-regexp-literal-flags.js	sloppy	exception: SyntaxError
-language/statementList/eval-block-with-statment-regexp-literal-flags.js	strict	exception: SyntaxError
-language/statementList/eval-block-with-statment-regexp-literal.js	sloppy	exception: SyntaxError
-language/statementList/eval-block-with-statment-regexp-literal.js	strict	exception: SyntaxError
-language/statementList/eval-class-regexp-literal-flags.js	sloppy	exception: SyntaxError
-language/statementList/eval-class-regexp-literal-flags.js	strict	exception: SyntaxError
-language/statementList/eval-class-regexp-literal.js	sloppy	exception: SyntaxError
-language/statementList/eval-class-regexp-literal.js	strict	exception: SyntaxError
-language/statementList/eval-fn-regexp-literal-flags.js	sloppy	exception: SyntaxError
-language/statementList/eval-fn-regexp-literal-flags.js	strict	exception: SyntaxError
-language/statementList/eval-fn-regexp-literal.js	sloppy	exception: SyntaxError
-language/statementList/eval-fn-regexp-literal.js	strict	exception: SyntaxError
-language/statementList/fn-regexp-literal-flags.js	sloppy	syntax-error
-language/statementList/fn-regexp-literal-flags.js	strict	syntax-error
-language/statementList/fn-regexp-literal.js	sloppy	syntax-error
-language/statementList/fn-regexp-literal.js	strict	syntax-error
-language/statements/class/cpn-class-decl-accessors-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
-language/statements/class/cpn-class-decl-accessors-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
-language/statements/class/cpn-class-decl-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
-language/statements/class/cpn-class-decl-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
-language/statements/class/cpn-class-decl-fields-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
-language/statements/class/cpn-class-decl-fields-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
-language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
-language/statements/class/cpn-class-decl-fields-methods-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
-language/statements/class/elements/syntax/valid/grammar-field-named-set-followed-by-generator-asi.js	sloppy	syntax-error
-language/statements/class/elements/syntax/valid/grammar-field-named-set-followed-by-generator-asi.js	strict	syntax-error
 language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js	sloppy	assertion
 language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js	strict	assertion
 language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	sloppy	exception: SyntaxError

@@ -409,9 +409,9 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/StringIteratorPrototype` | 2 | 4 | 0 | 0 |
 | `built-ins/StringIteratorPrototype/next` | 5 | 8 | 0 | 2 |
 | `built-ins/Symbol` | 12 | 22 | 0 | 0 |
-| `built-ins/Symbol/asyncDispose` | 3 | 0 | 6 | 0 |
+| `built-ins/Symbol/asyncDispose` | 3 | 2 | 4 | 0 |
 | `built-ins/Symbol/asyncIterator` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/dispose` | 3 | 0 | 6 | 0 |
+| `built-ins/Symbol/dispose` | 3 | 2 | 4 | 0 |
 | `built-ins/Symbol/for` | 9 | 16 | 2 | 0 |
 | `built-ins/Symbol/hasInstance` | 2 | 2 | 2 | 0 |
 | `built-ins/Symbol/isConcatSpreadable` | 2 | 2 | 2 | 0 |
@@ -484,7 +484,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/eval-code/indirect` | 61 | 114 | 4 | 0 |
 | `language/expressions/addition` | 48 | 95 | 0 | 0 |
 | `language/expressions/array` | 52 | 100 | 4 | 0 |
-| `language/expressions/arrow-function` | 60 | 103 | 2 | 2 |
+| `language/expressions/arrow-function` | 60 | 105 | 2 | 0 |
 | `language/expressions/arrow-function/arrow` | 7 | 10 | 0 | 0 |
 | `language/expressions/arrow-function/dstr` | 231 | 398 | 56 | 0 |
 | `language/expressions/arrow-function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
@@ -500,7 +500,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/bitwise-or` | 30 | 59 | 0 | 0 |
 | `language/expressions/bitwise-xor` | 30 | 59 | 0 | 0 |
 | `language/expressions/call` | 92 | 160 | 11 | 0 |
-| `language/expressions/class` | 261 | 440 | 47 | 8 |
+| `language/expressions/class` | 261 | 452 | 43 | 0 |
 | `language/expressions/class/accessor-name-inst` | 21 | 42 | 0 | 0 |
 | `language/expressions/class/accessor-name-static` | 21 | 42 | 0 | 0 |
 | `language/expressions/class/async-gen-method` | 98 | 194 | 0 | 0 |
@@ -555,7 +555,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/does-not-equals` | 38 | 75 | 0 | 0 |
 | `language/expressions/equals` | 47 | 93 | 0 | 0 |
 | `language/expressions/exponentiation` | 44 | 88 | 0 | 0 |
-| `language/expressions/function` | 74 | 104 | 2 | 2 |
+| `language/expressions/function` | 74 | 106 | 2 | 0 |
 | `language/expressions/function/dstr` | 186 | 316 | 56 | 0 |
 | `language/expressions/function/early-errors` | 4 | 8 | 0 | 0 |
 | `language/expressions/function/forbidden-ext/b1` | 2 | 2 | 0 | 0 |
@@ -577,7 +577,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/multiplication` | 40 | 79 | 0 | 0 |
 | `language/expressions/new` | 59 | 112 | 6 | 0 |
 | `language/expressions/new.target` | 14 | 28 | 0 | 0 |
-| `language/expressions/object` | 306 | 553 | 18 | 2 |
+| `language/expressions/object` | 306 | 554 | 17 | 2 |
 | `language/expressions/object/dstr` | 561 | 638 | 484 | 0 |
 | `language/expressions/object/method-definition` | 299 | 422 | 147 | 0 |
 | `language/expressions/object/method-definition/forbidden-ext/b1` | 8 | 4 | 4 | 0 |
@@ -620,11 +620,11 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/reserved-words` | 27 | 53 | 0 | 0 |
 | `language/rest-parameters` | 21 | 40 | 2 | 0 |
 | `language/source-text` | 1 | 2 | 0 | 0 |
-| `language/statementList` | 80 | 128 | 0 | 32 |
+| `language/statementList` | 80 | 160 | 0 | 0 |
 | `language/statements/block` | 17 | 30 | 2 | 0 |
 | `language/statements/block/early-errors` | 4 | 8 | 0 | 0 |
 | `language/statements/break` | 20 | 40 | 0 | 0 |
-| `language/statements/class` | 255 | 460 | 36 | 8 |
+| `language/statements/class` | 255 | 472 | 32 | 0 |
 | `language/statements/class/accessor-name-inst` | 21 | 42 | 0 | 0 |
 | `language/statements/class/accessor-name-static` | 21 | 42 | 0 | 0 |
 | `language/statements/class/arguments` | 2 | 4 | 0 | 0 |
@@ -657,7 +657,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/class/elements/syntax/early-errors` | 98 | 174 | 22 | 0 |
 | `language/statements/class/elements/syntax/early-errors/delete` | 96 | 168 | 24 | 0 |
 | `language/statements/class/elements/syntax/early-errors/invalid-names` | 28 | 56 | 0 | 0 |
-| `language/statements/class/elements/syntax/valid` | 30 | 48 | 10 | 2 |
+| `language/statements/class/elements/syntax/valid` | 30 | 50 | 10 | 0 |
 | `language/statements/class/gen-method` | 30 | 0 | 58 | 0 |
 | `language/statements/class/gen-method-static` | 30 | 0 | 58 | 0 |
 | `language/statements/class/gen-method-static/forbidden-ext/b1` | 2 | 0 | 2 | 0 |
@@ -709,7 +709,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/statements/for` | 102 | 186 | 6 | 0 |
 | `language/statements/for-in` | 86 | 153 | 4 | 0 |
 | `language/statements/for-in/dstr` | 33 | 48 | 1 | 0 |
-| `language/statements/for-of` | 182 | 199 | 148 | 0 |
+| `language/statements/for-of` | 182 | 215 | 132 | 0 |
 | `language/statements/for-of/dstr` | 569 | 940 | 155 | 0 |
 | `language/statements/for/dstr` | 285 | 474 | 96 | 0 |
 | `language/statements/function` | 261 | 403 | 2 | 2 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 53498 | 9205 | 227 |
+| **Total** | 32537 | 53581 | 9176 | 173 |
 
 ## Skipped
 
@@ -761,13 +761,11 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | feature: RegExp.escape | 40 |
 | feature: tail-call-optimization | 34 |
 | feature: caller | 23 |
-| feature: explicit-resource-management | 20 |
 | feature: Math.sumPrecise | 18 |
 | feature: String.prototype.isWellFormed | 16 |
 | feature: String.prototype.toWellFormed | 16 |
 | feature: Temporal | 16 |
 | feature: Float16Array | 10 |
-| feature: top-level-await | 9 |
 | feature: for-of | 8 |
 | feature: iterator-helpers | 8 |
 | feature: AggregateError | 6 |
@@ -786,8 +784,6 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | --- | ---: |
 | limit | 106 |
 | assertion | 45 |
-| exception: SyntaxError | 38 |
-| syntax-error | 20 |
 | exception: ReferenceError | 14 |
+| exception: SyntaxError | 6 |
 | exception: TypeError | 2 |
-| missing-early-error | 2 |

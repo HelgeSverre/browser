@@ -24,6 +24,7 @@ extension JSInterpreter {
         }
         let wellKnown: [(String, JSSymbol)] = [
             ("iterator", symbols.iterator), ("asyncIterator", symbols.asyncIterator),
+            ("dispose", symbols.dispose), ("asyncDispose", symbols.asyncDispose),
             ("hasInstance", symbols.hasInstance), ("toPrimitive", symbols.toPrimitive),
             ("toStringTag", symbols.toStringTag), ("unscopables", symbols.unscopables),
             ("isConcatSpreadable", symbols.isConcatSpreadable), ("species", symbols.species),

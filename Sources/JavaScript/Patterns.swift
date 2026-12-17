@@ -27,7 +27,7 @@ enum JSBindingMode {
 
     init(_ kind: JSVariableKind?) {
         switch kind {
-        case .let, .const: self = .lexical(mutable: kind == .let)
+        case .let, .const, .using, .awaitUsing: self = .lexical(mutable: kind == .let)
         case .var: self = .variable
         case nil: self = .assign
         }

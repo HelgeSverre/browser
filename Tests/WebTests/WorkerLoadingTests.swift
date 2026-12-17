@@ -172,6 +172,16 @@ struct WorkerLoadingTests {
         #expect(WorkerTransport.requests.withLock { $0.isEmpty })
     }
 
+    @Test func moduleAwaitWorkerError() async throws {
+        let page = try await load(
+            """
+            const worker = new Worker('reject-entry.js', {type:'module'});
+            worker.onerror = e => { e.preventDefault(); document.title = 'reported'; };
+            """
+        )
+        try await drain(page, until: "reported")
+    }
+
     @Test func concurrentDynamicImportsReuseStaticBindingsAfterTheCurrentJob() async throws {
         let page = try await load(
             """
@@ -1267,6 +1277,8 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
                 """
         case "/dir/wait-fetch.js":
             body = "fetch('pending.js'); onmessage = () => setTimeout(() => postMessage('responsive'), 0)"
+        case "/dir/reject-entry.js":
+            body = "await Promise.reject(new Error('failure'))"
         case "/dir/dynamic.js":
             body = "import './redirect-importer.js'"
         case "/dir/redirect-importer.js":
