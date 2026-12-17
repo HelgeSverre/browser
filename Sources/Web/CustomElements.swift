@@ -286,17 +286,22 @@ final class CustomElements {
             bridge.reportException(error)
             return
         }
-        for entry in attributes.entries where definition.observed.contains(entry.name.localName) {
-            invoke(
-                "attributeChangedCallback",
-                on: node,
-                arguments: [
-                    .string(entry.name.localName), .null, .string(entry.value),
-                    entry.name.namespace.map(JSValue.string) ?? .null,
-                ]
-            )
+        for entry in attributes.entries {
+            attributeChanged(entry.name, on: node, from: nil, to: entry.value)
         }
         if connected { invoke("connectedCallback", on: node) }
+    }
+
+    func attributeChanged(_ name: QualifiedName, on node: Node, from old: String?, to new: String?) {
+        guard upgraded[ObjectIdentifier(node)]?.observed.contains(name.localName) == true else { return }
+        invoke(
+            "attributeChangedCallback",
+            on: node,
+            arguments: [
+                .string(name.localName), old.map(JSValue.string) ?? .null,
+                new.map(JSValue.string) ?? .null, name.namespace.map(JSValue.string) ?? .null,
+            ]
+        )
     }
 
     private func invoke(_ name: String, on node: Node, arguments: [JSValue] = []) {

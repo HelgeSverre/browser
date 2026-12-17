@@ -152,7 +152,12 @@ import Web
                     try { e.setAttributeNS(ns, name, "bad") } catch (err) { errors.push(err.name) }
                   }
                   e.setAttributeNS("", "Size", "big");
-                  if (e.attributes.length === 1 && e.hasAttribute("Size") && !e.hasAttribute("size") &&
+                  try { e.toggleAttribute("bad name", false); } catch (err) { errors.push(err.name); }
+                  try { e.toggleAttribute(); } catch (err) { errors.push(err.name); }
+                  const added = e.toggleAttribute({ toString() { return "size"; } }, undefined);
+                  const removed = !e.toggleAttribute("size");
+                  if (added && removed && e.attributes.length === 1 &&
+                      e.hasAttribute("Size") && !e.hasAttribute("size") &&
                       e.getAttributeNS(null, "Size") === "big")
                     document.title = errors.join();
                 </script>
@@ -164,6 +169,7 @@ import Web
         #expect(
             page.title
                 == "NamespaceError,NamespaceError,NamespaceError,InvalidCharacterError,InvalidCharacterError"
+                + ",InvalidCharacterError,TypeError"
         )
     }
 
