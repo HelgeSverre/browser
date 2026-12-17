@@ -225,6 +225,7 @@ struct TextSelectionTests {
         let omit = try #require(excluded.rects.first)
         let point = CGPoint(x: omit.midX, y: omit.midY)
         #expect(layout.preventsTextSelection(at: point, scroll: 0))
+        #expect(layout.textSelection(at: point, scroll: 0, granularity: .word) == nil)
         #expect(layout.textPosition(at: point, scroll: 0) == nil)
         #expect(layout.textPosition(at: point, scroll: 0, extendingFrom: 0) == excluded.range.location)
         let keep = try #require(layout.matches(for: "keep").first?.rects.first)
@@ -237,6 +238,10 @@ struct TextSelectionTests {
             layout.textSelection(at: CGPoint(x: three.midX, y: three.midY), scroll: 0)
         )
         #expect(editable.isCollapsed)
+        let paragraph = try #require(
+            layout.textSelection(at: CGPoint(x: keep.midX, y: keep.midY), scroll: 0, granularity: .paragraph)
+        )
+        #expect(layout.selectedText(in: paragraph) == "keep")
         let all = try #require(layout.selectAllText())
         #expect(layout.selectedText(in: all) == "one keep two three")
     }

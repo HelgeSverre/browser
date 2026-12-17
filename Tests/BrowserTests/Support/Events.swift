@@ -11,7 +11,8 @@ extension ViewportTests {
         _ type: NSEvent.EventType,
         in view: NSView,
         at point: CGPoint,
-        modifiers: NSEvent.ModifierFlags = []
+        modifiers: NSEvent.ModifierFlags = [],
+        clickCount: Int = 1
     ) throws -> NSEvent {
         try #require(
             NSEvent.mouseEvent(
@@ -22,7 +23,7 @@ extension ViewportTests {
                 windowNumber: view.window?.windowNumber ?? 0,
                 context: nil,
                 eventNumber: 1,
-                clickCount: 1,
+                clickCount: clickCount,
                 pressure: 1
             )
         )

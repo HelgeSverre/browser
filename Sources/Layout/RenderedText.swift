@@ -191,6 +191,8 @@ final class RenderedText {
     private let atomicGroups: [AtomicGroup]
     private let boxRegions: [BoxRegion]
     private let all: TextSelection?
+    private var hitScroll: Double?
+    private var visibleRuns: [(index: Int, rect: CGRect)] = []
     private var lastQuery = ""
     private var matches: [TextMatch] = []
 
@@ -336,24 +338,58 @@ final class RenderedText {
         }?.preventsSelection ?? false
     }
 
-    func selection(at point: CGPoint, scroll: Double) -> TextSelection? {
-        guard let index = run(at: point, scroll: scroll), runs[index].run.source.selectable else {
-            return nil
-        }
-        let span = runs[index].range
+    func selection(
+        at point: CGPoint,
+        scroll: Double,
+        granularity: TextGranularity,
+        extendingFrom anchor: Int?
+    ) -> TextSelection? {
+        guard let index = run(at: point, scroll: scroll, nearest: anchor != nil),
+            let offset = position(in: index, at: point.x, extendingFrom: anchor)
+        else { return nil }
+        let (span, run) = runs[index]
         let contents = span.location..<NSMaxRange(span)
-        if let atom = atomicGroups.first(where: {
-            $0.range.contains(contents.lowerBound) && !isExempt(contents, in: $0)
-        }) {
+        if anchor == nil,
+            let atom = atomicGroups.first(where: {
+                $0.range.contains(contents.lowerBound) && !isExempt(contents, in: $0)
+            })
+        {
             return TextSelection(anchor: atom.range.lowerBound, focus: atom.range.upperBound)
         }
-        let offset = position(in: index, at: point.x)
-        return TextSelection(anchor: offset, focus: offset)
+        guard granularity != .character, run.source.selectable else {
+            return TextSelection(anchor: offset, focus: offset)
+        }
+        let range = granularity.range(containing: offset, in: text)
+        var start = range.lowerBound
+        var end = range.upperBound
+        // An initial unit stops at user-select: none. A drag can cross the
+        // excluded run, which is then skipped by painting and copying.
+        if anchor == nil {
+            for (span, run) in runs[..<index].reversed() {
+                if NSMaxRange(span) <= start { break }
+                if !run.source.selectable {
+                    start = NSMaxRange(span)
+                    break
+                }
+            }
+            for (span, run) in runs[(index + 1)...] {
+                if span.location >= end { break }
+                if !run.source.selectable {
+                    end = span.location
+                    break
+                }
+            }
+        }
+        return TextSelection(anchor: start, focus: end)
     }
 
     func position(at point: CGPoint, scroll: Double, extendingFrom anchor: Int? = nil) -> Int? {
         guard let index = run(at: point, scroll: scroll, nearest: anchor != nil) else { return nil }
-        if runs[index].run.source.selectable { return position(in: index, at: point.x) }
+        return position(in: index, at: point.x, extendingFrom: anchor)
+    }
+
+    private func position(in index: Int, at x: Double, extendingFrom anchor: Int?) -> Int? {
+        if runs[index].run.source.selectable { return position(in: index, at: x) }
         guard let anchor else { return nil }
         // Clamp to the corresponding edge of a non-selectable stretch.
         let before = runs[index].range.location >= anchor
@@ -431,16 +467,24 @@ final class RenderedText {
         guard point.x.isFinite, point.y.isFinite, scroll.isFinite, nearest || viewport.contains(point) else {
             return nil
         }
+        // Reuse clipped geometry throughout a drag. Hover may still change pointer-events.
+        if hitScroll != scroll {
+            hitScroll = scroll
+            visibleRuns.removeAll(keepingCapacity: true)
+            for (index, entry) in runs.enumerated() {
+                let rect = entry.run.viewportRect(entry.run.bounds, scroll: scroll).intersection(viewport)
+                if !rect.isEmpty { visibleRuns.append((index, rect)) }
+            }
+        }
         var best: (index: Int, vertical: CGFloat, horizontal: CGFloat)?
-        for (index, entry) in runs.enumerated() where entry.run.source.pointerEvents != "none" {
-            let rect = entry.run.viewportRect(entry.run.bounds, scroll: scroll).intersection(viewport)
-            if rect.isEmpty { continue }
+        for (index, rect) in visibleRuns where runs[index].run.source.pointerEvents != "none" {
             let dy = max(rect.minY - point.y, point.y - rect.maxY, 0)
             let dx = max(rect.minX - point.x, point.x - rect.maxX, 0)
             if !nearest, dx > 0 || dy > 0 { continue }
             if let best {
                 if (dy, dx) > (best.vertical, best.horizontal) { continue }
-                if (dy, dx) == (best.vertical, best.horizontal), runs[best.index].run.fixed, !entry.run.fixed
+                if (dy, dx) == (best.vertical, best.horizontal), runs[best.index].run.fixed,
+                    !runs[index].run.fixed
                 {
                     continue
                 }
