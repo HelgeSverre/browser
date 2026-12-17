@@ -249,6 +249,11 @@ struct ScriptStreamsTests {
         writer.ready.then(() => writer);
         """,
         """
+        const input = new ReadableStream({ start(c) { track(c); } });
+        const output = new WritableStream();
+        input.pipeTo(output).then(() => input);
+        """,
+        """
         let controller;
         const pair = new TransformStream({
           start(c) { track(c); controller = c; c.gate = new Promise(() => {}); },
@@ -312,6 +317,43 @@ struct ScriptStreamsTests {
         #expect(try context.evaluate("same && result === 7").description == "true")
     }
 
+    @Test func pipingLocksBothEndsUntilTheLastWriteSettles() throws {
+        let context = JSContext()
+        defer { context.invalidate() }
+        ScriptStreams.install(in: context)
+        try context.evaluate(
+            """
+            let release, done = false, written = [];
+            const source = new ReadableStream({
+              start(c) { c.enqueue(3); c.enqueue(5); c.close(); }
+            });
+            const sink = new WritableStream({
+              write(chunk) {
+                written.push(chunk);
+                if (chunk === 3) return new Promise(resolve => { release = resolve; });
+              }
+            });
+            const middle = source.pipeThrough(new TransformStream());
+            middle.pipeTo(sink).then(() => done = true);
+            const started = source.locked && middle.locked && sink.locked;
+            """
+        )
+        try context.performMicrotaskCheckpoint()
+        context.collectCycles()
+        #expect(
+            try context.evaluate("started && !done && sink.locked && written.join() === '3'").description
+                == "true"
+        )
+        try context.evaluate("release()")
+        let checkpoint = try context.performMicrotaskCheckpoint()
+        #expect(checkpoint.uncaughtErrors.isEmpty)
+        #expect(
+            try context.evaluate(
+                "done && !source.locked && !middle.locked && !sink.locked && written.join() === '3,5'"
+            ).description == "true"
+        )
+    }
+
     @Test func pendingOperationsAndCallbackCyclesReleaseWithTheirRealm() throws {
         weak var realm: JSContext?
         weak var owner: JSObject?
@@ -337,7 +379,7 @@ struct ScriptStreamsTests {
                   start(c) { track(c); this.controller = c; return new Promise(() => {}); }
                 });
                 pair.writable.getWriter().write(pair);
-                pair.readable.getReader().read();
+                pair.readable.pipeTo(new WritableStream());
                 """
             )
             #expect(owner != nil)
