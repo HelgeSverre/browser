@@ -54,13 +54,13 @@ final class DocumentScriptLoader {
         if !element.forceAsync && element["async"] == nil { ordered.append(id) }
     }
 
-    func enqueueStyleSheet(_ node: Node, fetch: @escaping @Sendable (Resources) async throws -> Response) {
+    func enqueueResource(_ node: Node, fetch: @escaping @Sendable (Resources) async throws -> Response) {
         let id = ObjectIdentifier(node)
         elements[id] = node
         pending.append(Pending(id: id, fetch: fetch))
     }
 
-    func cancelStyleSheet(_ id: ObjectIdentifier) {
+    func cancelResource(_ id: ObjectIdentifier) {
         guard elements.removeValue(forKey: id) != nil else { return }
         pending.removeAll { $0.id == id }
         active.removeValue(forKey: id)?.cancel()

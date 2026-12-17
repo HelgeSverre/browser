@@ -58,12 +58,12 @@ extension ScriptBridge {
     func reconcileStyleLinks() {
         var base: URLRecord?
         authorSheets.reconcileLinks { id in
-            scriptLoader.cancelStyleSheet(id)
+            scriptLoader.cancelResource(id)
             styleSheetObjects[id] = nil
         } request: { node, link in
             if base == nil { base = documentBaseURL }
             let address = URLRecord.parse(link.href, base: base)?.href
-            scriptLoader.enqueueStyleSheet(node) { [policy] resources in
+            scriptLoader.enqueueResource(node) { [policy] resources in
                 try await resources.styleSheet(address, link: link, policy: policy)
             }
         }
