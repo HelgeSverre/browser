@@ -9,7 +9,7 @@ package struct JSCycleCollection: Equatable, Sendable {
 }
 
 /// An engine type whose stored references the cycle pass can enumerate.
-protocol JSReferenceHolder: AnyObject {
+package protocol JSReferenceHolder: AnyObject {
     /// Reports each strong reference stored in this instance, once per stored copy.
     ///
     /// The pass compares these reports with retain counts, so an array or dictionary must be
@@ -22,7 +22,7 @@ protocol JSReferenceHolder: AnyObject {
 }
 
 extension JSReferenceHolder {
-    func releaseReferences() {}
+    package func releaseReferences() {}
 }
 
 /// Finds the holders that only other unreachable holders retain.
@@ -31,7 +31,7 @@ extension JSReferenceHolder {
 /// call frames that hold script values. The pass therefore works backwards from retain counts:
 /// a holder with more retains than the references reported to it is held from outside the graph
 /// and is a root. Whatever no root reaches is garbage that only a reference cycle keeps alive.
-struct JSReferenceGraph {
+package struct JSReferenceGraph {
     private var holders: [any JSReferenceHolder] = []
     private var positions: [ObjectIdentifier: Int] = [:]
     /// The reported targets of every holder, concatenated in holder order.
@@ -71,7 +71,7 @@ struct JSReferenceGraph {
         return positions[ObjectIdentifier(object)]
     }
 
-    mutating func visit(_ value: JSValue?) {
+    package mutating func visit(_ value: JSValue?) {
         if let position = position(of: value) { targets.append(position) }
     }
 
@@ -96,7 +96,7 @@ struct JSReferenceGraph {
     }
 
     /// Reports a reference to an internal record, enrolling it the first time it is seen.
-    mutating func visit(record: (some JSReferenceHolder)?) {
+    package mutating func visit(record: (some JSReferenceHolder)?) {
         guard let record else { return }
         enroll(record)
         if let position = positions[ObjectIdentifier(record)] { targets.append(position) }
@@ -174,7 +174,7 @@ struct JSReferenceGraph {
 
 extension Array {
     /// Gives this array storage that no other value shares.
-    mutating func claimStorage() {
+    package mutating func claimStorage() {
         if !isEmpty { withUnsafeMutableBufferPointer { _ in } }
     }
 }
@@ -187,7 +187,7 @@ extension Dictionary {
 }
 
 extension JSObject: JSReferenceHolder {
-    func visitReferences(_ graph: inout JSReferenceGraph) {
+    package func visitReferences(_ graph: inout JSReferenceGraph) {
         elements.claimStorage()
         storage.claimStorage()
         symbolStorage.claimStorage()
@@ -213,6 +213,7 @@ extension JSObject: JSReferenceHolder {
             callable = .bound(target: target, thisValue: thisValue, arguments: arguments)
         case .native, .host, .builtin, .proxy, nil: break
         }
+        if let hostState, let record = hostState as? any JSReferenceHolder { graph.visit(record: record) }
         if let captures { graph.visit(record: captures) }
         graph.visit(record: classElements)
         graph.visit(record: iteration)

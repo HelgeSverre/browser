@@ -593,7 +593,7 @@ public final class JSObject: CustomStringConvertible {
     }
 
     /// Drops every reference this object holds so that reference cycles in its graph can be freed.
-    func releaseReferences() {
+    package func releaseReferences() {
         hostProperties = nil
         hostState = nil
         storage = [:]

@@ -14,19 +14,22 @@ public enum HTMLParser {
 
     /// A script can keep every returned tree alive. Charge actual nodes, including
     /// implicit sections, formatting clones and hidden template fragments.
-    package static func parseInert(_ source: String, remainingNodes: inout Int) -> Node? {
-        var tokenizer = Tokenizer(source, scriptingEnabled: false)
-        let builder = Builder(scriptingEnabled: false)
-        let tokens = tokenizer.tokens(limit: 65_536)
-        guard tokenizer.finished else { return nil }
-        for token in tokens {
-            builder.consume(token)
-            guard builder.nodeCount <= remainingNodes else { return nil }
+    package static func parseInert(
+        _ source: String,
+        fragmentContext: Node? = nil,
+        remainingNodes: inout Int
+    ) -> Node? {
+        let target = fragmentContext?.templateContents ?? fragmentContext
+        let scripting = target?.nodeDocument?.documentWindow != nil
+        var tokenizer = Tokenizer(source, scriptingEnabled: scripting)
+        let builder = Builder(scriptingEnabled: scripting, fragmentContext: fragmentContext)
+        guard tokenizer.parseInert(into: builder, context: fragmentContext, nodeLimit: remainingNodes) else {
+            return nil
         }
-        let document = builder.finish()
+        let result = builder.finish()
         guard builder.nodeCount <= remainingNodes else { return nil }
         remainingNodes -= builder.nodeCount
-        return document
+        return result
     }
 }
 
@@ -129,6 +132,37 @@ struct Tokenizer {
             }
         }
         return result
+    }
+
+    private func isTextElement(_ tag: String) -> Bool {
+        switch tag {
+        case "title", "textarea", "script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext":
+            return true
+        case "noscript": return scriptingEnabled
+        default: return false
+        }
+    }
+
+    mutating func parseInert(into builder: Builder, context: Node?, nodeLimit: Int) -> Bool {
+        // HTML §13.4. The context's start tag was never emitted, so even a
+        // matching end tag is data. Only RCDATA resolves character references.
+        if let context, context.namespace == .html, isTextElement(context.tag) {
+            let value = String(input)
+            let rcdata = context.tag == "title" || context.tag == "textarea"
+            builder.consume(.text(rcdata ? decodeCharacterReferences(in: value) : value))
+            return true
+        }
+        // Let tree construction select the namespace before entering a text
+        // mode. For example an SVG title accepts child elements.
+        for _ in 0..<65_536 {
+            guard let token = tokens(limit: 1).first else { break }
+            builder.consume(token)
+            guard builder.nodeCount <= nodeLimit else { return false }
+            if case .startTag(let name, _, _, _) = token, isTextElement(name) {
+                rawTextTag = builder.current.namespace == .html && builder.current.tag == name ? name : nil
+            }
+        }
+        return finished
     }
 
     private mutating func consumeRawText(for tag: String, into tokens: inout [Token]) {
@@ -346,10 +380,7 @@ struct Tokenizer {
             start = location
         }
         tokens.append(.startTag(name: name, attributes: attributes, selfClosing: selfClosing, start: start))
-        if !selfClosing,
-            ["script", "style", "xmp", "iframe", "noembed", "noframes", "plaintext", "title", "textarea"]
-                .contains(name) || (name == "noscript" && scriptingEnabled)
-        {
+        if !selfClosing, isTextElement(name) {
             rawTextTag = name
         }
     }
@@ -589,6 +620,7 @@ final class Builder {
     private static let maximumTreeDepth = Node.maximumTreeDepth
     private let scriptingEnabled: Bool
     private let document: Node
+    private let fragmentContext: Node?
     private(set) var nodeCount = 1
     private var initial = true
     private let insertion: InsertionPoint?
@@ -620,15 +652,28 @@ final class Builder {
         "a", "b", "big", "code", "em", "font", "i", "s", "small", "span", "strike", "strong", "tt", "u",
     ]
 
-    init(scriptingEnabled: Bool) {
+    init(scriptingEnabled: Bool, fragmentContext: Node? = nil) {
         self.scriptingEnabled = scriptingEnabled
-        document = Node(tag: "#document")
-        document.quirksMode = true
+        self.fragmentContext = fragmentContext
+        if let context = fragmentContext {
+            // Redirect insertions at the artificial root to a detached fragment.
+            // The real context participates in mode selection, never stack pops.
+            document = Node.documentFragment()
+            document.ownerDocument = (context.templateContents ?? context).nodeDocument
+            initial = false
+            html = document
+            if context.namespace != .html || context.tag != "html" { body = document }
+            nodeCount = 0
+        } else {
+            document = Node(tag: "#document")
+            document.quirksMode = true
+        }
         insertion = nil
         stack = [document]
     }
 
     init(insertion: InsertionPoint, ancestors: [Node]) {
+        fragmentContext = nil
         initial = false
         self.insertion = insertion
         scriptingEnabled = true
@@ -677,7 +722,8 @@ final class Builder {
         switch token {
         case .doctype: break
         case .startTag(let name, let attributes, let selfClosing, let sourceStart):
-            start(name, attributes, selfClosing)
+            let closesItself = selfClosing && (fragmentContext == nil || namespaceForStartTag(name) != .html)
+            start(name, attributes, closesItself)
             if let sourceStart, current.tag == name { current.sourceStart = sourceStart }
         case .endTag(let name):
             let closed = current
@@ -698,7 +744,7 @@ final class Builder {
     ) -> Node {
         let node = Node(tag: tag, namespace: namespace, attributes: attributes, data: data)
         if tag == "script" && namespace == .html {
-            node.scriptState = scriptingEnabled ? .parserInserted : .started
+            node.scriptState = scriptingEnabled && fragmentContext == nil ? .parserInserted : .started
         }
         nodeCount += node.templateContents == nil ? 1 : 2
         return node
@@ -712,19 +758,26 @@ final class Builder {
 
     private func append(_ node: Node, to parent: Node) {
         if let index = insertion?.index(in: parent) {
-            _ = try? parent.insertChildren([node], before: parent.children[index])
+            _ = try? parent.insertChildren([node], at: .before(parent.children[index]))
         } else {
             parent.append(node)
         }
         if templateRoots.isEmpty, node.tag == "meta" || node.tag == "link" { insertion?.completed(node) }
     }
 
-    private var current: Node { stack.last ?? document }
+    var current: Node { stack.last ?? document }
+    private var adjustedCurrent: Node {
+        if stack.count == 1, let fragmentContext { return fragmentContext }
+        return current
+    }
     private var insertionParent: Node {
         stack.count < Self.maximumTreeDepth ? current : stack[Self.maximumTreeDepth - 2]
     }
 
     private func start(_ name: String, _ attributes: AttributeList, _ selfClosing: Bool) {
+        if fragmentContext != nil, body === document, name == "html" || name == "head" || name == "body" {
+            return
+        }
         if name == "template", namespaceForStartTag(name) == .html {
             let parent = templateRoots.isEmpty && body == nil ? ensureHead() : insertionParent
             let node = makeNode(tag: name, attributes: attributes)
@@ -788,7 +841,7 @@ final class Builder {
         if templateRoots.isEmpty { ensureBody() }
 
         if shouldExitForeignContent(for: name) {
-            popForeignContent()
+            popForeignContent(for: name)
         }
 
         if name == "table", shouldCloseTableForNewTable {
@@ -827,7 +880,7 @@ final class Builder {
             return
         }
         closeForStartTag(name)
-        if name == "col", current.tag == "table" {
+        if name == "col", adjustedCurrent.tag == "table" {
             let group = makeNode(tag: "colgroup")
             append(group, to: current)
             stack.append(group)
@@ -835,7 +888,7 @@ final class Builder {
         if name == "td" || name == "th" {
             ensureTableRow()
         }
-        if name == "tr", current.tag == "table" {
+        if name == "tr", adjustedCurrent.tag == "table" {
             let section = makeNode(tag: "tbody")
             append(section, to: current)
             stack.append(section)
@@ -906,7 +959,9 @@ final class Builder {
         }
         if name == "option" || name == "optgroup" {
             if current.tag == "option" { stack.removeLast() }
-            if name == "optgroup", current.tag == "optgroup", scope.contains(where: { $0.tag == "select" }) {
+            if name == "optgroup", current.tag == "optgroup",
+                fragmentContext?.tag == "select" || scope.contains(where: { $0.tag == "select" })
+            {
                 stack.removeLast()
             }
         }
@@ -1053,22 +1108,29 @@ final class Builder {
     private func namespaceForStartTag(_ tag: String) -> NodeNamespace {
         if tag == "svg" { return .svg }
         if tag == "math" { return .mathML }
-        switch current.namespace {
-        case .html:
-            return .html
+        let parent = adjustedCurrent
+        if isHTMLIntegrationPoint(parent, for: tag) || shouldExitForeignContent(for: tag) { return .html }
+        return parent.namespace
+    }
+
+    private func isHTMLIntegrationPoint(_ node: Node, for tag: String) -> Bool {
+        switch node.namespace {
         case .svg:
-            return isHTMLIntegrationPoint(current) ? .html : .svg
-        case .mathML, .other:
-            return current.namespace
+            return ["desc", "foreignObject", "foreignobject", "title"].contains(node.tag)
+        case .mathML:
+            if node.tag == "annotation-xml", let encoding = node["encoding"]?.asciiLowercased {
+                return encoding == "text/html" || encoding == "application/xhtml+xml"
+            }
+            return ["mi", "mo", "mn", "ms", "mtext"].contains(node.tag) && tag != "mglyph"
+                && tag != "malignmark"
+        default: return false
         }
     }
 
-    private func isHTMLIntegrationPoint(_ node: Node) -> Bool {
-        node.namespace == .svg && ["desc", "foreignobject", "title"].contains(node.tag)
-    }
-
     private func shouldExitForeignContent(for tag: String) -> Bool {
-        guard current.namespace != .html else { return false }
+        guard adjustedCurrent.namespace != .html, !isHTMLIntegrationPoint(adjustedCurrent, for: tag) else {
+            return false
+        }
         return [
             "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed",
             "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta",
@@ -1077,8 +1139,8 @@ final class Builder {
         ].contains(tag)
     }
 
-    private func popForeignContent() {
-        while stack.count > 1, current.namespace != .html {
+    private func popForeignContent(for tag: String) {
+        while stack.count > 1, current.namespace != .html, !isHTMLIntegrationPoint(current, for: tag) {
             stack.removeLast()
         }
     }
@@ -1115,12 +1177,12 @@ final class Builder {
     }
 
     private func ensureTableRow() {
-        if current.tag == "table" {
+        if adjustedCurrent.tag == "table" {
             let section = makeNode(tag: "tbody")
             append(section, to: current)
             stack.append(section)
         }
-        if current.tag == "tbody" || current.tag == "thead" || current.tag == "tfoot" {
+        if ["tbody", "thead", "tfoot"].contains(adjustedCurrent.tag) {
             let row = makeNode(tag: "tr")
             append(row, to: current)
             stack.append(row)

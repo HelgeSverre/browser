@@ -64,10 +64,12 @@ import Web
                 seen.push(s.value);
                 y.value = '';
                 seen.push(y.text, s.value === '');
+                s.innerHTML = '<option>new<option selected>last';
+                seen.push(list.length, selected[0] === list[1], s.value);
                 document.title = seen.join();
                 """
         )
-        #expect(result == "White space,false,true,false,2,true,1,true,-1,0,1,true,A B,A B,true")
+        #expect(result == "White space,false,true,false,2,true,1,true,-1,0,1,true,A B,A B,true,2,true,last")
     }
 
     @Test func writtenAndImplicitlyClosedOptionsJoinTheList() async throws {

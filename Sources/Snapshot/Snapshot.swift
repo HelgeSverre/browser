@@ -33,7 +33,9 @@ enum Snapshot {
             return 2
         }
         do {
-            return try await render(options, write: write, diagnose: diagnose)
+            return try await withTaskExecutorPreference(DocumentExecutor.shared) {
+                try await render(options, write: write, diagnose: diagnose)
+            }
         } catch {
             diagnose(options.diagnostics ? "Snapshot failed\n" : "\(error)\n")
             return 1

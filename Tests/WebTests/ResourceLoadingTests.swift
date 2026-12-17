@@ -56,6 +56,10 @@ struct ResourceLoadingTests {
                 const other = document.implementation.createHTMLDocument();
                 const parsed = new DOMParser().parseFromString('<script src=/parsed.js><'+'/script>', 'text/html');
                 document.head.append(parsed.querySelector('script'));
+                const container = document.createElement('div');
+                container.innerHTML = '<script src=/fragment.js><'+'/script>';
+                document.head.appendChild(container.firstChild);
+                document.head.lastChild.outerHTML = '<script src=/replacement.js><'+'/script>';
                 for (const type of ['module', 'text/plain', ' ']) {
                   const block = document.createElement('script');
                   block.type = type;

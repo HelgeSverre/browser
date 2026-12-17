@@ -30,7 +30,7 @@ extension Node {
     package var naturallyFocusable: Bool {
         switch tag {
         case "a": return self["href"] != nil
-        case "button", "input", "select", "textarea": return true
+        case "button", "input", "select", "textarea", "iframe": return true
         case "audio", "video": return self["controls"] != nil
         case "summary":
             return parent?.tag == "details" && parent?.children.first(where: { $0.tag == "summary" }) === self
