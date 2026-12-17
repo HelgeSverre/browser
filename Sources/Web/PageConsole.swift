@@ -179,6 +179,7 @@ package final class PageConsole: Sendable {
         let failure: PageDiagnostic.RuntimeFailure
         let frames: [Frame]
         let preview: Preview
+        let errorClass: String?
         let message: String?
 
         init(_ reason: JSValue, frames: [JSSourceFrame]) {
@@ -186,9 +187,11 @@ package final class PageConsole: Sendable {
             self.frames = frames.map(Frame.init)
             let (kind, text) = ConsolePrompt.label(reason)
             preview = Preview(kind: kind, text: text, handle: nil, properties: [])
-            if case .error(_, let message) = reason.inspection {
+            if case .error(let name, let message) = reason.inspection {
+                errorClass = name
                 self.message = message.map { jsDisplayText($0) }
             } else {
+                errorClass = nil
                 message = text
             }
         }
@@ -198,10 +201,10 @@ package final class PageConsole: Sendable {
         append(
             .error,
             .exception,
-            "Unhandled promise rejection: \(rejection.failure.rawValue)",
+            "Unhandled promise rejection: \(rejection.errorClass ?? rejection.preview.text)",
             preview: rejection.preview,
             frames: rejection.frames,
-            errorClass: rejection.failure.rawValue,
+            errorClass: rejection.errorClass,
             message: rejection.message
         )
     }
@@ -225,12 +228,13 @@ package final class PageConsole: Sendable {
     }
 
     func record(_ failure: PageDiagnostic.RuntimeFailure, details: JSExceptionDetails?) {
+        let name = details?.errorClass ?? (failure == .other ? nil : failure.rawValue)
         append(
             .error,
             .exception,
-            failure.rawValue,
+            name ?? details?.message ?? "Exception",
             frames: details?.frames.map(Frame.init) ?? [],
-            errorClass: failure.rawValue,
+            errorClass: name,
             message: details?.message
         )
     }

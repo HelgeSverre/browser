@@ -424,6 +424,11 @@ struct ConsoleModelTests {
         #expect(uncaught.text == "Uncaught TypeError: price.toFixed is not a function")
         #expect(uncaught.lines.map(\.text) == ["at formatPrice (cart.js:42:18)", "at (anonymous)"])
         #expect(uncaught.lines[0].runs.last?.tone == .tertiary)
+        failure.errorClass = "Error"
+        failure.message = "failed"
+        #expect(entry(failure).text == "Uncaught Error: failed")
+        failure.errorClass = nil
+        #expect(entry(failure).text == "Uncaught failed")
 
         var request = message(5, .error, "fallback", origin: .diagnostic)
         request.category = .network

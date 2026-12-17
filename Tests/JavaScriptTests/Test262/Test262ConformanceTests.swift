@@ -27,12 +27,23 @@ struct Test262ConformanceTests {
         let paths = candidates.filter {
             filter == nil || filter?.isEmpty == true || $0.contains(filter ?? "")
         }
+        guard !paths.isEmpty else { return [] }
         let collector = ResultCollector()
         let corpus = corpus
-        DispatchQueue.concurrentPerform(iterations: paths.count) { index in
-            do { collector.add(try corpus.run(paths[index])) } catch {
-                collector.fail("\(paths[index]): \(error)")
+        let workerCount = min(paths.count, ProcessInfo.processInfo.activeProcessorCount)
+        DispatchQueue.concurrentPerform(iterations: workerCount) { worker in
+            let runner = Test262Runner(
+                harnessDirectory: corpus.harnessDirectory,
+                testDirectory: corpus.testDirectory
+            )
+            var batch: [Test262Corpus.Result] = []
+            for index in stride(from: worker, to: paths.count, by: workerCount) {
+                let path = paths[index]
+                do { batch.append(contentsOf: try corpus.run(path, using: runner)) } catch {
+                    collector.fail("\(path): \(error)")
+                }
             }
+            collector.add(batch)
         }
         let (results, errors) = collector.collected
         for error in errors { Issue.record("could not run \(error)") }
@@ -185,6 +196,38 @@ struct Test262ConformanceTests {
         #expect(outcome("includes: [compareArray.js]", "assert.compareArray([1, 2], [1, 2]);") == .pass)
         #expect(category(outcome("flags: [raw]", "assert(true);")) == "exception: ReferenceError")
         #expect(category(outcome("", "while (true) {}")) == "limit")
+    }
+
+    @Test("includes run in order and create objects in each scenario’s realm")
+    func harnessIncludesUseFreshRealms() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let includes = [
+            "assert.js": "let order = 'assert';",
+            "sta.js": "order += ' sta';",
+            "ordinary.js": "order += ' ordinary'; function ownArray() { return []; }",
+            "template.js": "order += ' template'; const strings = (parts => parts)`test`;",
+        ]
+        for (name, source) in includes {
+            try source.write(to: directory.appending(path: name), atomically: true, encoding: .utf8)
+        }
+
+        let runner = Test262Runner(harnessDirectory: directory)
+        let source = """
+            /*---
+            includes: [ordinary.js, template.js]
+            ---*/
+            if (order !== 'assert sta ordinary template') throw new Error('include order');
+            if (Object.getPrototypeOf(ownArray()) !== Array.prototype) throw new Error('function realm');
+            if (Object.getPrototypeOf(strings) !== Array.prototype) throw new Error('template realm');
+            if ('changed' in Array.prototype) throw new Error('prior scenario');
+            Array.prototype.changed = true;
+            """
+        let metadata = Test262Metadata(source: source)
+        for mode in Test262Mode.allCases {
+            #expect(runner.run(source: source, metadata: metadata, mode: mode) == .pass)
+        }
     }
 
     @Test("module scenarios use strict parsing and root-confined graph resolution")
