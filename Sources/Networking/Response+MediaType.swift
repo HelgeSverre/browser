@@ -3,14 +3,9 @@ import Foundation
 extension Response {
     package var requiresNoSniff: Bool {
         let option = headerValues(for: "X-Content-Type-Options").first?
-            .prefix { $0 != "," }.trimmingCharacters(in: Self.httpWhitespace)
+            .prefix { $0 != "," }.trimmingCharacters(in: FetchHeader.whitespace)
         return option?.caseInsensitiveCompare("nosniff") == .orderedSame
     }
-
-    private static let httpWhitespace = CharacterSet(charactersIn: " \t\r\n")
-    private static let httpTokenCharacters = CharacterSet(
-        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^`_|~"
-    )
 
     /// Fetch uses the last valid media type in the response, skipping wildcard values.
     static func mediaTypeEssence(_ values: [String]) -> String? {
@@ -22,23 +17,28 @@ extension Response {
         var essence: String?
         var charset: String?
         for value in values {
-            for part in split(value[...], on: ",") {
-                let fields = split(part, on: ";")
+            for part in FetchHeader.split(value[...], on: ",") {
+                let fields = FetchHeader.split(part, on: ";")
                 guard let first = fields.first else { continue }
-                let type = first.trimmingCharacters(in: httpWhitespace).lowercased()
+                let type = first.trimmingCharacters(in: FetchHeader.whitespace).lowercased()
                 let tokens = type.split(separator: "/", omittingEmptySubsequences: false)
-                guard tokens.count == 2, type != "*/*", tokens.allSatisfy(isToken) else { continue }
+                guard tokens.count == 2, type != "*/*", tokens.allSatisfy(FetchHeader.isToken) else {
+                    continue
+                }
                 if type != essence { charset = nil }
                 essence = type
                 for field in fields.dropFirst() {
                     guard let separator = field.firstIndex(of: "="),
-                        field[..<separator].trimmingCharacters(in: httpWhitespace).lowercased() == "charset"
+                        field[..<separator].trimmingCharacters(in: FetchHeader.whitespace).lowercased()
+                            == "charset"
                     else { continue }
-                    var label = field[field.index(after: separator)...].trimmingCharacters(in: httpWhitespace)
+                    var label = field[field.index(after: separator)...].trimmingCharacters(
+                        in: FetchHeader.whitespace
+                    )
                     if label.count >= 2, label.first == "\"", label.last == "\"" {
-                        label = label.dropFirst().dropLast().trimmingCharacters(in: httpWhitespace)
+                        label = label.dropFirst().dropLast().trimmingCharacters(in: FetchHeader.whitespace)
                     }
-                    guard label.utf8.count <= 256, isToken(label[...]) else { continue }
+                    guard label.utf8.count <= 256, FetchHeader.isToken(label[...]) else { continue }
                     charset = label.lowercased()
                     break
                 }
@@ -47,22 +47,4 @@ extension Response {
         return (essence, charset)
     }
 
-    private static func isToken(_ value: Substring) -> Bool {
-        !value.isEmpty && value.unicodeScalars.allSatisfy(httpTokenCharacters.contains)
-    }
-
-    /// Quoted parameter values can contain both field and parameter separators.
-    private static func split(_ value: Substring, on separator: Character) -> [Substring] {
-        var quoted = false
-        var escaped = false
-        return value.split(omittingEmptySubsequences: false) { character in
-            if escaped {
-                escaped = false
-                return false
-            }
-            if character == "\"" { quoted.toggle() }
-            if character == "\\" && quoted { escaped = true }
-            return character == separator && !quoted
-        }
-    }
 }

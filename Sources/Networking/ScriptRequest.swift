@@ -40,13 +40,20 @@ package enum FetchMethod: Sendable {
 /// Tracks the Fetch redirect chain separately from the site used for cookies.
 struct ScriptRequest {
     private(set) var method: FetchMethod
+    private var headers: AuthorRequestHeaders
     let origin: HTTPOrigin
     let credentials: ScriptCredentials
     private var previous: HTTPOrigin?
     private(set) var originHeader: String?
 
-    init(documentURL: URL, credentials: ScriptCredentials, method: FetchMethod = .get) throws {
+    init(
+        documentURL: URL,
+        credentials: ScriptCredentials,
+        method: FetchMethod = .get,
+        headers: AuthorRequestHeaders = .init()
+    ) throws {
         self.method = method
+        self.headers = headers
         guard let origin = HTTPOrigin(documentURL) else { throw BrowserSessionError.policyRejected }
         self.origin = origin
         self.credentials = credentials
@@ -57,6 +64,7 @@ struct ScriptRequest {
             throw BrowserSessionError.policyRejected
         }
         if case .post = method, target != origin { throw BrowserSessionError.policyRejected }
+        if let previous, previous != target { headers.stripAuthorization() }
         if let previous, previous != origin, previous != target {
             // Once a cross-origin redirect taints the request, returning to
             // the document's origin cannot restore basic response access.
@@ -64,11 +72,15 @@ struct ScriptRequest {
         } else if target != origin, originHeader == nil {
             originHeader = origin.serialized
         }
+        // Check every hop before creating a URLSession task. No preflight
+        // transport is available yet, so unsafe CORS requests must fail.
+        guard originHeader == nil || headers.isCORSSafelisted else { throw BrowserSessionError.corsRejected }
         previous = target
     }
 
     func apply(to request: inout URLRequest) {
         request.httpMethod = method.name
+        headers.apply(to: &request)
         switch method {
         case .get, .head:
             if let originHeader { request.setValue(originHeader, forHTTPHeaderField: "Origin") }
