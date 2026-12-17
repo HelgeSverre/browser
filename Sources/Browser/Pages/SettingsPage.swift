@@ -25,9 +25,7 @@ final class SettingsPage: NSView {
     let navigation: SettingsNavigation
     private let store: Store<Settings>
     private let scroll = NSScrollView()
-    private let column = ContentColumn()
-    private let title: Label
-    private var groups: [(header: SectionHeader, card: Card)] = []
+    private let column: SettingsColumn
     /// The controls in the order Tab visits them, after the navigation.
     private(set) var controls: [NSView] = []
     /// Shows a stored value in each control.
@@ -45,7 +43,7 @@ final class SettingsPage: NSView {
         self.section = section
         store = settings
         navigation = SettingsNavigation(selected: section)
-        title = Label(section.title, style: SettingsPageStyle.title)
+        column = SettingsColumn(title: section.title)
         super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
@@ -64,19 +62,14 @@ final class SettingsPage: NSView {
         scroll.setAccessibilityLabel(section.title)
         addSubview(scroll)
 
-        title.automationIdentifier = "settings-title"
-        groups = groups(of: section, history: history).map { name, rows in
-            let card = Card(rows: rows)
-            card.label = name
-            let header = SectionHeader(name)
+        column.title.automationIdentifier = "settings-title"
+        column.setGroups(groups(of: section, history: history).map { (name: $0, rows: $1 as [NSView]) })
+        for (header, card) in column.groups {
             // A group is named after its title, as a menu item is, and its heading after the group.
-            let identifier = "settings-group-" + KitMenu.slug(name)
+            let identifier = "settings-group-" + KitMenu.slug(header.title)
             card.automationIdentifier = identifier
             header.automationIdentifier = identifier + "-heading"
-            return (header, card)
         }
-        column.order = [title] + groups.flatMap { [$0.header, $0.card] as [NSView] }
-        for view in column.order { column.addSubview(view) }
         linkKeyLoop()
         observation = settings.observe { [weak self] _, new in self?.update(from: new) }
     }
@@ -470,24 +463,7 @@ final class SettingsPage: NSView {
     private func layoutColumn(left: CGFloat, top: CGFloat) {
         let style = SettingsPageStyle.self
         let available = scroll.contentSize.width
-        let width = max(0, min(style.contentMaxWidth, available - left - style.padding))
-        let titleSize = title.fittingSize
-        title.frame = NSRect(
-            x: left - Label.inset,
-            y: top,
-            width: min(titleSize.width, width + 2 * Label.inset),
-            height: titleSize.height
-        )
-        var y = title.frame.maxY
-        for (header, card) in groups {
-            y += style.sectionGap
-            let height = header.fittingSize.height
-            header.frame = NSRect(x: left, y: y, width: width, height: height)
-            y += height + style.headerGap
-            let cardHeight = card.height(forWidth: width)
-            card.frame = NSRect(x: left, y: y, width: width, height: cardHeight)
-            y += cardHeight
-        }
+        let y = column.arrange(left: left, top: top, width: available - left - style.padding)
         column.frame = NSRect(
             x: 0,
             y: 0,
@@ -536,14 +512,4 @@ private final class FieldColumn: NSView {
         field.setAccessibilityIdentifier(identifier)
     }
     override func accessibilityIdentifier() -> String { field.accessibilityIdentifier() }
-}
-
-/// The scrolling content: the section's title, then a header and a card for each group of settings.
-@MainActor
-private final class ContentColumn: NSView {
-    /// The views in reading order, as assistive technology meets them.
-    var order: [NSView] = []
-
-    override var isFlipped: Bool { true }
-    override func accessibilityChildren() -> [Any]? { order }
 }

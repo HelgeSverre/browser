@@ -475,31 +475,12 @@ extension Board {
         canvas.space(24 + height + 36)
     }
 
-    /// The rows of a settings page: section headings, cards, rows and the controls they carry.
+    /// The rows of a settings page: section headings, cards, rows and the controls they carry, laid out
+    /// by the column the settings page uses.
     static func settings(_ canvas: Canvas) {
         let theme = canvas.interfaceTheme
-        // A settings page sits on the page colour in the dark scheme and on the tile colour in the light one.
-        func page(_ theme: Theme) -> RGBA { theme.scheme == .dark ? theme.palette.page : theme.palette.tile }
-        let backdrop = Swatch(fill: page)
+        let backdrop = Swatch(fill: SettingsPageStyle.background)
         canvas.place(backdrop, x: 0, y: 0)
-
-        canvas.place(Label("Appearance", style: .title), x: Canvas.margin - 2, y: canvas.cursor)
-        canvas.space(28 * 1.3 + 22)
-
-        func section(_ title: String, _ rows: [SettingsRow]) -> Card {
-            let header = SectionHeader(title)
-            header.setFrameSize(NSSize(width: canvas.contentWidth, height: header.fittingSize.height))
-            canvas.place(header, x: Canvas.margin, y: canvas.cursor)
-            canvas.space(header.frame.height + 10)
-            let card = Card(rows: rows)
-            card.label = title
-            card.setFrameSize(
-                NSSize(width: canvas.contentWidth, height: card.height(forWidth: canvas.contentWidth))
-            )
-            canvas.place(card, x: Canvas.margin, y: canvas.cursor)
-            canvas.space(card.frame.height + 28)
-            return card
-        }
 
         let mode = SegmentedControl(
             ["Light", "Dark", "Match system"],
@@ -507,21 +488,74 @@ extension Board {
             selectedIndex: theme.scheme == .dark ? 1 : 0
         )
         let accent = SwatchPicker(label: "Accent colour", selected: theme.accent)
-        let themeCard = section(
-            "Theme",
-            [
-                SettingsRow(
-                    "Colour mode",
-                    help: "Applies to the window, menus and built-in pages.",
-                    accessory: mode
+        let full = Switch(label: "Show the full address", isOn: true)
+        let column = SettingsColumn(
+            title: "Appearance",
+            groups: [
+                (
+                    "Theme",
+                    [
+                        SettingsRow(
+                            "Colour mode",
+                            help: "Applies to the window, menus and built-in pages.",
+                            accessory: mode
+                        ),
+                        SettingsRow(
+                            "Accent colour",
+                            help: "Used for focus rings, selection and primary buttons.",
+                            accessory: accent
+                        ),
+                    ]
                 ),
-                SettingsRow(
-                    "Accent colour",
-                    help: "Used for focus rings, selection and primary buttons.",
-                    accessory: accent
+                (
+                    "Toolbar",
+                    [
+                        SettingsRow(
+                            "Bookmarks position",
+                            help: "Show bookmarks under the toolbar, in the side panel or along the bottom.",
+                            accessory: Dropdown(
+                                ["Top", "Side panel", "Bottom", "Hidden"],
+                                label: "Bookmarks position"
+                            )
+                        ),
+                        SettingsRow(
+                            "Show the full address",
+                            help: "Off shows only the site name until the field has focus.",
+                            accessory: full
+                        ),
+                        SettingsRow(
+                            "Compact tabs",
+                            help: "Shrink tabs to their icon when the tab strip is full.",
+                            accessory: Switch(label: "Compact tabs")
+                        ),
+                    ]
+                ),
+                (
+                    "Tab groups",
+                    [
+                        SettingsRow(
+                            "Show group labels",
+                            help: "Off shows a coloured line only.",
+                            accessory: Switch(label: "Show group labels", isOn: true)
+                        ),
+                        SettingsRow(
+                            "New tab opens",
+                            help: "Where a tab opened from a grouped tab goes.",
+                            accessory: Dropdown(
+                                ["In the same group", "At the end of the strip"],
+                                label: "New tab opens"
+                            )
+                        ),
+                    ]
                 ),
             ]
         )
+        let bottom = column.arrange(left: Canvas.margin, top: 0, width: canvas.contentWidth)
+        column.frame = NSRect(x: 0, y: canvas.cursor, width: canvas.bounds.width, height: bottom)
+        canvas.addSubview(column)
+        canvas.space(bottom + SettingsPageStyle.sectionGap)
+
+        let themeCard = column.groups[0].card
         canvas.probe("card", themeCard, at: NSPoint(x: 6, y: 30), measuresSize: false) { $0.palette.card }
         canvas.probe("card.ring", themeCard, at: NSPoint(x: 0, y: 30), measuresSize: false) {
             $0.palette.border
@@ -543,53 +577,9 @@ extension Board {
         canvas.probe("swatch.orange", accent, at: NSPoint(x: 42, y: 10), measuresSize: false) {
             $0.hue(.orange).solid
         }
-
-        let full = Switch(label: "Show the full address", isOn: true)
-        _ = section(
-            "Toolbar",
-            [
-                SettingsRow(
-                    "Bookmarks position",
-                    help: "Show bookmarks under the toolbar, in the side panel or along the bottom.",
-                    accessory: Dropdown(
-                        ["Top", "Side panel", "Bottom", "Hidden"],
-                        label: "Bookmarks position"
-                    )
-                ),
-                SettingsRow(
-                    "Show the full address",
-                    help: "Off shows only the site name until the field has focus.",
-                    accessory: full
-                ),
-                SettingsRow(
-                    "Compact tabs",
-                    help: "Shrink tabs to their icon when the tab strip is full.",
-                    accessory: Switch(label: "Compact tabs")
-                ),
-            ]
-        )
         canvas.probe("settings.switch", full, at: NSPoint(x: 6, y: 11), measuresSize: false) {
             $0.palette.accent
         }
-
-        _ = section(
-            "Tab groups",
-            [
-                SettingsRow(
-                    "Show group labels",
-                    help: "Off shows a coloured line only.",
-                    accessory: Switch(label: "Show group labels", isOn: true)
-                ),
-                SettingsRow(
-                    "New tab opens",
-                    help: "Where a tab opened from a grouped tab goes.",
-                    accessory: Dropdown(
-                        ["In the same group", "At the end of the strip"],
-                        label: "New tab opens"
-                    )
-                ),
-            ]
-        )
 
         let header = SectionHeader("Group colour: the six hues")
         header.setFrameSize(NSSize(width: canvas.contentWidth, height: header.fittingSize.height))
