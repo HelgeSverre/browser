@@ -303,21 +303,18 @@ extension JSParser {
 
     private func unguardedPattern(_ expression: JSExpression) throws -> JSPattern {
         switch expression {
-        case .identifier, .member, .privateMember:
+        case .identifier, .member, .superMember, .privateMember:
             try checkTarget(expression, operation: "=")
             return .target(expression)
         case .array(let values):
             var elements: [JSPatternElement?] = []
             var rest: JSPattern?
-            for (position, value) in values.enumerated() {
+            for value in values {
                 guard let value else {
                     elements.append(nil)
                     continue
                 }
                 if case .spread(let inner) = value {
-                    guard position == values.count - 1 else {
-                        throw JSSyntaxFailure("a rest element must be last")
-                    }
                     rest = try toPattern(inner)
                 } else {
                     elements.append(try toPatternElement(value))
@@ -327,7 +324,7 @@ extension JSParser {
         case .object(let properties):
             var members: [JSPatternProperty] = []
             var rest: JSPattern?
-            for (position, property) in properties.enumerated() {
+            for property in properties {
                 switch property.kind {
                 case .value, .prototype:
                     if case .function(let node) = property.value, node.isMethod {
@@ -337,13 +334,9 @@ extension JSParser {
                         JSPatternProperty(key: property.key, element: try toPatternElement(property.value))
                     )
                 case .spread:
-                    guard position == properties.count - 1 else {
-                        throw JSSyntaxFailure("a rest element must be last")
-                    }
-                    switch property.value {
-                    case .identifier, .member, .privateMember: rest = try toPattern(property.value)
-                    default: throw JSSyntaxFailure("invalid rest target")
-                    }
+                    let target = try toPattern(property.value)
+                    guard case .target = target else { throw JSSyntaxFailure("invalid rest target") }
+                    rest = target
                 case .getter, .setter: throw JSSyntaxFailure("invalid assignment target")
                 }
             }
@@ -367,12 +360,8 @@ extension JSParser {
         switch expression {
         case .array, .object:
             guard !isParenthesized(from: start) else { throw JSSyntaxFailure("invalid assignment target") }
-            let pattern = try toPattern(expression)
-            guard !spreadsBeforeComma.contains(where: { $0 >= start && $0 < index }) else {
-                throw JSSyntaxFailure("a rest element must be last")
-            }
-            deferredErrors.removeAll { $0.index >= start && $0.index < index }
-            return pattern
+            if let error = takeLiteralErrors(from: start)?.pattern { throw JSSyntaxFailure(error) }
+            return try toPattern(expression)
         default:
             try checkTarget(expression, operation: "=")
             return .target(expression)
@@ -549,15 +538,16 @@ extension JSParser {
     private func jumpStatement() throws -> JSStatement {
         let isBreak = isKeyword("break")
         advance()
-        var label: String?
+        var label: JSName?
         if case .identifier(let name) = current.kind, !current.newlineBefore {
-            guard let target = state.labels.last(where: { $0.name == name }) else {
+            let key = JSName(name)
+            guard let target = state.labels.last(where: { $0.name == key }) else {
                 throw JSSyntaxFailure("undefined label '\(name)'")
             }
             guard isBreak || target.isLoop else {
                 throw JSSyntaxFailure("'continue' must target an iteration statement")
             }
-            label = name
+            label = key
             advance()
         } else if isBreak {
             guard state.loopDepth + state.switchDepth > 0 else {
@@ -572,7 +562,8 @@ extension JSParser {
 
     private func labeledStatement(_ name: String, position: Position) throws -> JSStatement {
         try checkIdentifier(name, token: current)
-        guard !state.labels.contains(where: { $0.name == name }) else {
+        let key = JSName(name)
+        guard !state.labels.contains(where: { $0.name == key }) else {
             throw JSSyntaxFailure("label '\(name)' has already been declared")
         }
         advance()
@@ -584,12 +575,12 @@ extension JSParser {
             cursor += 2
         }
         let isLoop = [.keyword("for"), .keyword("while"), .keyword("do")].contains(tokens[cursor].kind)
-        state.labels.append((name, isLoop))
+        state.labels.append((key, isLoop))
         defer { state.labels.removeLast() }
         // A label keeps the position of a statement list. Anywhere else its item is a plain statement,
         // so a labelled function cannot be the body of an `if`, a loop or a `with`.
         return .labeled(
-            name,
+            key,
             try statement(position == .list || position == .labelledItem ? .labelledItem : .body)
         )
     }
@@ -605,7 +596,7 @@ extension JSParser {
             var names: [String] = []
             if consume("(") {
                 parameter = try bindingPattern { names.append($0) }
-                guard Set(names).count == names.count else {
+                guard Set(names.lazy.map(JSName.init)).count == names.count else {
                     throw JSSyntaxFailure("duplicate name in a catch parameter")
                 }
                 try expect(")")

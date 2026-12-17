@@ -41,10 +41,10 @@ extension JSContext {
             }
         }
 
-        var matches = Set<String>()
-        func collect(_ names: some Sequence<String>) {
+        var matches = Set<JSName>()
+        func collect(_ names: some Sequence<JSName>) {
             for name in names.prefix(512)
-            where name.utf8.count <= 128 && name.hasPrefix(last) {
+            where name.text.utf8.count <= 128 && name.text.utf8.starts(with: last.utf8) {
                 matches.insert(name)
             }
         }
@@ -53,7 +53,7 @@ extension JSContext {
         for _ in 0..<8 {
             guard let object = cursor, object.proxy == nil else { break }
             collect(object.storage.keys)
-            if object.kind == .array, "length".hasPrefix(last) { matches.insert("length") }
+            if object.kind == .array, "length".hasPrefix(last) { matches.insert(JSName("length")) }
             cursor = object.prototype
         }
         // Inspect only the returned names. Look up each from the receiver so that
@@ -72,7 +72,7 @@ extension JSContext {
             default: return .property
             }
         }
-        return matches.sorted().prefix(64).map { Completion(name: $0, kind: kind(of: $0)) }
+        return matches.map(\.text).sorted().prefix(64).map { Completion(name: $0, kind: kind(of: $0)) }
     }
 }
 
@@ -191,12 +191,13 @@ extension JSObject {
             }
         }
         let fields = storage.prefix(256).sorted {
-            let lhs = Self.arrayIndex($0.key) ?? Int.max
-            let rhs = Self.arrayIndex($1.key) ?? Int.max
+            let lhs = Self.arrayIndex($0.key.text) ?? Int.max
+            let rhs = Self.arrayIndex($1.key.text) ?? Int.max
             return (lhs, $0.value.sequence) < (rhs, $1.value.sequence)
         }
         var needsLength = kind == .array
-        for (name, property) in fields {
+        for (key, property) in fields {
+            let name = key.text
             if needsLength, Self.arrayIndex(name) == nil {
                 result.append(("length", .number(Double(arrayLength))))
                 if result.count == count { return result }

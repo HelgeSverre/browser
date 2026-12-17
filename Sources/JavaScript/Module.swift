@@ -275,7 +275,7 @@ package final class JSModuleGraph {
 
     private struct ExportResolutionKey: Hashable {
         let record: ObjectIdentifier
-        let name: String
+        let name: JSName
     }
 
     private func start(_ entry: String) throws -> (JSValue, JSObject?) {
@@ -427,7 +427,8 @@ package final class JSModuleGraph {
     ) throws -> (scope: JSScope, name: String)? {
         guard depth < 128 else { throw JSError.range("module graph is too deep") }
         guard let identity = record.identity, let scope = record.scope else { return nil }
-        guard seen.insert(ExportResolutionKey(record: ObjectIdentifier(record), name: name)).inserted else {
+        guard seen.insert(ExportResolutionKey(record: ObjectIdentifier(record), name: JSName(name))).inserted
+        else {
             return nil
         }
         for entry in record.exports {
@@ -464,7 +465,8 @@ package final class JSModuleGraph {
             guard let found = try resolved(name, from: target, depth: depth + 1, seen: &seen) else {
                 continue
             }
-            if let candidate, candidate.scope !== found.scope || candidate.name != found.name {
+            if let candidate, candidate.scope !== found.scope || JSName(candidate.name) != JSName(found.name)
+            {
                 throw JSError.syntax("ambiguous module export '\(name)'")
             }
             candidate = found
@@ -480,18 +482,19 @@ package final class JSModuleGraph {
         from record: JSModuleRecord,
         depth: Int,
         visited: inout Set<ObjectIdentifier>
-    ) throws -> Set<String> {
+    ) throws -> Set<JSName> {
         guard depth < 128 else { throw JSError.range("module graph is too deep") }
         guard let identity = record.identity else { return [] }
         guard visited.insert(ObjectIdentifier(record)).inserted else { return [] }
-        var names: Set<String> = []
+        var names: Set<JSName> = []
         for entry in record.exports {
             switch entry {
-            case .local(let exportedName, _), .indirect(let exportedName, _, _): names.insert(exportedName)
+            case .local(let exportedName, _), .indirect(let exportedName, _, _):
+                names.insert(JSName(exportedName))
             case .all(let request):
                 let target = try link(request, from: identity, depth: depth + 1)
                 var inherited = try exportedNames(from: target, depth: depth + 1, visited: &visited)
-                inherited.remove("default")
+                inherited.remove(JSName("default"))
                 names.formUnion(inherited)
             }
         }
@@ -511,7 +514,7 @@ package final class JSModuleGraph {
         }
         var visited: Set<ObjectIdentifier> = []
         let names = try exportedNames(from: record, depth: depth, visited: &visited)
-        for name in names.sorted() {
+        for name in names.map(\.text).sorted(by: { $0.utf16.lexicographicallyPrecedes($1.utf16) }) {
             guard let target = try resolved(name, from: record, depth: depth) else { continue }
             let getter = interpreter.getter(namespace, name) { interpreter, _, _, _ in
                 try interpreter.readBinding(target.name, in: target.scope)

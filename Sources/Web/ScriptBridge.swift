@@ -76,6 +76,7 @@ final class ScriptBridge {
     var scrollWake: AsyncStream<Void>.Continuation?
     private var pendingScrolls: [Node] = []
     let rectangles: RectangleInterfaces
+    let screen: ScriptScreen
     var titleChanged = false
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
@@ -152,6 +153,7 @@ final class ScriptBridge {
         focus: DocumentFocus,
         audio: DocumentAudio = DocumentAudio(),
         clientGeometry: ClientGeometry? = nil,
+        screen: ScreenMetrics = ScreenMetrics(size: .zero),
         computedStyle: @escaping (Node) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
@@ -165,6 +167,7 @@ final class ScriptBridge {
         self.focus = focus
         self.audio = audio
         self.clientGeometry = clientGeometry
+        self.screen = ScriptScreen(screen)
         self.computedStyle = computedStyle
         let location = location ?? DocumentLocation(url: url)
         self.location = location
@@ -228,6 +231,7 @@ final class ScriptBridge {
             if pendingScrolls.count == 1 { scrollWake?.yield() }
         }
         installViewportMetrics()
+        self.screen.install(in: self)
         installMediaQueries()
         installComputedStyle()
         timers.install(in: context)
@@ -294,7 +298,7 @@ final class ScriptBridge {
 
     private var nextNonRenderingDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
-        if readyLoad != nil || !pendingScrolls.isEmpty { return timers.now() }
+        if readyLoad != nil || screen.hasChanges || !pendingScrolls.isEmpty { return timers.now() }
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let ready = resizeObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
@@ -328,6 +332,10 @@ final class ScriptBridge {
         if let load = readyLoad {
             pendingLoad = nil
             try load()
+            return
+        }
+        if screen.hasChanges {
+            try screen.dispatchChanges()
             return
         }
         // CSSOM View coalesces scroll events per target before animation callbacks.

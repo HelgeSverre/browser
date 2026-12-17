@@ -41,11 +41,11 @@ extension JSParser {
                 try checkDeferredErrors()
                 tokens = JSLexer(source: dynamicBody, maximumTokens: tokens.maximumTokens - index)
                 index = 0
-                spreadsBeforeComma.removeAll()
+                deferredErrors.removeAll()
                 nonArrowStarts.removeAll()
                 lastParenthesized = (-1, -1)
             }
-            inner.parameters = Set(node.parameters)
+            inner.parameters = Set(node.parameters.lazy.map(JSName.init))
             inner.allowsAwait = isAsync
             inner.allowsYield = isGenerator
             guard consume("{") else { throw JSSyntaxFailure("expected function body") }
@@ -98,9 +98,11 @@ extension JSParser {
         node.usesArguments = inner.usesArguments
         node.varNames = inner.varNames
         node.declarations = top.declarations
-        if inner.strict || node.formals != nil || node.isArrow || node.isMethod {
-            var seen: Set<String> = []
-            for name in node.parameters where !seen.insert(name).inserted {
+        if inner.parameters.count != node.parameters.count,
+            inner.strict || node.formals != nil || node.isArrow || node.isMethod
+        {
+            var seen: Set<JSName> = []
+            for name in node.parameters where !seen.insert(JSName(name)).inserted {
                 throw JSSyntaxFailure("duplicate parameter name '\(name)'")
             }
         }
@@ -289,7 +291,7 @@ extension JSParser {
             node.name = name
             node.heritage = heritage
             node.members = members
-            node.privateNames = frame.declared.keys.sorted()
+            node.privateNames = frame.declared.keys.map(\.text).sorted()
             return node
         }
     }
@@ -344,7 +346,6 @@ extension JSParser {
         guard !nonArrowStarts.contains(candidate) else { return false }
         let previousGroup = lastParenthesized
         let errors = deferredErrors.count
-        let spreads = spreadsBeforeComma.count
         let uses = privateNames.frames.last?.used.count
         advance()
         do {
@@ -357,7 +358,6 @@ extension JSParser {
         nonArrowStarts.insert(candidate)
         lastParenthesized = previousGroup
         deferredErrors.removeSubrange(errors...)
-        spreadsBeforeComma.removeSubrange(spreads...)
         if let uses { privateNames.frames[privateNames.frames.count - 1].used.removeSubrange(uses...) }
         return false
     }
@@ -420,7 +420,7 @@ extension JSParser {
                 throw JSSyntaxFailure("expected '=>' after arrow parameters")
             }
             advance()
-            inner.parameters = Set(node.parameters)
+            inner.parameters = Set(node.parameters.lazy.map(JSName.init))
             for name in node.parameters { try checkBindingName(name) }
             inner.isGenerator = false
             inner.isAsync = isAsync

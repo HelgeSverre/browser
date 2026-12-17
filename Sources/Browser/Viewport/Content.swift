@@ -10,6 +10,7 @@ struct FrameRequest: Sendable, Equatable {
     let size: CGSize
     let scale: Double
     var scroll: Double
+    var screen: ScreenMetrics?
     var zoom = PageZoom()
     var revision: UInt64 = 0
     var search = PageSearch(query: "")
@@ -98,6 +99,7 @@ actor Content {
         to url: URL,
         action: NavigationAction = .direct,
         viewport: LayoutViewport? = nil,
+        screen: ScreenMetrics? = nil,
         history committed: NavigationHistory? = nil,
         replacing entry: NavigationHistory.Entry? = nil,
         downloadFolder: URL? = nil,
@@ -137,6 +139,7 @@ actor Content {
             source: source,
             session: session,
             viewport: viewport,
+            screen: screen,
             downloadFolder: downloadFolder,
             networkLog: networkLog,
             history: history,
@@ -283,6 +286,7 @@ actor Content {
         try Task.checkCancellation()
         guard let page else { return nil }
         let previousDeadline = page.nextTaskDeadline
+        if let screen = request.screen { page.updateScreen(screen) }
         let size = request.cssSize
         let scale = request.rasterScale
         if page.viewportDidResize(to: size, scale: scale) {

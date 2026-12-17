@@ -100,6 +100,21 @@ enum JSPropertyKey: Hashable, ExpressibleByStringLiteral, CustomStringConvertibl
         }
     }
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.string(let a), .string(let b)): JSName(a) == JSName(b)
+        case (.symbol(let a), .symbol(let b)): a === b
+        default: false
+        }
+    }
+
+    func hash(into hasher: inout Hasher) {
+        switch self {
+        case .string(let name): hasher.combine(JSName(name))
+        case .symbol(let symbol): hasher.combine(symbol)
+        }
+    }
+
     /// The key as a JavaScript value.
     var value: JSValue {
         switch self {
@@ -211,7 +226,7 @@ public final class JSObject: CustomStringConvertible {
     /// Objects created by the host inherit from the intrinsic prototype of the context that reads them.
     var usesIntrinsicPrototype = false
     var extensible = true
-    var storage: [String: JSProperty] = [:]
+    var storage: [JSName: JSProperty] = [:]
     /// Properties keyed by symbols. They share the creation sequence of `storage`.
     var symbolStorage: [JSSymbol: JSProperty] = [:]
     /// Private fields, methods and accessors. Methods are data properties that are not writable.
@@ -578,7 +593,7 @@ public final class JSObject: CustomStringConvertible {
         if length < elements.count { elements.removeSubrange(length...) }
         var blocked = -1
         for (key, property) in storage {
-            guard let index = JSObject.arrayIndex(key), index >= length else { continue }
+            guard let index = JSObject.arrayIndex(key.text), index >= length else { continue }
             if property.configurable { storage[key] = nil } else { blocked = max(blocked, index) }
         }
         arrayLength = max(length, blocked + 1)
@@ -590,10 +605,10 @@ public final class JSObject: CustomStringConvertible {
         var indexes: [Int] = []
         var names: [(Int, String)] = []
         for (key, property) in storage {
-            if let index = JSObject.arrayIndex(key) {
+            if let index = JSObject.arrayIndex(key.text) {
                 indexes.append(index)
             } else {
-                names.append((property.sequence, key))
+                names.append((property.sequence, key.text))
             }
         }
         indexes.sort()
@@ -666,7 +681,7 @@ final class JSScope {
     }
 
     var parent: JSScope?
-    var bindings: [String: Binding] = [:]
+    var bindings: [JSName: Binding] = [:]
     var resources: [JSDisposableResource] = []
     /// The binding object of an object environment record: the global object or a `with` target.
     var object: JSObject?
@@ -688,7 +703,7 @@ final class JSScope {
     /// Set for a derived constructor, whose `this` is unavailable until `super` returns.
     var awaitsSuper = false
     /// The private names of a class body, set on the scope of its class definition.
-    var privateNames: [String: JSPrivateName]?
+    var privateNames: [JSName: JSPrivateName]?
 
     init(parent: JSScope?) { self.parent = parent }
 
