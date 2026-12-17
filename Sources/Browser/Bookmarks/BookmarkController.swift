@@ -198,7 +198,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         return group
     }
 
-    private func canOpenAll(in folder: BookmarkID) -> Bool {
+    func canOpenAll(in folder: BookmarkID) -> Bool {
         store.value.children(of: folder).contains { $0.url != nil }
     }
 
@@ -318,7 +318,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         store.update { _ = $0.moveWithinParent(id, by: offset) }
     }
 
-    private func canMove(_ id: BookmarkID, by offset: Int) -> Bool {
+    func canMove(_ id: BookmarkID, by offset: Int) -> Bool {
         var tree = store.value
         return tree.moveWithinParent(id, by: offset)
     }
@@ -339,7 +339,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
 
     /// Whether the move changes the bookmark's folder. The roots, a folder's own subtree and the folder
     /// it is in already are refused.
-    private func canMove(_ move: MoveTarget) -> Bool {
+    func canMove(_ move: MoveTarget) -> Bool {
         var tree = store.value
         guard tree.parent(of: move.bookmark) != move.folder else { return false }
         return (try? tree.move(move.bookmark, to: move.folder, at: 0)) != nil
