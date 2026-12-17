@@ -9,6 +9,66 @@ import Web
     let url = URL(string: "https://example.org/")!
     let viewport = CGSize(width: 100, height: 100)
 
+    @Test func clientRectsSnapshotBorderBoxesWithoutDeliveringObservers() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0 }
+                  section { position: relative; left: 4px; translate: 2px 3px;
+                    width: 30px; height: 10px; padding: 1px; border: 2px solid }
+                  i { display: block; width: 0; height: 0 }
+                </style><section><i></i></section>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session)
+        let layout = page.makeLayout(viewport: viewport)
+        _ = layout.paint(scroll: 5)
+        _ = try await page.evaluateConsole(
+            """
+            const section = document.querySelector('section'), child = section.firstElementChild;
+            const io = new IntersectionObserver(() => { document.title = "unexpected" });
+            io.observe(section);
+            const list = section.getClientRects(), rect = list.item(0), zero = child.getBoundingClientRect();
+            section.setAttribute("style", "width: 42px");
+            const next = section.getBoundingClientRect();
+            section.setAttribute("style", "display: none");
+            document.title = [list instanceof DOMRectList, list.length, list[0] === rect, list.item(-1),
+                rect instanceof DOMRect, rect instanceof DOMRectReadOnly, rect.x, rect.y, rect.width, rect.height,
+                zero.x, zero.y, zero.width, zero.height, next.width, section.getClientRects().length,
+                section.getBoundingClientRect().x, io.takeRecords().length].join();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "true,1,true,,true,true,6,-2,36,16,9,1,0,0,48,0,0,0")
+        #expect(page.nextTaskDeadline == nil)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func clientRectsFollowLinesAndDetachments() async throws {
+        let page = Page(html: "<div style=width:1px><span>one two</span></div>", url: url)
+        try await page.prepare(session: session)
+        _ = page.layout(viewport: viewport)
+        _ = try await page.evaluateConsole(
+            """
+            const span = document.querySelector('span'), lines = span.getClientRects();
+            const box = span.getBoundingClientRect();
+            let rejected = false;
+            try { Element.prototype.getClientRects.call(document) } catch (e) { rejected = e instanceof TypeError }
+            span.remove();
+            lines[0].width = -2;
+            document.title = [lines.length, lines[0].top < lines[1].top, lines[0].left === lines[0].x - 2,
+                box.top === lines[0].top, box.bottom === lines[1].bottom, span.getClientRects().length,
+                span.getBoundingClientRect().width, rejected, lines.item(2) === null, lines[2] === undefined].join();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "2,true,true,true,true,0,0,true,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func reportsEdgesAndThresholdsAfterPaintingScrollAndResize() async throws {
         let page = Page(
             html: """
@@ -16,11 +76,14 @@ import Web
                 <title>initial</title><header></header><div></div>
                 <script>
                   const target = document.querySelector("div");
+                  const initial = target.getClientRects();
                   const observer = new IntersectionObserver(function(entries, self) {
                     const e = entries[0];
                     if (self === this && self === observer && entries.length === 1 &&
                         e instanceof IntersectionObserverEntry && e.target === target && e.time >= 0 &&
-                        e.boundingClientRect instanceof DOMRectReadOnly)
+                        initial.length === 0 && e.boundingClientRect instanceof DOMRectReadOnly &&
+                        e.boundingClientRect.top === target.getBoundingClientRect().top &&
+                        document.body.getClientRects()[0].width === e.rootBounds.width)
                       document.title = [e.boundingClientRect.top, e.rootBounds.bottom, e.isIntersecting,
                         e.intersectionRect.height, e.intersectionRatio].join();
                   }, { rootMargin: "0px 0px 10%", threshold: [1, 0.5, 0] });

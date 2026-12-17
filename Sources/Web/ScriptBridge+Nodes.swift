@@ -185,6 +185,7 @@ extension ScriptBridge {
         installParentNodeMethods(on: prototype, for: .element)
         installShadowHost(on: prototype)
         installElementSelectors(on: prototype)
+        installClientRects(on: prototype)
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }
             return .string(nodeName(of: try wrappedElement(from: receiver)))
