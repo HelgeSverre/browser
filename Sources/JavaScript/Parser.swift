@@ -139,11 +139,6 @@ final class JSParser {
     var sourcePositions: JSParseLocations?
     var index = 0
     var state: FunctionState
-    // Depth limits bound the grammar independently of the native stack.
-    private var nesting: Int
-    private let maximumNesting = 96
-    private var recursion: Int
-    private let maximumRecursion = 160
     private let stackLimit: JSStackLimit
     var lastParenthesized = (start: -1, end: -1)
     /// Nested initializers can revisit a tentative parameter list in different
@@ -199,8 +194,6 @@ final class JSParser {
         self.state.forbidsArguments = context.forbidsArguments
         self.privateNames = PrivateNames()
         self.privateNames.outer = context.privateNames
-        self.nesting = 0
-        self.recursion = 0
     }
 
     /// Parses a script, a module or the source given to `eval`.
@@ -357,23 +350,8 @@ final class JSParser {
         throw JSSyntaxFailure("expected ';'")
     }
 
-    private func checkDepth(_ depth: Int, limit: Int) throws {
-        guard depth < limit, stackLimit.hasSpace else {
-            throw JSError.range("parser nesting is too deep")
-        }
-    }
-
-    func nested<T>(_ operation: () throws -> T) throws -> T {
-        try checkDepth(nesting, limit: maximumNesting)
-        nesting += 1
-        defer { nesting -= 1 }
-        return try operation()
-    }
-
     func recursing<T>(_ operation: () throws -> T) throws -> T {
-        try checkDepth(recursion, limit: maximumRecursion)
-        recursion += 1
-        defer { recursion -= 1 }
+        guard stackLimit.hasSpace else { throw JSError.range("parser nesting is too deep") }
         return try operation()
     }
 

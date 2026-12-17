@@ -2,8 +2,6 @@ import Foundation
 
 /// A parser for the JSON grammar of ECMA-404, which is stricter than ECMAScript literals.
 private struct JSONParser {
-    static let maximumDepth = 256
-
     let input: [UInt16]
     var index = 0
     let interpreter: JSInterpreter
@@ -27,7 +25,7 @@ private struct JSONParser {
     }
 
     mutating func parseDocument() throws -> JSValue {
-        let value = try parseValue(depth: 0)
+        let value = try parseValue()
         skipWhitespace()
         guard index == input.count else { throw failure("unexpected token") }
         return value
@@ -42,8 +40,7 @@ private struct JSONParser {
         return true
     }
 
-    private mutating func parseValue(depth: Int) throws -> JSValue {
-        guard depth < JSONParser.maximumDepth else { throw JSError.range("JSON nesting is too deep") }
+    private mutating func parseValue() throws -> JSValue {
         try interpreter.step()
         skipWhitespace()
         guard index < input.count else { throw failure("unexpected end of input") }
@@ -65,7 +62,7 @@ private struct JSONParser {
                 skipWhitespace()
                 guard current == ":" else { throw failure("expected ':'") }
                 index += 1
-                object.defineOwn(.string(key), JSProperty(slot: .data(try parseValue(depth: depth + 1))))
+                object.defineOwn(.string(key), JSProperty(slot: .data(try parseValue())))
                 skipWhitespace()
                 guard index < input.count else { throw failure("unexpected end of input") }
                 if current == "," {
@@ -86,7 +83,7 @@ private struct JSONParser {
                 return .object(interpreter.makeArray())
             }
             while true {
-                values.append(try parseValue(depth: depth + 1))
+                values.append(try parseValue())
                 skipWhitespace()
                 guard index < input.count else { throw failure("unexpected end of input") }
                 if current == "," {
@@ -193,7 +190,7 @@ extension JSInterpreter {
             guard JSInterpreter.isCallable(arguments.at(1)) else { return value }
             let root = interpreter.makeObject()
             root.defineOwn("", JSProperty(slot: .data(value)))
-            return try interpreter.internalize(root, "", reviver: arguments.at(1), depth: 0)
+            return try interpreter.internalize(root, "", reviver: arguments.at(1))
         }
         method(json, "stringify", 3) { interpreter, _, arguments, _ in
             var state = JSONSerialization()
@@ -236,10 +233,9 @@ extension JSInterpreter {
     }
 
     /// `InternalizeJSONProperty`.
-    fileprivate func internalize(_ holder: JSObject, _ name: JSString, reviver: JSValue, depth: Int) throws
+    fileprivate func internalize(_ holder: JSObject, _ name: JSString, reviver: JSValue) throws
         -> JSValue
     {
-        guard depth < JSONParser.maximumDepth else { throw JSError.range("JSON nesting is too deep") }
         try step()
         let value = try get(holder, .string(name))
         if case .object(let object) = value {
@@ -248,7 +244,7 @@ extension JSInterpreter {
                 ? (0..<Int(try lengthOfArrayLike(object))).map { JSString(String($0)) }
                 : try enumerableKeys(of: object)
             for key in keys {
-                let revived = try internalize(object, key, reviver: reviver, depth: depth + 1)
+                let revived = try internalize(object, key, reviver: reviver)
                 if case .undefined = revived {
                     _ = try deleteProperty(object, .string(key))
                 } else {
@@ -294,9 +290,6 @@ extension JSInterpreter {
             guard !state.stack.contains(where: { $0 === object }) else {
                 throw JSError.type("cannot convert a cyclic structure to JSON")
             }
-            guard state.stack.count < JSONParser.maximumDepth else {
-                throw JSError.range("JSON nesting is too deep")
-            }
             state.stack.append(object)
             let outer = state.indent
             state.indent = outer + state.gap
@@ -319,7 +312,7 @@ extension JSInterpreter {
                     result.append(contentsOf: newline.isEmpty ? ":" : ": ")
                 }
                 result.append(contentsOf: text)
-                guard result.byteCount <= JSInterpreter.maximumStringLength else {
+                guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
                     throw JSError.range("invalid string length")
                 }
             }

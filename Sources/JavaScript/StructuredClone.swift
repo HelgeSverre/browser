@@ -54,10 +54,10 @@ package struct JSStructuredCloneLimits: Sendable, Equatable {
     package var maximumBytes: Int
 
     package init(
-        maximumDepth: Int = 256,
-        maximumNodes: Int = 16_384,
-        maximumProperties: Int = 65_536,
-        maximumBytes: Int = 8 * 1024 * 1024
+        maximumDepth: Int = .max,
+        maximumNodes: Int = .max,
+        maximumProperties: Int = .max,
+        maximumBytes: Int = .max
     ) {
         self.maximumDepth = maximumDepth
         self.maximumNodes = maximumNodes

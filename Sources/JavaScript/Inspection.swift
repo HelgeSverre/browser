@@ -1,5 +1,5 @@
 extension JSValue {
-    /// A bounded preview for interactive hosts. Never invoke a JS getter, proxy
+    /// A preview for interactive hosts. Never invoke a JS getter, proxy
     /// trap or conversion hook just to display the value of an expression.
     package var inspectedDescription: String {
         var inspector = ValueInspector()
@@ -9,26 +9,21 @@ extension JSValue {
 
 private struct ValueInspector {
     private var path = Set<ObjectIdentifier>()
-    private var remaining = 100
+    private let stackLimit = JSStackLimit()
 
     mutating func render(_ value: JSValue) -> String {
         switch value {
-        case .string(let text) where !path.isEmpty: return quoted(text.text)
+        case .string(let text) where !path.isEmpty: return String(reflecting: text.text)
         case .bigInt(let number): return number.description + "n"
         case .number(let number) where number == 0 && number.sign == .minus: return "-0"
         case .object(let object):
             let id = ObjectIdentifier(object)
-            guard path.count < 5 else { return "…" }
+            guard stackLimit.hasSpace else { return "…" }
             guard path.insert(id).inserted else { return "[Circular]" }
             defer { path.remove(id) }
             return render(object)
         default: return value.description
         }
-    }
-
-    private func quoted(_ text: String) -> String {
-        let prefix = text.unicodeScalars.prefix(256)
-        return String(reflecting: String(prefix) + (prefix.endIndex == text.endIndex ? "" : "…"))
     }
 
     private mutating func render(_ object: JSObject) -> String {
@@ -63,25 +58,25 @@ private struct ValueInspector {
 
         var fields: [String] = []
         if object.kind == .array {
-            for index in 0..<object.arrayLength {
-                guard remaining > 0 else {
-                    fields.append("…")
-                    break
-                }
-                remaining -= 1
-                let slot = object.ownProperty(String(index))?.slot
-                fields.append(slot.map { render($0) } ?? "<empty>")
+            // Sparse arrays can cover the entire array-index range. Show each run
+            // of holes once, and visit only the slots the array actually stores.
+            for value in object.elements { fields.append(render(value)) }
+            var next = object.elements.count
+            func appendHoles(before index: Int) {
+                let count = index - next
+                if count > 0 { fields.append(count == 1 ? "<empty>" : "<\(count) empty>") }
             }
+            for index in object.storage.keys.compactMap(JSObject.arrayIndex).sorted() {
+                appendHoles(before: index)
+                if let property = object.ownProperty(String(index)) { fields.append(render(property.slot)) }
+                next = index + 1
+            }
+            appendHoles(before: object.arrayLength)
             return "[" + fields.joined(separator: ", ") + "]"
         }
         for key in object.ownKeys() {
             guard let property = object.ownProperty(key), property.enumerable else { continue }
-            guard remaining > 0 else {
-                fields.append("…")
-                break
-            }
-            remaining -= 1
-            fields.append(quoted(key) + ": " + render(property.slot))
+            fields.append(String(reflecting: key) + ": " + render(property.slot))
         }
         return "{" + fields.joined(separator: ", ") + "}"
     }

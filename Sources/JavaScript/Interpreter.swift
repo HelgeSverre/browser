@@ -56,17 +56,9 @@ struct JSWellKnownSymbols {
 
 /// The realm and execution state behind a `JSContext`.
 final class JSInterpreter {
-    struct EvaluationDepth {
-        var statements = 0
-        var expressions = 0
-    }
-
-    static let maximumStatementDepth = 128
-    static let maximumExpressionDepth = 32
-    /// Nested calls made by intrinsics. Each consumes native stack without evaluating an expression.
-    static let maximumNativeDepth = 32
-    /// Strings larger than this many UTF-8 bytes raise a RangeError.
-    static let maximumStringLength = 1 << 28
+    /// Swift Array and String cannot report allocation failure. Reject a single
+    /// eager allocation larger than physical memory before asking Swift for it.
+    static let maximumMaterializedBytes = Int(clamping: ProcessInfo.processInfo.physicalMemory)
 
     let limits: JSExecutionLimits
     let realm = JSRealm()
@@ -78,8 +70,6 @@ final class JSInterpreter {
     var activations = 0
     private var stackLimit = JSStackLimit()
     var callDepth = 0
-    var nativeDepth = 0
-    var depth = EvaluationDepth()
     /// Whether the running code is strict mode code.
     var strict = false
     var nextAsyncModuleOrder = 0
@@ -341,8 +331,12 @@ final class JSInterpreter {
         activations += 1
     }
 
-    func step() throws {
+    func checkStack() throws {
         guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
+    }
+
+    func step() throws {
+        try checkStack()
         guard stepsRemaining > 0 else { throw JSError.budgetExceeded("maximumSteps reached") }
         // Poll at bounded intervals to keep host synchronization off the hot path.
         if stepsRemaining & 255 == 0, interruptionRequested?() == true {
@@ -1034,7 +1028,7 @@ final class JSInterpreter {
     // MARK: Operators
 
     func concatenate(_ left: JSString, _ right: JSString) throws -> JSValue {
-        guard left.byteCount + right.byteCount <= JSInterpreter.maximumStringLength else {
+        guard left.byteCount <= Self.maximumMaterializedBytes - right.byteCount else {
             throw JSError.range("invalid string length")
         }
         return .string(left + right)
@@ -1099,18 +1093,8 @@ final class JSInterpreter {
 
     // MARK: Calls
 
-    /// Count nested statements and expressions within each invocation.
-    /// Call depth and native stack checks still span the entire chain.
-    private func enterInvocation() throws -> EvaluationDepth {
-        guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
-        let caller = depth
-        depth = EvaluationDepth()
-        return caller
-    }
-
     func call(_ function: JSValue, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
-        let caller = try enterInvocation()
-        defer { depth = caller }
+        try checkStack()
         guard case .object(let object) = function, let callable = object.callable else {
             throw JSError.type("value is not a function")
         }
@@ -1127,11 +1111,6 @@ final class JSInterpreter {
     }
 
     private func callNative(_ callable: JSCallable, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
-        guard nativeDepth < JSInterpreter.maximumNativeDepth else {
-            throw JSError.range("native call nesting is too deep")
-        }
-        nativeDepth += 1
-        defer { nativeDepth -= 1 }
         switch callable {
         case .native(let body):
             return try callHost(body, arguments: arguments)
@@ -1168,8 +1147,7 @@ final class JSInterpreter {
     func construct(_ constructor: JSObject, _ arguments: [JSValue], newTarget: JSObject? = nil) throws
         -> JSValue
     {
-        let caller = try enterInvocation()
-        defer { depth = caller }
+        try checkStack()
         let target = newTarget ?? constructor
         if case .proxy(true) = constructor.callable, let proxy = constructor.proxy {
             return try construct(proxy: proxy, arguments, newTarget: target)
@@ -1220,11 +1198,6 @@ final class JSInterpreter {
             if case .object = result { return result }
             return .object(object)
         case .builtin(let body, constructs: true):
-            guard nativeDepth < JSInterpreter.maximumNativeDepth else {
-                throw JSError.range("native call nesting is too deep")
-            }
-            nativeDepth += 1
-            defer { nativeDepth -= 1 }
             return try body(self, .undefined, arguments, target)
         case .bound(let boundTarget, _, let boundArguments):
             return try construct(

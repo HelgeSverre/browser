@@ -4,9 +4,12 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     private var words: [UInt64]
     private let negative: Bool
 
-    /// Bound storage, conversion and arithmetic costs even when the requested
-    /// shift, exponent or truncation width is itself a very large integer.
-    private static let maximumBits = 16_384
+    /// Each magnitude is an eager array of whole words indexed by an Int bit count.
+    private static let maximumBits =
+        min(
+            JSInterpreter.maximumMaterializedBytes / MemoryLayout<UInt64>.stride,
+            Int.max / UInt64.bitWidth
+        ) * UInt64.bitWidth
     private static var tooLarge: JSError { .range("BigInt exceeds the supported size") }
     static let zero = JSBigInt([])
     static let one = JSBigInt([1])
@@ -118,9 +121,9 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
 
     /// A hexadecimal digit consumes at most four bits. The quadratic part
     /// of parsing stops when the first overflowing word is produced.
-    static func parsingWork(bytes: Int) -> Int {
+    static func parsingWork(bytes: Int) -> Int128 {
         let words = min(bytes / 16, maximumBits / 64)
-        return bytes + words * words
+        return Int128(bytes) + Int128(words) * Int128(words)
     }
 
     public var description: String { string(radix: 10) }
@@ -181,7 +184,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
 
     func multiplied(by other: Self) throws -> Self {
         if words.isEmpty || other.words.isEmpty { return .zero }
-        guard bitCount + other.bitCount - 1 <= Self.maximumBits else { throw Self.tooLarge }
+        guard bitCount - 1 <= Self.maximumBits - other.bitCount else { throw Self.tooLarge }
         var result = [UInt64](repeating: 0, count: words.count + other.words.count)
         for i in words.indices {
             var carry: UInt128 = 0
@@ -195,7 +198,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         return try Self(result, negative: negative != other.negative).checked()
     }
 
-    func power(_ exponent: Self, charge: (Int) throws -> Void) throws -> Self {
+    func power(_ exponent: Self, charge: (Int128) throws -> Void) throws -> Self {
         guard !exponent.negative else { throw JSError.range("negative BigInt exponent") }
         guard let low = exponent.words.first else { return .one }
         if bitCount <= 1 { return negative && low & 1 == 0 ? .one : self }
@@ -205,12 +208,12 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         var count = low
         while count > 0 {
             if count & 1 != 0 {
-                try charge(result.wordCount * factor.wordCount)
+                try charge(Int128(result.wordCount) * Int128(factor.wordCount))
                 result = try result.multiplied(by: factor)
             }
             count >>= 1
             if count > 0 {
-                try charge(factor.wordCount * factor.wordCount)
+                try charge(Int128(factor.wordCount) * Int128(factor.wordCount))
                 factor = try factor.multiplied(by: factor)
             }
         }
@@ -256,7 +259,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     }
 
     private func shiftLeft(_ count: Int) throws -> Self {
-        guard bitCount + count <= Self.maximumBits else { throw Self.tooLarge }
+        guard bitCount <= Self.maximumBits - count else { throw Self.tooLarge }
         var result = [UInt64](repeating: 0, count: count / 64)
         let bits = count % 64
         var carry: UInt64 = 0

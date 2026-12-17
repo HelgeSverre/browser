@@ -131,7 +131,7 @@ extension JSParser {
     }
 
     func block(catchParameters: [String] = [], catchIsSimple: Bool = true) throws -> JSBlockNode {
-        try nested {
+        try recursing {
             let scope = BlockState(catchParameters: catchParameters, catchIsSimple: catchIsSimple)
             state.blocks.append(scope)
             defer { state.blocks.removeLast() }
@@ -620,7 +620,7 @@ extension JSParser {
         let discriminant = try expression()
         try expect(")")
         try expect("{")
-        return try nested {
+        return try recursing {
             let scope = BlockState()
             state.blocks.append(scope)
             state.switchDepth += 1

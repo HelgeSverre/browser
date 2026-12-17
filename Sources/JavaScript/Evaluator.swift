@@ -160,11 +160,6 @@ extension JSInterpreter {
         labels: [JSString]
     ) throws -> JSCompletion {
         try step()
-        guard depth.statements < JSInterpreter.maximumStatementDepth else {
-            throw JSError.range("statement nesting is too deep")
-        }
-        depth.statements += 1
-        defer { depth.statements -= 1 }
 
         switch statement {
         case .located: preconditionFailure("location already handled")
@@ -534,11 +529,6 @@ extension JSInterpreter {
 
     func evaluate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
         try step()
-        guard depth.expressions < JSInterpreter.maximumExpressionDepth else {
-            throw JSError.range("expression nesting is too deep")
-        }
-        depth.expressions += 1
-        defer { depth.expressions -= 1 }
 
         switch expression {
         case .literal, .identifier, .this, .class, .superMember, .superCall, .newTarget, .importMeta, .regExp:
@@ -618,7 +608,7 @@ extension JSInterpreter {
 
     func appendSubstitution(_ value: JSValue, suffix: JSString, to result: inout JSString) throws {
         result = result + (try toJSString(value)) + suffix
-        guard result.byteCount <= JSInterpreter.maximumStringLength else {
+        guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
             throw JSError.range("invalid string length")
         }
     }

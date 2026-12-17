@@ -162,8 +162,7 @@ final class JSRegExpParser {
     private var totalGroups = 0
     private var hasNamedGroups = false
     private var hasNamedReferences = false
-    private var depth = 0
-    private let maximumDepth = 96
+    private let stackLimit = JSStackLimit()
     private let maximumGroups: Int
     /// Whether case is ignored at the current position, which modifier groups change.
     private var ignoresCase: Bool
@@ -268,9 +267,7 @@ final class JSRegExpParser {
     // MARK: Disjunction and terms
 
     private func disjunction() throws -> JSRegExpNode {
-        guard depth < maximumDepth else { throw failure("nesting is too deep") }
-        depth += 1
-        defer { depth -= 1 }
+        guard stackLimit.hasSpace else { throw JSError.range("regular expression nesting is too deep") }
         alternations += 1
         let identifier = alternations
         var branches: [JSRegExpNode] = []
@@ -822,9 +819,7 @@ final class JSRegExpParser {
 
     /// The contents of a `v`-mode class after `[` and `^`, up to and including `]`.
     private func classSetExpression(negated: Bool) throws -> JSRegExpClassSet {
-        guard depth < maximumDepth else { throw failure("nesting is too deep") }
-        depth += 1
-        defer { depth -= 1 }
+        guard stackLimit.hasSpace else { throw JSError.range("regular expression nesting is too deep") }
         if consume("]") { return .init(negated ? .negated(.ranges([])) : .ranges([])) }
         var (result, character) = try classSetOperand()
         enum Operation {
@@ -902,6 +897,7 @@ final class JSRegExpParser {
     /// Replaces each named reference with the groups of that name.
     private func resolve(_ node: JSRegExpNode) throws -> JSRegExpNode {
         guard hasNamedReferences else { return node }
+        guard stackLimit.hasSpace else { throw JSError.range("regular expression nesting is too deep") }
         switch node {
         case .namedBackreference(let name):
             guard let indices = groupsByName[name] else {

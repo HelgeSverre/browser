@@ -62,7 +62,7 @@ describe("integer typed arrays", () => {
             expect(() => new Unsigned(buffer, 1, 1)).toThrow(RangeError);
             expect(() => new Signed(new ArrayBuffer(5))).toThrow(RangeError);
             expect(() => new Unsigned(buffer, width, 4)).toThrow(RangeError);
-            expect(() => new Signed(2 ** 31)).toThrow(RangeError);
+            expect(() => new Signed(2 ** 53)).toThrow(RangeError);
         }
     });
 
