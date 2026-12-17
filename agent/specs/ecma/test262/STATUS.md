@@ -382,15 +382,15 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/String/prototype/isWellFormed` | 8 | 0 | 16 | 0 |
 | `built-ins/String/prototype/lastIndexOf` | 25 | 50 | 0 | 0 |
 | `built-ins/String/prototype/localeCompare` | 13 | 26 | 0 | 0 |
-| `built-ins/String/prototype/match` | 51 | 98 | 0 | 4 |
+| `built-ins/String/prototype/match` | 51 | 100 | 0 | 2 |
 | `built-ins/String/prototype/matchAll` | 25 | 46 | 2 | 2 |
 | `built-ins/String/prototype/normalize` | 14 | 28 | 0 | 0 |
 | `built-ins/String/prototype/padEnd` | 13 | 26 | 0 | 0 |
 | `built-ins/String/prototype/padStart` | 13 | 26 | 0 | 0 |
 | `built-ins/String/prototype/repeat` | 16 | 32 | 0 | 0 |
-| `built-ins/String/prototype/replace` | 55 | 104 | 0 | 4 |
+| `built-ins/String/prototype/replace` | 55 | 106 | 0 | 2 |
 | `built-ins/String/prototype/replaceAll` | 45 | 88 | 0 | 2 |
-| `built-ins/String/prototype/search` | 43 | 80 | 0 | 6 |
+| `built-ins/String/prototype/search` | 43 | 84 | 0 | 2 |
 | `built-ins/String/prototype/slice` | 38 | 76 | 0 | 0 |
 | `built-ins/String/prototype/split` | 120 | 238 | 0 | 2 |
 | `built-ins/String/prototype/startsWith` | 21 | 42 | 0 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 48084 | 14321 | 525 |
+| **Total** | 32537 | 48092 | 14321 | 517 |
 
 ## Skipped
 
@@ -786,7 +786,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| unsupported-syntax | 292 |
+| unsupported-syntax | 284 |
 | limit | 106 |
 | assertion | 45 |
 | exception: SyntaxError | 40 |

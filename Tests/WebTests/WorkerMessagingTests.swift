@@ -247,7 +247,8 @@ struct WorkerMessagingTests {
             let observed = [];
             const worker = new Worker('missing.js');
             worker.onmessageerror = event => observed.push('messageerror');
-            worker.onerror = event => observed.push('error');
+            worker.onerror = event => observed.push(event.constructor === Event &&
+                !event.cancelable && !('message' in event) ? event.type : 'unexpected');
             """
         )
 
@@ -299,7 +300,14 @@ struct WorkerMessagingTests {
             """
             let observed = [];
             const worker = new Worker('script.js');
-            worker.onerror = event => observed.push(event.message);
+            worker.onerror = event => {
+                event.preventDefault();
+                observed.push(event instanceof ErrorEvent && event instanceof Event &&
+                    event.target === worker && event.cancelable && event.defaultPrevented &&
+                    event.error === null && event.message.includes('failed') &&
+                    event.filename === 'https://example.invalid/script.js' &&
+                    event.lineno === 1 && event.colno > 0);
+            };
             worker.postMessage({ value: 'request' });
             """
         )
@@ -313,6 +321,6 @@ struct WorkerMessagingTests {
             try await Task.sleep(for: .milliseconds(1))
         }
 
-        #expect(try context.evaluate("observed.length").description == "1")
+        #expect(try context.evaluate("observed.join()").description == "true")
     }
 }
