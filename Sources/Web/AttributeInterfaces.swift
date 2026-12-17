@@ -7,13 +7,14 @@ private final class AttributeView {
     let name: String
     weak var owner: Node?
     var detachedValue = ""
-    var detachedInTemplateDocument = false
+    weak var detachedDocument: Node?
 
     init(_ name: String, owner: Node?) {
         self.name = name
         self.owner = owner
     }
 
+    var document: Node? { owner?.ownerDocument ?? detachedDocument }
     var value: String { owner?.attributeList[name] ?? detachedValue }
 
     static func from(_ receiver: JSValue?) throws -> AttributeView {
@@ -47,8 +48,7 @@ private final class AttributeView {
         interface.getter("ownerDocument") { [weak bridge] receiver in
             let attribute = try from(receiver)
             guard let bridge else { return .null }
-            let inert = attribute.owner?.inTemplateDocument ?? attribute.detachedInTemplateDocument
-            return bridge.wrap(inert ? bridge.templateDocument : bridge.document)
+            return bridge.wrap(attribute.document)
         }
         for key in ["value", "nodeValue", "textContent"] {
             interface.accessor(
@@ -104,7 +104,7 @@ private final class AttributeMap: DOMMutationObserver {
     private func detach(_ name: String, value: String) {
         guard let attr = views.removeValue(forKey: name)?.hostState as? AttributeView else { return }
         attr.detachedValue = value
-        attr.detachedInTemplateDocument = attr.owner?.inTemplateDocument ?? false
+        attr.detachedDocument = attr.owner?.ownerDocument
         attr.owner = nil
     }
 
@@ -162,6 +162,10 @@ final class AttributeInterfaces {
     private let mapPrototype: JSObject
     private var collections: [ObjectIdentifier: JSObject] = [:]
 
+    static func ownerDocument(of receiver: JSValue) throws -> Node? {
+        try AttributeView.from(receiver).document
+    }
+
     static func isAttribute(_ receiver: JSValue) -> Bool {
         guard case .object(let object) = receiver else { return false }
         return object.hostState is AttributeView
@@ -207,11 +211,11 @@ final class AttributeInterfaces {
         _ name: String,
         owner: Node?,
         in bridge: ScriptBridge,
-        detachedInTemplateDocument: Bool = false
+        detachedDocument: Node? = nil
     ) -> JSObject {
         let object = bridge.context.makeHostObject(prototype: attrPrototype)
         let attribute = AttributeView(name, owner: owner)
-        attribute.detachedInTemplateDocument = detachedInTemplateDocument
+        attribute.detachedDocument = detachedDocument
         object.hostState = attribute
         return object
     }
@@ -260,7 +264,7 @@ final class AttributeInterfaces {
                     name.asciiLowercased,
                     owner: nil,
                     in: bridge,
-                    detachedInTemplateDocument: document.inTemplateDocument
+                    detachedDocument: document
                 )
             )
         }

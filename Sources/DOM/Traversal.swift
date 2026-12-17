@@ -180,6 +180,7 @@ extension Node {
     package var nodeType: UInt32 {
         switch tag {
         case "#document": 9
+        case "#doctype": 10
         case "#document-fragment": 11
         case "#text": 3
         case "#comment": 8

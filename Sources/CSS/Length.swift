@@ -29,6 +29,16 @@ package struct CSSLength {
         }
     }
 
+    /// Check the type of a length-percentage expression before the cascade.
+    static func accepts(_ value: String) -> Bool {
+        if lengthComponent(value) != nil { return true }
+        let context = CSSLength(fontSize: 16, viewport: CGSize(width: 1, height: 1))
+        guard isLengthOrPercentage(value), case .length = context.evaluate(value, basis: 1) else {
+            return false
+        }
+        return true
+    }
+
     package func resolve(_ value: String, basis: Double) -> Double? {
         switch evaluate(value, basis: basis) {
         case .length(let length): return min(33_554_431, max(-33_554_431, length))

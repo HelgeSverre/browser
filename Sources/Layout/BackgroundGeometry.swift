@@ -2,40 +2,27 @@ import CSS
 import Foundation
 import Graphics
 
+extension CGSize {
+    /// CSS Images §4.3. Backgrounds and replaced elements share cover and contain sizing.
+    func fittedImageSize(in area: CGSize, fit: String) -> CGSize {
+        let factor: CGFloat
+        switch fit {
+        case "none": return self
+        case "cover": factor = max(area.width / width, area.height / height)
+        case "contain": factor = min(area.width / width, area.height / height)
+        case "scale-down": factor = min(1, area.width / width, area.height / height)
+        default: return area
+        }
+        return CGSize(width: width * factor, height: height * factor)
+    }
+}
+
 extension Box {
     /// A position is relative to the space left after sizing the image. A radial
     /// gradient uses the whole image as the reference for its center.
-    func position(_ components: [String], in space: CGSize) -> CGPoint {
-        func resolve(_ component: String, _ basis: Double) -> Double {
-            switch component {
-            case "left", "top": 0
-            case "right", "bottom": basis
-            case "center": basis / 2
-            default: lengths.resolve(component, basis: basis) ?? 0
-            }
-        }
-        if components.isEmpty { return .zero }
-        if components.count <= 2 {
-            var x = components[0]
-            var y = components.count == 2 ? components[1] : "center"
-            if x == "top" || x == "bottom" || y == "left" || y == "right" { swap(&x, &y) }
-            return CGPoint(x: resolve(x, space.width), y: resolve(y, space.height))
-        }
-
-        // Three- and four-value syntax associates each offset with an edge.
-        var point = CGPoint(x: space.width / 2, y: space.height / 2)
-        var words = components[...]
-        while let edge = words.popFirst() {
-            let horizontal = edge == "left" || edge == "right"
-            guard horizontal || edge == "top" || edge == "bottom" else { continue }
-            let basis = horizontal ? space.width : space.height
-            let offset = words.first.flatMap { lengths.resolve($0, basis: basis) }
-            if offset != nil { words.removeFirst() }
-            let fromEnd = edge == "right" || edge == "bottom"
-            let value = fromEnd ? basis - (offset ?? 0) : (offset ?? 0)
-            if horizontal { point.x = value } else { point.y = value }
-        }
-        return point
+    func position(_ components: [String], in space: CGSize, background: Bool = false) -> CGPoint {
+        CSSPosition(components, background: background)?.resolve(in: space, lengths: lengths)
+            ?? (background ? .zero : CGPoint(x: space.width / 2, y: space.height / 2))
     }
 }
 
@@ -70,10 +57,7 @@ struct BackgroundGeometry {
         if let image = intrinsic {
             let ratio = image.width / image.height
             if size == "contain" || size == "cover" {
-                let x = area.width / image.width
-                let y = area.height / image.height
-                let factor = size == "cover" ? max(x, y) : min(x, y)
-                tile = CGSize(width: image.width * factor, height: image.height * factor)
+                tile = image.fittedImageSize(in: area.size, fit: size)
             } else {
                 tile = CGSize(
                     width: width ?? height.map { $0 * ratio } ?? image.width,
@@ -97,7 +81,7 @@ struct BackgroundGeometry {
         }
         guard tile.width > 0, tile.height > 0 else { return nil }
         let remaining = CGSize(width: area.width - tile.width, height: area.height - tile.height)
-        let position = box.position(splitWhitespace(position), in: remaining)
+        let position = box.position(splitWhitespace(position), in: remaining, background: true)
         let offset = CGPoint(x: position.x.snapped(to: scale), y: position.y.snapped(to: scale))
         let x = Self.axis(
             repeatMode: horizontal,

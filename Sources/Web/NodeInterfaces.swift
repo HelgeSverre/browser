@@ -4,14 +4,13 @@ import JavaScript
 /// Keep the intrinsic prototypes even if script replaces their global bindings.
 struct NodeInterfaces {
     let attributes: AttributeInterfaces
+    let implementation: JSObject
+    private let documentType: JSObject
+    private let htmlElements: [WebInterface: JSObject]
     let documentFragment: JSObject
     private let shadowRoot: JSObject
     private let document: JSObject
     private let html: JSObject
-    private let canvas: JSObject
-    private let meta: JSObject
-    private let script: JSObject
-    private let template: JSObject
     private let svg: JSObject
     private let mathML: JSObject
     private let text: JSObject
@@ -38,24 +37,27 @@ struct NodeInterfaces {
             configure: bridge.installShadowRoot
         )
         attributes = AttributeInterfaces(bridge, inheriting: node)
-        document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
-            bridge.installParentNodeMethods(on: interface, for: .document)
-            interface.method("createDocumentFragment", length: 0) { [weak bridge] receiver, _ in
-                guard let bridge else { return .undefined }
-                let owner = try bridge.wrappedParent(receiver, as: .document)
-                let fragment = Node.documentFragment()
-                fragment.inTemplateDocument = owner.inTemplateDocument
-                return try bridge.wrapNewNode(fragment)
-            }
-            attributes.install(onDocument: interface, in: bridge)
-            interface.method("createEvent", length: 1) { [weak bridge] receiver, arguments in
-                guard let bridge, case .object(let object) = receiver,
-                    bridge.nodes[ObjectIdentifier(object)] === bridge.document, let argument = arguments.first
-                else {
-                    throw JSError.type("Expected a Document and event interface")
+        implementation = context.installHostInterface(
+            "DOMImplementation",
+            configure: bridge.installDOMImplementation
+        )
+        documentType = context.installHostInterface("DocumentType", inheriting: node) { interface in
+            for key in ["name", "publicId", "systemId"] {
+                interface.getter(key) { [weak bridge] receiver in
+                    guard let type = try bridge?.wrappedNode(from: receiver), type.tag == "#doctype" else {
+                        throw JSError.type("Expected a DocumentType")
+                    }
+                    switch key {
+                    case "publicId": return .string(type.doctypeIdentifiers?.publicID ?? "")
+                    case "systemId": return .string(type.doctypeIdentifiers?.systemID ?? "")
+                    default: return .string(type.data)
+                    }
                 }
-                return try bridge.events.createEvent(bridge.context.string(argument))
             }
+        }
+        document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
+            bridge.installDocumentPrototype(interface)
+            attributes.install(onDocument: interface, in: bridge)
         }
         let characterData = context.installHostInterface("CharacterData", inheriting: node)
         text = context.installHostInterface("Text", inheriting: characterData)
@@ -77,24 +79,39 @@ struct NodeInterfaces {
             },
             configure: { bridge.installDataset(on: $0, namespace: .html) }
         )
+        var elements: [WebInterface: JSObject] = [:]
+        for kind in [
+            WebInterface.webHTMLHtmlElement, .webHTMLHeadElement, .webHTMLTitleElement, .webHTMLBodyElement,
+            .webHTMLParagraphElement,
+        ] {
+            elements[kind] = context.installHostInterface(kind.rawValue, inheriting: html)
+        }
+        elements[.webHTMLAnchorElement] = context.installHostInterface(
+            "HTMLAnchorElement",
+            inheriting: html,
+            configure: bridge.installAnchorPrototype
+        )
         svg = context.installHostInterface("SVGElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .svg)
         }
         mathML = context.installHostInterface("MathMLElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .mathML)
         }
-        canvas = bridge.canvases.installElement(inheriting: html)
-        meta = context.installHostInterface(
+        elements[.webHTMLCanvasElement] = bridge.canvases.installElement(inheriting: html)
+        elements[.webHTMLMetaElement] = context.installHostInterface(
             "HTMLMetaElement",
             inheriting: html,
             configure: bridge.installMetaPrototype
         )
-        script = context.installHostInterface(
+        elements[.webHTMLScriptElement] = context.installHostInterface(
             WebInterface.webHTMLScriptElement.rawValue,
             inheriting: html,
             configure: bridge.installScriptPrototype
         )
-        template = context.installHostInterface("HTMLTemplateElement", inheriting: html) { interface in
+        elements[.webHTMLTemplateElement] = context.installHostInterface(
+            "HTMLTemplateElement",
+            inheriting: html
+        ) { interface in
             interface.getter("content") { [weak bridge] receiver in
                 guard let bridge else { return .undefined }
                 guard let content = try bridge.wrappedElement(from: receiver).templateContents else {
@@ -103,6 +120,7 @@ struct NodeInterfaces {
                 return bridge.wrap(content)
             }
         }
+        htmlElements = elements
     }
 
     private static func installNodeTypes(on prototype: JSObject) {
@@ -123,19 +141,13 @@ struct NodeInterfaces {
     func prototype(for node: Node) -> JSObject {
         switch node.tag {
         case "#document": document
+        case "#doctype": documentType
         case "#document-fragment": node.shadowOptions == nil ? documentFragment : shadowRoot
         case "#text": text
         case "#comment": comment
         default:
             switch node.namespace {
-            case .html:
-                switch node.htmlInterface {
-                case .webHTMLCanvasElement: canvas
-                case .webHTMLMetaElement: meta
-                case .webHTMLScriptElement: script
-                case .webHTMLTemplateElement: template
-                default: html
-                }
+            case .html: node.htmlInterface.flatMap { htmlElements[$0] } ?? html
             case .svg: svg
             case .mathML: mathML
             }

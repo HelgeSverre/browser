@@ -23,7 +23,11 @@ extension JSParser {
             }
             if let head = try arrowHead() { return try arrowFunction(head, allowIn: allowIn) }
             let start = index
-            let left = try conditional(allowIn: allowIn)
+            // Parse the first operand before entering any operator tails. Nested literals
+            // and call arguments need no suspended binary or conditional parser frames.
+            let first = try binaryOperand(minimumPrecedence: 1, allowIn: allowIn)
+            let condition = try binaryTail(first, from: start, minimumPrecedence: 1, allowIn: allowIn)
+            let left = try conditionalTail(condition, allowIn: allowIn)
             return try assignmentTail(left, from: start, allowIn: allowIn)
         }
     }
@@ -74,8 +78,7 @@ extension JSParser {
         }
     }
 
-    private func conditional(allowIn: Bool) throws -> JSExpression {
-        let condition = try binary(minimumPrecedence: 1, allowIn: allowIn)
+    private func conditionalTail(_ condition: JSExpression, allowIn: Bool) throws -> JSExpression {
         guard consume("?") else { return condition }
         let consequent = try assignment(allowIn: true)
         try expect(":")
@@ -102,7 +105,17 @@ extension JSParser {
 
     private func binary(minimumPrecedence: Int, allowIn: Bool) throws -> JSExpression {
         let start = index
-        var left = try binaryOperand(minimumPrecedence: minimumPrecedence, allowIn: allowIn)
+        let first = try binaryOperand(minimumPrecedence: minimumPrecedence, allowIn: allowIn)
+        return try binaryTail(first, from: start, minimumPrecedence: minimumPrecedence, allowIn: allowIn)
+    }
+
+    private func binaryTail(
+        _ first: JSExpression,
+        from start: Int,
+        minimumPrecedence: Int,
+        allowIn: Bool
+    ) throws -> JSExpression {
+        var left = first
         var leftParenthesized = isParenthesized(from: start)
         if isPunctuator("**"), !leftParenthesized {
             switch left {
@@ -157,6 +170,11 @@ extension JSParser {
     }
 
     private func unary() throws -> JSExpression {
+        if let value = try prefixExpression() { return value }
+        return try postfix(leftHandSide())
+    }
+
+    private func prefixExpression() throws -> JSExpression? {
         if case .identifier("await") = current.kind, !current.escaped,
             state.allowsAwait || (goal == .module && !state.isFunction)
         {
@@ -189,7 +207,7 @@ extension JSParser {
             }
             return .unary(operation, operand)
         }
-        return try postfix(leftHandSide())
+        return nil
     }
 
     private func postfix(_ value: JSExpression) throws -> JSExpression {
@@ -341,26 +359,10 @@ extension JSParser {
             }
         case .punctuator("["):
             advance()
-            return try nested {
-                var values: [JSExpression?] = []
-                while !consume("]") {
-                    if consume(",") {
-                        values.append(nil)
-                        continue
-                    }
-                    if consume("...") {
-                        values.append(.spread(try assignment()))
-                        if isPunctuator(",") { spreadsBeforeComma.append(index) }
-                    } else {
-                        values.append(try assignment())
-                    }
-                    if !isPunctuator("]") { try expect(",") }
-                }
-                return .array(values)
-            }
+            return try arrayLiteral()
         case .punctuator("{"):
             advance()
-            return try nested { try objectLiteral() }
+            return try objectLiteral()
         default: return try primaryValue()
         }
     }
@@ -442,6 +444,26 @@ extension JSParser {
             return .this
         default: throw JSSyntaxFailure("expected expression")
         }
+    }
+
+    // Like call arguments, literal elements and property values recurse through
+    // assignment(), which checks the recursion and native stack limits on entry.
+    private func arrayLiteral() throws -> JSExpression {
+        var values: [JSExpression?] = []
+        while !consume("]") {
+            if consume(",") {
+                values.append(nil)
+                continue
+            }
+            if consume("...") {
+                values.append(.spread(try assignment()))
+                if isPunctuator(",") { spreadsBeforeComma.append(index) }
+            } else {
+                values.append(try assignment())
+            }
+            if !isPunctuator("]") { try expect(",") }
+        }
+        return .array(values)
     }
 
     private func objectLiteral() throws -> JSExpression {

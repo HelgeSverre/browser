@@ -11,11 +11,29 @@ public enum HTMLParser {
         var tokenizer = Tokenizer(source, scriptingEnabled: scriptingEnabled, trackLocations: true)
         return Builder(scriptingEnabled: scriptingEnabled).build(tokenizer.tokens())
     }
+
+    /// A script can keep every returned tree alive. Charge actual nodes, including
+    /// implicit sections, formatting clones and hidden template fragments.
+    package static func parseInert(_ source: String, remainingNodes: inout Int) -> Node? {
+        var tokenizer = Tokenizer(source, scriptingEnabled: false)
+        let builder = Builder(scriptingEnabled: false)
+        let tokens = tokenizer.tokens(limit: 65_536)
+        guard tokenizer.finished else { return nil }
+        for token in tokens {
+            builder.consume(token)
+            guard builder.nodeCount <= remainingNodes else { return nil }
+        }
+        let document = builder.finish()
+        guard builder.nodeCount <= remainingNodes else { return nil }
+        remainingNodes -= builder.nodeCount
+        return document
+    }
 }
 
 enum Token {
     case startTag(name: String, attributes: AttributeList, selfClosing: Bool, start: (Int, Int)?)
     case endTag(name: String)
+    case doctype(name: String, identifiers: Node.DoctypeIdentifiers?, forceQuirks: Bool)
     case text(String)
     case comment(String)
 }
@@ -54,10 +72,11 @@ struct Tokenizer {
     var pendingBytes: Int { input.reduce(0) { $0 + $1.utf8.count } }
 
     private var incomplete = false
+    var finished: Bool { position == input.count }
 
-    mutating func tokens(final: Bool = true, pauseAtScript: Bool = false) -> [Token] {
+    mutating func tokens(final: Bool = true, pauseAtScript: Bool = false, limit: Int = .max) -> [Token] {
         var result: [Token] = []
-        while position < input.count {
+        while position < input.count, result.count < limit {
             let start = position
             let count = result.count
             incomplete = false
@@ -76,8 +95,7 @@ struct Tokenizer {
             if hasPrefix("<!--") {
                 result.append(.comment(consumeComment()))
             } else if hasPrefixCaseInsensitive("<!doctype") {
-                _ = consume(upTo: ">")
-                if position < input.count { position += 1 } else { incomplete = true }
+                result.append(consumeDoctype())
             } else if hasPrefix("<?") {
                 result.append(.comment(consumeBogusComment()))
             } else if hasPrefix("<!") {
@@ -187,6 +205,46 @@ struct Tokenizer {
         if !value.isEmpty { tokens.append(.text(value)) }
         position = cursor
         rawTextTag = nil
+    }
+
+    private mutating func consumeDoctype() -> Token {
+        position += "<!doctype".count
+        skipWhitespace()
+        let start = position
+        while position < input.count, !input[position].isWhitespace, input[position] != ">" { position += 1 }
+        let name = String(input[start..<position]).asciiLowercased
+        var identifiers: Node.DoctypeIdentifiers?
+        var forceQuirks = name.isEmpty
+        skipWhitespace()
+        if hasPrefixCaseInsensitive("public") || hasPrefixCaseInsensitive("system") {
+            let isPublic = hasPrefixCaseInsensitive("public")
+            position += 6
+            let first = doctypeIdentifier()
+            let second = isPublic ? doctypeIdentifier() : nil
+            identifiers = .init(
+                publicID: isPublic ? first ?? "" : "",
+                systemID: (isPublic ? second : first) ?? ""
+            )
+            forceQuirks = forceQuirks || first == nil
+        }
+        if !hasPrefix(">") { forceQuirks = true }
+        _ = consume(upTo: ">")
+        if position < input.count { position += 1 } else { incomplete = true }
+        return .doctype(name: name, identifiers: identifiers, forceQuirks: forceQuirks)
+    }
+
+    private mutating func doctypeIdentifier() -> String? {
+        skipWhitespace()
+        guard position < input.count, input[position] == "\"" || input[position] == "'" else { return nil }
+        let quote = input[position]
+        position += 1
+        let start = position
+        while position < input.count, input[position] != quote, input[position] != ">" { position += 1 }
+        guard position < input.count, input[position] == quote else { return nil }
+        let value = String(input[start..<position])
+        position += 1
+        skipWhitespace()
+        return value
     }
 
     private mutating func consumeComment() -> String {
@@ -531,6 +589,8 @@ final class Builder {
     private static let maximumTreeDepth = Node.maximumTreeDepth
     private let scriptingEnabled: Bool
     private let document: Node
+    private(set) var nodeCount = 1
+    private var initial = true
     private let insertion: InsertionPoint?
     private var stack: [Node]
     /// Template fragments are insertion targets and boundaries for all open-element searches.
@@ -563,11 +623,13 @@ final class Builder {
     init(scriptingEnabled: Bool) {
         self.scriptingEnabled = scriptingEnabled
         document = Node(tag: "#document")
+        document.quirksMode = true
         insertion = nil
         stack = [document]
     }
 
     init(insertion: InsertionPoint, ancestors: [Node]) {
+        initial = false
         self.insertion = insertion
         scriptingEnabled = true
         stack = ancestors
@@ -579,11 +641,30 @@ final class Builder {
 
     func build(_ tokens: [Token]) -> Node {
         for token in tokens { consume(token) }
+        return finish()
+    }
+
+    func finish() -> Node {
         ensureBody()
         return document
     }
 
     func consume(_ token: Token) {
+        // HTML initial insertion mode. Only comments and HTML spaces can precede a doctype.
+        if initial {
+            switch token {
+            case .comment: break
+            case .text(let text) where text.utf8.allSatisfy({ [9, 10, 12, 13, 32].contains($0) }): return
+            case .doctype(let name, let identifiers, let forceQuirks):
+                initial = false
+                document.quirksMode = forceQuirks || name != "html"
+                let node = makeNode(tag: "#doctype", data: name)
+                node.doctypeIdentifiers = identifiers
+                document.append(node)
+                return
+            default: initial = false
+            }
+        }
         // At the depth limit, never flatten inert markup into the surrounding document.
         if skippedTemplates > 0 {
             switch token {
@@ -594,6 +675,7 @@ final class Builder {
             return
         }
         switch token {
+        case .doctype: break
         case .startTag(let name, let attributes, let selfClosing, let sourceStart):
             start(name, attributes, selfClosing)
             if let sourceStart, current.tag == name { current.sourceStart = sourceStart }
@@ -604,8 +686,19 @@ final class Builder {
                 insertion?.completed(closed)
             }
         case .text(let value): text(value)
-        case .comment(let value): append(Node(tag: "#comment", data: value), to: current)
+        case .comment(let value): append(makeNode(tag: "#comment", data: value), to: current)
         }
+    }
+
+    private func makeNode(
+        tag: String,
+        namespace: NodeNamespace = .html,
+        attributes: AttributeList = AttributeList(),
+        data: String = ""
+    ) -> Node {
+        let node = Node(tag: tag, namespace: namespace, attributes: attributes, data: data)
+        nodeCount += node.templateContents == nil ? 1 : 2
+        return node
     }
 
     private func append(_ node: Node, to parent: Node) {
@@ -626,7 +719,7 @@ final class Builder {
     private func start(_ name: String, _ attributes: AttributeList, _ selfClosing: Bool) {
         if name == "template", namespaceForStartTag(name) == .html {
             let parent = templateRoots.isEmpty && body == nil ? ensureHead() : insertionParent
-            let node = Node(tag: name, attributes: attributes)
+            let node = makeNode(tag: name, attributes: attributes)
             append(node, to: parent)
             guard stack.count < Self.maximumTreeDepth - 1, let contents = node.templateContents else {
                 skippedTemplates = 1
@@ -641,7 +734,7 @@ final class Builder {
             if let html {
                 html.attributeList.mergeMissing(attributes)
             } else {
-                let node = Node(tag: name, attributes: attributes)
+                let node = makeNode(tag: name, attributes: attributes)
                 document.append(node)
                 html = node
                 stack = [document, node]
@@ -653,7 +746,7 @@ final class Builder {
             if let head {
                 if !stack.contains(where: { $0 === head }) { stack.append(head) }
             } else {
-                let node = Node(tag: name, attributes: attributes)
+                let node = makeNode(tag: name, attributes: attributes)
                 parent.append(node)
                 head = node
                 stack.append(node)
@@ -669,7 +762,7 @@ final class Builder {
             return
         }
         if templateRoots.isEmpty, headElements.contains(name), body == nil {
-            let node = Node(tag: name, attributes: attributes)
+            let node = makeNode(tag: name, attributes: attributes)
             append(node, to: ensureHead())
             if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
                 stack = [document, ensureHTML(), ensureHead(), node]
@@ -677,7 +770,7 @@ final class Builder {
             return
         }
         if !scriptingEnabled, body == nil, current.tag == "noscript" {
-            let node = Node(tag: name, attributes: attributes)
+            let node = makeNode(tag: name, attributes: attributes)
             append(node, to: current)
             if !voidElements.contains(name), !selfClosing, stack.count < Self.maximumTreeDepth {
                 stack.append(node)
@@ -697,7 +790,7 @@ final class Builder {
             closeActiveTable()
         }
         if name == "select", isInTableContext {
-            let node = Node(tag: name, attributes: attributes)
+            let node = makeNode(tag: name, attributes: attributes)
             fosterAppend(node)
             if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
             return
@@ -720,14 +813,14 @@ final class Builder {
             popToTable()
         }
         if name == "caption", current.tag == "table" {
-            let node = Node(tag: name, attributes: attributes)
+            let node = makeNode(tag: name, attributes: attributes)
             append(node, to: current)
             if !selfClosing, stack.count < Self.maximumTreeDepth { stack.append(node) }
             return
         }
         closeForStartTag(name)
         if name == "col", current.tag == "table" {
-            let group = Node(tag: "colgroup")
+            let group = makeNode(tag: "colgroup")
             append(group, to: current)
             stack.append(group)
         }
@@ -735,7 +828,7 @@ final class Builder {
             ensureTableRow()
         }
         if name == "tr", current.tag == "table" {
-            let section = Node(tag: "tbody")
+            let section = makeNode(tag: "tbody")
             append(section, to: current)
             stack.append(section)
         }
@@ -788,7 +881,7 @@ final class Builder {
         if index > 0, current.children[index - 1].tag == "#text" {
             current.children[index - 1].data += value
         } else {
-            append(Node(tag: "#text", data: value), to: current)
+            append(makeNode(tag: "#text", data: value), to: current)
         }
     }
 
@@ -842,7 +935,7 @@ final class Builder {
         if let block = afterFormatting.first(where: { blockElements.contains($0.tag) || $0.tag == "button" })
         {
             move(block, after: formatting, in: parent)
-            let clone = Node(tag: formatting.tag, attributes: formatting.attributeList)
+            let clone = makeNode(tag: formatting.tag, attributes: formatting.attributeList)
             let previousChildren = block.children
             block.children.removeAll(keepingCapacity: true)
             block.append(clone)
@@ -856,7 +949,7 @@ final class Builder {
         var insertionParent = parent
         var rebuiltStack: [Node] = []
         for node in afterFormatting where formattingElements.contains(node.tag) {
-            let clone = Node(tag: node.tag, attributes: node.attributeList)
+            let clone = makeNode(tag: node.tag, attributes: node.attributeList)
             insertionParent.append(clone)
             insertionParent = clone
             rebuiltStack.append(clone)
@@ -928,20 +1021,20 @@ final class Builder {
         guard let tableIndex, let parent = stack[tableIndex].parent,
             let insertionIndex = parent.children.firstIndex(where: { $0 === stack[tableIndex] })
         else {
-            append(Node(tag: "#text", data: value), to: current)
+            append(makeNode(tag: "#text", data: value), to: current)
             return
         }
         if insertionIndex > 0, parent.children[insertionIndex - 1].tag == "#text" {
             parent.children[insertionIndex - 1].data += value
             return
         }
-        let node = Node(tag: "#text", data: value)
+        let node = makeNode(tag: "#text", data: value)
         node.parent = parent
         parent.children.insert(node, at: insertionIndex)
     }
 
     private func makeElement(_ tag: String, attributes: AttributeList) -> Node {
-        Node(tag: tag, namespace: namespaceForStartTag(tag), attributes: attributes)
+        makeNode(tag: tag, namespace: namespaceForStartTag(tag), attributes: attributes)
     }
 
     private func namespaceForStartTag(_ tag: String) -> NodeNamespace {
@@ -980,7 +1073,7 @@ final class Builder {
     @discardableResult
     private func ensureHTML() -> Node {
         if let html { return html }
-        let node = Node(tag: "html")
+        let node = makeNode(tag: "html")
         document.append(node)
         html = node
         stack = [document, node]
@@ -990,7 +1083,7 @@ final class Builder {
     @discardableResult
     private func ensureHead() -> Node {
         if let head { return head }
-        let node = Node(tag: "head")
+        let node = makeNode(tag: "head")
         ensureHTML().append(node)
         head = node
         return node
@@ -1001,7 +1094,7 @@ final class Builder {
         if let body { return body }
         let head = ensureHead()
         closeThrough("head")
-        let node = insertion?.openBody(after: head) ?? Node(tag: "body")
+        let node = insertion?.openBody(after: head) ?? makeNode(tag: "body")
         if node.parent == nil { ensureHTML().append(node) }
         body = node
         stack = [document, ensureHTML(), node]
@@ -1010,12 +1103,12 @@ final class Builder {
 
     private func ensureTableRow() {
         if current.tag == "table" {
-            let section = Node(tag: "tbody")
+            let section = makeNode(tag: "tbody")
             append(section, to: current)
             stack.append(section)
         }
         if current.tag == "tbody" || current.tag == "thead" || current.tag == "tfoot" {
-            let row = Node(tag: "tr")
+            let row = makeNode(tag: "tr")
             append(row, to: current)
             stack.append(row)
         }
