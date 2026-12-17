@@ -1,0 +1,12 @@
+#!/bin/sh
+# qa <command> …: run the driver against the build under test. Builds the driver on first use.
+here="$(cd "$(dirname "$0")" && pwd)"
+out="$here/../output/qa"
+mkdir -p "$out"
+if [ ! -x "$out/shellqa" ] || [ "$here/shellqa.swift" -nt "$out/shellqa" ]; then
+  swiftc -O "$here/shellqa.swift" -o "$out/shellqa" || exit 1
+fi
+QA_PID="$(pgrep -f -- "ShellUnderTest --profile=" | head -1)"
+[ -n "$QA_PID" ] || { echo "the build under test is not running: start agent/qa/launch" >&2; exit 1; }
+export QA_PID
+exec "$out/shellqa" "$@"

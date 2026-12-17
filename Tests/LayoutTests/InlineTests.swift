@@ -475,6 +475,12 @@ struct InlineTests {
     }
 
     @Test func singleSelectUsesOptionLabelsAndReservesSpaceForTheIndicator() throws {
+        // Character references keep CR and LF distinct through HTML input preprocessing.
+        let multiline = render("<select><option>a&#13;&#10;b</option></select>")
+        let spaced = render("<select><option>a b</option></select>")
+        #expect(multiline.runs.map(\.text) == spaced.runs.map(\.text))
+        #expect(multiline.runs.map(\.origin) == spaced.runs.map(\.origin))
+
         let result = render(
             """
             <select><option selected>X</option><optgroup><option selected label="Y">ignored</option></optgroup></select>
@@ -511,6 +517,21 @@ struct InlineTests {
 
         #expect(lines("wrap") == [["aaaaa", "bbbbb", "cc"], ["dddddd", "eeeeee"], ["fff"]])
         #expect(lines("pretty") == [["aaaaa", "bbbbb"], ["cc", "dddddd"], ["eeeeee", "fff"]])
+    }
+
+    @Test(arguments: [135, 144])
+    func prettyWrappingRedistributesWordsAcrossFourTrailingLines(width: Int) {
+        let prose = "yarrow lupine ivy orchid lilac aster sage"
+        func lines(_ wrapping: String) -> [[String]] {
+            let runs = render(prose, style: "font:16px Menlo; text-wrap:\(wrapping)", width: width).runs
+            return Dictionary(grouping: runs, by: \.origin.y).sorted { $0.key < $1.key }
+                .map { $0.value.map(\.text).filter { $0 != " " } }
+        }
+
+        #expect(lines("wrap") == [["yarrow", "lupine"], ["ivy", "orchid"], ["lilac", "aster"], ["sage"]])
+        #expect(
+            lines("pretty") == [["yarrow"], ["lupine", "ivy"], ["orchid", "lilac"], ["aster", "sage"]]
+        )
     }
 
     @Test func scrollbarPreferenceResizesOnlyNativeSelects() throws {

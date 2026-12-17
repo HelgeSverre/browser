@@ -763,8 +763,15 @@ func rasterDimensions(size: CGSize, scale: Double) throws -> (width: Int, height
     guard size.width.isFinite, size.height.isFinite, size.width >= 0, size.height >= 0 else {
         throw RenderingError.invalidCanvasSize(size)
     }
-    let scaledWidth = size.width * scale
-    let scaledHeight = size.height * scale
+    // Dividing the viewport by page zoom and then scaling back can land one
+    // representable value above a whole pixel. Keep the drawable's exact size.
+    func scaled(_ length: CGFloat) -> CGFloat {
+        let pixels = length * scale
+        let whole = pixels.rounded(.down)
+        return whole > 0 && pixels == whole.nextUp ? whole : pixels
+    }
+    let scaledWidth = scaled(size.width)
+    let scaledHeight = scaled(size.height)
     guard scaledWidth.isFinite, scaledHeight.isFinite, scaledWidth > 0, scaledHeight > 0,
         scaledWidth <= RenderLimits.maximumDimension, scaledHeight <= RenderLimits.maximumDimension
     else {

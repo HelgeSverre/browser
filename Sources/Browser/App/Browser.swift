@@ -1,0 +1,289 @@
+import AppKit
+import Networking
+import Profile
+import Workspace
+
+@main
+@MainActor
+final class Browser: NSObject, NSApplicationDelegate {
+    private let session: BrowserSession
+    let icons = PageIcons()
+    /// The user's settings, bookmarks and favorites. It is in memory unless `main()` chose a directory.
+    let profile: UserProfile
+    let downloads = DownloadList()
+    private(set) var windows: [BrowserWindow] = []
+    var tabs: Set<BrowserTab> { Set(windows.flatMap(\.tabs.values)) }
+    /// The open windows as the profile saves them for the next launch.
+    let windowSession: WindowSession
+    /// Tabs dragged from one window to another, or out into a window of their own.
+    private(set) lazy var tabTransfer = TabTransfer(browser: self)
+    private var themeObservation: Profile.Observation?
+    private var reportedProfileProblems: Set<StoreFailure> = []
+    /// How the user learns that the profile is not saving normally. Called once per kind of problem.
+    var onProfileProblem: @MainActor (StoreFailure, NSWindow) -> Void = {
+        Browser.showProfileProblem($0, in: $1)
+    }
+
+    static let commands = [
+        MenuCommand(menu: .app, title: "Settings…", action: #selector(showSettings(_:)), key: ","),
+        .separator(in: .app),
+        MenuCommand(menu: .file, title: "New Window", action: #selector(newBrowserWindow(_:)), key: "n"),
+    ]
+
+    /// - Parameter appearance: A colour mode that replaces the profile's setting, for debugging.
+    init(
+        session: BrowserSession = BrowserSession(),
+        profile: UserProfile = UserProfile(),
+        appearance: Settings.ColorMode? = nil
+    ) {
+        self.session = session
+        self.profile = profile
+        windowSession = WindowSession(profile: profile)
+        super.init()
+        profile.onWriteFailure = { [weak self] in self?.reportProfileProblem(.write) }
+        themeObservation = ThemeBridge.follow(profile.settings, override: appearance) { [weak self] in
+            self?.windows.compactMap(\.window) ?? []
+        }
+    }
+
+    static func main() {
+        let app = NSApplication.shared
+        let arguments = CommandLine.arguments
+        let location = profileLocation(
+            arguments: arguments,
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            applicationSupport: FileManager.default.urls(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask
+            )
+            .first
+        )
+        let delegate = Browser(
+            profile: UserProfile(location: location),
+            appearance: ThemeBridge.colorMode(in: arguments)
+        )
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    /// Development builds keep their own profile, apart from the installed build's.
+    #if DEBUG
+        nonisolated static let profileSuffix = "-dev"
+    #else
+        nonisolated static let profileSuffix = ""
+    #endif
+
+    /// Where the profile lives: the `--profile=<directory>` launch argument, else a directory named
+    /// after the bundle in Application Support, else memory for a build that runs outside a bundle.
+    nonisolated static func profileLocation(
+        arguments: [String],
+        bundleIdentifier: String?,
+        applicationSupport: URL?,
+        suffix: String = profileSuffix
+    ) -> ProfileLocation {
+        let prefix = "--profile="
+        if let path = arguments.dropFirst().last(where: { $0.hasPrefix(prefix) })?.dropFirst(prefix.count),
+            !path.isEmpty
+        {
+            let expanded = NSString(string: String(path)).expandingTildeInPath
+            return .directory(URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL)
+        }
+        guard let bundleIdentifier, let applicationSupport else { return .memory }
+        return .directory(
+            applicationSupport.appending(path: bundleIdentifier + suffix, directoryHint: .isDirectory)
+        )
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let menus = MenuCommands.mainMenu()
+        NSApp.mainMenu = menus.main
+        NSApp.windowsMenu = menus.window
+        openInitialWindows(address: Self.initialAddress(in: CommandLine.arguments))
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Open the windows the last session saved, or one window with a start tab when it saved none.
+    /// An address given at launch loads in that start tab, or in a new tab of the front restored
+    /// window.
+    func openInitialWindows(address: String?) {
+        let restored = windowSession.restore { snapshot in
+            let window = makeWindow()
+            window.restore(snapshot)
+            let screens = NSScreen.screens.map(\.visibleFrame)
+            show(
+                window,
+                frame: WindowSession.placement(
+                    of: snapshot.frame,
+                    on: screens,
+                    minimum: WindowChrome.minimumSize
+                )
+            )
+            return window
+        }
+        guard restored.isEmpty || address != nil else { return }
+        let tab = openTab()
+        if let address {
+            tab.addressText = address
+            tab.go()
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        windowSession.isTerminating = true
+        return .terminateNow
+    }
+
+    nonisolated static func initialAddress(in arguments: [String]) -> String? {
+        arguments.dropFirst().first { !$0.isEmpty && !$0.hasPrefix("-") }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        profile.flush()
+    }
+
+    /// Open a tab in the window showing `source`, else in the front window, else in a new one.
+    @discardableResult
+    func openTab(beside source: BrowserTab? = nil, selected: Bool = true) -> BrowserTab {
+        let front = windows.first { $0.window?.isMainWindow == true } ?? windows.last
+        guard let window = source?.host as? BrowserWindow ?? front else {
+            let window = makeWindow()
+            let tab = window.openTab()
+            show(window)
+            return tab
+        }
+        return window.openTab(beside: source, selected: selected)
+    }
+
+    /// Open a window holding one new tab.
+    @discardableResult
+    func openWindow() -> BrowserWindow {
+        let window = makeWindow()
+        window.openTab()
+        show(window)
+        return window
+    }
+
+    @objc func newBrowserWindow(_ sender: Any?) {
+        openWindow()
+    }
+
+    /// Move a tab into a window of its own, keeping its page and history.
+    /// - Parameter frame: Where the window goes. Nil places it by the last one.
+    @discardableResult
+    func moveToNewWindow(_ tab: BrowserTab, frame: NSRect? = nil) -> BrowserWindow? {
+        guard let source = tab.host as? BrowserWindow else { return nil }
+        let window = makeWindow()
+        window.adopt(source.detach(tab), at: 0, select: true)
+        show(window, frame: frame)
+        return window
+    }
+
+    /// Move a tab into another window's strip, keeping its page and history, and bring that
+    /// window to the front with the tab selected. A window left without tabs closes.
+    /// - Parameters:
+    ///   - index: Where the tab ends in that strip.
+    ///   - group: The group of that strip it joins, if any.
+    func move(_ tab: BrowserTab, to window: BrowserWindow, at index: Int, joining group: GroupID? = nil) {
+        guard let source = tab.host as? BrowserWindow, source !== window else { return }
+        window.adopt(source.detach(tab), at: index, select: true, joining: group)
+        window.window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Show the settings page in the front window, opening a window when there is none.
+    @objc func showSettings(_ sender: Any?) {
+        let front = windows.first { $0.window?.isMainWindow == true } ?? windows.last
+        guard let front else {
+            let window = makeWindow()
+            window.openTab(showing: .settings(.appearance))
+            show(window)
+            return
+        }
+        front.showSettings()
+    }
+
+    func didClose(_ window: BrowserWindow) {
+        windows.removeAll { $0 === window }
+        profile.flush()
+        reportProfileProblem()
+    }
+
+    /// The most important problem among the profile's stores: read-only states first.
+    var profileProblem: StoreFailure? {
+        let failures = [
+            profile.settings.failure, profile.bookmarks.failure, profile.favorites.failure,
+            windowSession.failure,
+            profile.history.failure,
+        ]
+        let order: [StoreFailure] = [.locked, .newerVersion, .write, .corrupt]
+        return order.first { failures.contains($0) }
+    }
+
+    /// A notice at launch must not hide a later save failure.
+    private func reportProfileProblem(_ failure: StoreFailure? = nil) {
+        guard let problem = failure ?? profileProblem,
+            let window = (windows.first { $0.window?.isMainWindow == true } ?? windows.last)?.window,
+            reportedProfileProblems.insert(problem).inserted
+        else { return }
+        onProfileProblem(problem, window)
+    }
+
+    nonisolated static func profileProblemText(_ problem: StoreFailure) -> (title: String, detail: String) {
+        switch problem {
+        case .locked:
+            (
+                "Some profile data is read-only",
+                "Browser couldn’t get exclusive access. Changes to the affected data will be lost when you quit."
+            )
+        case .newerVersion:
+            (
+                "This profile was saved by a newer Browser",
+                "Bookmarks and settings are shown, and changes made here are not saved."
+            )
+        case .write:
+            (
+                "The profile could not be saved",
+                "Changes are kept until you quit, and saving is tried again at the next change."
+            )
+        case .corrupt:
+            (
+                "Part of the profile could not be read",
+                "The unreadable file was set aside, and a backup or the defaults were loaded instead."
+            )
+        }
+    }
+
+    /// A sheet on the window, which leaves the window and the application running.
+    private static func showProfileProblem(_ problem: StoreFailure, in window: NSWindow) {
+        let text = profileProblemText(problem)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = text.title
+        alert.informativeText = text.detail
+        alert.beginSheetModal(for: window)
+    }
+
+    private func makeWindow() -> BrowserWindow {
+        let window = BrowserWindow(browser: self, session: session, profile: profile)
+        tabTransfer.connect(window)
+        windows.append(window)
+        return window
+    }
+
+    /// - Parameter frame: Where a restored or torn-off window goes. Nil places a new window by the
+    ///   last one.
+    private func show(_ controller: BrowserWindow, frame: NSRect? = nil) {
+        guard let window = controller.window else { return }
+        if let frame {
+            window.setFrame(frame, display: false)
+        } else if let anchor = windows.last(where: { $0 !== controller })?.window {
+            window.setFrameTopLeftPoint(NSPoint(x: anchor.frame.minX + 24, y: anchor.frame.maxY - 24))
+        } else {
+            window.center()
+        }
+        window.makeKeyAndOrderFront(nil)
+        reportProfileProblem()
+    }
+}

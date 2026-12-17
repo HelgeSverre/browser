@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Browser window</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+input::placeholder{color:inherit;opacity:1}
+</style>
+</helmet>
+<div style="width: 100%; height: 100vh; min-height: 600px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; background: {{t.window}}; color: {{t.text}}; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.3">
+
+<div style="height: 40px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 10px 0 14px">
+<div aria-hidden="true" style="display: flex; gap: 8px; margin-right: 8px; flex: none">
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #FF5F57"></span>
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #FEBC2E"></span>
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #28C840"></span>
+</div>
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="4">
+<div style="display: flex; align-items: center; gap: 2px; min-width: 0; flex: {{g.flex}}; border-bottom: {{g.border}}">
+<sc-if value="{{g.hasChip}}" hint-placeholder-val="{{true}}">
+<button style="all: unset; box-sizing: border-box; flex: none; height: 22px; padding: 0 8px; margin-right: 2px; border-radius: 6px; font-size: 11.5px; font-weight: 600; cursor: pointer; background: {{g.chipBg}}; color: {{g.chipFg}}">{{g.label}}</button>
+</sc-if>
+<sc-for list="{{g.tabs}}" as="tab" hint-placeholder-count="2">
+<div style="flex: 0 1 184px; min-width: 0; height: 28px; margin: 2px 0; box-sizing: border-box; display: flex; align-items: center; gap: 4px; padding: 0 6px 0 8px; border-radius: 7px; background: {{tab.bg}}; color: {{tab.fg}}; box-shadow: {{tab.ring}}">
+<button style="all: unset; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer">
+<span aria-hidden="true" style="flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: #FFFFFF; background: {{tab.fav}}">{{tab.letter}}</span>
+<span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{tab.title}}</span>
+</button>
+<sc-if value="{{tab.active}}" hint-placeholder-val="{{false}}">
+<button aria-label="Close tab" style="all: unset; flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+</sc-if>
+</div>
+</sc-for>
+</div>
+</sc-for>
+<button aria-label="New tab" style="all: unset; flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{t.text2}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+<div style="flex: 1"></div>
+<button aria-label="Search tabs" style="all: unset; flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{t.text2}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+</div>
+
+<div style="height: 44px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px">
+<sc-for list="{{nav}}" as="b" hint-placeholder-count="3">
+<button aria-label="{{b.label}}" style="all: unset; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{b.fg}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{b.d}}"></path></svg></button>
+</sc-for>
+<label style="flex: 1; min-width: 0; height: 32px; box-sizing: border-box; margin: 0 6px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; border-radius: 9px; background: {{t.field}}; box-shadow: inset 0 0 0 1px {{t.border}}; color: {{t.text3}}">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg>
+<input aria-label="Address" placeholder="{{addr}}" style="all: unset; flex: 1; min-width: 0; font-size: 13px; color: {{t.text3}}">
+<button aria-label="Bookmark this page" style="all: unset; flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; cursor: pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l2.5 5.2 5.7.8-4.1 4 1 5.6L12 17l-5.1 2.6 1-5.6-4.1-4 5.7-.8z"></path></svg></button>
+</label>
+<sc-for list="{{actions}}" as="b" hint-placeholder-count="3">
+<button aria-label="{{b.label}}" style="all: unset; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; background: {{b.bg}}; color: {{b.fg}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{{b.sw}}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{b.d}}"></path></svg></button>
+</sc-for>
+</div>
+
+<sc-if value="{{showTop}}" hint-placeholder-val="{{true}}">
+<div style="height: 32px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 10px 4px; font-size: 12px; color: {{t.text2}}">
+<sc-for list="{{marks}}" as="m" hint-placeholder-count="8">
+<button style="all: unset; display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; background: {{m.bg}}; color: {{m.fg}}">
+<sc-if value="{{m.folder}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"></path></svg></sc-if>
+<sc-if value="{{m.link}}" hint-placeholder-val="{{true}}"><span aria-hidden="true" style="width: 14px; height: 14px; border-radius: 4px; display: grid; place-items: center; font-size: 9px; font-weight: 700; color: #FFFFFF; background: {{m.fav}}">{{m.letter}}</span></sc-if>
+<span>{{m.label}}</span>
+</button>
+</sc-for>
+<sc-if value="{{empty}}" hint-placeholder-val="{{false}}"><span style="padding: 0 8px">No bookmarks yet. Press ⌘D to save this page.</span><button style="all: unset; height: 24px; padding: 0 8px; border-radius: 6px; cursor: pointer; text-decoration: underline; color: {{t.text}}">Import bookmarks</button></sc-if>
+<div style="flex: 1"></div>
+<sc-if value="{{filled}}" hint-placeholder-val="{{true}}"><button style="all: unset; display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; cursor: pointer; white-space: nowrap"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"></path></svg><span>Other bookmarks</span></button></sc-if>
+</div>
+</sc-if>
+
+<div style="position: relative; flex: 1; min-height: 0; display: flex; border-top: 1px solid {{t.border}}">
+<sc-if value="{{showPop}}" hint-placeholder-val="{{false}}">
+<div role="menu" aria-label="Standards" style="position: absolute; z-index: 1; left: 10px; top: {{popTop}}; bottom: {{popBottom}}; width: 248px; box-sizing: border-box; display: flex; flex-direction: column; padding: 6px; border-radius: 10px; background: {{t.raised}}; box-shadow: {{t.pop}}">
+<sc-for list="{{pop}}" as="p" hint-placeholder-count="7">
+<sc-if value="{{p.sep}}" hint-placeholder-val="{{false}}"><div style="height: 1px; margin: 4px 10px; background: {{p.rule}}"></div></sc-if>
+<sc-if value="{{p.item}}" hint-placeholder-val="{{true}}">
+<button style="all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 6px; cursor: pointer; background: {{p.bg}}; color: {{p.fg}}">
+<sc-if value="{{p.link}}" hint-placeholder-val="{{true}}"><span aria-hidden="true" style="flex: none; width: 15px; height: 15px; border-radius: 4px; display: grid; place-items: center; font-size: 9px; font-weight: 700; color: #FFFFFF; background: {{p.fav}}">{{p.letter}}</span></sc-if>
+<sc-if value="{{p.folder}}" hint-placeholder-val="{{false}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"></path></svg></sc-if>
+<span style="flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{p.label}}</span>
+<sc-if value="{{p.folder}}" hint-placeholder-val="{{false}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></sc-if>
+</button>
+</sc-if>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{showSide}}" hint-placeholder-val="{{false}}">
+<aside style="width: 236px; flex: none; box-sizing: border-box; padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; border-right: 1px solid {{t.border}}; color: {{t.text2}}">
+<div style="display: flex; align-items: center; justify-content: space-between; padding: 0 8px 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{t.text3}}">Bookmarks</h2>
+<button aria-label="Add folder" style="all: unset; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; cursor: pointer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+</div>
+<sc-for list="{{tree}}" as="r" hint-placeholder-count="9">
+<button style="all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 28px; padding-right: 8px; padding-left: {{r.pad}}; border-radius: 6px; cursor: pointer; font-size: 12.5px; background: {{r.bg}}; color: {{r.fg}}">
+<sc-if value="{{r.open}}" hint-placeholder-val="{{false}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></sc-if>
+<sc-if value="{{r.closed}}" hint-placeholder-val="{{false}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></sc-if>
+<sc-if value="{{r.folder}}" hint-placeholder-val="{{false}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"></path></svg></sc-if>
+<sc-if value="{{r.link}}" hint-placeholder-val="{{true}}"><span aria-hidden="true" style="width: 15px; height: 15px; border-radius: 4px; display: grid; place-items: center; font-size: 9px; font-weight: 700; color: #FFFFFF; background: {{r.fav}}">{{r.letter}}</span></sc-if>
+<span style="flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{r.label}}</span>
+</button>
+</sc-for>
+<sc-if value="{{empty}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 8px; font-size: 12.5px">
+<span>No bookmarks yet. Press ⌘D to save this page, or drag a tab here.</span>
+<button style="all: unset; height: 28px; padding: 0 12px; border-radius: 7px; font-weight: 500; cursor: pointer; background: {{t.surface}}; color: {{t.text}}; box-shadow: inset 0 0 0 1px {{t.border}}">Import bookmarks</button>
+</div>
+</sc-if>
+</aside>
+</sc-if>
+
+<main style="flex: 1; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 36px; padding: 72px 24px 24px; overflow: hidden; background: {{t.page}}">
+<h1 style="margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -0.01em">Start page</h1>
+<label style="width: 100%; max-width: 560px; height: 44px; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-radius: 12px; background: {{t.tile}}; box-shadow: inset 0 0 0 1px {{t.border}}; color: {{t.text3}}">
+<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg>
+<input aria-label="Search the web" placeholder="Search the web" style="all: unset; flex: 1; min-width: 0; font-size: 14px; color: {{t.text3}}">
+<span style="font-size: 11.5px; padding: 2px 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px {{t.border}}">⌘L</span>
+</label>
+<section style="width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 12px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{t.text3}}">Favorites</h2>
+<sc-if value="{{filled}}" hint-placeholder-val="{{true}}">
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px">
+<sc-for list="{{favs}}" as="f" hint-placeholder-count="8">
+<button style="all: unset; box-sizing: border-box; height: 84px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border-radius: 12px; cursor: pointer; font-size: 12px; background: {{f.bg}}; color: {{f.fg}}">
+<span aria-hidden="true" style="width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; font-size: 15px; font-weight: 700; color: #FFFFFF; background: {{f.fav}}">{{f.letter}}</span>
+<span>{{f.label}}</span>
+</button>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{empty}}" hint-placeholder-val="{{false}}">
+<div style="box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 24px; border-radius: 12px; text-align: center; border: 1px dashed {{t.border}}">
+<span style="font-size: 14px; font-weight: 600">No favorites yet</span>
+<span style="max-width: 340px; font-size: 12.5px; color: {{t.text2}}">Pages you open often show up here. To pin one yourself, use the star in the address field.</span>
+<button style="all: unset; margin-top: 8px; height: 32px; padding: 0 14px; border-radius: 8px; font-weight: 500; cursor: pointer; background: {{t.surface}}; box-shadow: inset 0 0 0 1px {{t.border}}">Import bookmarks</button>
+</div>
+</sc-if>
+</section>
+<sc-if value="{{filled}}" hint-placeholder-val="{{true}}">
+<section style="width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: 12px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{t.text3}}">Tab groups</h2>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px">
+<sc-for list="{{cards}}" as="c" hint-placeholder-count="3">
+<button style="all: unset; box-sizing: border-box; height: 56px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-radius: 12px; cursor: pointer; background: {{c.bg}}; color: {{c.fg}}">
+<span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 3px; background: {{c.dot}}"></span>
+<span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13px; font-weight: 600">{{c.label}}</span><span style="font-size: 11.5px; color: {{c.sub}}">{{c.count}}</span></span>
+</button>
+</sc-for>
+</div>
+</section>
+</sc-if>
+</main>
+</div>
+
+<sc-if value="{{showBottom}}" hint-placeholder-val="{{false}}">
+<div style="height: 34px; flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 2px; padding: 0 10px; font-size: 12px; border-top: 1px solid {{t.border}}; color: {{t.text2}}">
+<sc-for list="{{marks}}" as="m" hint-placeholder-count="8">
+<button style="all: unset; display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; background: {{m.bg}}; color: {{m.fg}}">
+<sc-if value="{{m.folder}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"></path></svg></sc-if>
+<sc-if value="{{m.link}}" hint-placeholder-val="{{true}}"><span aria-hidden="true" style="width: 14px; height: 14px; border-radius: 4px; display: grid; place-items: center; font-size: 9px; font-weight: 700; color: #FFFFFF; background: {{m.fav}}">{{m.letter}}</span></sc-if>
+<span>{{m.label}}</span>
+</button>
+</sc-for>
+<sc-if value="{{empty}}" hint-placeholder-val="{{false}}"><span style="padding: 0 8px">No bookmarks yet. Press ⌘D to save this page.</span><button style="all: unset; height: 24px; padding: 0 8px; border-radius: 6px; cursor: pointer; text-decoration: underline; color: {{t.text}}">Import bookmarks</button></sc-if>
+<div style="flex: 1"></div>
+<sc-if value="{{filled}}" hint-placeholder-val="{{true}}"><button style="all: unset; display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; cursor: pointer; white-space: nowrap"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"></path></svg><span>Other bookmarks</span></button></sc-if>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"bookmarks":{"editor":"enum","options":["top","side","bottom","hidden"],"default":"top"},"folder":{"editor":"enum","options":["closed","open"],"default":"closed"},"start":{"editor":"enum","options":["filled","empty"],"default":"filled"},"activeTab":{"editor":"enum","options":["start","grouped"],"default":"start"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  tokens(theme) {
+    return theme === 'light'
+      ? { window: '#E8E9EC', surface: '#FFFFFF', field: '#FBFBFC', border: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', accent: '#3457D5', page: '#FFFFFF', tile: '#F3F4F6', hover: '#DCDEE3', raised: '#FFFFFF', pop: '0 0 0 1px #CFD2D8, 0 12px 32px rgba(20, 22, 28, 0.16)' }
+      : { window: '#18191C', surface: '#2B2D33', field: '#0F1012', border: '#34373E', text: '#ECEDEF', text2: '#B1B5BD', text3: '#8E939D', accent: '#7C9CFF', page: '#111214', tile: '#1C1D21', hover: '#26282D', raised: '#2B2D33', pop: '0 0 0 1px #3D4048, 0 12px 32px rgba(0, 0, 0, 0.45)' };
+  }
+  groupColors(theme) {
+    return theme === 'light'
+      ? { blue: ['#2F5FD0', '#1B3A85'], orange: ['#B4530A', '#6E3104'], green: ['#1F7A46', '#0F4A29'] }
+      : { blue: ['#8AB4FF', '#A9C8FF'], orange: ['#F2A65A', '#F5BB80'], green: ['#7DD3A0', '#9BE0B8'] };
+  }
+  renderVals() {
+    const theme = this.props.theme === 'light' ? 'light' : 'dark';
+    const pos = this.props.bookmarks ?? 'top';
+    const t = this.tokens(theme);
+    const gc = this.groupColors(theme);
+    const empty = this.props.start === 'empty';
+    const folderOpen = this.props.folder === 'open' && !empty;
+    const fav = ['#2F5FD0', '#B4530A', '#1F7A46', '#7445C7', '#B93A7A', '#0F7480'];
+    const act = this.props.activeTab === 'grouped' && !empty ? 'Fetch standard' : 'Start page';
+    const tab = (title, i, _first, active = title === act) => ({
+      title, letter: title[0], fav: fav[i % fav.length], active: !!active,
+      bg: active ? t.surface : 'transparent', fg: active ? t.text : t.text2,
+      ring: active ? 'inset 0 0 0 1px ' + t.border : 'none',
+    });
+    const group = (label, color, tabs) => {
+      const hue = color ? gc[color][0] : '';
+      return {
+        hasChip: !!label, label, tabs, flex: tabs.length ? '0 1 auto' : '0 0 auto',
+        chipBg: color ? hue + '2E' : 'transparent', chipFg: color ? gc[color][1] : t.text,
+        border: '2px solid ' + (color ? hue + '8C' : 'transparent'),
+      };
+    };
+    const mark = (label, i, folder, hot) => ({
+      label, letter: label[0], fav: fav[i % fav.length], folder: !!folder, link: !folder,
+      bg: hot ? t.hover : 'transparent', fg: hot ? t.text : t.text2,
+    });
+    const popItem = (label, i, kind, hot) => ({
+      item: true, sep: false, label, letter: label[0], fav: fav[i % fav.length],
+      link: kind === 'link', folder: kind === 'folder',
+      bg: hot ? t.hover : 'transparent', fg: t.text,
+    });
+    const popSep = () => ({ sep: true, item: false, rule: t.border });
+    const row = (label, i, kind, depth, selected) => ({
+      label, letter: label[0], fav: fav[i % fav.length],
+      folder: kind !== 'link', link: kind === 'link', open: kind === 'open', closed: kind === 'closed',
+      pad: (kind === 'link' ? 28 : 8) + depth * 20 + 'px',
+      bg: selected ? t.hover : 'transparent', fg: selected ? t.text : t.text2,
+    });
+    const sidebarOn = pos === 'side';
+    return {
+      t,
+      showTop: pos === 'top', showSide: sidebarOn, showBottom: pos === 'bottom',
+      empty, filled: !empty,
+      addr: act === 'Start page' ? 'Search or enter address' : 'example.org/fetch',
+      showPop: folderOpen && (pos === 'top' || pos === 'bottom'),
+      popTop: pos === 'top' ? '2px' : 'auto', popBottom: pos === 'bottom' ? '6px' : 'auto',
+      pop: [
+        popItem('Grid layout', 0, 'link'), popItem('Fetch standard', 1, 'link', true), popItem('Test results', 2, 'link'),
+        popSep(), popItem('Drafts', 0, 'folder'), popSep(), popItem('Open all in a tab group', 0, 'action'),
+      ],
+      groups: empty ? [group('', null, [tab('Start page', 3, true)])] : [
+        group('', null, [tab('Start page', 3, true)]),
+        group('Layout', 'blue', [tab('Grid layout draft', 0), tab('Flexbox notes', 5)]),
+        group('Specs', 'orange', [tab('Fetch standard', 1), tab('Test results', 2)]),
+        group('Reading  4', 'green', []),
+        group('', null, [tab('Release notes', 4)]),
+      ],
+      nav: [
+        { label: 'Back', d: 'M15 5l-7 7 7 7', fg: t.text2 },
+        { label: 'Forward', d: 'M9 5l7 7-7 7', fg: t.border },
+        { label: 'Reload', d: 'M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5', fg: t.text2 },
+      ],
+      actions: [
+        { label: 'Downloads', d: 'M12 4v11M7 11l5 5 5-5M5 20h14', sw: 1.75, bg: 'transparent', fg: t.text2 },
+        { label: 'Bookmarks panel', d: 'M4 5h16v14H4zM9 5v14', sw: 1.75, bg: sidebarOn ? t.hover : 'transparent', fg: sidebarOn ? t.text : t.text2 },
+        { label: 'Menu', d: 'M5 12h.01M12 12h.01M19 12h.01', sw: 3, bg: 'transparent', fg: t.text2 },
+      ],
+      marks: empty ? [] : [
+        mark('Standards', 0, true, folderOpen), mark('Reference', 0, true),
+        mark('Grid layout', 0), mark('Fetch standard', 1), mark('Test results', 2),
+        mark('Docs', 3), mark('Mail', 4), mark('Calendar', 5),
+      ],
+      tree: empty ? [] : [
+        row('Standards', 0, 'open', 0), row('Grid layout', 0, 'link', 1), row('Fetch standard', 1, 'link', 1, true), row('Test results', 2, 'link', 1),
+        row('Reference', 0, 'closed', 0), row('Reading list', 0, 'closed', 0),
+        row('Docs', 3, 'link', 0), row('Mail', 4, 'link', 0), row('Calendar', 5, 'link', 0),
+      ],
+      favs: ['Docs', 'Mail', 'Calendar', 'Code', 'Standards', 'News', 'Maps', 'Music'].map((label, i) => ({
+        label, letter: label[0], fav: fav[i % fav.length], bg: t.tile, fg: t.text2,
+      })),
+      cards: [['Layout', 'blue', '2 tabs'], ['Specs', 'orange', '2 tabs'], ['Reading', 'green', '4 tabs']].map((c) => ({
+        label: c[0], dot: gc[c[1]][0], count: c[2], bg: t.tile, fg: t.text, sub: t.text3,
+      })),
+    };
+  }
+}
+</script>
+</body>
+</html>

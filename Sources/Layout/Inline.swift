@@ -454,7 +454,7 @@ private struct InlineLineAccumulator {
     private let floats: Engine.FloatContext?
     private var left = 0.0
     private var width: Double
-    let prefersEvenEnding: Bool
+    private let trailingLineLimit: Int
     var items: [InlineItem] = []
     private var pending: [InlineLine] = []
     private var separator = TextSource.Separator.block
@@ -469,10 +469,15 @@ private struct InlineLineAccumulator {
         self.cursor = y
         self.width = width
         self.floats = floats
-        prefersEvenEnding =
-            floats == nil
-            && ["pretty", "avoid-short-last-line"].contains(container["text-wrap-style"].lowercased())
-            && engine.whitespaceMode(of: container).wraps
+        if floats == nil, engine.whitespaceMode(of: container).wraps {
+            switch container["text-wrap-style"].lowercased() {
+            case "pretty": trailingLineLimit = 4
+            case "avoid-short-last-line": trailingLineLimit = 3
+            default: trailingLineLimit = 0
+            }
+        } else {
+            trailingLineLimit = 0
+        }
         updateSpan()
     }
 
@@ -554,11 +559,11 @@ private struct InlineLineAccumulator {
         defer { separator = reason == .soft ? next : .block }
         // CSS Text §4.1.2 removes collapsible line-end spaces before alignment.
         discardTrailingCollapsedSpace()
-        if reason == .soft && prefersEvenEnding {
+        if reason == .soft && trailingLineLimit > 0 {
             pending.append(InlineLine(items: items, width: used, separator: separator))
             items = []
             used = 0
-            if pending.count > 2 {
+            if pending.count == trailingLineLimit {
                 paint(pending.removeFirst())
             }
         } else if !pending.isEmpty {
@@ -595,8 +600,6 @@ private struct InlineLineAccumulator {
     }
 
     private mutating func improveEnding() {
-        // CSS Text leaves the break choice to the user agent. Repair a short
-        // final word, then rebalance the preceding pair only if it helps.
         let final = pending.count - 1
         let minimum = width / 3
         guard final > 0, pending[final].width < minimum, pending[final].items.count == 1,
@@ -604,7 +607,14 @@ private struct InlineLineAccumulator {
             engine.whitespaceMode(of: box).collapses
         else { return }
 
-        for index in stride(from: final, through: 1, by: -1) {
+        if trailingLineLimit == 4, let lines = rebalancedEnding(in: box) {
+            pending = lines
+            return
+        }
+
+        // Keep the local orphan repair for avoid-short-last-line and for
+        // endings that cannot be scored as a single homogeneous text run.
+        for index in stride(from: final, through: max(1, final - 1), by: -1) {
             let source = pending[index - 1]
             let destination = pending[index]
             guard source.items.count >= 3,
@@ -635,6 +645,90 @@ private struct InlineLineAccumulator {
             pending[index].items.insert(contentsOf: [word, space], at: 0)
             pending[index].width = after
         }
+    }
+
+    private func rebalancedEnding(in box: Box) -> [InlineLine]? {
+        // Leave room for the natural short final line. Among the ways to
+        // remove the orphan, squared unused width penalizes short earlier
+        // lines more than several slightly ragged lines.
+        let lineCount = pending.count
+        let wordCount = pending.reduce(0) { $0 + ($1.items.count + 1) / 2 }
+        // The search compares pairs of break opportunities. Bound its cost
+        // even when very small text fits many words on each line.
+        guard wordCount > lineCount, wordCount <= 128 else { return nil }
+
+        var text: [InlineItem] = []
+        for (index, line) in pending.enumerated() {
+            guard !line.items.count.isMultiple(of: 2),
+                line.items.enumerated().allSatisfy({ offset, item in
+                    item.box === box && item.text != nil && item.isSpace == !offset.isMultiple(of: 2)
+                })
+            else { return nil }
+            if index > 0 {
+                guard line.separator == .space, let left = text.last?.text?.text.last,
+                    let right = line.items.first?.text?.text.first
+                else { return nil }
+                let spacing = engine.spaceSpacing(in: box, left: left, right: right)
+                text.append(
+                    .text(
+                        " ",
+                        box: box,
+                        breakBefore: true,
+                        context: line.items.first?.context,
+                        spacing: spacing
+                    )
+                )
+            }
+            text.append(contentsOf: line.items)
+        }
+
+        var advances = [0.0]
+        for item in text { advances.append(advances[advances.count - 1] + measure(item)) }
+        // Word indices map to an alternating word-space stream. The width
+        // ends before the break's separator, which is not painted.
+        func usedWidth(from start: Int, to end: Int) -> Double {
+            advances[2 * end - 1] - advances[2 * start]
+        }
+
+        typealias Break = (cost: Double, start: Int)
+        let unreachable: Break = (.infinity, 0)
+        var breaks = Array(
+            repeating: Array(repeating: unreachable, count: wordCount + 1),
+            count: lineCount + 1
+        )
+        breaks[0][0] = (0, 0)
+        for line in 1...lineCount {
+            let isLast = line == lineCount
+            let earliestEnd = isLast ? wordCount : line
+            let latestEnd = wordCount - (lineCount - line)
+            for end in earliestEnd...latestEnd {
+                // Require two words on the new final line and at least one
+                // per earlier line. Keep exactly the greedy line count.
+                let latestStart = end - (isLast ? 2 : 1)
+                for start in ((line - 1)...latestStart).reversed() {
+                    let remaining = width - usedWidth(from: start, to: end)
+                    guard remaining >= 0 else { continue }
+                    let cost = breaks[line - 1][start].cost + (isLast ? 0 : remaining * remaining)
+                    if cost < breaks[line][end].cost { breaks[line][end] = (cost, start) }
+                }
+            }
+        }
+        guard breaks[lineCount][wordCount].cost.isFinite else { return nil }
+
+        var result: [InlineLine] = []
+        var end = wordCount
+        for line in (1...lineCount).reversed() {
+            let start = breaks[line][end].start
+            result.append(
+                InlineLine(
+                    items: Array(text[(2 * start)..<(2 * end - 1)]),
+                    width: usedWidth(from: start, to: end),
+                    separator: pending[line - 1].separator
+                )
+            )
+            end = start
+        }
+        return result.reversed()
     }
 
     private mutating func paint(_ line: InlineLine) {

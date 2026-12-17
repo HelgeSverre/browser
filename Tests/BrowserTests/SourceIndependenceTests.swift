@@ -47,8 +47,102 @@ struct SourceIndependenceTests {
         }
     }
 
+    @Test func shellModulesStayOutOfTheEngine() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sources = root.appending(path: "Sources")
+        let targets = try FileManager.default.contentsOfDirectory(atPath: sources.path)
+            .filter { !$0.hasPrefix(".") }
+        for directory in ["Sources", "Tests"] {
+            let base = root.appending(path: directory)
+            for path in try FileManager.default.subpathsOfDirectory(atPath: base.path).sorted()
+            where path.hasSuffix(".swift") {
+                let source = try String(contentsOf: base.appending(path: path), encoding: .utf8)
+                let owner = directory + "/" + (path.split(separator: "/").first.map(String.init) ?? "")
+                for module in ImportRules.violations(
+                    in: owner,
+                    imports: imports(in: source),
+                    targets: targets
+                ) {
+                    Issue.record("\(directory)/\(path) must not import \(module).")
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [
+        ("Sources/Layout", ["Interface"], ["Interface"]),
+        ("Sources/Web", ["Foundation", "Profile", "SwiftUI"], ["Profile", "SwiftUI"]),
+        ("Sources/Browser", ["AppKit", "Interface", "Workspace", "Profile", "Web"], []),
+        ("Sources/Gallery", ["Interface", "Workspace"], ["Workspace"]),
+        ("Sources/Interface", ["AppKit", "QuartzCore", "Graphics"], ["Graphics"]),
+        ("Sources/Workspace", ["Foundation", "AppKit"], ["AppKit"]),
+        ("Sources/Profile", ["Foundation", "Workspace"], ["Workspace"]),
+        ("Tests/ProfileTests", ["Testing", "Profile"], []),
+        ("Tests/WebTests", ["Testing", "Web", "Workspace"], ["Workspace"]),
+        ("Tests/BrowserTests", ["Browser", "Interface", "Profile"], []),
+    ])
+    func importRulesKeepEachLayerInItsPlace(owner: String, imports: [String], rejected: [String]) {
+        let targets = [
+            "Browser", "Gallery", "Graphics", "Interface", "Layout", "Profile", "Web", "Workspace",
+        ]
+        #expect(ImportRules.violations(in: owner, imports: imports, targets: targets) == rejected)
+    }
+
+    @Test func importsAreReadFromEveryDeclarationForm() {
+        let source = """
+            import Foundation
+            @testable import Browser
+            public import struct Interface.Theme
+            // import Profile
+            let text = "import Workspace"
+            """
+        #expect(imports(in: source) == ["Foundation", "Browser", "Interface"])
+    }
+
+    private func imports(in source: String) -> [String] {
+        source.split(whereSeparator: \.isNewline).compactMap { line in
+            var words = line.split(separator: " ")[...]
+            while let first = words.first,
+                first.hasPrefix("@") || ["public", "internal", "private"].contains(first)
+            {
+                words = words.dropFirst()
+            }
+            guard words.first == "import" else { return nil }
+            words = words.dropFirst()
+            if let kind = words.first,
+                ["struct", "class", "enum", "protocol", "func", "typealias", "var", "let"].contains(kind)
+            {
+                words = words.dropFirst()
+            }
+            return words.first.map { String($0.split(separator: ".")[0]) }
+        }
+    }
+
     private func matches(in text: String, markers: [String]) -> [String] {
         let normalized = text.lowercased()
         return markers.filter { normalized.contains($0) }
+    }
+}
+
+/// The shell (window chrome, interface kit, tab and profile models) may use the engine, never the reverse.
+enum ImportRules {
+    static let shell: Set<String> = ["Interface", "Workspace", "Profile"]
+
+    /// Returns the imports of a file under `owner` (such as "Sources/Layout") that its layer may not use.
+    static func violations(in owner: String, imports: [String], targets: [String]) -> [String] {
+        let package = Set(targets)
+        return imports.filter { module in
+            switch owner {
+            case "Sources/Browser", "Tests/BrowserTests": false
+            case "Sources/Gallery": package.contains(module) && module != "Interface"
+            case "Sources/Interface": package.contains(module)
+            case "Sources/Workspace", "Sources/Profile": package.contains(module) || module == "AppKit"
+            case "Tests/InterfaceTests": shell.contains(module) && module != "Interface"
+            case "Tests/WorkspaceTests": shell.contains(module) && module != "Workspace"
+            case "Tests/ProfileTests": shell.contains(module) && module != "Profile"
+            default: shell.contains(module) || module == "SwiftUI"
+            }
+        }
     }
 }

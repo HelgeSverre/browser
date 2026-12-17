@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Controls</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+input::placeholder{color:inherit;opacity:1}
+</style>
+</helmet>
+<div style="width: 1360px; height: 560px; box-sizing: border-box; display: flex; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.3">
+<sc-for list="{{themes}}" as="th" hint-placeholder-count="2">
+<section style="flex: 1; min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 22px; padding: 28px; background: {{th.window}}; color: {{th.text}}">
+<h1 style="margin: 0; font-size: 15px; font-weight: 600">{{th.name}}</h1>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Buttons: primary, secondary, quiet, destructive, disabled</h2>
+<div style="display: flex; align-items: center; gap: 10px">
+<sc-for list="{{th.buttons}}" as="b" hint-placeholder-count="5">
+<button style="all: unset; box-sizing: border-box; height: 32px; padding: 0 14px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; background: {{b.bg}}; color: {{b.fg}}; box-shadow: {{b.ring}}">{{b.label}}</button>
+</sc-for>
+</div>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Toolbar buttons: rest, hover, on, disabled</h2>
+<div style="display: flex; align-items: center; gap: 8px">
+<sc-for list="{{th.icons}}" as="b" hint-placeholder-count="4">
+<button aria-label="{{b.label}}" style="all: unset; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; background: {{b.bg}}; color: {{b.fg}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4zM9 5v14"></path></svg></button>
+</sc-for>
+<span style="margin-left: 12px; padding: 4px 8px; border-radius: 6px; font-size: 11.5px; background: {{th.raised}}; box-shadow: {{th.pop}}">Reload &nbsp;⌘R</span>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Segmented control</h2>
+<div style="align-self: flex-start; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: {{th.field}}; box-shadow: inset 0 0 0 1px {{th.border}}">
+<button style="all: unset; height: 26px; padding: 0 14px; border-radius: 6px; cursor: pointer; color: {{th.text2}}">Light</button>
+<button aria-pressed="true" style="all: unset; height: 26px; padding: 0 14px; border-radius: 6px; cursor: pointer; font-weight: 500; background: {{th.surface}}; box-shadow: inset 0 0 0 1px {{th.border}}">Dark</button>
+<button style="all: unset; height: 26px; padding: 0 14px; border-radius: 6px; cursor: pointer; color: {{th.text2}}">Match system</button>
+</div>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Text fields: rest, focused, invalid</h2>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start">
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: {{th.text2}}">Home page
+<input placeholder="Start page" style="all: unset; box-sizing: border-box; height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; background: {{th.field}}; color: {{th.text3}}; box-shadow: inset 0 0 0 1px {{th.border}}">
+</label>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: {{th.text2}}">Search engine address
+<input placeholder="search.example/?q=%s" style="all: unset; box-sizing: border-box; height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; background: {{th.field}}; color: {{th.text}}; box-shadow: {{th.focus}}">
+</label>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: {{th.text2}}">Download folder
+<input placeholder="/Volumes/Missing" style="all: unset; box-sizing: border-box; height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; background: {{th.field}}; color: {{th.text}}; box-shadow: inset 0 0 0 1px {{th.danger}}">
+<span style="color: {{th.danger}}">This folder does not exist.</span>
+</label>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{th.text3}}">Switch, checkbox, radio, slider</h2>
+<div style="display: flex; align-items: center; gap: 14px">
+<button role="switch" aria-checked="true" aria-label="Switch, on" style="all: unset; width: 36px; height: 22px; border-radius: 11px; display: flex; align-items: center; justify-content: flex-end; padding: 0 2px; box-sizing: border-box; cursor: pointer; background: {{th.accent}}"><span style="width: 18px; height: 18px; border-radius: 50%; background: {{th.onAccent}}"></span></button>
+<button role="switch" aria-checked="false" aria-label="Switch, off" style="all: unset; width: 36px; height: 22px; border-radius: 11px; display: flex; align-items: center; padding: 0 2px; box-sizing: border-box; cursor: pointer; background: {{th.track}}"><span style="width: 18px; height: 18px; border-radius: 50%; background: #FFFFFF"></span></button>
+<span aria-hidden="true" style="width: 1px; height: 20px; background: {{th.border}}"></span>
+<button role="checkbox" aria-checked="true" aria-label="Checkbox, checked" style="all: unset; width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; cursor: pointer; background: {{th.accent}}; color: {{th.onAccent}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg></button>
+<button role="checkbox" aria-checked="false" aria-label="Checkbox, unchecked" style="all: unset; width: 18px; height: 18px; border-radius: 5px; box-sizing: border-box; cursor: pointer; background: {{th.field}}; box-shadow: inset 0 0 0 1.5px {{th.text3}}"></button>
+<span aria-hidden="true" style="width: 1px; height: 20px; background: {{th.border}}"></span>
+<button role="radio" aria-checked="true" aria-label="Radio, selected" style="all: unset; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; background: {{th.accent}}"><span style="width: 7px; height: 7px; border-radius: 50%; background: {{th.onAccent}}"></span></button>
+<button role="radio" aria-checked="false" aria-label="Radio, not selected" style="all: unset; width: 18px; height: 18px; border-radius: 50%; box-sizing: border-box; cursor: pointer; background: {{th.field}}; box-shadow: inset 0 0 0 1.5px {{th.text3}}"></button>
+<span aria-hidden="true" style="width: 1px; height: 20px; background: {{th.border}}"></span>
+<div role="img" aria-label="Slider at 60 percent" style="position: relative; width: 180px; height: 18px">
+<span style="position: absolute; left: 0; right: 0; top: 7px; height: 4px; border-radius: 2px; background: {{th.track}}"></span>
+<span style="position: absolute; left: 0; width: 60%; top: 7px; height: 4px; border-radius: 2px; background: {{th.accent}}"></span>
+<span style="position: absolute; left: calc(60% - 9px); top: 0; width: 18px; height: 18px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 0 0 1px {{th.text3}}"></span>
+</div>
+<span style="font-size: 12px; color: {{th.text2}}">Page zoom 110%</span>
+</div>
+</div>
+</section>
+</sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":560}}'>
+class Component extends DCLogic {
+  theme(name) {
+    const light = name === 'Light';
+    const t = light
+      ? { window: '#E8E9EC', surface: '#FFFFFF', raised: '#FFFFFF', field: '#FBFBFC', border: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', accent: '#3457D5', onAccent: '#FFFFFF', danger: '#B3261E', onDanger: '#FFFFFF', hover: '#DCDEE3', track: '#B4B8C1', off: '#9A9EA7', pop: '0 0 0 1px #CFD2D8, 0 6px 16px rgba(20, 22, 28, 0.14)', glow: 'rgba(52, 87, 213, 0.25)' }
+      : { window: '#18191C', surface: '#2B2D33', raised: '#2B2D33', field: '#0F1012', border: '#3D4048', text: '#ECEDEF', text2: '#B1B5BD', text3: '#8E939D', accent: '#7C9CFF', onAccent: '#0E1220', danger: '#FF8A80', onDanger: '#2A0B09', hover: '#26282D', track: '#4A4E57', off: '#5C606A', pop: '0 0 0 1px #3D4048, 0 6px 16px rgba(0, 0, 0, 0.4)', glow: 'rgba(124, 156, 255, 0.3)' };
+    const ring = 'inset 0 0 0 1px ' + t.border;
+    return Object.assign({ name, focus: 'inset 0 0 0 1px ' + t.accent + ', 0 0 0 3px ' + t.glow }, t, {
+      buttons: [
+        { label: 'Save changes', bg: t.accent, fg: t.onAccent, ring: 'none' },
+        { label: 'Import bookmarks', bg: t.surface, fg: t.text, ring },
+        { label: 'Cancel', bg: 'transparent', fg: t.text, ring: 'none' },
+        { label: 'Clear history', bg: t.danger, fg: t.onDanger, ring: 'none' },
+        { label: 'Unavailable', bg: t.surface, fg: t.off, ring },
+      ],
+      icons: [
+        { label: 'Bookmarks panel, rest', bg: 'transparent', fg: t.text2 },
+        { label: 'Bookmarks panel, hover', bg: t.hover, fg: t.text },
+        { label: 'Bookmarks panel, on', bg: t.hover, fg: t.accent },
+        { label: 'Bookmarks panel, disabled', bg: 'transparent', fg: t.off },
+      ],
+    });
+  }
+  renderVals() {
+    return { themes: [this.theme('Dark'), this.theme('Light')] };
+  }
+}
+</script>
+</body>
+</html>

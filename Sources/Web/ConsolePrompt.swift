@@ -3,6 +3,8 @@ import Foundation
 import JavaScript
 
 extension PageConsole {
+    package typealias Completion = JSContext.Completion
+
     package struct Handle: Hashable, Sendable {
         fileprivate let id = UUID()
     }
@@ -30,7 +32,7 @@ extension Page {
         scripts?.prompt.expand(handle)
     }
 
-    package func completeConsole(_ expression: String, in console: PageConsole) -> [String] {
+    package func completeConsole(_ expression: String, in console: PageConsole) -> [PageConsole.Completion] {
         guard let bridge = try? consoleBridge(for: console) else { return [] }
         return bridge.context.completions(for: expression)
     }
