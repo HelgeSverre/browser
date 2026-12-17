@@ -871,24 +871,50 @@ extension JSInterpreter {
         }
     }
 
-    /// Computes the value a compound assignment stores, or nil when a logical assignment short-circuits.
-    private func combine(
-        _ existing: JSValue,
-        _ operation: String,
-        _ expression: JSExpression,
-        in scope: JSScope
-    ) throws -> JSValue? {
-        switch operation {
-        case "&&=": return JSInterpreter.toBoolean(existing) ? try evaluate(expression, in: scope) : nil
-        case "||=": return JSInterpreter.toBoolean(existing) ? nil : try evaluate(expression, in: scope)
-        case "??=": return JSInterpreter.isNullish(existing) ? try evaluate(expression, in: scope) : nil
+    func assignmentReference(_ target: JSExpression, in scope: JSScope) throws -> JSReference {
+        switch target {
+        case .identifier(let name): return .binding(name, try lookup(name, in: scope))
+        case .member(let object, let key):
+            return .property(try evaluate(object, in: scope), try evaluate(key, in: scope))
+        case .privateMember(let object, let name):
+            return .privateProperty(try evaluate(object, in: scope), try privateName(name, in: scope))
+        case .superMember(let key):
+            return .superProperty(try superReference(key, in: scope))
         default:
-            return try applyBinary(
-                String(operation.dropLast()),
-                existing,
-                try evaluate(expression, in: scope)
-            )
+            // Only a call expression in sloppy code reaches this point.
+            _ = try evaluate(target, in: scope)
+            throw JSError.reference("invalid assignment target")
         }
+    }
+
+    enum AssignmentStep {
+        case shortCircuit(JSValue)
+        /// Only arithmetic and bitwise assignments combine the previous value with the right side.
+        case evaluate(previous: JSValue?)
+    }
+
+    func prepareAssignment(_ reference: inout JSReference, _ operation: String) throws -> AssignmentStep {
+        if operation == "=" { return .evaluate(previous: nil) }
+        let existing = try reference.read(using: self)
+        let assign: Bool
+        switch operation {
+        case "&&=": assign = JSInterpreter.toBoolean(existing)
+        case "||=": assign = !JSInterpreter.toBoolean(existing)
+        case "??=": assign = JSInterpreter.isNullish(existing)
+        default: return .evaluate(previous: existing)
+        }
+        return assign ? .evaluate(previous: nil) : .shortCircuit(existing)
+    }
+
+    func finishAssignment(
+        _ reference: JSReference,
+        _ operation: String,
+        previous: JSValue?,
+        right: JSValue
+    ) throws -> JSValue {
+        let value = try previous.map { try applyBinary(String(operation.dropLast()), $0, right) } ?? right
+        try reference.write(value, using: self)
+        return value
     }
 
     func evaluateAssignment(
@@ -897,60 +923,16 @@ extension JSInterpreter {
         _ expression: JSExpression,
         in scope: JSScope
     ) throws -> JSValue {
-        switch target {
-        case .identifier(let name):
-            let holder = try lookup(name, in: scope)
-            if operation == "=" {
-                let value = try evaluate(expression, in: scope)
-                try writeBinding(name, value, in: holder)
-                return value
-            }
-            guard let holder else { throw JSError.reference("'\(name)' is not defined") }
-            let existing = try readBinding(name, in: holder)
-            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
-            try writeBinding(name, value, in: holder)
-            return value
-        case .member(let object, let key):
-            let base = try evaluate(object, in: scope)
-            let keyValue = try evaluate(key, in: scope)
-            if operation == "=" {
-                let value = try evaluate(expression, in: scope)
-                try put(base, try propertyKey(keyValue, of: base), value)
-                return value
-            }
-            let name = try propertyKey(keyValue, of: base)
-            let existing = try getValue(base, name)
-            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
-            try put(base, name, value)
-            return value
-        case .privateMember(let object, let name):
-            let base = try evaluate(object, in: scope)
-            let key = try privateName(name, in: scope)
-            if operation == "=" {
-                let value = try evaluate(expression, in: scope)
-                try privateSet(base, key, value)
-                return value
-            }
-            let existing = try privateGet(base, key)
-            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
-            try privateSet(base, key, value)
-            return value
-        case .superMember(let key):
-            let reference = try superReference(key, in: scope)
-            if operation == "=" {
-                let value = try evaluate(expression, in: scope)
-                try putSuper(reference, try toPropertyKey(reference.key), value)
-                return value
-            }
-            let name = try toPropertyKey(reference.key)
-            let existing = try getSuper(reference, name)
-            guard let value = try combine(existing, operation, expression, in: scope) else { return existing }
-            try putSuper(reference, name, value)
-            return value
-        default:
-            // Only a call expression in sloppy code reaches this point.
-            _ = try evaluate(target, in: scope)
-            throw JSError.reference("invalid assignment target")
+        var reference = try assignmentReference(target, in: scope)
+        switch try prepareAssignment(&reference, operation) {
+        case .shortCircuit(let value): return value
+        case .evaluate(let previous):
+            return try finishAssignment(
+                reference,
+                operation,
+                previous: previous,
+                right: evaluate(expression, in: scope)
+            )
         }
     }
 

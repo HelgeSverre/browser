@@ -7,15 +7,10 @@ import Foundation
 /// chain like any other record. Continuations therefore refer to their frame `unowned`, and a
 /// script value that a continuation needs once it resumes waits in `held`, never in its captures.
 final class JSAsyncExecution: JSReferenceHolder {
-    private enum AssignmentReference {
-        case binding(String, JSScope?)
-        case property(JSValue, JSValue)
-    }
-
     /// A value that a pending continuation reads once it resumes.
     private enum Held {
         case value(JSValue?)
-        case reference(AssignmentReference)
+        case reference(JSReference)
         case iterator(JSIterationSource)
         case binding(JSDestructuring)
         case completion(JSCompletion)
@@ -93,10 +88,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                 graph.visit(value)
             case .completion(.returned(let value)), .thrown(let value, _):
                 graph.visit(value)
-            case .reference(.property(let base, let key)):
-                graph.visit(base)
-                graph.visit(key)
-            case .reference(.binding(_, let scope)): graph.visit(scope)
+            case .reference(let reference): reference.visitReferences(&graph)
             case .iterator(.values(let record)): graph.visit(record: record)
             case .iterator(.keys(let keys)): graph.visit(record: keys)
             case .binding(let binding): graph.visit(record: binding)
@@ -165,7 +157,7 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private func value(at depth: Int) -> JSValue { optionalValue(at: depth) ?? .undefined }
 
-    private func reference(at depth: Int) -> AssignmentReference {
+    private func reference(at depth: Int) -> JSReference {
         guard case .reference(let reference) = held[depth] else {
             preconditionFailure("the held entry is not a reference")
         }
@@ -1316,6 +1308,10 @@ final class JSAsyncExecution: JSReferenceHolder {
         _ expression: JSExpression,
         completion: @escaping (Result<(JSValue, JSValue), Error>) -> Void
     ) {
+        guard Self.containsSuspension(expression) else {
+            completion(strictResult { try interpreter.evaluateCallee(expression, in: scope) })
+            return
+        }
         unowned let frame = self
         func read(_ result: Result<(JSValue, JSValue), Error>) {
             completion(
@@ -1339,6 +1335,8 @@ final class JSAsyncExecution: JSReferenceHolder {
                     completion(result)
                 }
             }
+        case .superMember, .privateMember, .optionalPrivateMember:
+            completion(strictResult { try interpreter.evaluateCallee(expression, in: scope) })
         default:
             evaluate(expression) { result in
                 completion(result.map { ($0, .undefined) })
@@ -1348,78 +1346,42 @@ final class JSAsyncExecution: JSReferenceHolder {
 
     private func captureAssignmentReference(
         _ target: JSExpression,
-        completion: @escaping (Result<AssignmentReference, Error>) -> Void
+        completion: @escaping (Result<JSReference, Error>) -> Void
     ) {
         switch target {
-        case .identifier(let name):
-            completion(Result { .binding(name, try interpreter.lookup(name, in: scope)) })
-        case .member(let object, let key):
+        case .member(let object, let key) where Self.containsSuspension(target):
             evaluateMember(object, key) { completion($0.map { .property($0.0, $0.1) }) }
         default:
-            completion(.failure(JSError.reference("invalid assignment target")))
+            completion(strictResult { try interpreter.assignmentReference(target, in: scope) })
         }
     }
 
     private func evaluateAssignment(
-        _ reference: AssignmentReference,
+        _ reference: JSReference,
         operation: String,
         value: JSExpression,
         completion: @escaping (Result<JSValue, Error>) -> Void
     ) {
-        // Compound assignments convert the key for the initial read. A simple
-        // assignment delays this conversion until after evaluating the right side.
         var reference = reference
-        let existing: Result<JSValue?, Error> = strictResult {
-            guard operation != "=" else { return nil }
-            switch reference {
-            case .binding(let name, let holder):
-                guard let holder else { throw JSError.reference("'\(name)' is not defined") }
-                return try interpreter.readBinding(name, in: holder)
-            case .property(let base, let key):
-                let name = try interpreter.propertyKey(key, of: base)
-                reference = .property(base, name.value)
-                return try interpreter.getValue(base, name)
-            }
-        }
-        switch existing {
+        switch strictResult({ try interpreter.prepareAssignment(&reference, operation) }) {
         case .failure(let error): completion(.failure(error))
-        case .success(let existing):
-            if operation == "&&=", let existing, !JSInterpreter.toBoolean(existing) {
-                completion(.success(existing))
-                return
-            }
-            if operation == "||=", let existing, JSInterpreter.toBoolean(existing) {
-                completion(.success(existing))
-                return
-            }
-            if operation == "??=", let existing, !JSInterpreter.isNullish(existing) {
-                completion(.success(existing))
-                return
-            }
-            let depth = keep(.reference(reference), .value(existing))
+        case .success(.shortCircuit(let existing)): completion(.success(existing))
+        case .success(.evaluate(let previous)):
+            let depth = keep(.reference(reference), .value(previous))
             evaluate(value) { [unowned self] result in
                 let reference = self.reference(at: depth)
-                let existing = self.optionalValue(at: depth + 1)
+                let previous = self.optionalValue(at: depth + 1)
                 self.release(from: depth)
-                switch result {
-                case .failure(let error): completion(.failure(error))
-                case .success(let right):
-                    let assigned = self.strictResult {
-                        let result =
-                            try existing.map {
-                                try self.interpreter.applyBinary(String(operation.dropLast()), $0, right)
-                            } ?? right
-                        switch reference {
-                        case .binding(let name, let holder):
-                            try self.interpreter.writeBinding(name, result, in: holder)
-                        case .property(let base, let key):
-                            let name = try self.interpreter.propertyKey(key, of: base)
-                            try self.interpreter.put(base, name, result)
-                        }
-                        return result
+                completion(
+                    self.strictResult {
+                        try self.interpreter.finishAssignment(
+                            reference,
+                            operation,
+                            previous: previous,
+                            right: result.get()
+                        )
                     }
-                    completion(assigned)
-                }
+                )
             }
         }
     }

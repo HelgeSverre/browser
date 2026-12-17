@@ -33,12 +33,58 @@ enum JSBindingMode {
 }
 
 /// An evaluated assignment target.
-private enum JSReference {
+enum JSReference {
     case binding(String, JSScope?)
-    /// The key is converted when the value is stored.
+    /// The key is converted at the first read or write.
     case property(JSValue, JSValue)
     case superProperty(JSSuperReference)
     case privateProperty(JSValue, JSPrivateName)
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        switch self {
+        case .binding(_, let holder): graph.visit(holder)
+        case .property(let base, let key):
+            graph.visit(base)
+            graph.visit(key)
+        case .privateProperty(let base, _): graph.visit(base)
+        case .superProperty(let reference):
+            graph.visit(reference.base)
+            graph.visit(reference.receiver)
+            graph.visit(reference.key)
+        }
+    }
+
+    /// A compound assignment uses the same converted key for both operations.
+    mutating func read(using interpreter: JSInterpreter) throws -> JSValue {
+        switch self {
+        case .binding(let name, let holder):
+            guard let holder else { throw JSError.reference("'\(name)' is not defined") }
+            return try interpreter.readBinding(name, in: holder)
+        case .property(let base, let key):
+            let name = try interpreter.propertyKey(key, of: base)
+            self = .property(base, name.value)
+            return try interpreter.getValue(base, name)
+        case .privateProperty(let base, let name):
+            return try interpreter.privateGet(base, name)
+        case .superProperty(let reference):
+            let name = try interpreter.toPropertyKey(reference.key)
+            self = .superProperty(
+                JSSuperReference(base: reference.base, receiver: reference.receiver, key: name.value)
+            )
+            return try interpreter.getSuper(reference, name)
+        }
+    }
+
+    func write(_ value: JSValue, using interpreter: JSInterpreter) throws {
+        switch self {
+        case .binding(let name, let holder): try interpreter.writeBinding(name, value, in: holder)
+        case .property(let base, let key):
+            try interpreter.put(base, interpreter.propertyKey(key, of: base), value)
+        case .privateProperty(let base, let name): try interpreter.privateSet(base, name, value)
+        case .superProperty(let reference):
+            try interpreter.putSuper(reference, interpreter.toPropertyKey(reference.key), value)
+        }
+    }
 }
 
 extension JSInterpreter {
@@ -148,13 +194,9 @@ extension JSInterpreter {
         mode: JSBindingMode,
         scope: JSScope
     ) throws {
-        switch reference {
-        case .binding(let name, let holder): try writeBinding(name, value, in: holder)
-        case .property(let base, let key): try put(base, try toPropertyKey(key), value)
-        case .privateProperty(let base, let name): try privateSet(base, name, value)
-        case .superProperty(let reference):
-            try putSuper(reference, try toPropertyKey(reference.key), value)
-        case nil:
+        if let reference {
+            try reference.write(value, using: self)
+        } else {
             guard case .target(.identifier(let name)) = pattern else { return }
             switch mode {
             case .assign, .variable: try writeBinding(name, value, in: try lookup(name, in: scope))
@@ -267,18 +309,7 @@ final class JSDestructuring: JSReferenceHolder {
             }
         }
         graph.visit(memberBase)
-        switch pendingDefault?.1 {
-        case .binding(_, let holder): graph.visit(holder)
-        case .property(let base, let key):
-            graph.visit(base)
-            graph.visit(key)
-        case .privateProperty(let base, _): graph.visit(base)
-        case .superProperty(let reference):
-            graph.visit(reference.base)
-            graph.visit(reference.receiver)
-            graph.visit(reference.key)
-        case nil: break
-        }
+        pendingDefault?.1?.visitReferences(&graph)
     }
 
     private enum Resolution {
