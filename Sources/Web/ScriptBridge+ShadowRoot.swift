@@ -46,6 +46,13 @@ extension ScriptBridge {
     }
 
     func installShadowRoot(on prototype: JSHostInterface) {
+        prototype.getter("activeElement") { [weak self] receiver in
+            guard let self else { return .null }
+            let root = try wrappedNode(from: receiver)
+            guard root.shadowOptions != nil else { throw JSError.type("Expected a ShadowRoot") }
+            focus.reconcile()
+            return wrap(focus.activeElement(in: root))
+        }
         prototype.getter("host") { [weak self] receiver in
             guard let self else { return .undefined }
             let node = try wrappedNode(from: receiver)

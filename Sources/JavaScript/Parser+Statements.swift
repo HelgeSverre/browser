@@ -64,7 +64,7 @@ extension JSParser {
             return try variableStatement(.const)
         case .identifier("let") where position == .list && isLetDeclaration():
             return try variableStatement(.let)
-        case .identifier("let") where peek() == .punctuator("["):
+        case .identifier("let") where !current.escaped && peek() == .punctuator("["):
             // An expression statement cannot start with `let [`.
             throw JSSyntaxFailure("a declaration cannot be a statement body")
         case .keyword("function"): return try functionDeclaration(position)
@@ -505,7 +505,7 @@ extension JSParser {
             if kind != .var { perIteration = head.declarations.lexicals }
         } else {
             let start = index
-            let startsWithLet = current.kind == .identifier("let")
+            let startsWithLet = current.kind == .identifier("let") && !current.escaped
             let value = try expression(allowIn: false)
             if let iteration = try iterationKind() {
                 if iteration != .in, startsWithLet {

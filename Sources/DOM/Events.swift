@@ -35,6 +35,40 @@ public enum DOMEventError: Error {
     case alreadyDispatching
 }
 
+extension Node {
+    /// DOM §4.8. Follow hosts only for trees that do not contain the
+    /// observer. Assigned slots do not change a node's tree scope.
+    package func retargeted(against observer: DOMEventTarget?) -> Node {
+        var target = self
+        while true {
+            let root = target.root(composed: false)
+            guard root.shadowOptions != nil, let host = root.documentFragmentHost else { return target }
+            var current = observer as? Node
+            while let node = current {
+                if node === root { return target }
+                current = node.parent ?? (node.shadowOptions == nil ? nil : node.documentFragmentHost)
+            }
+            target = host
+        }
+    }
+}
+
+/// Snapshot both tree boundaries and adjusted targets before any listener
+/// can move a node, remove a slot or detach the host.
+private struct EventPathItem {
+    let current: DOMEventTarget
+    let target: DOMEventTarget
+    let related: DOMEventTarget?
+    let atTarget: Bool
+    let closedRoot: Bool
+    let closedSlot: Bool
+
+    var clearsTargets: Bool {
+        (target as? Node)?.root(composed: false).shadowOptions != nil
+            || (related as? Node)?.root(composed: false).shadowOptions != nil
+    }
+}
+
 package struct DOMEventModifiers: Sendable {
     package var metaKey = false
     package var shiftKey = false
@@ -83,7 +117,7 @@ public final class DOMEvent {
     package var composed = false
     package var isTrusted = true
     package var initialized = true
-    package fileprivate(set) var path: [DOMEventTarget] = []
+    fileprivate var path: [EventPathItem] = []
     fileprivate var dispatchObjects: [AnyObject] = []
     package var mouse: MouseEventDetails?
     package var input: InputEventDetails?
@@ -110,6 +144,36 @@ public final class DOMEvent {
 
     public func stopPropagation() {
         propagationStopped = true
+    }
+
+    /// DOM §2.2. Count closed-tree transitions relative to the current
+    /// invocation. Crossing back out through a slot reveals light children.
+    package func composedPath() -> [DOMEventTarget] {
+        guard let index = path.firstIndex(where: { $0.current === currentTarget }) else { return [] }
+        var result: [DOMEventTarget] = []
+        var level = 0
+        var visible = 0
+        for item in path[..<index].reversed() {
+            if item.closedRoot { level += 1 }
+            if level <= visible { result.append(item.current) }
+            if item.closedSlot {
+                level -= 1
+                visible = min(level, visible)
+            }
+        }
+        result.reverse()
+        result.append(path[index].current)
+        level = 0
+        visible = 0
+        for item in path[(index + 1)...] {
+            if item.closedSlot { level += 1 }
+            if level <= visible { result.append(item.current) }
+            if item.closedRoot {
+                level -= 1
+                visible = min(level, visible)
+            }
+        }
+        return result
     }
 
     /// A wrapper created by one listener must survive until the last listener runs,
@@ -149,7 +213,43 @@ public class DOMEventTarget {
 
     public init() {}
 
-    func eventParent(for event: DOMEvent) -> DOMEventTarget? { nil }
+    func eventParent(for event: DOMEvent, originRoot: Node?) -> DOMEventTarget? { nil }
+
+    private func eventPath(_ event: DOMEvent, overriding targetOverride: DOMEventTarget?) -> [EventPathItem] {
+        let origin = self as? Node
+        let originRoot = origin?.root(composed: false)
+        let related = event.relatedTarget as? Node
+        var path: [EventPathItem] = []
+        var target = targetOverride ?? self
+        var adjusted: DOMEventTarget? = related?.retargeted(against: self) ?? event.relatedTarget
+        var current: DOMEventTarget? = self
+        var previous: Node?
+        while let observer = current {
+            let node = observer as? Node
+            let slot = previous?.assignedSlot === observer
+            if slot || previous?.shadowOptions != nil {
+                if let origin { target = origin.retargeted(against: observer) }
+                if let related { adjusted = related.retargeted(against: observer) }
+            }
+            let atTarget = path.isEmpty || target === observer
+            if atTarget && adjusted === observer && (!path.isEmpty || event.relatedTarget !== observer) {
+                break
+            }
+            path.append(
+                EventPathItem(
+                    current: observer,
+                    target: target,
+                    related: adjusted,
+                    atTarget: atTarget,
+                    closedRoot: node?.shadowOptions?.mode == .closed,
+                    closedSlot: slot && node?.root(composed: false).shadowOptions?.mode == .closed
+                )
+            )
+            previous = node
+            current = observer.eventParent(for: event, originRoot: originRoot)
+        }
+        return path
+    }
 
     /// Registers a listener and returns a token for deterministic removal.
     @discardableResult
@@ -186,18 +286,18 @@ public class DOMEventTarget {
         -> Bool
     {
         guard !event.dispatching else { throw .alreadyDispatching }
-        // Listeners may change the tree during either traversal.
-        var path: [DOMEventTarget] = [self]
-        while let ancestor = path.last?.eventParent(for: event) { path.append(ancestor) }
+        let path = eventPath(event, overriding: targetOverride)
         let control =
             event.type == "click" && event.mouse != nil
-            ? Node.activationControl(on: path, bubbles: event.bubbles) : nil
+            ? Node.activationControl(on: path.map(\.current), bubbles: event.bubbles) : nil
         let activation = control.flatMap(Node.InputActivation.init)
-        dispatchListeners(event, path: path, targetOverride: targetOverride)
+        dispatchListeners(event, path: path)
         try activation?.finish(canceled: event.defaultPrevented)
         if !event.defaultPrevented, let control {
             if control.tag == "label" {
-                if let associated = control.labeledControl, !path.contains(where: { $0 === associated }) {
+                if let associated = control.labeledControl,
+                    !path.contains(where: { $0.current === associated })
+                {
                     try associated.click(forwardedFrom: event)
                 }
             } else {
@@ -207,11 +307,14 @@ public class DOMEventTarget {
         return !event.defaultPrevented
     }
 
-    private func dispatchListeners(_ event: DOMEvent, path: [DOMEventTarget], targetOverride: DOMEventTarget?)
-    {
+    private func dispatchListeners(_ event: DOMEvent, path: [EventPathItem]) {
         event.dispatching = true
-        event.target = targetOverride ?? self
+        let clear = path.last(where: \.atTarget)?.clearsTargets == true
         defer {
+            if clear {
+                event.target = nil
+                event.relatedTarget = nil
+            }
             event.path = []
             event.dispatchObjects = []
             event.currentTarget = nil
@@ -223,22 +326,22 @@ public class DOMEventTarget {
 
         event.path = path
 
-        for node in path.reversed() {
-            if event.propagationStopped { break }
-            node.invoke(event, phase: node === self ? .atTarget : .capturing, capture: true)
+        for item in path.reversed() {
+            item.current.invoke(event, item: item, capture: true)
         }
-        for node in path {
-            if event.propagationStopped || (node !== self && !event.bubbles) { break }
-            node.invoke(event, phase: node === self ? .atTarget : .bubbling, capture: false)
+        for item in path where item.atTarget || event.bubbles {
+            item.current.invoke(event, item: item, capture: false)
         }
     }
 
-    private func invoke(_ event: DOMEvent, phase: DOMEventPhase, capture: Bool) {
+    private func invoke(_ event: DOMEvent, item: EventPathItem, capture: Bool) {
+        event.target = item.target
+        event.relatedTarget = item.related
         // Swift's array snapshot defers additions to the next invocation. Tokens
         // also mark removals in any active snapshot, including nested dispatch.
-        guard let snapshot = eventListeners[event.type] else { return }
+        guard !event.propagationStopped, let snapshot = eventListeners[event.type] else { return }
         event.currentTarget = self
-        event.eventPhase = phase
+        event.eventPhase = item.atTarget ? .atTarget : (capture ? .capturing : .bubbling)
         var removedOnce = false
         for listener in snapshot where listener.options.capture == capture && !listener.token.removed {
             if listener.options.once {
