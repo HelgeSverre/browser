@@ -57,6 +57,17 @@ private func isCSSSelectorWhitespace(_ character: Character) -> Bool {
     CharacterSet.cssWhitespace.contains(character.unicodeScalars.first!)
 }
 
+/// Class and ~= tokens split on ASCII whitespace. These bytes never occur
+/// within a multi-byte scalar, so their indices can slice the original text.
+func selectorTokens(_ text: String) -> [Substring] {
+    text.utf8.split {
+        switch $0 {
+        case 9, 10, 12, 13, 32: true
+        default: false
+        }
+    }.map { text[$0.startIndex..<$0.endIndex] }
+}
+
 /// The An+B micro-syntax used by structural pseudo-classes. Keeping it typed
 /// prevents selector matching from relying on lossy integer arithmetic.
 private struct AnB: Sendable {
@@ -371,7 +382,7 @@ private struct Compound: Sendable {
         if let id, id != node["id"] { return false }
         if !classes.isEmpty {
             guard let list = node["class"] else { return false }
-            let names = list.split(whereSeparator: isCSSSelectorWhitespace)
+            let names = selectorTokens(list)
             for name in classes where !names.contains(Substring(name)) { return false }
         }
         for condition in conditions {
@@ -424,7 +435,7 @@ private enum Condition: Sendable {
             case "": return true
             case "=": return actual == expected
             case "~=":
-                return actual.split(whereSeparator: isCSSSelectorWhitespace).contains(Substring(expected))
+                return selectorTokens(actual).contains(Substring(expected))
             case "|=": return actual == expected || actual.hasPrefix(expected + "-")
             case "^=": return !expected.isEmpty && actual.hasPrefix(expected)
             case "$=": return !expected.isEmpty && actual.hasSuffix(expected)
