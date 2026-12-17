@@ -18,9 +18,8 @@ public final class Page {
 
     var linkBaseURL: URL {
         let fallback = inheritedBaseURL ?? url
-        guard let href = baseHref,
-            let record = URLRecord.parse(href, base: URLRecord.parse(fallback.absoluteString)),
-            let base = URL(string: record.href), base.scheme != "javascript", base.scheme != "data"
+        guard let href = baseHref, let base = URLRecord.resolve(href, relativeTo: fallback),
+            base.scheme != "javascript", base.scheme != "data"
         else { return fallback }
         return base
     }

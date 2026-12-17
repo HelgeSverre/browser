@@ -21,11 +21,12 @@ struct LinkAddressTests {
             ("http://[::1]:8080/", "http://", "[::1]:8080", "/"),
             // An internationalised host is shown as the address gives it.
             ("https://xn--bcher-kva.example/", "https://", "xn--bcher-kva.example", "/"),
-            ("https://example.org", "https://", "example.org", ""),
+            ("https://example.org", "https://", "example.org", "/"),
             // A relative address is resolved against the document, as a click resolves it.
             ("layout?view=single", "https://", "example.org", "/guides/layout?view=single"),
             ("//cdn.example.org/a", "https://", "cdn.example.org", "/a"),
             ("  ../about \n", "https://", "example.org", "/about"),
+            ("%2e./about", "https://", "example.org", "/about"),
             // An empty address is the document itself, without its fragment.
             ("", "https://", "example.org", "/guides/start?page=2"),
             // A script address shows only its scheme, never its code.

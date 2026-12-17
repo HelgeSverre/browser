@@ -9,15 +9,9 @@ package struct DocumentLink: Sendable {
     package let target: String?
     let base: URL
 
-    /// Resolve only the selected hit or activated link. An empty href removes the fragment.
+    /// Defer URL parsing until a link is hovered or activated.
     package var destination: URL? {
-        let trimmed = href.trimmingCharacters(in: CharacterSet(charactersIn: "\u{0}"..."\u{20}"))
-        guard !trimmed.isEmpty else {
-            var components = URLComponents(url: base, resolvingAgainstBaseURL: true)
-            components?.fragment = nil
-            return components?.url
-        }
-        return URL(string: trimmed, relativeTo: base)?.absoluteURL
+        URLRecord.resolve(href, relativeTo: base)
     }
 }
 
