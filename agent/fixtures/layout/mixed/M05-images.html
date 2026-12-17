@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Replaced images</title>
+<style>
+section > div { display:flex; gap:12px; align-items:center; padding:8px }
+img { background:#e8e9ec }
+b { flex:1; padding:8px }
+</style>
+<section title="Intrinsic SVG size"><div><img alt="Sun" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='60'%3E%3Ccircle cx='60' cy='30' r='24' fill='%23B4530A'/%3E%3C/svg%3E"><b>Original</b></div></section>
+<section title="Intrinsic ratio from height"><div><img alt="Tile" style="height:88px" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAAA8CAMAAACac46aAAAABlBMVEXo6ey0UwpVCcpLAAAANElEQVRYw+3NMREAAAgEoLd/aTM4OHhCARJ4qYbEYrFYLBaLxWKxWCwWi8VisVgs3ojhlAbBzQkB4/zRjAAAAABJRU5ErkJggg=="><b>Scaled</b></div></section>
+<section title="Square contain"><div><img alt="Tile" style="height:88px;aspect-ratio:1;object-fit:contain" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAAA8CAMAAACac46aAAAABlBMVEXo6ey0UwpVCcpLAAAANElEQVRYw+3NMREAAAgEoLd/aTM4OHhCARJ4qYbEYrFYLBaLxWKxWCwWi8VisVgs3ojhlAbBzQkB4/zRjAAAAABJRU5ErkJggg=="><b>Contained</b></div></section>
+<section title="Grid square cover"><div style="display:grid;grid-template-columns:auto 1fr"><img alt="Tile" style="height:88px;aspect-ratio:1;object-fit:cover" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAAA8CAMAAACac46aAAAABlBMVEXo6ey0UwpVCcpLAAAANElEQVRYw+3NMREAAAgEoLd/aTM4OHhCARJ4qYbEYrFYLBaLxWKxWCwWi8VisVgs3ojhlAbBzQkB4/zRjAAAAABJRU5ErkJggg=="><b>Cropped</b></div></section>

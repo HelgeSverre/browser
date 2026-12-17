@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Filling holes in automatic placement</title>
+<style>div{display:grid;grid-template-columns:repeat(3,88px);grid-template-rows:repeat(3,28px);gap:4px}section:nth-child(-n+2) b:nth-child(-n+2){grid-column:span 2}section:nth-child(n+3) b:nth-child(-n+2){grid-row:span 2}</style>
+<section title="Sparse rows"><div><b></b><b></b><b></b><b></b></div></section>
+<section title="Dense rows"><div style="grid-auto-flow:row dense"><b></b><b></b><b></b><b></b></div></section>
+<section title="Sparse columns"><div style="grid-auto-flow:column"><b></b><b></b><b></b><b></b></div></section>
+<section title="Dense columns"><div style="grid-auto-flow:column dense"><b></b><b></b><b></b><b></b></div></section>

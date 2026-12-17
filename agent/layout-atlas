@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=agent/output/layout-atlas
+mkdir -p "$out"
+swift build --product Snapshot
+swiftc -parse-as-library agent/capture-chrome-cdp.swift -o "$out/capture"
+swiftc -swift-version 6 -parse-as-library agent/atlas/*.swift Sources/PixelTest/{PNG,PixelDifference}.swift -o "$out/atlas"
+exec "$out/atlas" "$@"

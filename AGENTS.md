@@ -5,6 +5,7 @@
 - Fast loop: `swift test --skip Test262ConformanceTests`.
 - One suite: `swift test --filter <Suite>`. Suites are the folders in `Tests/`.
 - One JavaScript regression file: `swift run js --test path/to/test.js`.
+- For Flexbox, Grid, text layout or painting changes, run the affected [Layout Atlas](agent/fixtures/layout/README.md) pages before and after on the same Mac (`agent/layout-atlas F06 G04`). Run the full atlas for shared sizing or rendering changes. Report new or changed differences separately from existing ones. Check box shifts even when pixels match: clipping can hide a wrong width.
 - Before handing off: `swift test` and `swift test --filter SourceIndependenceTests`.
 - After changing pinned or generator inputs: `swift run SpecGen --check`, then review the generated files.
 - Format only the files you touched: `swift-format format -i <file>`.
@@ -54,6 +55,7 @@ Target sites, screenshots and conformance pages are test inputs only. This binds
 - **Extend before adding.** Search the owning layer's tests first. Extend an existing test, use a parameter for a distinct boundary, or consolidate overlapping cases. Add a test only when it catches a distinct behavior regression, not one per issue, page, screenshot or implementation detail.
 - **Use neutral inputs.** Write a tiny self-authored example inline in the owning test, with neutral markup, values, synthetic pixels and generic assets. A separate input file is small, self-contained and single. Copied page fragments, unique selectors, branding, production assets and page-specific geometry stay out of unit tests. Exercise a second input to confirm the rule generalizes, and name the test after the behavior.
 - **Keep harnesses separate.** Whole-page comparisons and upstream conformance suites such as Acid and Test262 run in their dedicated harnesses, with reference inputs and provenance preserved. Use them to find problems and check overall progress. Do not freeze incidental counts of nodes, paint commands or internal steps.
+- **Extend Layout Atlas** when a new visual rule or boundary lacks coverage. Add a neutral strip and a control in the owning family. Reduce confirmed bugs to behavioral tests; keep Chrome, captures and reference measurements out of `swift test`. Never refresh a baseline just to clear a difference.
 
 ## Conventions
 

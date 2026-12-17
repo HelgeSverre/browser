@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Nested intrinsic contributions</title>
+<style>section>div{width:140px;padding-bottom:8px}div>div{display:flex;width:max-content}span{display:flex;min-width:0}b{width:100px}span+span b:first-child{background:#7445c7}span+span b+b{background:#b4530a}</style>
+<section title="Narrow wrapper"><div><div><span><b></b><b></b></span><span><b></b><b></b></span></div></div></section>
+<section title="Wider wrapper"><div style="width:170px"><div><span><b></b><b></b></span><span><b></b><b></b></span></div></div></section>
+<section title="Definite shrink"><div><div style="width:240px"><span><b></b><b></b></span><span><b></b><b></b></span></div></div></section>
+<section title="Capped contribution"><div><div><span style="max-width:120px"><b></b><b></b></span><span><b></b><b></b></span></div></div></section>

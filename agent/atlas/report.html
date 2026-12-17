@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Layout Atlas</title>
+<style>
+* { box-sizing: border-box }
+body { margin:0; background:#fbfbfc; color:#1b1c1f; font:14px/1.5 system-ui,sans-serif }
+header,main,.tools { max-width:940px; margin:auto; padding:0 20px }
+header { padding-top:32px }
+h1 { font-size:28px; letter-spacing:-1px; margin:0 }
+h1::before { content:''; display:inline-block; width:8px; height:22px; margin-right:30px; background:#2f5fd0; box-shadow:10px 0 #0f7480,20px 0 #7445c7 }
+p { color:#5f636b; margin:4px 0 16px }
+nav { background:#fbfbfc; position:sticky; top:0; z-index:1; border-bottom:1px solid #cfd2d8 }
+.tools,.row,summary,.actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+.tools { padding-block:12px }
+select,button,input { background:white; color:inherit; font:inherit; border:1px solid #cfd2d8; border-radius:8px; padding:6px 10px; min-width:0 }
+select,button,summary { cursor:pointer }
+input { flex:1; width:150px }
+button[aria-pressed=true] { background:#3457d5; color:white; border-color:#3457d5 }
+main { padding-bottom:40px }
+h2 { font-size:16px; margin:0; font-weight:600 }
+.row { margin:26px 0 10px }
+code,small,pre { font:12px/1.5 ui-monospace,monospace }
+code { color:#3457d5 }
+small { color:#5f636b }
+article { border:1px solid #cfd2d8; border-radius:12px; background:white; overflow:hidden }
+details+details { border-top:1px solid #e8e9ec }
+summary { list-style:none; padding:12px 16px 0; font-weight:500 }
+summary::-webkit-details-marker { display:none }
+summary::before { content:'+'; color:#5f636b; font:16px monospace }
+details[open] summary::before { content:'−' }
+summary span { margin-left:auto; font:12px ui-monospace,monospace; color:#1f7a46 }
+summary .strip { width:100%; min-width:0 }
+summary .crop { margin:0 }
+summary strong { font-weight:600 }
+.fail { color:#b3261e }
+.window { width:100%; scroll-snap-type:x proximity; overflow:auto }
+.crop { overflow:hidden; margin:0 auto; max-width:100%; background:white }
+.crop img { display:block; width:100% }
+.expanded { background:#e8e9ec; padding:12px 16px }
+.expanded .crop { max-width:none }
+.expanded .window { background:white }
+.expanded label { display:block; margin:10px 0 4px; font-weight:600; font-size:12px }
+.expanded pre { overflow:auto; margin-bottom:0 }
+.difference img { filter:brightness(3) }
+.difference { background:#18191c }
+.actions { justify-content:space-between }
+.actions code { color:#1b1c1f; user-select:all }
+@media(max-width:600px){header,main,.tools{padding-inline:10px}header{padding-top:14px}nav{position:static}input{flex-basis:100%}summary{padding:10px 8px 0;font-size:13px}.tools{gap:5px}button,select{font-size:13px;padding:6px}}
+</style>
+<header><h1>Layout Atlas</h1><p id="environment"></p><strong id="stats"></strong></header>
+<nav><div class="tools">
+<select id="family" aria-label="Layout family"><option value="">All families</option><option value="F">Flexbox</option><option value="G">Grid</option><option value="T">Text</option><option value="M">Mixed</option><option value="P">Generated</option></select>
+<select id="status" aria-label="Result"><option value="all">All results</option><option value="fail">Differences</option><option value="new">Unapproved</option><option value="boxes">Box shifts</option><option value="ink">Pixels only</option><option value="pass">Matches</option></select>
+<input id="search" type="search" aria-label="Search strips" placeholder="Find a strip or ID">
+<button data-view="chrome">Chrome</button><button data-view="browser" aria-pressed="true">Browser</button><button data-view="diff">Diff</button>
+</div></nav>
+<main></main>
+<script>
+const report = /*RESULTS*/;
+const images = /*IMAGES*/;
+const $ = selector => document.querySelector(selector);
+const strips = report.pages.flatMap(p => p.strips);
+const changed = s => s.pixels || s.shifts.length;
+const count = strips.filter(changed).length;
+$('#environment').textContent = report.environment.split(' · ').slice(0,3).join(' · ') + ' · Software renderer';
+$('#stats').textContent = `${strips.length-count} matched · ${count} differed · ${strips.length} strips`;
+function element(parent,tag,text,cls) {
+    const node = document.createElement(tag);
+    if(text) node.textContent = text;
+    if(cls) node.className = cls;
+    parent.append(node);
+    return node;
+}
+function crop(parent,page,index,type) {
+    const box = element(parent,'div','',type === 'diff' ? 'crop difference' : 'crop');
+    box.style.width = page.width+'px';
+    box.style.aspectRatio = page.width+'/144';
+    const img = element(box,'img');
+    img.alt = type+' · '+page.strips[index].label;
+    img.src = 'data:image/png;base64,'+images[`${page.id}/${type}.png`];
+    img.style.transform = `translateY(-${100*index/page.strips.length}%)`;
+    return box;
+}
+function inspect(details,page,index) {
+    const area = element(details,'div','','expanded');
+    const actions = element(area,'div','','actions');
+    element(actions,'code','agent/layout-atlas '+page.id.split('-')[0]);
+    const flip = element(actions,'button','Show Browser');
+    const name = element(area,'label','Chrome · 1:1');
+    const pane = element(area,'div','','window');
+    const reference = crop(pane,page,index,'chrome');
+    const candidate = crop(pane,page,index,'browser');
+    candidate.hidden = true;
+    flip.onclick = () => {
+        candidate.hidden = !candidate.hidden;
+        reference.hidden = !candidate.hidden;
+        name.textContent = (candidate.hidden ? 'Chrome' : 'Browser')+' · 1:1';
+        flip.textContent = candidate.hidden ? 'Show Browser' : 'Show Chrome';
+    };
+    element(area,'label','Absolute difference · brightness ×3');
+    const diff = element(area,'div','','window');
+    crop(diff,page,index,'diff');
+    pane.onscroll = () => diff.scrollLeft = pane.scrollLeft;
+    diff.onscroll = () => pane.scrollLeft = diff.scrollLeft;
+    const shifts = page.strips[index].shifts;
+    element(area,'pre',shifts.length ? ['Probe · Chrome → Browser (x, y, width, height)',...shifts.map(s => `${s.node}  ${s.chrome.join(', ')} → ${s.browser.join(', ')}`)].join('\n') : 'No measured edge shifted by 1/64 CSS px or more.');
+}
+function render() {
+    const main = $('main');
+    main.replaceChildren();
+    const term = $('#search').value.trim().toLowerCase();
+    const status = $('#status').value;
+    const view = $('[aria-pressed=true]').dataset.view;
+    for(const page of report.pages) {
+        if(!page.id.startsWith($('#family').value)) continue;
+        let group;
+        page.strips.forEach((s,i) => {
+            if(!`${page.id}.${i+1} ${page.title} ${s.label}`.toLowerCase().includes(term)) return;
+            if(!({all:true,pass:!changed(s),fail:changed(s),new:changed(s)&&!s.known,boxes:s.shifts.length,ink:s.pixels&&!s.shifts.length})[status]) return;
+            if(!group) {
+                const title = element(main,'div','','row');
+                element(title,'code',page.id.split('-')[0]);
+                element(title,'h2',page.title);
+                element(title,'small',page.width+'px');
+                group = element(main,'article');
+            }
+            const row = element(group,'details');
+            const summary = element(row,'summary');
+            element(summary,'small',String(i+1).padStart(2,'0'));
+            element(summary,'strong',s.label);
+            const delta = s.shifts.length ? ` · Δ ${+s.shifts[0].delta.toFixed(3)}px` : '';
+            element(summary,'span',changed(s) ? `${s.known?'Known · ':''}${s.pixels.toLocaleString()} pixels${delta}` : 'Match',changed(s)?'fail':'');
+            const preview = crop(element(summary,'div','','strip'),page,i,view);
+            preview.style.aspectRatio = page.width+'/'+s.previewHeight;
+            row.ontoggle = () => { if(row.open && row.children.length===1) inspect(row,page,i) };
+        });
+    }
+    if(!main.childElementCount) element(main,'p','No strips match these filters.');
+}
+for(const select of document.querySelectorAll('select')) select.onchange = render;
+$('#search').oninput = render;
+for(const button of document.querySelectorAll('[data-view]')) button.onclick = () => {
+    for(const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed',b===button);
+    render();
+};
+render();
+</script></html>

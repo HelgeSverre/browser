@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Percentage bases and outer sizes</title>
+<style>div{display:flex;width:320px;gap:8px}b{flex:0 0 25%;padding:4px 8px;border:2px solid #303c52}b:last-child{flex:1}section:nth-child(even) b{box-sizing:border-box}</style>
+<section title="Content box"><div><b></b><b></b><b></b></div></section>
+<section title="Border box"><div><b></b><b></b><b></b></div></section>
+<section title="Percentage gaps"><div style="gap:5%"><b></b><b></b><b></b></div></section>
+<section title="Inset border box"><div style="box-sizing:border-box;padding:5%;padding-block:4px;gap:5%"><b></b><b></b><b></b></div></section>

@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Flex basis in an indefinite column</title>
+<style>div{display:flex;flex-direction:column;width:188px;gap:4px}b{height:48px}span{display:block;height:36px}</style>
+<section title="Auto uses height"><div><b><span></span></b><b></b></div></section>
+<section title="Content ignores height"><div><b style="flex-basis:content"><span></span></b><b></b></div></section>
+<section title="Zero length"><div><b style="flex-basis:0"><span></span></b><b></b></div></section>
+<section title="Indefinite zero percent"><div><b style="flex-basis:0%"><span></span></b><b></b></div></section>
