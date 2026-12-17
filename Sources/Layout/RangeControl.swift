@@ -3,22 +3,54 @@ import DOM
 import Foundation
 import Graphics
 
+/// Both paint and pointer input use the thumb's center-to-center travel.
+package struct RangeGeometry {
+    let bounds: CGRect
+    package let rightToLeft: Bool
+
+    var diameter: Double { min(bounds.width, bounds.height, RangeControl.defaultSize.height) }
+    private var start: Double { bounds.minX + diameter / 2 }
+    private var travel: Double { bounds.width - diameter }
+
+    func center(at fraction: Double) -> Double {
+        start + travel * (rightToLeft ? 1 - fraction : fraction)
+    }
+
+    package func grabOffset(at x: Double, fraction: Double) -> Double? {
+        let offset = x - center(at: fraction)
+        return abs(offset) <= diameter / 2 ? offset : nil
+    }
+
+    package func fraction(at x: Double) -> Double? {
+        guard travel > 0, x.isFinite else { return nil }
+        let position = (x - start) / travel
+        return rightToLeft ? 1 - position : position
+    }
+}
+
+extension ClientBox {
+    package func rangeGeometry(scale: Double) -> RangeGeometry? {
+        guard let box = control, box.node.isRangeInput, let frame = rects.first else { return nil }
+        return box.rangeGeometry(in: box.contentBox(in: frame).snapped(to: scale))
+    }
+}
+
 struct RangeControl {
     static let defaultSize = CGSize(width: 129, height: 16)
 
     let value: RangeInputValue
-    let rightToLeft: Bool
+    let geometry: RangeGeometry
     let disabled: Bool
     let accent: Color
 
-    func paint(in bounds: CGRect, commands: inout [DrawCommand]) {
-        let diameter = min(bounds.width, bounds.height, Self.defaultSize.height)
+    func paint(commands: inout [DrawCommand]) {
+        let bounds = geometry.bounds
+        let rightToLeft = geometry.rightToLeft
+        let diameter = geometry.diameter
         guard diameter > 0 else { return }
         let radius = diameter / 2
-        let left = bounds.minX + radius
-        let travel = bounds.width - diameter
         let fraction = value.fraction
-        let center = left + travel * (rightToLeft ? 1 - fraction : fraction)
+        let center = geometry.center(at: fraction)
         let trackHeight = min(6, diameter)
         let track = CGRect(
             x: bounds.minX,
@@ -46,8 +78,7 @@ struct RangeControl {
 
 extension Box {
     var usesNativeRange: Bool {
-        node.namespace == .html && node.tag == "input" && node["type"]?.asciiLowercased == "range"
-            && self["appearance"].lowercased() != "none"
+        node.isRangeInput && self["appearance"].lowercased() != "none"
     }
 
     var nativeControlSize: CGSize? {
@@ -64,13 +95,17 @@ extension Box {
         return Color(opaque.x, opaque.y, opaque.z, 1)
     }
 
+    func rangeGeometry(in bounds: CGRect) -> RangeGeometry {
+        RangeGeometry(bounds: bounds, rightToLeft: self["direction"].lowercased() == "rtl")
+    }
+
     func paintRange(in bounds: CGRect, commands: inout [DrawCommand]) {
         RangeControl(
             value: node.rangeValue,
-            rightToLeft: self["direction"].lowercased() == "rtl",
+            geometry: rangeGeometry(in: bounds),
             disabled: node.isDisabledFormControl,
             accent: controlAccent
         )
-        .paint(in: bounds, commands: &commands)
+        .paint(commands: &commands)
     }
 }

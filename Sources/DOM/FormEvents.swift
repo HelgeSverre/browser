@@ -31,9 +31,7 @@ extension Node {
 
     /// A committed choice fires two plain events. Only input is composed.
     package func dispatchInputAndChange() throws(DOMEventError) {
-        let input = DOMEvent(type: "input", bubbles: true)
-        input.composed = true
-        try dispatchEvent(input)
+        try dispatchInput()
         try dispatchEvent(DOMEvent(type: "change", bubbles: true))
     }
 
@@ -50,7 +48,7 @@ extension Node {
         return try dispatchEvent(event)
     }
 
-    package func dispatchInput(_ details: InputEventDetails) throws(DOMEventError) {
+    package func dispatchInput(_ details: InputEventDetails? = nil) throws(DOMEventError) {
         let event = DOMEvent(type: "input", bubbles: true)
         event.composed = true
         event.input = details

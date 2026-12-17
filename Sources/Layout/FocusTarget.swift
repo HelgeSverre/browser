@@ -19,6 +19,7 @@ public struct FocusTarget: Sendable, Identifiable, Equatable {
     public package(set) var rects: [CGRect]
     public let tabIndex: Int?
     package var scrollClip: CGRect?
+    package var isRangeInput = false
     package struct TextInput: Sendable, Equatable {
         package let editable: Bool
         package let secure: Bool
@@ -198,6 +199,7 @@ struct InteractionGeometry {
                 tabIndex: node.parsedTabIndex
             )
             focus.scrollClip = result.scrollPorts[id]?.ancestor(of: id)?.clip
+            focus.isRangeInput = node.isRangeInput
             if let selection = node.textSelection {
                 focus.textInput = .init(
                     editable: node["readonly"] == nil,

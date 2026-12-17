@@ -12,6 +12,14 @@ final class SelectControl {
     private var indicator: CGImage?
 
     init(_ box: Box, engine: Engine) {
+        if box.node.isListBox {
+            label = ""
+            indicatorWidth = 0
+            widestLabel = box.children.reduce(0) { widest, row in
+                max(widest, ceil(engine.textWidth(row.rowLabel, box: row)) + row.rowIndent + 4)
+            }
+            return
+        }
         var widest = 0.0
         var selected: String?
         for option in box.node.options {
