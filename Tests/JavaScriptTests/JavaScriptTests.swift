@@ -441,6 +441,14 @@ struct JavaScriptTests {
             try smallSourceBudget.evaluate("'é';")
         }
 
+        #expect(throws: JSError.budgetExceeded("source is larger than maximumSourceLength")) {
+            try smallSourceBudget.compileFunction(
+                name: "f",
+                parameters: "",
+                body: "return 1",
+                objectEnvironments: []
+            )
+        }
         let smallTokenBudget = JSContext(limits: .init(maximumTokens: 2))
         #expect(try smallTokenBudget.evaluate("1").description == "1")
         #expect(throws: JSError.budgetExceeded("token count is larger than maximumTokens")) {
@@ -521,6 +529,9 @@ struct JavaScriptTests {
         let callback = try first.callback(from: function)
         let second = JSContext()
 
+        #expect(throws: JSError.self) {
+            try second.compileFunction(name: "f", parameters: "", body: "", objectEnvironments: [function])
+        }
         #expect(throws: JSError.self) { try second.callback(from: function) }
         #expect(throws: JSError.self) { try second.invoke(callback, arguments: [.number(1)]) }
         #expect(throws: JSError.self) { try first.callback(from: .number(1)) }

@@ -62,6 +62,151 @@ import Testing
         #expect(page.title == "ok")
     }
 
+    @Test func handlerOnlyDocumentsRespectScriptPolicyAndSandboxing() async throws {
+        let markup = """
+            <title>x</title><input onfocus="document.title += 'f'"
+                oninput="document.title += 'i'" onchange="document.title += 'c'">
+            """
+        func result(scripting: Bool = true, headers: [String] = []) async throws -> String {
+            let page = Page(html: markup, url: url)
+            try await page.prepare(session: BrowserSession(), scripting: scripting, policyHeaders: headers)
+            let control = try #require(page.document.descendants.first { $0.tag == "input" })
+            try control.dispatchEvent(DOMEvent(type: "focus"))
+            try control.dispatchInputAndChange()
+            return page.title
+        }
+
+        #expect(try await result() == "xfic")
+        #expect(try await result(scripting: false) == "x")
+        #expect(try await result(headers: ["sandbox allow-same-origin"]) == "x")
+        #expect(try await result(headers: ["default-src 'none'"]) == "x")
+        #expect(try await result(headers: ["script-src 'none'; script-src-attr 'unsafe-inline'"]) == "xfic")
+    }
+
+    @Test func contentHandlersShareTheIDLSlotAndElementScope() async throws {
+        let page = Page(
+            html: """
+                <form><input value="a" onbeforeinput="record(this, event, value + suffix + marker); return false"></form>
+                <script>
+                  const control = document.querySelector("input"), log = [];
+                  function record(target, e, text) {
+                    if (target === control && e.target === target) log.push(text);
+                  }
+                  document.marker = "c";
+                  document.querySelector("form").suffix = "b";
+                  window.Function = () => { throw "unexpected" };
+                  const code = control.getAttribute("onbeforeinput"), original = control.onbeforeinput;
+                  if (original === control.onbeforeinput) log.push(original.name);
+                  control.addEventListener("beforeinput", e => log.push(e.defaultPrevented));
+                  function send() {
+                    control.dispatchEvent(new Event("beforeinput", {cancelable: true}));
+                  }
+                  send();
+                  control.onbeforeinput = () => log.push("idl");
+                  if (control.getAttribute("onbeforeinput") === code) send();
+                  control.setAttribute("onbeforeinput", "log.push(event.type)");
+                  send();
+                  control.removeAttribute("onbeforeinput");
+                  if (control.onbeforeinput === null) send();
+                  control.setAttribute("onbeforeinput", "log.push('last')");
+                  send();
+                  document.title = log.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "onbeforeinput,abc,true,idl,false,beforeinput,false,false,false,last")
+    }
+
+    @Test func bodyAttributesReflectTheWindowAndErrorsAreCompiledLazily() async throws {
+        let page = Page(
+            html: """
+                <title>x</title><body onload="document.title += 'old'" onclick="const =">
+                <script>
+                  const body = document.body;
+                  if (body.onload === window.onload) document.title += "w";
+                  window.onload = () => { document.title += "new"; };
+                  body.onclick = null;
+                  body.setAttribute("onload", "if (this === window) document.title += event.type");
+                  document.write('<form onreset="document.title += event.type"></form>');
+                  document.querySelector("form").reset();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "xwresetload")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func invalidHandlerCanBeReplacedWhileReportingItsSyntaxError() async throws {
+        let page = Page(
+            html: """
+                <title>x</title><button onclick="}"></button><script>
+                  const button = document.querySelector("button");
+                  button.addEventListener("click", () => document.title += "b");
+                  window.onerror = (message, url, line, column, error) => {
+                    if (error instanceof SyntaxError && button.onclick === null) document.title += "e";
+                    button.onclick = () => document.title += "a";
+                    return true;
+                  };
+                  if (button.onclick === null) button.click();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "xeab")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func fragmentAndDetachedHandlersUseTheOwnerDocument() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const log = [], box = document.createElement("div");
+                  box.innerHTML = '<input oninput="log.push(event.type)" onchange="log.push(this.value)">';
+                  const input = box.firstChild;
+                  input.value = "a";
+                  input.dispatchEvent(new Event("change"));
+                  input.cloneNode().dispatchEvent(new Event("input"));
+                  input.setAttribute("ONKEYDOWN", "log.push('key')");
+                  box.removeChild(input);
+                  input.dispatchEvent(new Event("keydown"));
+                  const parsed = new DOMParser().parseFromString('<p onclick="log.push(1)">', "text/html");
+                  const p = parsed.querySelector("p");
+                  p.dispatchEvent(new Event("click"));
+                  document.title = log.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "a,input,key")
+    }
+
+    @Test func attributePolicyCoversMarkupAndMutationsWithoutReplacingIDLHandlers() async throws {
+        let page = Page(
+            html: """
+                <meta http-equiv="Content-Security-Policy" content="script-src-attr 'none'">
+                <button onclick="document.title += 'a'"></button><script>
+                  const button = document.querySelector("button");
+                  button.click();
+                  button.onclick = () => { document.title += 'b'; };
+                  button.setAttribute("onclick", "document.title += 'c'");
+                  button.click();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "b")
+        #expect(page.diagnostics.contains(.scriptPolicyRejected))
+    }
+
     @Test func formHandlersKeepListenerOrderAndCanCancelOnlyCancelableEvents() async throws {
         let page = Page(
             html: """

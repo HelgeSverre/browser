@@ -89,6 +89,8 @@ final class ScriptBridge {
     var eventListeners: ScriptEventListeners { events.listeners }
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
     private var mediaQueryLists: [ScriptMediaQueryList] = []
+    var reportingHandlerError = false
+    var reportHandlerDiagnostic: (PageDiagnostic) -> Void = { _ in }
     var reportException: (Error) -> Void = { _ in }
     private lazy var mutationObservers = MutationObserverInstaller(bridge: self)
     lazy var intersectionObservers = IntersectionObservers(bridge: self)
@@ -185,6 +187,7 @@ final class ScriptBridge {
         context.installGlobalInterface("Window", inheriting: events.targetPrototype)
         let host = context.makeHostObject(prototype: nodeInterfaces.prototype(for: document))
         document.documentWindow = windowTarget
+        document.didAdoptElement = { [weak self] in self?.installContentHandlers(on: $0) }
         document.textSelectionDidChange = { [weak self] control, explicit in
             self?.queueSelectionEvents(on: control, explicit: explicit)
         }
@@ -214,8 +217,6 @@ final class ScriptBridge {
         for type in Self.globalEventHandlerTypes {
             eventListeners.installHandler(type, on: window, target: windowTarget)
         }
-        eventListeners.installHandler("load", on: window, target: windowTarget)
-        eventListeners.installHandler("resize", on: window, target: windowTarget)
         clientGeometry?.didScroll = { [weak self] node in
             guard let self, context.isExecuting || eventListeners.observes("scroll") else { return }
             let target = node ?? document
@@ -404,6 +405,7 @@ final class ScriptBridge {
         mediaEvents.removeAll()
         if document.documentWindow === windowTarget {
             document.documentWindow = nil
+            document.didAdoptElement = nil
             document.textSelectionDidChange = nil
         }
         selectionEvents.removeAll()
@@ -432,9 +434,11 @@ final class ScriptBridge {
     }
 
     func attributeDidChange(_ name: String, on node: Node) {
-        if name.asciiLowercased == "src", node["src"] != nil { prepareInsertedScript(node) }
+        let name = name.asciiLowercased
+        updateContentHandler(name, on: node)
+        if name == "src", node["src"] != nil { prepareInsertedScript(node) }
         // Custom data attributes do not directly alter DOM structure, resource URLs, or named access.
-        if node.namespace == .html, name.asciiLowercased.hasPrefix("data-"),
+        if node.namespace == .html, name.hasPrefix("data-"),
             !["base", "iframe", "link", "meta", "script", "style", "template"].contains(node.tag)
         {
             dataAttributesChanged = true
@@ -583,10 +587,7 @@ final class ScriptBridge {
             node.textContent = text
             self?.needsLayout = true
         }
-        if node.htmlInterface == .webHTMLScriptElement {
-            eventListeners.installHandler("load", on: object, target: node)
-            eventListeners.installHandler("error", on: object, target: node)
-        } else {
+        if node.htmlInterface != .webHTMLScriptElement {
             object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
         }
         guard node.isElement else { return .object(object) }

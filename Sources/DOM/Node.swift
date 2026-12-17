@@ -103,6 +103,9 @@ public final class Node: DOMEventTarget {
     package weak var ownerDocument: Node? {
         didSet {
             guard oldValue !== ownerDocument else { return }
+            if isElement && !attributeList.names.isEmpty {
+                ownerDocument?.didAdoptElement?(self)
+            }
             shadowRoot?.ownerDocument = ownerDocument
             if let templateContents { templateContents.ownerDocument = ownerDocument?.templateDocument }
             for child in children { child.ownerDocument = ownerDocument }
@@ -124,6 +127,7 @@ public final class Node: DOMEventTarget {
     /// Document-wide because a change can affect ancestors and siblings as well as descendants.
     package private(set) var selectorRevision: UInt64 = 0
     package var controlStyleDidChange: ((_ committed: Bool) -> Void)?
+    package var didAdoptElement: ((Node) -> Void)?
     package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
     package var focusLabeledControl: ((Node) -> Void)?
 
