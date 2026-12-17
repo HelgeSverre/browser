@@ -53,7 +53,8 @@ actor Content {
         self.session = session
     }
 
-    func navigate(to url: URL, action: NavigationAction = .direct, viewportWidth: Double = 0) async throws
+    func navigate(to url: URL, action: NavigationAction = .direct, viewport: LayoutViewport? = nil)
+        async throws
         -> (url: URL, title: String)
     {
         if action != .userReload, action != .scriptReload, let page,
@@ -72,7 +73,7 @@ actor Content {
             case .initiatedBy(let document): .initiatedBy(document)
             case .userReload: .userReload(page?.navigationContext ?? .sameSite)
             }
-        let loaded = try await Page.load(url, source: source, session: session, viewportWidth: viewportWidth)
+        let loaded = try await Page.load(url, source: source, session: session, viewport: viewport)
         try Task.checkCancellation()
         page?.close()
         page = loaded
@@ -154,7 +155,7 @@ actor Content {
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {
         try Task.checkCancellation()
         guard let page else { return nil }
-        if page.viewportDidResize(to: request.size.width) {
+        if page.viewportDidResize(to: request.size, scale: request.scale) {
             layout = nil
         }
         if let layout {
@@ -772,14 +773,19 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
     }
 
-    private func requestFrame() {
+    var layoutViewport: LayoutViewport? {
         let size = bounds.size
-        guard hasPage, size.width > 0, size.height > 0 else { return }
+        guard size.width > 0, size.height > 0 else { return nil }
+        return LayoutViewport(size: size, scale: Double(window?.backingScaleFactor ?? 1))
+    }
+
+    private func requestFrame() {
+        guard hasPage, let viewport = layoutViewport else { return }
         let palette = selectionPalette ?? ViewportSelection.palette(in: effectiveAppearance)
         selectionPalette = palette
         let request = FrameRequest(
-            size: size,
-            scale: Double(window?.backingScaleFactor ?? 1),
+            size: viewport.size,
+            scale: viewport.scale,
             scroll: scroll,
             revision: revision,
             selectionPalette: palette

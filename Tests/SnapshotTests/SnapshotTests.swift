@@ -169,6 +169,18 @@ struct SnapshotTests {
         #expect(changed.output.hasSuffix("16 of 64 pixels differ\n"))
         #expect(try PNG.read(URL(fileURLWithPath: file("blue-diff.png"))).width == 8)
 
+        let measure = """
+            <style>body { margin:0; height:100vh }</style><body><script>
+              const box = document.body.getBoundingClientRect();
+              document.title = [box.width, box.height].join();
+            </script>
+            """
+        try Data(measure.utf8).write(to: folder.appending(path: "measure.html"))
+        let measured = await run([
+            file("measure.html"), file("measure.png"), "24", "18", "--scripts", "--scale", "2",
+        ])
+        #expect(measured.output.hasPrefix("24,18 · "))
+
         let missing = await run([file("missing.html"), file("missing.png"), "8", "8"])
         #expect(missing.status == 1)
         #expect(!missing.errors.isEmpty)
