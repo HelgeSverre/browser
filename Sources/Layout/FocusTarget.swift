@@ -147,7 +147,7 @@ struct InteractionGeometry {
         // generated text. Outlines and keyboard focus use the same line boxes.
         var current: Node? = node
         while let owner = current {
-            current = owner.parent
+            current = owner.flatTreeParent
             let id = ObjectIdentifier(owner)
             guard owner.canReceiveInteraction || inlineOutlines.contains(id) else { continue }
             fragments[id, default: []].appendFragment(fragment)
@@ -282,7 +282,7 @@ struct InteractionGeometry {
             if focusID == nil, candidate.canReceiveInteraction, !candidate.excludedFromInteraction {
                 focusID = ObjectIdentifier(candidate)
             }
-            current = candidate.parent
+            current = candidate.flatTreeParent
         }
         return (linkHref, focusID)
     }

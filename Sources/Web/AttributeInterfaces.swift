@@ -338,6 +338,24 @@ final class AttributeInterfaces {
                 }
             }
         }
+        element.method("toggleAttribute", length: 1) { [weak bridge] receiver, arguments in
+            guard let bridge else { return .undefined }
+            let node = try bridge.wrappedElement(from: receiver)
+            let input = try AttributeArgument(arguments, namespaced: false, in: bridge)
+            let name = try input.validated(html: node.namespace == .html)
+            let existing = input.lookup(on: node)
+            let present: Bool
+            switch arguments.dropFirst().first {
+            case nil, .undefined: present = existing == nil
+            case let force?: present = force.isTruthy
+            }
+            if let existing, !present {
+                bridge.changeAttribute(existing.name, on: node, to: nil)
+            } else if existing == nil, present {
+                bridge.changeAttribute(name, on: node, to: "")
+            }
+            return .boolean(present)
+        }
         for method in ["setAttribute", "setAttributeNS"] {
             let ns = method.hasSuffix("NS")
             let count = ns ? 3 : 2
@@ -416,11 +434,13 @@ private struct AttributeArgument {
 
 extension ScriptBridge {
     func changeAttribute(_ name: QualifiedName, on node: Node, to value: String?) {
+        let previous = node.attributeList[name]
         guard node.updateAttribute(name, value: value) else { return }
         if name.namespace == nil {
             attributeDidChange(name.localName, on: node)
         } else {
             needsLayout = true
         }
+        customElements.attributeChanged(name, on: node, from: previous, to: value)
     }
 }
