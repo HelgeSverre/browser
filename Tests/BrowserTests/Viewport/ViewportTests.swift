@@ -722,6 +722,69 @@ struct ViewportTests {
         }
     }
 
+    @Test func pageSelectionDragsByWordsAndParagraphsAndExtendsTheNearerEdge() async throws {
+        try await withSelectionPage(
+            """
+            <style>body { margin:0; font:20px/24px Menlo }</style>
+            <div>one tw<b>of</b>our end</div><div>top<br>bottom</div>
+            """
+        ) { view, _, _ in
+            var copied: [String] = []
+            view.writeSelectionToPasteboard = { copied.append($0) }
+            @MainActor func gesture(
+                _ count: Int,
+                at start: CGPoint,
+                shift: Bool = false,
+                drag: [CGPoint] = []
+            ) async throws {
+                let modifiers: NSEvent.ModifierFlags = shift ? .shift : []
+                view.mouseDown(
+                    with: try mouseEvent(
+                        .leftMouseDown,
+                        in: view,
+                        at: start,
+                        modifiers: modifiers,
+                        clickCount: count
+                    )
+                )
+                for point in drag {
+                    view.mouseDragged(with: try mouseEvent(.leftMouseDragged, in: view, at: point))
+                }
+                view.mouseUp(
+                    with: try mouseEvent(
+                        .leftMouseUp,
+                        in: view,
+                        at: drag.last ?? start,
+                        modifiers: modifiers,
+                        clickCount: count
+                    )
+                )
+                view.copy(nil)
+                await view.pageTasks?.value
+            }
+            let first = CGPoint(x: 11, y: 12)
+            let middle = CGPoint(x: 78, y: 12)
+            let last = CGPoint(x: 157, y: 12)
+            let top = CGPoint(x: 17, y: 36)
+            let bottom = CGPoint(x: 17, y: 60)
+            try await gesture(2, at: middle)
+            try await gesture(1, at: last, shift: true)
+            try await gesture(2, at: middle, drag: [last, first])
+            try await gesture(2, at: middle, drag: [first, last])
+            #expect(copied == ["twofour", "twofour end", "one twofour", "twofour end"])
+            copied.removeAll()
+            try await gesture(3, at: top)
+            try await gesture(3, at: top, drag: [bottom])
+            try await gesture(3, at: top, drag: [bottom, first])
+            #expect(copied == ["top\n", "top\nbottom", "one twofour end\ntop\n"])
+            copied.removeAll()
+            try await gesture(1, at: CGPoint(x: 49, y: 12))
+            try await gesture(1, at: last, shift: true)
+            try await gesture(1, at: first, shift: true)
+            #expect(copied == ["twofour e", "ne twofour e"])
+        }
+    }
+
     @Test func selectionColorsMoveWithDocumentTextAndClearOnClick() async throws {
         try await withSelectionPage(
             """
@@ -821,8 +884,8 @@ struct ViewportTests {
         }
     }
 
-    @Test(arguments: ["mousedown", "selectstart"])
-    func canceledMouseSelectionStillAllowsAnOrdinaryLinkClick(event: String) async throws {
+    @Test(arguments: ["mousedown", "selectstart"], [1, 2])
+    func canceledMouseSelectionStillAllowsAnOrdinaryLinkClick(event: String, count: Int) async throws {
         try await withSelectionPage(
             """
             <style>body { margin:0; font:20px monospace }</style>
@@ -845,9 +908,13 @@ struct ViewportTests {
             viewport.onLink = { url, _ in followed.append(url.path) }
             viewport.writeSelectionToPasteboard = { copied.append($0) }
 
-            viewport.mouseDown(with: try mouseEvent(.leftMouseDown, in: viewport, at: start))
+            viewport.mouseDown(
+                with: try mouseEvent(.leftMouseDown, in: viewport, at: start.origin, clickCount: count)
+            )
             viewport.mouseDragged(with: try mouseEvent(.leftMouseDragged, in: viewport, at: end))
-            viewport.mouseUp(with: try mouseEvent(.leftMouseUp, in: viewport, at: end))
+            viewport.mouseUp(
+                with: try mouseEvent(.leftMouseUp, in: viewport, at: end.origin, clickCount: count)
+            )
             viewport.copy(nil)
             await viewport.pageTasks?.value
             #expect(updates.contains(event))
@@ -856,6 +923,43 @@ struct ViewportTests {
             try click(viewport, at: link)
             await viewport.pageTasks?.value
             #expect(followed == ["/more"])
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func listBoxExposesLiveSelectionAndRevealsKeyboardTarget(multiple: Bool) async throws {
+        let html = """
+            <select size=2 aria-label=Choices \(multiple ? "multiple" : "")>
+              <option selected>A<option>B<option disabled>C<option>D
+            </select>
+            """
+        try await withSelectionPage(html) { view, window, _ in
+            let elements = view.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement }
+            let list = try #require(elements?.first { $0.accessibilityRole() == .list })
+            #expect(list.accessibilityLabel() == "Choices")
+            let rows = try #require(list.accessibilityChildren() as? [NSAccessibilityElement])
+            #expect(rows.map { $0.accessibilityLabel() } == ["A", "B", "C", "D"])
+            #expect(!rows[2].isAccessibilityEnabled())
+            #expect(rows[0].isAccessibilitySelected())
+            let bounds = try #require(view.frameData?.focusTargets.first?.bounds)
+            let second = CGRect(x: bounds.midX, y: bounds.minY + bounds.height * 0.75, width: 1, height: 1)
+            view.mouseDown(with: try mouseEvent(.leftMouseDown, in: view, at: second))
+            view.mouseUp(with: try mouseEvent(.leftMouseUp, in: view, at: second))
+            await view.pageTasks?.value
+            await view.drawing?.value
+            #expect(list.accessibilityValue() as? String == "B")
+            view.keyDown(with: try keyEvent("", code: kVK_End, in: window))
+            await view.pageTasks?.value
+            await view.drawing?.value
+            let selected = try #require(list.accessibilitySelectedChildren() as? [NSAccessibilityElement])
+            #expect(selected.map { $0.accessibilityLabel() } == ["D"])
+            #expect(rows[3].isAccessibilitySelected())
+            #expect(bounds.height >= rows[3].accessibilityFrameInParentSpace().maxY)
+            #expect(view.frameData?.request.scroll == 0)
+            #expect(view.tryToPerform(#selector(NSText.selectAll(_:)), with: nil))
+            await view.pageTasks?.value
+            await view.drawing?.value
+            #expect(list.accessibilityValue() as? String == (multiple ? "A, B, D" : "D"))
         }
     }
 

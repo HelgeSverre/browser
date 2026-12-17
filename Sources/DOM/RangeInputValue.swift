@@ -24,6 +24,7 @@ package struct RangeInputValue {
     package let minimum: Double
     package let maximum: Double
     package let value: Double
+    package let step: Double?
 
     package init(minimum: String?, maximum: String?, value: String?, step: String?, current: String? = nil) {
         let specifiedMinimum = HTMLNumber.parse(minimum)
@@ -38,14 +39,17 @@ package struct RangeInputValue {
         let bounds = low...(high >= low ? high : .infinity)
         let clamped = min(max(initial, bounds.lowerBound), bounds.upperBound)
         if step?.asciiLowercased == "any" {
+            self.step = nil
             self.value = clamped
         } else {
             let base = specifiedMinimum ?? HTMLNumber.parse(value) ?? 0
             let requestedStep = HTMLNumber.parse(step) ?? 1
+            let increment = requestedStep > 0 ? requestedStep : 1
+            self.step = increment
             self.value = Self.snapped(
                 clamped,
                 within: bounds,
-                step: requestedStep > 0 ? requestedStep : 1,
+                step: increment,
                 base: base
             )
         }
@@ -56,6 +60,23 @@ package struct RangeInputValue {
         let span = maximum - minimum
         if span.isFinite { return (value - minimum) / span }
         return (value / 2 - minimum / 2) / (maximum / 2 - minimum / 2)
+    }
+
+    /// The result still goes through the control's sanitization algorithm.
+    package func value(at fraction: Double) -> Double {
+        guard maximum > minimum, fraction > 0 else { return minimum }
+        guard fraction < 1 else { return maximum }
+        let span = maximum - minimum
+        if span.isFinite { return minimum.addingProduct(span, fraction) }
+        return minimum * (1 - fraction) + maximum * fraction
+    }
+
+    package func advanced(by steps: Int) -> Double {
+        guard maximum > minimum else { return value }
+        // With no step restriction a keyboard arrow travels one percent.
+        guard let step else { return self.value(at: fraction + Double(steps) / 100) }
+        let result = value.addingProduct(step, Double(steps))
+        return min(max(result, minimum), maximum)
     }
 
     var serialized: String {
@@ -92,7 +113,7 @@ package struct RangeInputValue {
         let index = min(max(closest, first), last)
         var snapped = base.addingProduct(index, step)
         // Decimal steps should not expose binary multiplication artifacts through .value.
-        if snapped != value, snapped.isFinite, base.rounded() != base || step.rounded() != step,
+        if snapped.isFinite, base.rounded() != base || step.rounded() != step,
             let origin = Decimal(string: String(base)), let increment = Decimal(string: String(step)),
             let count = Decimal(string: String(index)),
             let exact = Double((origin + count * increment).description), exact.isFinite

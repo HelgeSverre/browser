@@ -200,6 +200,33 @@ struct ConsoleModelTests {
         #expect(model.rows.map(\.message.text) == ["third"])
     }
 
+    @Test(arguments: [false, true])
+    func aDelayedSignalPublishesOnlyNewConsoleState(appended: Bool) async {
+        let console = FakeConsole()
+        console.log(.log, "first")
+        let (updates, signal) = AsyncStream<Void>.makeStream()
+        var feed = console.feed()
+        feed.updates = { updates }
+        let model = ConsoleModel()
+        model.attach(feed)
+        var changed = false
+        model.onChange = { changed = true }
+
+        // A message can arrive between the immediate snapshot and the first signal.
+        if appended { console.log(.warn, "second") }
+        signal.yield()
+        signal.finish()
+        await model.subscription?.value
+        #expect(changed == appended)
+        #expect(model.messages == console.entries)
+
+        // Replacing the feed still tells the view to reset its draft when the entries match.
+        changed = false
+        model.attach(console.feed())
+        #expect(changed)
+        model.attach(nil)
+    }
+
     @Test func consecutiveRepeatsFoldIntoOneRowWithACount() {
         let place = ConsoleMessage.Position(address: "https://example.org/a.js", resource: "a.js", line: 4)
         var elsewhere = message(6, .warn, "slow")

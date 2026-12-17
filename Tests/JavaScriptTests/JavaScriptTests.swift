@@ -43,6 +43,30 @@ struct JavaScriptTests {
         #expect(title == "Updated")
     }
 
+    @Test func readOnlyHostIndicesCannotBeDeletedOrShadowed() throws {
+        let context = JSContext()
+        let host = JSObject()
+        host.defineLiveProperties(
+            indexed: true,
+            keys: { ["0"] },
+            value: { key in key == "0" ? .string("x") : nil }
+        )
+        context.setGlobal("host", value: .object(host))
+        #expect(
+            try context.evaluate(
+                """
+                const descriptor = Object.getOwnPropertyDescriptor(host, "0");
+                const removed = Reflect.deleteProperty(host, "0");
+                const replaced = Reflect.defineProperty(host, "0", {value: "y"});
+                const added = Reflect.set(host, 1, "z");
+                host.note = true;
+                [descriptor.configurable, descriptor.enumerable, descriptor.writable,
+                 removed, replaced, added, host[0], Reflect.deleteProperty(host, 1), host.note].join();
+                """
+            ).description == "true,true,false,false,false,false,x,true,true"
+        )
+    }
+
     @Test("a host accessor can report a native exception to JavaScript")
     func throwingHostAccessor() throws {
         let context = JSContext()

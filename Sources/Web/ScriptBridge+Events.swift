@@ -11,6 +11,7 @@ extension ScriptBridge {
         "mouseover", "mouseup",
         "beforeinput", "input", "change", "click", "reset", "select", "selectionchange", "scroll",
         "copy", "cut", "paste",
+        "compositionstart", "compositionupdate", "compositionend",
     ]
 
     private static let contentHandlerNames = Set(globalEventHandlerTypes.map { "on" + $0 })
@@ -132,21 +133,10 @@ extension ScriptBridge {
     }
 
     func installEventProperties(on object: JSObject, for event: DOMEvent) {
-        if let keyboard = event.keyboard {
-            object.defineAccessor("key", getter: { .string(keyboard.key) })
-            object.defineAccessor("code", getter: { .string(keyboard.code) })
-            object.defineAccessor("repeat", getter: { .boolean(keyboard.isRepeat) })
-            let modifiers = keyboard.modifiers
-            object.defineAccessor("metaKey", getter: { .boolean(modifiers.metaKey) })
-            object.defineAccessor("shiftKey", getter: { .boolean(modifiers.shiftKey) })
-            object.defineAccessor("ctrlKey", getter: { .boolean(modifiers.ctrlKey) })
-            object.defineAccessor("altKey", getter: { .boolean(modifiers.altKey) })
-        }
         if let media = mediaEvents[ObjectIdentifier(event)] {
             object.defineAccessor("media", getter: { .string(media.media) })
             object.defineAccessor("matches", getter: { .boolean(media.matches) })
         }
-        guard event.mouse == nil, event.input == nil else { return }
         object.defineAccessor(
             "relatedTarget",
             getter: { [weak self] in self?.wrap(event.relatedTarget) ?? .null }

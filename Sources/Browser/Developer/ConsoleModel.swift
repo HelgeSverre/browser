@@ -113,15 +113,12 @@ final class ConsoleModel {
         pending = [:]
         expanding = [:]
         lastRun = nil
-        messages = []
         expanded = [:]
         self.feed = feed
-        guard let feed else {
-            onChange?()
-            return
-        }
-        // The rows are right before the first signal comes, so a tab switch shows them at once.
-        reload()
+        // A new document resets the prompt even when its rows match the old ones.
+        messages = feed?.snapshot() ?? []
+        defer { onChange?() }
+        guard let feed else { return }
         let generation = generation
         subscription = Task { [weak self] in
             for await _ in feed.updates() {
@@ -133,7 +130,10 @@ final class ConsoleModel {
 
     private func reload() {
         guard let feed else { return }
-        messages = feed.snapshot()
+        // The first signal may replay the snapshot from attach or include a newer entry.
+        let snapshot = feed.snapshot()
+        guard snapshot != messages else { return }
+        messages = snapshot
         pruneExpansions()
         onChange?()
     }

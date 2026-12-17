@@ -38,6 +38,7 @@ struct Frame: Sendable {
     let height: Double
     let request: FrameRequest
     let searchResults: PageSearch.Results
+    var listBoxes: [ListBoxSnapshot] = []
 }
 
 enum NavigationAction: Sendable, Equatable {
@@ -295,9 +296,14 @@ actor Content {
         guard let layout else { return nil }
         try Task.checkCancellation()
         let range = ScrollRange(viewportHeight: size.height, contentHeight: layout.contentHeight)
-        let desired =
-            page.takeRequestedScroll() ?? pendingFragment.map { layout.scrollOffset(forFragment: $0) }
-            ?? request.scroll
+        let desired: Double
+        if let scroll = page.takeRequestedScroll() {
+            desired = scroll
+        } else if let pendingFragment {
+            desired = layout.scrollOffset(forFragment: pendingFragment)
+        } else {
+            desired = request.scroll
+        }
         let matches = request.search.results(in: layout)
         var offset =
             request.revealSearch
@@ -347,7 +353,8 @@ actor Content {
             focus: page.takeFocusChange(),
             height: result.contentHeight,
             request: completed,
-            searchResults: matches
+            searchResults: matches,
+            listBoxes: page.compositedListBoxes(in: result)
         )
     }
 }

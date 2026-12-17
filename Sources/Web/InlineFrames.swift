@@ -236,6 +236,20 @@ extension Page {
         viewports(in: result, origin: .zero, clip: result.displayList.size.rect)
     }
 
+    package func compositedListBoxes(in result: LayoutResult) -> [ListBoxSnapshot] {
+        var boxes = result.listBoxes
+        for element in result.embeddedViewportOrder {
+            guard let viewport = result.embeddedViewports[element], let frame = inlineFrames[element],
+                let child = frame.paintedResult
+            else { continue }
+            for var box in frame.page.compositedListBoxes(in: child) {
+                box.rect = box.rect.offsetBy(dx: viewport.minX, dy: viewport.minY)
+                boxes.append(box)
+            }
+        }
+        return boxes
+    }
+
     package func compositedFocusTargets(in result: LayoutResult) -> (
         focus: [FocusTarget], programmatic: [FocusTarget],
         documentOwners: [ObjectIdentifier: ObjectIdentifier]

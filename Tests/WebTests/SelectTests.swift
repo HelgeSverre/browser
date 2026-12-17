@@ -5,6 +5,72 @@ import Testing
 import Web
 
 @Suite struct SelectTests {
+    @Test func listBoxSelectsEnabledRowsAndNotifiesOnlyForUserChanges() async throws {
+        let page = Page(
+            html: """
+                <title>Log</title><select multiple><option>A<optgroup disabled label=Group><option>B</optgroup>
+                <option hidden>C<option style="display:none">D<option>E<option>F</select>
+                <script>
+                  const s = document.querySelector("select");
+                  const selected = s.selectedOptions;
+                  s.addEventListener("keydown", e => e.preventDefault(), {once:true});
+                  s.addEventListener("mousedown", e => e.preventDefault(), {once:true});
+                  s.addEventListener("input", () => document.title += s.value + selected.length);
+                  s.addEventListener("change", () => document.title += document.querySelectorAll("option:checked").length);
+                  s.value = "A";
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let select = try #require(page.document.descendants.first { $0.tag == "select" })
+        let id = ObjectIdentifier(select)
+        func send(_ action: DocumentInput.Action) async throws {
+            let input = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            let update = try await page.runDueTask(session: session, input: input)
+            #expect(update?.selectPicker == nil)
+        }
+        try await send(.focus(id))
+        var down = KeyboardEventDetails(key: "ArrowDown", code: "ArrowDown")
+        down.modifiers.shiftKey = true
+        try await send(.key(down, down: true))
+        #expect(page.title == "Log")
+        try await send(.key(down, down: true))
+        #expect(page.title == "LogA22")
+        func click(_ index: Int, toggle: Bool = false, extend: Bool = false, dragTo: Int? = nil) async throws
+        {
+            var mouse = MouseEventDetails()
+            mouse.modifiers.metaKey = toggle
+            mouse.modifiers.shiftKey = extend
+            let row = ObjectIdentifier(select.options[index])
+            try await send(.pointer(.down, target: row, focus: id, mouse: mouse))
+            let end = ObjectIdentifier(select.options[dragTo ?? index])
+            try await send(.pointer(.up, target: end, focus: id, mouse: mouse))
+        }
+        try await click(5)
+        try await click(1)
+        try await click(2)
+        #expect(page.title == "LogA22")
+        try await click(0, toggle: true)
+        try await click(5, extend: true)
+        try await click(5, extend: true)
+        #expect(page.title == "LogA22E11A33")
+        try await click(4, dragTo: 5)
+        var home = KeyboardEventDetails(key: "Home", code: "Home")
+        home.modifiers.ctrlKey = true
+        try await send(.key(home, down: true))
+        #expect(page.title == "LogA22E11A33E22")
+        try await send(.key(KeyboardEventDetails(key: " ", code: "Space"), down: true))
+        #expect(page.title == "LogA22E11A33E22A33")
+        try await click(0)
+        try await send(.edit(.selectAll, target: id))
+        try await send(.edit(.selectAll, target: id))
+        #expect(page.title.hasSuffix("A11A33"))
+        #expect(page.diagnostics.isEmpty)
+    }
+
     private func run(_ markup: String, script: String) async throws -> String {
         let page = Page(
             html: "\(markup)<script>\(script)</script>",

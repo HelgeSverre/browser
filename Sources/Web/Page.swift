@@ -588,7 +588,7 @@ public final class Page {
             inlineFrameContext.sandboxedOrigin
             || sandboxPolicies.contains { !$0.contains("allow-same-origin") }
         let elements = document.descendants
-        if permitsScripting || elements.contains(where: \.isTextEntryControl) {
+        if permitsScripting || elements.contains(where: { $0.isTextEntryControl || $0.isRangeInput }) {
             clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
                 self?.buildLayout(
                     viewport: viewport.size,
@@ -597,6 +597,7 @@ public final class Page {
                 )
             }
             interaction.focus.textEditing.geometry = clientGeometry
+            interaction.rangeInteraction.geometry = clientGeometry
             interaction.focus.textEditing.scrollOffsets = scrollOffsets
             scrollOffsets.didScroll = { [weak clientGeometry] node in clientGeometry?.elementDidScroll(node) }
         }

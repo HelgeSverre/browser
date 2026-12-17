@@ -49,20 +49,6 @@ extension Node {
         }
     }
 
-    package var formOwner: Node? {
-        if let id = self["form"], root(composed: true).tag == "#document" {
-            guard let first = firstElementInTree(withID: id), first.namespace == .html, first.tag == "form"
-            else { return nil }
-            return first
-        }
-        var ancestor = parent
-        while let node = ancestor {
-            if node.namespace == .html && node.tag == "form" { return node }
-            ancestor = node.parent
-        }
-        return nil
-    }
-
     // HTML compares names by code point, including canonically distinct Unicode sequences.
     private var radioPeers: [Node] {
         guard checkableType == .radio, let name = self["name"], !name.isEmpty else { return [] }

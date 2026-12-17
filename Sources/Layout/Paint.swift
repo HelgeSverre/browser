@@ -146,6 +146,9 @@ extension Engine {
                 )
             }
             if ["hidden", "collapse"].contains(visibility) { return }
+            if box.select != nil, box.node.isListBox {
+                result.listBoxes.append(ListBoxSnapshot(box, rect: rect))
+            }
             let clipPath = box.insetClip(in: local)
             let pathBounds = clipPath.map(space.map)
             let hitClip = pathBounds.map { inheritedClip.intersecting($0, radii: .zero) } ?? inheritedClip

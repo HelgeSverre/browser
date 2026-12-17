@@ -27,7 +27,7 @@ public struct LayoutViewport: Sendable, Equatable {
 package struct ClientBox {
     package var rects: [CGRect] = []
     package var size: CGSize = .zero
-    var textControl: Box?
+    var control: Box?
     package var offsetParent: Node?
     package var offset: CGPoint = .zero
     package var scrollOffset: CGPoint = .zero
@@ -145,7 +145,7 @@ extension Box {
                     boxes[id] = ClientBox(rects: fragments.rects)
                 } else {
                     boxes[id, default: ClientBox()].rects.append(space.map(local))
-                    if box.usesTextControl { boxes[id]?.textControl = box }
+                    if box.usesTextControl || box.node.isRangeInput { boxes[id]?.control = box }
                     if !box.isInlineContainer {
                         // CSSOM View measures the padding edge before transforms.
                         let padding = local.inset(by: box.border).size

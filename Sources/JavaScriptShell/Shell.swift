@@ -1,22 +1,85 @@
 import Foundation
 import JavaScript
 import JavaScriptTesting
+import LineEditor
 
 @main
 struct Shell {
     var interactive: Bool
-    var nextLine: () -> String?
+    var style: ANSIStyle
+    var readPrompt: (String) -> LineEditorResult
+    var recordHistory: (String) -> Void
     var write: (String) -> Void
     var diagnose: (String) -> Void
 
+    init(
+        interactive: Bool,
+        style: ANSIStyle = ANSIStyle(enabled: false),
+        readPrompt: @escaping (String) -> LineEditorResult,
+        recordHistory: @escaping (String) -> Void = { _ in },
+        write: @escaping (String) -> Void,
+        diagnose: @escaping (String) -> Void
+    ) {
+        self.interactive = interactive
+        self.style = style
+        self.readPrompt = readPrompt
+        self.recordHistory = recordHistory
+        self.write = write
+        self.diagnose = diagnose
+    }
+
+    init(
+        interactive: Bool,
+        style: ANSIStyle = ANSIStyle(enabled: false),
+        nextLine: @escaping () -> String?,
+        write: @escaping (String) -> Void,
+        diagnose: @escaping (String) -> Void
+    ) {
+        self.interactive = interactive
+        self.style = style
+        self.readPrompt = { prompt in
+            if interactive, !prompt.isEmpty { write(prompt) }
+            guard let line = nextLine() else {
+                if interactive { write("\n") }
+                return .eof
+            }
+            return .line(line)
+        }
+        self.recordHistory = { _ in }
+        self.write = write
+        self.diagnose = diagnose
+    }
+
     static func main() {
-        signal(SIGINT) { _ in _exit(130) }
-        let shell = Shell(
-            interactive: isatty(STDIN_FILENO) == 1,
-            nextLine: { readLine() },
-            write: { FileHandle.standardOutput.write(Data($0.utf8)) },
-            diagnose: { FileHandle.standardError.write(Data($0.utf8)) }
-        )
+        InterruptSignal.install()
+        let interactive = isatty(STDIN_FILENO) == 1
+        let style = ANSIStyle.detect(fileDescriptor: STDOUT_FILENO)
+        let write: (String) -> Void = { FileHandle.standardOutput.write(Data($0.utf8)) }
+        let diagnose: (String) -> Void = { FileHandle.standardError.write(Data($0.utf8)) }
+
+        let shell: Shell
+        if interactive {
+            let editor = LineEditor(
+                terminal: POSIXTerminal(),
+                historyFileURL: REPL.defaultHistoryURL()
+            )
+            shell = Shell(
+                interactive: true,
+                style: style,
+                readPrompt: { editor.readLine(prompt: $0) },
+                recordHistory: { editor.recordHistory($0) },
+                write: write,
+                diagnose: diagnose
+            )
+        } else {
+            shell = Shell(
+                interactive: false,
+                style: style,
+                nextLine: { readLine() },
+                write: write,
+                diagnose: diagnose
+            )
+        }
         exit(shell.run(Array(CommandLine.arguments.dropFirst())))
     }
 
@@ -60,7 +123,7 @@ struct Shell {
                         try session.drainJobs()
                     }
                 }
-                if repl { try readEvaluatePrint(in: session) }
+                if repl { try readEvaluatePrint(in: session, arguments: arguments) }
             }
             return 0
         } catch let diagnostic as JSSyntaxDiagnostic {
@@ -103,42 +166,21 @@ struct Shell {
         }
     }
 
-    private func readEvaluatePrint(in session: ScriptSession) throws {
-        let context = session.context
-        var source = ""
-        while true {
-            if interactive { write(source.isEmpty ? "> " : "... ") }
-            guard let line = nextLine() else {
-                if interactive { write("\n") }
-                if !source.isEmpty { try context.checkSyntax(source) }
-                return
+    private func readEvaluatePrint(in session: ScriptSession, arguments: [String]) throws {
+        let repl = REPL(
+            interactive: interactive,
+            style: style,
+            readPrompt: readPrompt,
+            recordHistory: recordHistory,
+            write: write,
+            diagnose: diagnose,
+            makeSession: {
+                let fresh = ScriptSession()
+                try installGlobals(in: fresh.context, arguments: arguments)
+                return fresh
             }
-            switch line.trimmingCharacters(in: .whitespaces) {
-            case ".exit": return
-            case ".break":
-                source = ""
-                continue
-            case ".help":
-                write(".break  Discard pending input\n.exit   Close the shell\n")
-                continue
-            case "" where source.isEmpty: continue
-            default: break
-            }
-            source += line + "\n"
-            do {
-                guard let value = try context.evaluateInput(source) else { continue }
-                switch value {
-                case .undefined: break
-                default: write(value.inspectedDescription + "\n")
-                }
-            } catch {
-                diagnose("\(error)\n")
-            }
-            source = ""
-            do { try session.drainJobs() } catch JSError.budgetExceeded(let message) {
-                throw JSError.budgetExceeded(message)
-            } catch { diagnose("\(error)\n") }
-        }
+        )
+        try repl.run(initialSession: session)
     }
 
     private func runTests(paths: [String], filter: String?) throws -> Int32 {

@@ -74,7 +74,10 @@ struct NodeInterfaces {
                 }
             }
         }
+        // Collection constructors are visible before the first collection is read.
+        _ = bridge.collectionInterfaces
         document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
+            bridge.installDocumentForms(interface)
             bridge.installDocumentPrototype(interface)
             bridge.installGlobalEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
@@ -127,6 +130,12 @@ struct NodeInterfaces {
             }
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
                 switch kind {
+                case .webHTMLButtonElement, .webHTMLFieldSetElement, .webHTMLFormElement,
+                    .webHTMLObjectElement, .webHTMLOutputElement, .webHTMLSelectElement:
+                    bridge.installFormPrototype(interface, kind: kind)
+                default: break
+                }
+                switch kind {
                 case .webHTMLButtonElement, .webHTMLInputElement, .webHTMLMeterElement, .webHTMLOutputElement,
                     .webHTMLProgressElement, .webHTMLSelectElement, .webHTMLTextAreaElement:
                     bridge.installLabels(on: interface, kind: kind)
@@ -135,7 +144,6 @@ struct NodeInterfaces {
                 switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
                 case .webHTMLButtonElement: bridge.installButtonPrototype(interface)
-                case .webHTMLFormElement: bridge.installFormPrototype(interface)
                 case .webHTMLInputElement, .webHTMLTextAreaElement:
                     bridge.installInputPrototype(interface, kind: kind)
                 case .webHTMLLabelElement: bridge.installLabelPrototype(interface)

@@ -9,7 +9,8 @@ final class TextEditing {
     weak var scrollOffsets: ElementScrollOffsets?
     private var uncommittedValue: String?
     private var preferredX: Double?
-    private var dragAnchor: Int?
+    private var dragAnchor: Range<Int>?
+    private var granularity = TextGranularity.character
 
     /// Resolve once against the next layout of the edited value, before a
     /// synchronous geometry read or paint. Script selections preserve scroll.
@@ -19,6 +20,7 @@ final class TextEditing {
 
     func commit(_ field: Node) {
         preferredX = nil
+        granularity = .character
         dragAnchor = nil
         guard let original = uncommittedValue else { return }
         uncommittedValue = nil
@@ -32,10 +34,40 @@ final class TextEditing {
         guard let offset = geometry?.measureText({ $0.textControlPosition(in: field, at: point, scroll: $1) })
         else { return }
         preferredX = nil
-        if !dragging {
-            dragAnchor = mouse.modifiers.shiftKey ? current.anchor : offset
+        if !dragging && !mouse.modifiers.shiftKey {
+            switch mouse.detail {
+            case 2: granularity = .word
+            case 3...: granularity = .paragraph
+            default: granularity = .character
+            }
         }
-        select(field, from: dragAnchor ?? offset, to: offset)
+        let hit: Range<Int>
+        if granularity == .character {
+            hit = offset..<offset
+        } else if field.isPasswordField {
+            // The mask is one uninterrupted run regardless of the underlying separators.
+            hit = 0..<field.controlValue.utf16.count
+        } else {
+            hit = granularity.range(containing: offset, in: field.controlValue)
+        }
+        if !dragging {
+            if mouse.modifiers.shiftKey {
+                // Extend the nearer edge, keeping the unit from the preceding click.
+                let range = current.range
+                let anchor =
+                    offset - range.lowerBound < range.upperBound - offset
+                    ? range.upperBound : range.lowerBound
+                dragAnchor = anchor..<anchor
+            } else {
+                dragAnchor = hit
+            }
+        }
+        guard let anchor = dragAnchor else { return }
+        if hit.lowerBound < anchor.lowerBound {
+            select(field, from: anchor.upperBound, to: hit.lowerBound)
+        } else {
+            select(field, from: anchor.lowerBound, to: hit.upperBound)
+        }
     }
 
     func endDrag() {
@@ -53,6 +85,7 @@ final class TextEditing {
         preferredX = nil
         switch command {
         case .selectAll:
+            granularity = .character
             field.setTextSelection(start: 0, end: Int.max, userInitiated: true)
             return nil
         case .clipboard(let action):
@@ -84,6 +117,7 @@ final class TextEditing {
         guard let selection = field.textSelection, focused() else { return false }
         let modifiers = key.modifiers
         if let movement = Movement(key, multiline: field.tag == "textarea") {
+            granularity = .character
             move(movement, in: field, from: selection, extending: modifiers.shiftKey)
             return true
         }
@@ -92,7 +126,7 @@ final class TextEditing {
             _ = try perform(.selectAll, in: field, focused: focused)
             return true
         }
-        guard !modifiers.ctrlKey, !modifiers.metaKey else { return false }
+        guard !modifiers.ctrlKey, !modifiers.metaKey || key.key == "Backspace" else { return false }
         let edit: Edit
         switch key.key {
         case "Enter":
@@ -101,8 +135,9 @@ final class TextEditing {
                 return true
             }
             edit = .lineBreak
-        case "Backspace": edit = .delete(backward: true)
-        case "Delete": edit = .delete(backward: false)
+        case "Backspace", "Delete":
+            let unit = selection.range.isEmpty ? HorizontalUnit(modifiers) : .character
+            edit = .delete(unit, backward: key.key == "Backspace")
         default:
             guard key.key.count == 1,
                 let scalar = key.key.unicodeScalars.first,
@@ -120,7 +155,7 @@ final class TextEditing {
         case paste(String)
         case cut
         case lineBreak
-        case delete(backward: Bool)
+        case delete(HorizontalUnit, backward: Bool)
 
         var event: InputEventDetails {
             switch self {
@@ -128,10 +163,10 @@ final class TextEditing {
             case .paste(let text): InputEventDetails(data: text, inputType: "insertFromPaste")
             case .cut: InputEventDetails(data: nil, inputType: "deleteByCut")
             case .lineBreak: InputEventDetails(data: nil, inputType: "insertLineBreak")
-            case .delete(let backward):
+            case .delete(let unit, let backward):
                 InputEventDetails(
                     data: nil,
-                    inputType: backward ? "deleteContentBackward" : "deleteContentForward"
+                    inputType: "delete" + unit.rawValue + (backward ? "Backward" : "Forward")
                 )
             }
         }
@@ -152,11 +187,11 @@ final class TextEditing {
         case .cut:
             guard !range.isEmpty else { return }
             replacement = ""
-        case .delete(let backward):
+        case .delete(let unit, let backward):
             replacement = ""
             if range.isEmpty {
                 let offset = range.lowerBound
-                let other = Self.adjacentOffset(to: offset, in: value, backward: backward)
+                let other = destination(unit, from: offset, in: field, backward: backward)
                 guard offset != other else { return }
                 range = min(offset, other)..<max(offset, other)
             }
@@ -176,6 +211,7 @@ final class TextEditing {
                 replacement = String(decoding: prefix, as: UTF16.self)
             }
         }
+        granularity = .character
         field.replaceControlText(replacement, in: range)
         revealCaret(in: field)
         guard !value.utf8.elementsEqual(field.controlValue.utf8) else { return }
@@ -185,18 +221,68 @@ final class TextEditing {
         try field.dispatchInput(applied)
     }
 
+    /// Arrow motion and deletion use the same boundary. The raw values name
+    /// the corresponding Input Events deletion units.
+    private enum HorizontalUnit: String {
+        case character = "Content"
+        case word = "Word"
+        case line = "SoftLine"
+
+        init(_ modifiers: DOMEventModifiers) {
+            self = modifiers.metaKey ? .line : modifiers.altKey ? .word : .character
+        }
+    }
+
+    private func destination(_ unit: HorizontalUnit, from offset: Int, in field: Node, backward: Bool) -> Int
+    {
+        let value = field.controlValue
+        switch unit {
+        case .character:
+            return TextGranularity.character.destination(from: offset, in: value, backward: backward)
+        case .word:
+            if field.isPasswordField { return backward ? 0 : value.utf16.count }
+            return TextGranularity.word.destination(from: offset, in: value, backward: backward)
+        case .line:
+            guard field.tag == "textarea" else { return backward ? 0 : value.utf16.count }
+            if let caret = geometry?.measureText({ layout, scroll in
+                layout.textControlPosition(in: field, from: offset, movingByLines: 0, scroll: scroll)
+            }) {
+                return backward ? caret.lineRange.lowerBound : caret.lineRange.upperBound
+            }
+            // Without a presentation there are only hard line breaks.
+            let range = TextGranularity.paragraph.range(containing: offset, in: value)
+            if backward { return range.lowerBound }
+            let end = range.upperBound
+            if end > offset && (value as NSString).character(at: end - 1) == 10 { return end - 1 }
+            return end
+        }
+    }
+
     private enum Movement {
-        case left, right, up, down, start, end, lineStart, lineEnd
+        case horizontal(HorizontalUnit, backward: Bool)
+        case vertical(Int)
+        case paragraph(backward: Bool)
+        case document(backward: Bool)
 
         init?(_ key: KeyboardEventDetails, multiline: Bool) {
-            guard !key.modifiers.ctrlKey else { return nil }
+            let modifiers = key.modifiers
+            guard !modifiers.ctrlKey else { return nil }
             switch key.key {
-            case "ArrowLeft": self = key.modifiers.metaKey ? .lineStart : .left
-            case "ArrowRight": self = key.modifiers.metaKey ? .lineEnd : .right
-            case "Home": self = key.modifiers.metaKey ? .start : .lineStart
-            case "End": self = key.modifiers.metaKey ? .end : .lineEnd
-            case "ArrowUp": self = multiline && !key.modifiers.metaKey ? .up : .start
-            case "ArrowDown": self = multiline && !key.modifiers.metaKey ? .down : .end
+            case "ArrowLeft", "ArrowRight":
+                self = .horizontal(HorizontalUnit(modifiers), backward: key.key == "ArrowLeft")
+            case "Home", "End":
+                let backward = key.key == "Home"
+                self =
+                    modifiers.metaKey ? .document(backward: backward) : .horizontal(.line, backward: backward)
+            case "ArrowUp", "ArrowDown":
+                let backward = key.key == "ArrowUp"
+                if !multiline || modifiers.metaKey {
+                    self = .document(backward: backward)
+                } else if modifiers.altKey {
+                    self = .paragraph(backward: backward)
+                } else {
+                    self = .vertical(backward ? -1 : 1)
+                }
             default: return nil
             }
         }
@@ -208,23 +294,25 @@ final class TextEditing {
         from selection: TextControlSelection,
         extending: Bool
     ) {
-        let value = field.controlValue
-        let range = selection.range
         let active = selection.extent
-        if movement != .up && movement != .down { preferredX = nil }
         let target: Int
+        var goal: Double?
         switch movement {
-        case .left, .right:
-            let backward = movement == .left
-            if !extending && !range.isEmpty {
-                target = backward ? range.lowerBound : range.upperBound
+        case .horizontal(let unit, let backward):
+            if unit == .character, !extending, !selection.range.isEmpty {
+                target = backward ? selection.range.lowerBound : selection.range.upperBound
             } else {
-                target = Self.adjacentOffset(to: active, in: value, backward: backward)
+                target = destination(unit, from: active, in: field, backward: backward)
             }
-        case .start: target = 0
-        case .end: target = value.utf16.count
-        case .up, .down:
-            let step = movement == .up ? -1 : 1
+        case .document(let backward):
+            target = backward ? 0 : field.controlValue.utf16.count
+        case .paragraph(let backward):
+            target = TextGranularity.paragraph.destination(
+                from: active,
+                in: field.controlValue,
+                backward: backward
+            )
+        case .vertical(let step):
             guard
                 let caret = geometry?.measureText({ layout, scroll in
                     layout.textControlPosition(
@@ -237,13 +325,9 @@ final class TextEditing {
                 })
             else { return }
             target = caret.offset
-            preferredX = caret.preferredX
-        case .lineStart:
-            let prefix = value.utf16.prefix(active)
-            target = active - prefix.reversed().prefix { $0 != 10 }.count
-        case .lineEnd:
-            target = active + value.utf16.dropFirst(active).prefix { $0 != 10 }.count
+            goal = caret.preferredX
         }
+        preferredX = goal
         select(field, from: extending ? selection.anchor : target, to: target)
     }
 
@@ -258,16 +342,6 @@ final class TextEditing {
             userInitiated: true
         )
         if field.textSelection != previous { revealCaret(in: field) }
-    }
-
-    /// Arrow keys and deletion cross one user-perceived character, while the
-    /// DOM selection API and AppKit both report UTF-16 positions.
-    private static func adjacentOffset(to offset: Int, in value: String, backward: Bool) -> Int {
-        let text = value as NSString
-        let index = backward ? offset - 1 : offset
-        guard index >= 0, index < text.length else { return offset }
-        let cluster = text.rangeOfComposedCharacterSequence(at: index)
-        return backward ? cluster.location : NSMaxRange(cluster)
     }
 }
 

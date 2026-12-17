@@ -54,7 +54,14 @@ final class Viewport: NSView, NSMenuItemValidation {
         pasteboard.setString(text, forType: .string)
     }
     var readTextFromPasteboard: () -> String? = { NSPasteboard.general.string(forType: .string) }
-    private(set) var frameData: Frame?
+    private let accessibleLists = AccessibleListBoxes()
+    private(set) var frameData: Frame? {
+        didSet { accessibleLists.update(frameData, in: self) }
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        (super.accessibilityChildren() ?? []) + accessibleLists.children
+    }
     private(set) var drawing: Task<Void, Never>?
     private(set) var pageTasks: Task<Void, Never>?
     private var wake: AsyncStream<Void>.Continuation?
@@ -83,6 +90,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
     private var pressedDocumentID: ObjectIdentifier?
     private var pressedViewportOrigin = CGPoint.zero
+    private var pressedRange = false
     private var retargetedPointer = false
     private var hasPage = false
     var search = PageSearch(query: "") {
@@ -203,12 +211,12 @@ final class Viewport: NSView, NSMenuItemValidation {
                     case .selection(let command, let documentID):
                         guard frameData?.documentID == documentID else { continue }
                         // Resolve the owner after any preceding pointer or Tab action.
-                        if let field = focusedTextControl {
+                        if let target = selectionTarget(for: command) {
                             let edit: DocumentInput.EditingCommand =
                                 command == .selectAll ? .selectAll : .clipboard(.copy)
                             input = DocumentInput(
                                 documentID: focusedDocumentID ?? documentID,
-                                action: .edit(edit, target: field.id)
+                                action: .edit(edit, target: target)
                             )
                             selection = nil
                         } else {
@@ -547,10 +555,16 @@ final class Viewport: NSView, NSMenuItemValidation {
         if phase == .down {
             pressedDocumentID = hitDocumentID
             pressedViewportOrigin = hit?.viewportOrigin ?? .zero
+            pressedRange =
+                hit?.focusID.map { id in
+                    frame.programmaticFocusTargets.contains { $0.id == id && $0.isRangeInput }
+                } ?? false
         }
         let documentID: ObjectIdentifier?
         switch phase {
         case .up, .cancel: documentID = pressedDocumentID ?? hitDocumentID
+        case .move where pressedRange && event.type == .leftMouseDragged:
+            documentID = pressedDocumentID ?? hitDocumentID
         default: documentID = hitDocumentID
         }
         let target = documentID == hitDocumentID ? hit?.nodeID : nil
@@ -653,9 +667,25 @@ final class Viewport: NSView, NSMenuItemValidation {
         enqueue(ViewportInput(action: .key(event)))
     }
 
-    private var focusedTextControl: FocusTarget? {
+    private var focusedControl: FocusTarget? {
         guard let focusedTargetID else { return nil }
-        return frameData?.programmaticFocusTargets.first { $0.id == focusedTargetID && $0.acceptsTextInput }
+        return frameData?.programmaticFocusTargets.first { $0.id == focusedTargetID }
+    }
+
+    private var focusedListBox: ListBoxSnapshot? {
+        guard let focusedTargetID else { return nil }
+        return frameData?.listBoxes.first { $0.id == focusedTargetID }
+    }
+
+    private var focusedTextControl: FocusTarget? {
+        guard let field = focusedControl, field.acceptsTextInput else { return nil }
+        return field
+    }
+
+    private func selectionTarget(for command: ViewportSelection.Command) -> ObjectIdentifier? {
+        if let field = focusedTextControl { return field.id }
+        guard command == .selectAll, let list = focusedListBox, list.multiple else { return nil }
+        return list.id
     }
 
     private func handlesKeyboardActivation(_ event: NSEvent) -> Bool {
@@ -663,7 +693,10 @@ final class Viewport: NSView, NSMenuItemValidation {
         case "Enter", "NumpadEnter", "Space": return true
         case "ArrowUp", "ArrowDown": return focusedTargetID != nil
         case "Tab": return false
-        default: return focusedTextControl != nil
+        case "ArrowLeft", "ArrowRight", "Home", "End":
+            if focusedControl?.isRangeInput == true { return true }
+            fallthrough
+        default: return focusedControl?.acceptsTextInput == true || focusedListBox != nil
         }
     }
 
@@ -711,7 +744,9 @@ final class Viewport: NSView, NSMenuItemValidation {
             return editor?.canCopy ?? (selectionDocumentID != nil && frameData?.hasTextSelection == true)
         case #selector(cut(_:)): return editor?.editable == true && editor?.canCopy == true
         case #selector(paste(_:)): return editor?.editable == true
-        case #selector(selectAll(_:)): return editor != nil || selectionDocumentID != nil
+        case #selector(selectAll(_:)):
+            return selectionDocumentID != nil
+                || (hasPage && !inputPaused && selectionTarget(for: .selectAll) != nil)
         default: return true
         }
     }

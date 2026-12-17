@@ -1,0 +1,7 @@
+# Upstream standards and conformance data are inputs to the Swift tools.
+agent/specs/** linguist-vendored
+agent/specs/**/*.swift -linguist-vendored
+agent/fixtures/acid/** linguist-vendored
+
+# Keep our runtime tests runnable and visible in diffs without counting them as implementation.
+Tests/JavaScriptTests/Runtime/** -linguist-detectable

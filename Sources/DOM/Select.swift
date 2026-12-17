@@ -1,3 +1,7 @@
+extension UserActionState {
+    package static let listBoxCursor = Self(rawValue: 1 << 5)
+}
+
 /// HTML §4.10.7 and §4.10.10. Selection lives on each option, including when
 /// detached. User choices and script assignments mark the chosen option dirty.
 extension Node {
@@ -37,6 +41,19 @@ extension Node {
 
     package var isDropDownSelect: Bool {
         namespace == .html && tag == "select" && self["multiple"] == nil && selectSize <= 1
+    }
+
+    package var isListBox: Bool {
+        namespace == .html && tag == "select" && !isDropDownSelect
+    }
+
+    package var listBoxSize: Int {
+        let size = selectSize
+        return size > 0 ? size : 4
+    }
+
+    package var listBoxItems: [Node] {
+        Self.collectOptions(children, group: nil, includingGroups: true)
     }
 
     package var optionText: String {
@@ -160,7 +177,8 @@ extension Node {
         }
     }
 
-    private static func collectOptions(_ roots: [Node], group: Node?) -> [Node] {
+    private static func collectOptions(_ roots: [Node], group: Node?, includingGroups: Bool = false) -> [Node]
+    {
         var result = [Node]()
         func visit(_ node: Node, group: Node?) {
             if node.namespace == .html, node.tag == "option" {
@@ -169,6 +187,7 @@ extension Node {
             }
             var group = group
             guard node.admitsOptions(group: &group) else { return }
+            if includingGroups, node === group { result.append(node) }
             for child in node.children { visit(child, group: group) }
         }
         for root in roots { visit(root, group: group) }

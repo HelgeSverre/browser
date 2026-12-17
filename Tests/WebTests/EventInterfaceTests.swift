@@ -23,6 +23,7 @@ import Testing
             failure.message = "changed";
             typeof InputEvent === "undefined" && typeof MouseEvent === "undefined" &&
               typeof ClipboardEvent === "undefined" && typeof DataTransfer === "undefined" &&
+              typeof CompositionEvent === "undefined" && typeof KeyboardEvent === "undefined" &&
               blank.data === null && blank.source === null && blank.origin === "" && blank.lastEventId === "" &&
               Array.isArray(blank.ports) && Object.isFrozen(blank.ports) && blank.ports === blank.ports &&
               msg instanceof Event && msg.data === payload && msg.lastEventId === "7" && msg.origin === "here" &&
@@ -287,6 +288,82 @@ import Testing
         #expect(page.diagnostics.contains(.scriptPolicyRejected))
     }
 
+    @Test func syntheticCompositionAndKeyboardEventsExposeUIDataWithoutEditing() async throws {
+        let page = Page(
+            html: """
+                <input value="old"><script>
+                  const field = document.querySelector("input");
+                  const start = new CompositionEvent("compositionstart", {
+                    bubbles: true, composed: true, cancelable: true, data: 7, detail: 2, view: window
+                  });
+                  const key = new KeyboardEvent("keydown", {
+                    key: "a", code: "KeyA", repeat: true, isComposing: true, altKey: true,
+                    modifierCapsLock: true, location: KeyboardEvent.DOM_KEY_LOCATION_LEFT
+                  });
+                  start.data = "changed";
+                  key.isComposing = false;
+                  if (new CompositionEvent("compositionend").data === "" &&
+                      new CompositionEvent("compositionupdate", {data: null}).data === "null" &&
+                      Object.getPrototypeOf(CompositionEvent) === UIEvent && start instanceof UIEvent &&
+                      start.view === window && start.detail === 2 && start.data === "7" &&
+                      start.bubbles && start.composed && start.cancelable && !start.isTrusted &&
+                      key instanceof UIEvent && key.key === "a" && key.code === "KeyA" &&
+                      !new KeyboardEvent("keyup").isComposing && key.isComposing && key.repeat &&
+                      key.location === 1 && key.getModifierState("Alt") && key.getModifierState("CapsLock") &&
+                      !key.getModifierState("Control") && !key.getModifierState("alt") &&
+                      key.altKey && !key.ctrlKey && !key.isTrusted &&
+                      field.dispatchEvent(start) && field.dispatchEvent(key))
+                    document.title = field.value;
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "old")
+    }
+
+    @Test func nativeCompositionPhasesBubbleAndOnlyStartCanBeCanceled() async throws {
+        let page = Page(
+            html: """
+                <input><script>
+                  const field = document.querySelector("input"), seen = [];
+                  field.oncompositionstart = document.oncompositionupdate = window.oncompositionend = e => {
+                    if (e instanceof CompositionEvent && e.isTrusted && e.view === window &&
+                        e.detail === 0 && e.bubbles && e.composed && e.target === field)
+                      seen.push([e.type, e.data, e.cancelable].join("/"));
+                    document.title = seen.join();
+                    return e.type === "compositionstart" && e.data !== "blocked";
+                  };
+                  field.addEventListener("keydown", e => {
+                    if (e instanceof KeyboardEvent && e.isTrusted && e.view === window &&
+                        e.code === "KeyA" && e.getModifierState("Shift") && e.repeat)
+                      seen.push([e.key, e.isComposing].join("/"));
+                  });
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        let field = try #require(page.document.descendants.first { $0.tag == "input" })
+        #expect(try !field.dispatchComposition(.start, data: "blocked"))
+        #expect(try field.dispatchComposition(.start, data: ""))
+        var details = KeyboardEventDetails(key: "Process", code: "KeyA")
+        details.isComposing = true
+        details.modifiers.shiftKey = true
+        details.isRepeat = true
+        let key = DOMEvent(type: "keydown", bubbles: true, cancelable: true)
+        key.keyboard = details
+        try field.dispatchEvent(key)
+        #expect(try field.dispatchComposition(.update, data: "a"))
+        #expect(try field.dispatchComposition(.end, data: "あ"))
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "compositionstart/blocked/true,compositionstart//true,Process/true,compositionupdate/a/false,compositionend/あ/false"
+        )
+    }
+
     @Test func formHandlersKeepListenerOrderAndCanCancelOnlyCancelableEvents() async throws {
         let page = Page(
             html: """
@@ -441,6 +518,8 @@ import Testing
                     () => new CustomEvent("bad", 3),
                     () => Object.getOwnPropertyDescriptor(InputEvent.prototype, "data").get.call(e),
                     () => new InputEvent("bad", { view: {} }),
+                    () => Object.getOwnPropertyDescriptor(CompositionEvent.prototype, "data").get.call(e),
+                    () => Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, "isComposing").get.call(e),
                     () => new ClipboardEvent("copy", {clipboardData: {}}),
                     () => Object.getOwnPropertyDescriptor(ClipboardEvent.prototype, "clipboardData").get.call(e),
                     () => DataTransfer.prototype.clearData.call({}),
