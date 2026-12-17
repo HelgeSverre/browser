@@ -704,6 +704,12 @@ final class Builder {
         return node
     }
 
+    private func copyFormattingElement(_ source: Node) -> Node {
+        let copy = makeNode(tag: source.tag, namespace: source.namespace, attributes: source.attributeList)
+        copy.prefix = source.prefix
+        return copy
+    }
+
     private func append(_ node: Node, to parent: Node) {
         if let index = insertion?.index(in: parent) {
             node.parent = parent
@@ -938,7 +944,7 @@ final class Builder {
         if let block = afterFormatting.first(where: { blockElements.contains($0.tag) || $0.tag == "button" })
         {
             move(block, after: formatting, in: parent)
-            let clone = makeNode(tag: formatting.tag, attributes: formatting.attributeList)
+            let clone = copyFormattingElement(formatting)
             let previousChildren = block.children
             block.children.removeAll(keepingCapacity: true)
             block.append(clone)
@@ -952,7 +958,7 @@ final class Builder {
         var insertionParent = parent
         var rebuiltStack: [Node] = []
         for node in afterFormatting where formattingElements.contains(node.tag) {
-            let clone = makeNode(tag: node.tag, attributes: node.attributeList)
+            let clone = copyFormattingElement(node)
             insertionParent.append(clone)
             insertionParent = clone
             rebuiltStack.append(clone)
@@ -1048,8 +1054,8 @@ final class Builder {
             return .html
         case .svg:
             return isHTMLIntegrationPoint(current) ? .html : .svg
-        case .mathML:
-            return .mathML
+        case .mathML, .other:
+            return current.namespace
         }
     }
 

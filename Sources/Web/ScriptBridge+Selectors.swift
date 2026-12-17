@@ -67,11 +67,11 @@ extension ScriptBridge {
         object.defineHostFunction("getElementsByTagName") { [weak self, weak scope] arguments in
             guard let self, let scope else { return .null }
             guard let name = arguments.first?.description else { throw JSError.type("Missing tag name") }
-            let htmlName = name.lowercased()
+            let htmlName = name.asciiLowercased
             return makeCollection {
                 scope.descendants.filter {
-                    !$0.tag.hasPrefix("#")
-                        && (name == "*" || $0.tag == ($0.namespace == .html ? htmlName : name))
+                    $0.isElement
+                        && (name == "*" || $0.qualifiedName == ($0.namespace == .html ? htmlName : name))
                 }
             }
         }

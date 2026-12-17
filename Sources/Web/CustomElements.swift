@@ -218,7 +218,9 @@ final class CustomElements {
     }
 
     func create(_ node: Node) throws -> JSValue {
-        guard node.ownerDocument === bridge.document, let definition = definitions[node.tag] else {
+        guard node.namespace == .html, node.ownerDocument === bridge.document,
+            let definition = definitions[node.tag]
+        else {
             return try bridge.wrapNewNode(node)
         }
         do {
@@ -230,6 +232,7 @@ final class CustomElements {
             else {
                 throw JSHostException("NotSupportedError", "Invalid custom element constructor result")
             }
+            element.prefix = node.prefix
             return value
         } catch {
             bridge.reportException(error)

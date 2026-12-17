@@ -199,6 +199,65 @@ import Testing
         )
     }
 
+    @Test func createElementNSPreservesQualifiedNamesAndDocumentOwnership() async throws {
+        try await check(
+            "<svg></svg><math></math>",
+            """
+            const owner = document.implementation.createHTMLDocument();
+            const create = Document.prototype.createElementNS;
+            const svg = root.firstChild.namespaceURI, html = root.namespaceURI;
+            const shape = create.call(owner, svg, "s:linearGradient");
+            check(create.length === 2 && shape instanceof SVGElement && shape.ownerDocument === owner &&
+              shape.namespaceURI === svg && shape.prefix === "s" && shape.localName === "linearGradient" &&
+              shape.tagName === "s:linearGradient" && shape.nodeName === shape.tagName, "SVG names");
+            root.append(shape);
+            check(shape.ownerDocument === document && shape === root.lastChild &&
+              root.getElementsByTagName("s:linearGradient")[0] === shape, "adoption");
+            const formula = document.createElementNS(root.children[1].namespaceURI, "mi");
+            check(formula instanceof MathMLElement && formula.prefix === null, "MathML");
+            const div = document.createElementNS(html, "h:div");
+            check(div instanceof HTMLDivElement && div.tagName === "H:DIV" && div.localName === "div" &&
+              div.prefix === "h" && document.createElementNS(html, "DIV") instanceof HTMLUnknownElement,
+              "HTML case");
+            class Item extends HTMLElement {}
+            customElements.define("x-item", Item);
+            for (const ns of [null, undefined, "", "urn:sample"]) {
+              const item = document.createElementNS(ns, "x-item");
+              check(Object.getPrototypeOf(item) === Element.prototype && item.namespaceURI === (ns || null) &&
+                item.tagName === "x-item" && item.prefix === null, "generic element");
+            }
+            const custom = document.createElementNS(html, "h:x-item");
+            check(custom instanceof Item && custom.prefix === "h", "HTML custom element");
+            const frame = document.createElementNS("urn:sample", "iframe");
+            check(!("src" in frame) && !("style" in frame) && !("focus" in frame), "generic bindings");
+            const style = document.createElementNS(null, "style");
+            root.append(style);
+            check(!("sheet" in style) && !document.styleSheets.length, "generic style");
+            """
+        )
+    }
+
+    @Test func createElementNSValidatesNamesBeforeNamespaceConstraints() async throws {
+        try await check(
+            "",
+            """
+            const create = Document.prototype.createElementNS;
+            const xml = "http://www.w3.org/XML/1998/namespace", xmlns = "http://www.w3.org/2000/xmlns/";
+            check(rejects("TypeError", () => create.call(root, null, "a")) &&
+              rejects("TypeError", () => document.createElementNS("urn:one")), "receiver and arity");
+            for (const name of ["", ":a", "a:", "bad prefix:x", "a:1", "a:b/c"])
+              check(rejects("InvalidCharacterError", () => document.createElementNS(null, name)), name);
+            for (const [ns, name] of [["", "p:a"], ["urn:one", "xml:a"], [xml, "xmlns"],
+                                      [xml, "xmlns:a"], [xmlns, "p:a"]])
+              check(rejects("NamespaceError", () => document.createElementNS(ns, name)), name);
+            check(document.createElementNS(xml, "xml:a").prefix === "xml" &&
+              document.createElementNS(xmlns, "xmlns").prefix === null &&
+              document.createElementNS(xmlns, "xmlns:a").localName === "a" &&
+              document.createElementNS("urn:one", "1:a:b").localName === "a:b", "valid qualified names");
+            """
+        )
+    }
+
     @Test func parsingHTMLUsesTheCurrentDocumentURLWithoutItsBrowsingContext() async throws {
         try await check(
             "<base href='https://other.test/outer/'>",

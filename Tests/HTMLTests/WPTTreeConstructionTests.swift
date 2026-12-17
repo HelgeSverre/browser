@@ -166,6 +166,8 @@ private func wptName(for node: Node) -> String {
         return "svg \(localName)"
     case .mathML:
         return "math \(node.tag)"
+    case .other(let uri):
+        return (uri.map { $0 + " " } ?? "") + node.qualifiedName
     }
 }
 

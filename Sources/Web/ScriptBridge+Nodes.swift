@@ -172,11 +172,11 @@ extension ScriptBridge {
         }
         prototype.getter("namespaceURI") { [weak self] receiver in
             guard let self else { return .undefined }
-            switch try wrappedElement(from: receiver).namespace {
-            case .html: return .string("http://www.w3.org/1999/xhtml")
-            case .svg: return .string("http://www.w3.org/2000/svg")
-            case .mathML: return .string("http://www.w3.org/1998/Math/MathML")
-            }
+            return try wrappedElement(from: receiver).namespace.uri.map(JSValue.string) ?? .null
+        }
+        prototype.getter("prefix") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return try wrappedElement(from: receiver).prefix.map(JSValue.string) ?? .null
         }
         prototype.getter("localName") { [weak self] receiver in
             guard let self else { return .undefined }

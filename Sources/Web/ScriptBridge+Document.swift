@@ -110,15 +110,28 @@ extension ScriptBridge {
                 if owner === document { titleChanged = true }
             }
         )
-        prototype.method("createElement", length: 1) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            let owner = try wrappedParent(receiver, as: .document)
-            guard let value = arguments.first else { throw JSError.type("Missing element name") }
-            guard let node = Node.htmlElement(named: try context.string(value)) else {
-                throw JSHostException("InvalidCharacterError", "Invalid element name")
+        for (method, length) in [("createElement", 1), ("createElementNS", 2)] {
+            prototype.method(method, length: length) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
+                let owner = try wrappedParent(receiver, as: .document)
+                guard arguments.count >= length else { throw JSError.type("Missing element name") }
+                var namespace: NodeNamespace?
+                if method == "createElementNS" {
+                    switch arguments[0] {
+                    case .null, .undefined: namespace = .other(nil)
+                    default: namespace = NodeNamespace(uri: try context.string(arguments[0]))
+                    }
+                }
+                let name = try context.string(arguments[length - 1])
+                let node: Node
+                do {
+                    node = try Node.element(named: name, namespace: namespace)
+                } catch let error as Node.ElementNameError {
+                    throw JSHostException(error.rawValue, "Invalid element name or namespace")
+                }
+                node.ownerDocument = owner
+                return try customElements.create(node)
             }
-            node.ownerDocument = owner
-            return try customElements.create(node)
         }
         for (method, tag) in [("createTextNode", "#text"), ("createComment", "#comment")] {
             prototype.method(method, length: 1) { [weak self] receiver, arguments in

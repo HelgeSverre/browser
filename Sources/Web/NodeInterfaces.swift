@@ -10,6 +10,7 @@ struct NodeInterfaces {
     let documentFragment: JSObject
     private let shadowRoot: JSObject
     private let document: JSObject
+    private let element: JSObject
     let html: JSObject
     let unknownHTML: JSObject
     private let svg: JSObject
@@ -79,7 +80,7 @@ struct NodeInterfaces {
         let characterData = context.installHostInterface("CharacterData", inheriting: node)
         text = context.installHostInterface("Text", inheriting: characterData)
         comment = context.installHostInterface("Comment", inheriting: characterData)
-        let element = context.installHostInterface(
+        element = context.installHostInterface(
             "Element",
             inheriting: node,
             configure: { [attributes] interface in
@@ -159,6 +160,7 @@ struct NodeInterfaces {
                     ?? (Node.isValidCustomElementName(node.tag) ? html : unknownHTML)
             case .svg: svg
             case .mathML: mathML
+            case .other: element
             }
         }
     }

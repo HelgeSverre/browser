@@ -1,8 +1,28 @@
 /// The namespace associated with an element node.
-public enum NodeNamespace: Sendable {
+public enum NodeNamespace: Hashable, Sendable {
     case html
     case svg
     case mathML
+    case other(String?)
+
+    package init(uri: String?) {
+        switch uri {
+        case Self.html.uri: self = .html
+        case Self.svg.uri: self = .svg
+        case Self.mathML.uri: self = .mathML
+        case "": self = .other(nil)
+        default: self = .other(uri)
+        }
+    }
+
+    package var uri: String? {
+        switch self {
+        case .html: "http://www.w3.org/1999/xhtml"
+        case .svg: "http://www.w3.org/2000/svg"
+        case .mathML: "http://www.w3.org/1998/Math/MathML"
+        case .other(let uri): uri
+        }
+    }
 }
 
 package struct ShadowRootOptions {
@@ -32,6 +52,8 @@ public final class Node: DOMEventTarget {
 
     public let tag: String
     public let namespace: NodeNamespace
+    package var prefix: String?
+    package var qualifiedName: String { prefix.map { $0 + ":" + tag } ?? tag }
     package let isElement: Bool
     package var attributeList: AttributeList
     public var attributes: [String: String] {
@@ -396,26 +418,55 @@ public final class Node: DOMEventTarget {
         return document
     }
 
-    // DOM §1.4 uses different character sets for HTML tag and attribute names.
-    package static func htmlElement(named name: String) -> Node? {
-        guard let first = name.utf8.first else { return nil }
+    package enum ElementNameError: String, Error {
+        case invalidCharacter = "InvalidCharacterError"
+        case namespace = "NamespaceError"
+    }
+
+    /// DOM §1.4. Only createElementNS splits a qualified name, at its first colon.
+    package static func element(named name: String, namespace: NodeNamespace? = nil) throws(ElementNameError)
+        -> Node
+    {
+        var prefix: String?
+        var localName = name
+        if namespace != nil, let colon = name.utf8.firstIndex(of: 58) {
+            let before = name.utf8[..<colon]
+            guard !before.isEmpty, !before.contains(where: invalidNameByte) else { throw .invalidCharacter }
+            prefix = String(decoding: before, as: UTF8.self)
+            localName = String(decoding: name.utf8[name.utf8.index(after: colon)...], as: UTF8.self)
+        }
+        guard isValidElementName(localName) else { throw .invalidCharacter }
+        if let namespace {
+            let declaresNamespace = name == "xmlns" || prefix == "xmlns"
+            if prefix != nil && namespace.uri == nil
+                || prefix == "xml" && namespace.uri != "http://www.w3.org/XML/1998/namespace"
+                || declaresNamespace != (namespace.uri == "http://www.w3.org/2000/xmlns/")
+            {
+                throw .namespace
+            }
+        } else {
+            localName = localName.asciiLowercased
+        }
+        let node = Node(tag: localName, namespace: namespace ?? .html)
+        node.prefix = prefix
+        node.forceAsync = node.namespace == .html && localName == "script"
+        return node
+    }
+
+    private static func isValidElementName(_ name: String) -> Bool {
+        guard let first = name.utf8.first else { return false }
         switch first {
         case 65...90, 97...122:
-            guard !name.utf8.contains(where: invalidNameByte) else { return nil }
+            return !name.utf8.contains(where: invalidNameByte)
         case 58, 95, 128...255:
-            guard
-                name.utf8.dropFirst().allSatisfy({ byte in
-                    switch byte {
-                    case 45, 46, 48...58, 65...90, 95, 97...122, 128...255: true
-                    default: false
-                    }
-                })
-            else { return nil }
-        default: return nil
+            return name.utf8.dropFirst().allSatisfy { byte in
+                switch byte {
+                case 45, 46, 48...58, 65...90, 95, 97...122, 128...255: true
+                default: false
+                }
+            }
+        default: return false
         }
-        let node = Node(tag: name.asciiLowercased)
-        node.forceAsync = node.tag == "script"
-        return node
     }
 
     private static func invalidNameByte(_ byte: UInt8) -> Bool {
