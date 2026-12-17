@@ -8,6 +8,7 @@ agent/output/
 # Website captures are local inputs. Only the conformance suite and comparison metadata belong here.
 /agent/fixtures/*
 !/agent/fixtures/acid/
+!/agent/fixtures/layout/
 !/agent/fixtures/acceptance.json
 !/agent/fixtures/site-markers.txt
 *.[mM][hH][tT]

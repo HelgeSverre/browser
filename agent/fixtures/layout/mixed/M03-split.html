@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Scrollable split panes</title>
+<style>
+section > div { display:flex; gap:8px; height:96px }
+b { padding:8px }
+b:first-child { flex:0 0 80px }
+b:nth-child(2) { flex:1 }
+b > span { display:block; overflow:auto; height:100% }
+span > span { display:block; width:1320px; background:repeating-linear-gradient(90deg,transparent 0 79px,#ffffff44 79px 80px) }
+</style>
+<section title="Automatic flex minimum"><div><b>Index</b><b><span><span>Wide canvas</span></span></b><b>End</b></div></section>
+<section title="Zero flex minimum"><div><b>Index</b><b style="min-width:0"><span><span>Wide canvas</span></span></b><b>End</b></div></section>
+<section title="Zero grid track minimum"><div style="display:grid;grid-template-columns:96px minmax(0,1fr) auto"><b>Index</b><b><span><span>Wide canvas</span></span></b><b>End</b></div></section>
+<section title="Column scroll region"><div style="flex-direction:column"><b style="flex:none">Contents</b><b style="min-height:0"><span>One<br>Two<br>Three<br>Four<br>Five</span></b></div></section>

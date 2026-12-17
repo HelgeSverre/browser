@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Nested intrinsic contributions</title>
+<style>section>div{width:140px;padding-bottom:8px}div>div{display:flex;width:max-content}span{display:flex;min-width:0}b{width:100px}span+span b:first-child{background:#7445c7}span+span b+b{background:#b4530a}</style>
+<section title="Narrow wrapper"><div><div><span><b></b><b></b></span><span><b></b><b></b></span></div></div></section>
+<section title="Wider wrapper"><div style="width:170px"><div><span><b></b><b></b></span><span><b></b><b></b></span></div></div></section>
+<section title="Definite shrink"><div><div style="width:240px"><span><b></b><b></b></span><span><b></b><b></b></span></div></div></section>
+<section title="Capped contribution"><div><div><span style="max-width:120px"><b></b><b></b></span><span><b></b><b></b></span></div></div></section>
+<section title="Inflexible bases"><div><div><span style="flex:0 0 140px"><b></b><b></b></span><span style="flex:0 0 140px"><b></b><b></b></span></div></div></section>
+<section title="Shrink-to-fit wrapping"><div style="position:relative;height:48px"><div style="position:absolute;left:0;width:auto"><span style="flex-wrap:wrap;min-width:auto"><b style="flex:none"></b><b style="flex:none"></b></span></div></div></section>

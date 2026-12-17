@@ -594,11 +594,15 @@ final class Box {
         return minimum...max(minimum, maximum)
     }
 
+    func borderBoxLength(_ size: Double, extra: Double) -> Double {
+        max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
+    }
+
     func dimension(_ axis: String, _ basis: Double, percentagesAreAuto: Bool = false) -> Double? {
         if percentagesAreAuto && self[axis].contains("%") { return nil }
         let extra = axis.hasSuffix("width") ? extras.width : extras.height
         if let size = value(axis, basis) {
-            return max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
+            return borderBoxLength(size, extra: extra)
         }
         guard self[axis].isEmpty, ["width", "height"].contains(axis),
             let hint = node[axis], ["img", "table", "td", "th", "svg", "iframe", "video"].contains(node.tag)
@@ -610,7 +614,7 @@ final class Box {
             )
         else { return nil }
         guard node.tag == "iframe" else { return size }
-        return max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
+        return borderBoxLength(size, extra: extra)
     }
 
     init(
@@ -1098,7 +1102,12 @@ final class Engine {
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
         } else if box.isFlex {
-            preferred = preferredFlexWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
+            preferred = preferredFlexWidth(
+                of: box,
+                width: avail,
+                percentagesAreAuto: percentagesAreAuto,
+                constraint: maxContent ? .maxContent : .available
+            )
         } else {
             preferred = preferredInlineWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
         }
@@ -1117,13 +1126,25 @@ final class Engine {
     func minimumIntrinsicWidth(of box: Box, width: Double) -> Double {
         prepare(box, width: width)
         if let specified = box.dimension("width", width, percentagesAreAuto: true) { return specified }
+        return minimumContentWidth(of: box, width: width)
+    }
+
+    /// Measure a prepared box's content before any specified width caps its automatic minimum.
+    func minimumContentWidth(of box: Box, width: Double) -> Double {
         if box.node.tag == "#text" { return minimumTextWidth(box) }
-        if box.isReplaced || box.isTable || box.isFlex || box.usesNativeRange || box.usesTextControl {
-            return intrinsic(box, width: width, percentagesAreAuto: true, maxContent: true)
+        if box.isReplaced || box.isTable || box.usesNativeRange || box.usesTextControl {
+            return intrinsicContentWidth(of: box, width: width, percentagesAreAuto: true, maxContent: true)
         }
         let available = max(0, width - box.extras.width)
         var content = 0.0
-        if box["text-wrap-mode"] == "nowrap" {
+        if box.isFlex {
+            content = preferredFlexWidth(
+                of: box,
+                width: available,
+                percentagesAreAuto: true,
+                constraint: .minContent
+            )
+        } else if box["text-wrap-mode"] == "nowrap" {
             content = preferredInlineWidth(of: box, width: available, percentagesAreAuto: true)
         } else {
             for child in box.children where !child.outOfFlow {

@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Text baselines</title>
+<style>
+section > div { display:flex; gap:8px; align-items:baseline }
+b { padding:6px; line-height:1.25 }
+b:nth-child(2) { font-size:32px }
+b:nth-child(3) { font-size:20px }
+</style>
+<section title="Mixed sizes in Ahem"><div style="font-family:Ahem"><b>XX</b><b>XXX</b><b>XX</b><b>XXXX</b></div></section>
+<section title="First baseline"><div style="align-items:first baseline"><b>Line<br>two</b><b>Ag</b><b>Type<br>sample</b></div></section>
+<section title="Last baseline"><div style="align-items:last baseline"><b>Line<br>two</b><b>Ag</b><b>Type<br>sample</b></div></section>
+<section title="Empty item fallback"><div><b>Base</b><b style="width:52px;height:42px"></b><b>Glyph</b><b>End</b></div></section>

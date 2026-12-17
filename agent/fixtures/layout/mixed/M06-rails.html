@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Clipped rails</title>
+<style>
+section > div { overflow:hidden; padding-block:8px }
+div > div { display:flex; width:max-content; gap:8px }
+b { width:208px; padding:12px; border-radius:6px }
+</style>
+<section title="Max-content flex rail"><div><div><b>One</b><b>Two</b><b>Three</b><b>One</b><b>Two</b><b>Three</b></div></div></section>
+<section title="Shifted flex rail"><div><div style="margin-left:-96px"><b>One</b><b>Two</b><b>Three</b><b>One</b><b>Two</b><b>Three</b></div></div></section>
+<section title="Grid column rail"><div><div style="display:grid;grid-auto-flow:column;grid-auto-columns:max-content"><b>One</b><b>Two</b><b>Three</b><b>One</b><b>Two</b><b>Three</b></div></div></section>
+<section title="Nested groups"><div style="overflow:clip"><div><div><b>One</b><b>Two</b><b>Three</b></div><div><b>One</b><b>Two</b><b>Three</b></div></div></div></section>
