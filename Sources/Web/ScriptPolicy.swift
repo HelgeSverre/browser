@@ -85,8 +85,8 @@ struct ScriptPolicy: Sendable {
         attributeLists.allSatisfy(\.allowsInline)
     }
 
-    /// Module scripts use CORS, so their responses never depend on the
-    /// embedding exceptions for opaque classic scripts.
+    /// CORS requests are checked at every hop by the session. Opaque classic
+    /// scripts additionally depend on the embedding and MIME restrictions.
     func externalScriptRequestPolicy(for kind: ScriptKind) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
@@ -95,8 +95,9 @@ struct ScriptPolicy: Sendable {
                 }
                 let permitsRemote: Bool =
                     switch kind {
-                    case .classic(let sameOriginOnly): !sameOriginOnly && embedderPolicy != "credentialless"
-                    case .module: true
+                    case .classic(.noCORS): embedderPolicy != "credentialless"
+                    case .classic(.sameOriginOnly): false
+                    case .classic(.cors), .module: true
                     }
                 guard
                     matchesCSPOrigin(url, documentURL)
@@ -111,10 +112,12 @@ struct ScriptPolicy: Sendable {
                     return !(200..<300).contains(response.status)
                         || Self.javaScriptTypes.contains(response.mimeType ?? "")
                 }
-                let local = matchesCSPOrigin(response.url, documentURL)
-                guard local || allowsEmbedding(response) else { return false }
+                let opaque =
+                    kind.corsCredentials(for: response.url) == nil
+                    && !matchesCSPOrigin(response.url, documentURL)
+                guard !opaque || allowsEmbedding(response) else { return false }
                 guard (200..<300).contains(response.status) else { return true }
-                return Self.allowsScriptType(response, opaque: !local)
+                return Self.allowsScriptType(response, opaque: opaque)
             }
         )
     }
