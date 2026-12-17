@@ -10,7 +10,7 @@ extension ScriptBridge {
         "auxclick", "dblclick", "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout",
         "mouseover", "mouseup",
         "beforeinput", "input", "change", "click", "reset", "select", "selectionchange", "scroll",
-        "copy", "cut", "paste",
+        "copy", "cut", "paste", "slotchange",
         "compositionstart", "compositionupdate", "compositionend",
     ]
 

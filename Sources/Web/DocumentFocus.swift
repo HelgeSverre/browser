@@ -66,7 +66,7 @@ final class DocumentFocus {
             transition(to: nil, visible: false, preventScroll: false)
             return
         }
-        let currentPath = focused.elementAncestors
+        let currentPath = focused.styleAncestors
         if focusedPath.elementsEqual(currentPath, by: { $0 === $1 }) { return }
         clearState(for: focusedPath)
         focusedPath = currentPath
@@ -122,7 +122,7 @@ final class DocumentFocus {
         var current: Node? = node
         while let ancestor = current {
             if ancestor === document { return true }
-            current = ancestor.parent
+            current = ancestor.flatTreeParent
         }
         return false
     }
@@ -133,7 +133,7 @@ final class DocumentFocus {
         focused = target
         isVisible = target != nil && visible
         if let target {
-            focusedPath = target.elementAncestors
+            focusedPath = target.styleAncestors
             updateState(for: target)
         }
         generation += 1
