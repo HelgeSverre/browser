@@ -36,6 +36,10 @@ struct Test262Corpus {
 
     /// Test files in a stable order. Files named `_FIXTURE` are module dependencies, not tests.
     func testPaths() throws -> [String] {
+        try Self.testPaths(in: testDirectory)
+    }
+
+    static func testPaths(in testDirectory: URL) throws -> [String] {
         try FileManager.default.subpathsOfDirectory(atPath: testDirectory.path)
             .filter { $0.hasSuffix(".js") && !$0.contains("_FIXTURE") }
             .sorted()
