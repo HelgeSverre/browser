@@ -82,30 +82,21 @@ final class JSArrayBuffer {
     }
 
     /// Typed arrays use the platform's native byte order.
-    func word(at offset: Int) throws -> UInt32 {
+    func integer<T: FixedWidthInteger & BitwiseCopyable>(at offset: Int, as type: T.Type) throws -> T {
         try withBytes { bytes in
-            guard offset >= 0, offset <= bytes.count - MemoryLayout<UInt32>.size else {
+            guard offset >= 0, offset <= bytes.count - MemoryLayout<T>.size else {
                 throw JSError.range("ArrayBuffer range is out of bounds")
             }
-            return bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self) }
+            return bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: type) }
         }
     }
 
-    func replaceWord(_ word: UInt32, at offset: Int) throws {
+    func replaceInteger<T: FixedWidthInteger & BitwiseCopyable>(_ value: T, at offset: Int) throws {
         try withBytes { bytes in
-            guard offset >= 0, offset <= bytes.count - MemoryLayout<UInt32>.size else {
+            guard offset >= 0, offset <= bytes.count - MemoryLayout<T>.size else {
                 throw JSError.range("ArrayBuffer range is out of bounds")
             }
-            bytes.withUnsafeMutableBytes { $0.storeBytes(of: word, toByteOffset: offset, as: UInt32.self) }
-        }
-    }
-
-    func byte(at index: Int) throws -> UInt8 {
-        try withBytes { bytes in
-            guard bytes.indices.contains(index) else {
-                throw JSError.range("ArrayBuffer range is out of bounds")
-            }
-            return bytes[index]
+            bytes.withUnsafeMutableBytes { $0.storeBytes(of: value, toByteOffset: offset, as: T.self) }
         }
     }
 
@@ -115,15 +106,6 @@ final class JSArrayBuffer {
                 throw JSError.range("ArrayBuffer range is out of bounds")
             }
             target.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
-        }
-    }
-
-    func replaceByte(_ byte: UInt8, at index: Int) throws {
-        try withBytes { bytes in
-            guard bytes.indices.contains(index) else {
-                throw JSError.range("ArrayBuffer range is out of bounds")
-            }
-            bytes[index] = byte
         }
     }
 
