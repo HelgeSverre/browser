@@ -191,7 +191,7 @@ struct InteractionGeometry {
                 tabIndex: node.parsedTabIndex
             )
             focus.scrollClip = result.scrollPorts[id]?.ancestor(of: id)?.clip
-            focus.acceptsTextInput = node.textSelection != nil
+            focus.acceptsTextInput = node.isTextEntryControl
             result.programmaticFocusTargets.append(focus)
             if focus.tabIndex.map({ $0 >= 0 }) ?? node.naturallyFocusable {
                 result.focusTargets.append(focus)

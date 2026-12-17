@@ -127,7 +127,7 @@ extension ScriptBridge {
         }
 
         func selection(_ node: Node) throws -> TextControlSelection {
-            guard let selection = node.textSelection else {
+            guard let selection = node.exposedTextSelection else {
                 throw JSHostException("InvalidStateError", "This input does not support text selection")
             }
             return selection
@@ -138,7 +138,7 @@ extension ScriptBridge {
                 name,
                 get: { [weak self] receiver in
                     guard let self else { return .undefined }
-                    guard let current = try input(self, receiver).textSelection else { return .null }
+                    guard let current = try input(self, receiver).exposedTextSelection else { return .null }
                     switch name {
                     case "selectionStart": return .number(Double(current.range.lowerBound))
                     case "selectionEnd": return .number(Double(current.range.upperBound))

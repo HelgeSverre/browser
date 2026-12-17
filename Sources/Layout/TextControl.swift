@@ -12,18 +12,6 @@ package struct TextControlCaret: Sendable {
     package let rect: CGRect
 }
 
-extension Node {
-    var isTextEntryControl: Bool {
-        guard namespace == .html else { return false }
-        if tag == "textarea" { return true }
-        guard tag == "input" else { return false }
-        switch inputType {
-        case "text", "search", "tel", "url", "email", "password": return true
-        default: return false
-        }
-    }
-}
-
 extension Box {
     var usesTextControl: Bool { node.isTextEntryControl }
 

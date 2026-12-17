@@ -217,6 +217,9 @@ final class DocumentInteraction {
             switch phase {
             case .move:
                 if let target { try send("mousemove", to: target, mouse: mouse) }
+                if mouse.buttons & 1 != 0, let focused = focus.focused {
+                    focus.textEditing.point(mouse, in: focused, dragging: true)
+                }
             case .boundary:
                 break
             case .down:
@@ -230,7 +233,11 @@ final class DocumentInteraction {
                 let allowed = try target.map { try send("mousedown", to: $0, mouse: mouse) } ?? true
                 result.canceled = !allowed
                 if allowed, mouse.button == 0 {
-                    focus.focusFromPointer(element(focusID))
+                    let field = element(focusID)
+                    focus.focusFromPointer(field)
+                    if let field, field === focus.focused {
+                        focus.textEditing.point(mouse, in: field, dragging: false)
+                    }
                     if let target, canPick(target) { result.selectPicker = openPicker(target) }
                 }
             case .up:
@@ -287,6 +294,7 @@ final class DocumentInteraction {
     }
 
     private func releasePress() {
+        focus.textEditing.endDrag()
         if let press, press.button == 0 { set(.active, from: press.path, to: []) }
         press = nil
     }

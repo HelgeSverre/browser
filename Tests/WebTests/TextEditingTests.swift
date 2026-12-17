@@ -1,11 +1,58 @@
 import DOM
 import Foundation
+import Layout
 import Networking
 import Testing
 
 @testable import Web
 
 @Suite struct TextEditingTests {
+    @Test func pointerAndVerticalKeysUseThePaintedCaretWithoutScripts() async throws {
+        let page = Page(
+            html: """
+                <style>textarea { font:16px/21px monospace; width:170px; height:80px }</style>
+                <textarea>abcde
+                f
+                ghijk</textarea><input type=email>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 320, height: 280)
+        try await page.prepare(session: session, scripting: false, viewport: LayoutViewport(size: viewport))
+        let area = try #require(page.document.descendants.first { $0.tag == "textarea" })
+        let id = ObjectIdentifier(area)
+        let layout = page.makeLayout(viewport: viewport)
+        _ = layout.paint(scroll: 0)
+        func send(_ action: DocumentInput.Action) async throws {
+            let input = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: input)
+        }
+        func point(_ phase: DocumentInput.PointerPhase, at offset: Int) async throws {
+            let caret = try #require(
+                layout.textControlPosition(in: area, from: offset, movingByLines: 0, scroll: 0)
+            )
+            var mouse = MouseEventDetails()
+            mouse.buttons = phase == .up ? 0 : 1
+            mouse.clientX = caret.rect.midX
+            mouse.clientY = caret.rect.midY
+            try await send(.pointer(phase, target: id, focus: id, mouse: mouse))
+        }
+        try await point(.down, at: 2)
+        try await point(.move, at: 4)
+        try await point(.up, at: 4)
+        #expect(area.textSelection?.range == 2..<4)
+        for expected in [7, 12] {
+            try await send(.key(KeyboardEventDetails(key: "ArrowDown", code: "ArrowDown"), down: true))
+            #expect(area.textSelection?.range == expected..<expected)
+        }
+        let address = try #require(page.document.descendants.first { $0.tag == "input" })
+        try await send(.focus(ObjectIdentifier(address)))
+        try await send(.key(KeyboardEventDetails(key: "q", code: "KeyQ"), down: true))
+        #expect(address.controlValue == "q")
+    }
+
     @Test func cancelableEditsCommitOnceBeforeBlur() async throws {
         let page = Page(
             html: """

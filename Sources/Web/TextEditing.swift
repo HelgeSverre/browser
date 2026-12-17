@@ -1,16 +1,38 @@
 import DOM
 import Foundation
+import Layout
 
 /// The value at the first user edit is the comparison point for a commit.
 /// Merely focusing a control or setting its value from a script never starts one.
 final class TextEditing {
+    weak var geometry: ClientGeometry?
     private var uncommittedValue: String?
+    private var preferredX: Double?
+    private var dragAnchor: Int?
 
     func commit(_ field: Node) {
+        preferredX = nil
+        dragAnchor = nil
         guard let original = uncommittedValue else { return }
         uncommittedValue = nil
         guard !original.utf8.elementsEqual(field.controlValue.utf8) else { return }
         _ = try? field.dispatchEvent(DOMEvent(type: "change", bubbles: true))
+    }
+
+    func point(_ mouse: MouseEventDetails, in field: Node, dragging: Bool) {
+        guard let current = field.textSelection, !dragging || dragAnchor != nil else { return }
+        let point = CGPoint(x: mouse.clientX, y: mouse.clientY)
+        guard let offset = geometry?.measureText({ $0.textControlPosition(in: field, at: point, scroll: $1) })
+        else { return }
+        preferredX = nil
+        if !dragging {
+            dragAnchor = mouse.modifiers.shiftKey ? current.anchor : offset
+        }
+        select(field, from: dragAnchor ?? offset, to: offset)
+    }
+
+    func endDrag() {
+        dragAnchor = nil
     }
 
     func handle(
@@ -24,8 +46,9 @@ final class TextEditing {
             move(movement, in: field, from: selection, extending: modifiers.shiftKey)
             return true
         }
+        preferredX = nil
         if modifiers.metaKey && key.key.lowercased() == "a" && !modifiers.ctrlKey && !modifiers.altKey {
-            field.setTextSelection(start: 0, end: field.controlValue.utf16.count)
+            field.setTextSelection(start: 0, end: field.controlValue.utf16.count, userInitiated: true)
             return true
         }
         guard !modifiers.ctrlKey, !modifiers.metaKey else { return false }
@@ -99,17 +122,14 @@ final class TextEditing {
         {
             return
         }
-        let result = (value as NSString).replacingCharacters(in: NSRange(range), with: replacement)
-        field.setControlValue(result)
-        let end = range.lowerBound + replacement.utf16.count
-        field.setTextSelection(start: end, end: end)
+        field.replaceControlText(replacement, in: range)
         guard !value.utf8.elementsEqual(field.controlValue.utf8) else { return }
         if uncommittedValue == nil { uncommittedValue = value }
         try field.dispatchInput(details)
     }
 
     private enum Movement {
-        case left, right, start, end, lineStart, lineEnd
+        case left, right, up, down, start, end, lineStart, lineEnd
 
         init?(_ key: KeyboardEventDetails, multiline: Bool) {
             guard !key.modifiers.ctrlKey else { return nil }
@@ -118,8 +138,8 @@ final class TextEditing {
             case "ArrowRight": self = key.modifiers.metaKey ? .lineEnd : .right
             case "Home": self = key.modifiers.metaKey ? .start : .lineStart
             case "End": self = key.modifiers.metaKey ? .end : .lineEnd
-            case "ArrowUp" where !multiline || key.modifiers.metaKey: self = .start
-            case "ArrowDown" where !multiline || key.modifiers.metaKey: self = .end
+            case "ArrowUp": self = multiline && !key.modifiers.metaKey ? .up : .start
+            case "ArrowDown": self = multiline && !key.modifiers.metaKey ? .down : .end
             default: return nil
             }
         }
@@ -133,8 +153,8 @@ final class TextEditing {
     ) {
         let value = field.controlValue
         let range = selection.range
-        let active = selection.direction == .backward ? range.lowerBound : range.upperBound
-        let anchor = selection.direction == .backward ? range.upperBound : range.lowerBound
+        let active = selection.extent
+        if movement != .up && movement != .down { preferredX = nil }
         let target: Int
         switch movement {
         case .left, .right:
@@ -146,20 +166,40 @@ final class TextEditing {
             }
         case .start: target = 0
         case .end: target = value.utf16.count
+        case .up, .down:
+            let step = movement == .up ? -1 : 1
+            guard
+                let caret = geometry?.measureText({ layout, scroll in
+                    layout.textControlPosition(
+                        in: field,
+                        from: active,
+                        movingByLines: step,
+                        preferredX: preferredX,
+                        scroll: scroll
+                    )
+                })
+            else { return }
+            target = caret.offset
+            preferredX = caret.preferredX
         case .lineStart:
             let prefix = value.utf16.prefix(active)
             target = active - prefix.reversed().prefix { $0 != 10 }.count
         case .lineEnd:
             target = active + value.utf16.dropFirst(active).prefix { $0 != 10 }.count
         }
-        guard extending, target != anchor else {
-            field.setTextSelection(start: target, end: target)
+        select(field, from: extending ? selection.anchor : target, to: target)
+    }
+
+    private func select(_ field: Node, from anchor: Int, to target: Int) {
+        guard target != anchor else {
+            field.setTextSelection(start: target, end: target, userInitiated: true)
             return
         }
         field.setTextSelection(
             start: min(anchor, target),
             end: max(anchor, target),
-            direction: target < anchor ? .backward : .forward
+            direction: target < anchor ? .backward : .forward,
+            userInitiated: true
         )
     }
 
@@ -172,4 +212,9 @@ final class TextEditing {
         let cluster = text.rangeOfComposedCharacterSequence(at: index)
         return backward ? cluster.location : NSMaxRange(cluster)
     }
+}
+
+extension TextControlSelection {
+    var anchor: Int { direction == .backward ? range.upperBound : range.lowerBound }
+    var extent: Int { direction == .backward ? range.lowerBound : range.upperBound }
 }

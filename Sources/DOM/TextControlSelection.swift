@@ -25,18 +25,28 @@ package final class TextControlSelection: Equatable, Sendable {
 }
 
 extension Node {
-    private var supportsTextSelection: Bool {
+    package var isTextEntryControl: Bool {
         guard namespace == .html else { return false }
         if tag == "textarea" { return true }
         guard tag == "input" else { return false }
-        switch inputType {
+        let type = inputType
+        return type == "email" || Self.supportsTextSelection(type)
+    }
+
+    static func supportsTextSelection(_ type: String) -> Bool {
+        switch type {
         case "text", "search", "tel", "url", "password": return true
         default: return false
         }
     }
 
+    // Email has a native caret, but exposes no selection offsets to script.
+    package var exposedTextSelection: TextControlSelection? {
+        tag == "input" && !Self.supportsTextSelection(inputType) ? nil : textSelection
+    }
+
     package var textSelection: TextControlSelection? {
-        get { supportsTextSelection ? selectionState ?? .initial : nil }
+        get { isTextEntryControl ? selectionState ?? .initial : nil }
         set {
             if let newValue {
                 setTextSelection(
@@ -53,29 +63,40 @@ extension Node {
     package func setTextSelection(
         start: Int,
         end: Int,
-        direction: TextControlSelection.Direction = .none
+        direction: TextControlSelection.Direction = .none,
+        userInitiated: Bool = false
     ) {
-        guard supportsTextSelection else { return }
+        guard isTextEntryControl else { return }
         let upper = min(max(0, end), controlValue.utf16.count)
         let lower = min(max(0, start), upper)
-        updateSelection(TextControlSelection(range: lower..<upper, direction: direction), explicit: true)
+        updateSelection(
+            TextControlSelection(range: lower..<upper, direction: direction),
+            explicit: !userInitiated || lower != upper,
+            repaint: true
+        )
     }
 
-    /// HTML setRangeText operates on the normalized API value, even if a
-    /// textarea's raw value contains carriage returns.
+    /// Both native edits and setRangeText operate on the normalized API value.
+    /// Only the script API explicitly requests a new selection after replacement.
     package func replaceControlText(
         _ replacement: String,
         in range: Range<Int>,
-        mode: TextControlSelection.Mode
+        mode: TextControlSelection.Mode? = nil
     ) {
         guard let current = textSelection else { return }
         var units = Array(controlValue.utf16)
         let replaced = range.clamped(to: units.indices)
         units.replaceSubrange(replaced, with: replacement.utf16)
-        writeControlText(String(decoding: units, as: UTF16.self), moveCursor: false)
+        let changed = writeControlText(String(decoding: units, as: UTF16.self), moveCursor: false)
 
         let start = replaced.lowerBound
         let newEnd = start + replacement.utf16.count
+        guard let mode else {
+            let caret = min(controlValue.utf16.count, newEnd)
+            let collapsed = TextControlSelection(range: caret..<caret)
+            updateSelection(collapsed, explicit: false, repaint: !changed)
+            return
+        }
         switch mode {
         case .select: setTextSelection(start: start, end: newEnd)
         case .start: setTextSelection(start: start, end: start)
@@ -96,7 +117,7 @@ extension Node {
 
     /// A changed value assigned via the IDL setter moves the caret to the end.
     func moveTextCursorToEnd() {
-        guard supportsTextSelection else { return }
+        guard isTextEntryControl else { return }
         let end = controlValue.utf16.count
         updateSelection(TextControlSelection(range: end..<end), explicit: false)
     }
@@ -104,7 +125,7 @@ extension Node {
     /// Changes to markup defaults or input type only constrain existing offsets.
     package func clampTextSelection() {
         guard let selectionState else { return }
-        guard supportsTextSelection else {
+        guard isTextEntryControl else {
             self.selectionState = nil
             return
         }
@@ -117,10 +138,10 @@ extension Node {
         )
     }
 
-    private func updateSelection(_ selection: TextControlSelection, explicit: Bool) {
+    private func updateSelection(_ selection: TextControlSelection, explicit: Bool, repaint: Bool = false) {
         guard selection != (selectionState ?? .initial) else { return }
         selectionState = selection == .initial ? nil : selection
-        if explicit { formControlStateChanged() }
+        if repaint { formControlStateChanged() }
         nodeDocument?.textSelectionDidChange?(self, explicit)
     }
 }
