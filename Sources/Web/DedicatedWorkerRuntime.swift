@@ -279,7 +279,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     private let onClose: @Sendable () -> Void
 
     package init(
-        limits: JSExecutionLimits = .webContent,
+        limits: JSExecutionLimits = .init(),
         isSecureContext: Bool = false,
         onClose: @escaping @Sendable () -> Void = {},
         emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void = { _ in }
