@@ -152,7 +152,6 @@ extension ScriptBridge {
             return .undefined
         }
         eventListeners.installHandler("message", on: window, target: windowTarget)
-        eventListeners.installHandler("error", on: window, target: windowTarget)
     }
 
 }
