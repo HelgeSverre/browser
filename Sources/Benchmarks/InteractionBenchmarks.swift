@@ -1,6 +1,7 @@
 import CoreGraphics
 import DOM
 import Foundation
+import Layout
 import Networking
 import Rendering
 import Web
@@ -58,8 +59,9 @@ enum InteractionBenchmarks {
             }
 
             _ = try await page.runDueTask(session: session, input: pointer(.boundary, overSubject: false))
-            var layout = page.makeLayout(viewport: viewport)
-            let initialFrames = layout.paint(scroll: 0).frames
+            let initialLayout = page.makeLayout(viewport: viewport)
+            let initialFrames = initialLayout.paint(scroll: 0).frames
+            var layout: LayoutEngine? = initialLayout
             var enabled = false
             // Time the event and content update together. Both lanes already have a live document and layout.
             return Trial.asynchronous(
@@ -68,12 +70,8 @@ enum InteractionBenchmarks {
                     guard let update = try await page.runDueTask(session: session, input: input) else {
                         throw BenchmarkError.invalidResult("No document task update")
                     }
-                    // Match the viewport's layout decision for a document task.
-                    if update.needsLayout {
-                        layout = page.makeLayout(viewport: viewport)
-                    } else {
-                        _ = layout.updateUserActions(update.userActions)
-                    }
+                    _ = update.applyLayout(to: &layout)
+                    if layout == nil { layout = page.makeLayout(viewport: viewport) }
                     enabled.toggle()
                     return enabled
                 },
@@ -82,6 +80,7 @@ enum InteractionBenchmarks {
                         return false
                     }
 
+                    guard let layout else { return false }
                     let result = layout.paint(scroll: 0)
                     let fresh = page.makeLayout(viewport: viewport).paint(scroll: 0)
                     let changesGeometry = enabled && change == .geometry

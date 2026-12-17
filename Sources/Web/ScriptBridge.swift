@@ -50,6 +50,7 @@ final class ScriptBridge {
             }
         }
     }
+    var dataAttributesChanged = false
     var titleChanged = false
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
@@ -287,11 +288,23 @@ final class ScriptBridge {
         styleSheetObjects.removeAll()
     }
 
+    func attributeDidChange(_ name: String, on node: Node) {
+        // Custom data attributes do not directly alter DOM structure, resource URLs, or named access.
+        if node.namespace == .html, name.asciiLowercased.hasPrefix("data-"),
+            !["base", "iframe", "link", "meta", "script", "style", "template"].contains(node.tag)
+        {
+            dataAttributesChanged = true
+        } else {
+            needsLayout = true
+        }
+    }
+
     func viewportDidResize(to width: Double) -> Bool {
         viewportWidth = width
         let changed = mediaQueryLists.filter { $0.update(width: width) }
-        let wasDirty = needsLayout
+        let wasDirty = needsLayout || dataAttributesChanged
         needsLayout = false
+        dataAttributesChanged = false
         for list in changed {
             let event = DOMEvent(type: "change")
             mediaEvents[ObjectIdentifier(event)] = (list.media, list.matches)
@@ -302,8 +315,9 @@ final class ScriptBridge {
                 reportException(error)
             }
         }
-        let requiresLayout = wasDirty || needsLayout
+        let requiresLayout = wasDirty || needsLayout || dataAttributesChanged
         needsLayout = false
+        dataAttributesChanged = false
         return requiresLayout
     }
 

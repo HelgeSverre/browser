@@ -41,7 +41,7 @@ public final class LayoutEngine {
     private var root: Box
     private var textIndex: RenderedText?
     private let interactionCandidates: [Node]
-    private var userActionMatcher: UserActionMatcher
+    private var userActionMatcher: UserActionMatcher?
     private let embeddedContentProvider: EmbeddedContentProvider?
     public var contentHeight: Double { root.frame.height }
     public convenience init(
@@ -175,13 +175,37 @@ public final class LayoutEngine {
     /// Interaction changes can affect siblings and ancestors, generated content,
     /// or previously hidden elements. Keep the parsed sheet and loaded assets.
     package func updateUserActions(_ changes: UserActionState) -> Bool {
-        guard userActionMatcher.matchesChanged(for: changes) else { return false }
+        guard !engine.sheet.userActions.isDisjoint(with: changes) else { return false }
+        if userActionMatcher == nil {
+            // A retained attribute update can change the match baseline for this state.
+            userActionMatcher = engine.sheet.userActionMatcher(in: root.node)
+        } else if userActionMatcher?.matchesChanged(for: changes) != true {
+            return false
+        }
         textIndex = nil
         engine.clearMatches()
-        if engine.updatePaintStyles(root) { return true }
+        var update = Engine.PaintStyleUpdate()
+        if engine.updatePaintStyles(root, update: &update) { return true }
         root = engine.build(root.node)
         engine.layout(root, width: engine.viewport.width, height: engine.viewport.height)
         return true
+    }
+
+    package enum AttributeStyleUpdate { case unchanged, paint, rebuild }
+
+    /// Recheck the whole cascade because data attributes can affect other elements through selectors.
+    package func updateAttributeStyles() -> AttributeStyleUpdate {
+        engine.clearMatches()
+        userActionMatcher = nil
+        var update = Engine.PaintStyleUpdate(attributesChanged: true)
+        guard engine.updatePaintStyles(root, update: &update) else {
+            update.restore()
+            engine.clearMatches()
+            return .rebuild
+        }
+        guard !update.previous.isEmpty else { return .unchanged }
+        textIndex = nil
+        return .paint
     }
 
     /// Reuse the shaped text across edits and scrolls, until layout changes.
@@ -273,6 +297,7 @@ final class Box {
     var style: [String: String]
     let usedUserSelect: UsedUserSelect
     var children: [Box] = []
+    fileprivate var hiddenChildren: [Node] = []
     var display: String
     var font: CTFont { fontCascade.primary }
     let fontCascade: FontCascade
@@ -540,11 +565,7 @@ final class Engine {
     func build(_ node: Node, parent: Box? = nil) -> Box {
         if parent == nil { inlineOutlines.removeAll(keepingCapacity: true) }
         let cascaded = cascadedStyle(for: node, parent: parent)
-        let responsiveFont = ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
-            guard let value = cascaded[key]?.lowercased() else { return false }
-            return value.contains("vw") || value.contains("vh") || value.contains("vmin")
-                || value.contains("vmax")
-        }
+        let responsiveFont = hasViewportTypography(cascaded)
         let style = resolvedFontSize(in: cascaded, parent: parent)
         let box = Box(node: node, style: style, parent: parent, engine: self)
         if box.display == "inline", box["outline-style"].lowercased() == "solid" {
@@ -567,7 +588,11 @@ final class Engine {
                 .contains(child.tag) && child["hidden"] == nil
             {
                 let item = build(child, parent: box)
-                if item.display != "none" { box.children.append(item) }
+                if item.display == "none" {
+                    box.hiddenChildren.append(child)
+                } else {
+                    box.children.append(item)
+                }
             }
             if let generated = buildGenerated("after", for: node, parent: box) {
                 box.children.append(generated)
@@ -576,6 +601,14 @@ final class Engine {
         }
         fixupTableChildren(of: box)
         return box
+    }
+
+    private func hasViewportTypography(_ cascaded: [String: String]) -> Bool {
+        return ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
+            guard let value = cascaded[key]?.lowercased() else { return false }
+            return value.contains("vw") || value.contains("vh") || value.contains("vmin")
+                || value.contains("vmax")
+        }
     }
 
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
@@ -665,41 +698,91 @@ final class Engine {
         return style
     }
 
+    fileprivate struct PaintStyleUpdate {
+        let attributesChanged: Bool
+        var previous: [(box: Box, style: [String: String], cascaded: [String: String], color: Color)] = []
+
+        init(attributesChanged: Bool = false) {
+            self.attributesChanged = attributesChanged
+        }
+
+        func restore() {
+            for entry in previous.reversed() {
+                entry.box.style = entry.style
+                entry.box.cascadedStyle = entry.cascaded
+                entry.box.color = entry.color
+            }
+        }
+    }
+
     /// Re-cascades an existing tree without invoking block, flex, grid or inline
     /// layout. Every changed value must be independently paint-only.
-    func updatePaintStyles(_ box: Box, parent: Box? = nil) -> Bool {
-        if !box.isGenerated, box.node.tag != "#text" {
-            let expectedGenerated = generatedPseudoElements(for: box.node, parent: parent)
-            let existingGenerated = Set(box.children.compactMap { $0.pseudoElement })
-            guard expectedGenerated == existingGenerated else { return false }
+    fileprivate func updatePaintStyles(_ box: Box, parent: Box? = nil, update: inout PaintStyleUpdate) -> Bool
+    {
+        // Foreign, table and select subtrees can have rendered state outside the normal box children.
+        if update.attributesChanged,
+            box.node.namespace != .html || box.isTable || box.display.hasPrefix("table-") || box.select != nil
+        {
+            return false
         }
         let cascaded = cascadedStyle(for: box.node, parent: parent, pseudoElement: box.pseudoElement)
+        // Equal used font sizes can have different dependencies on the next viewport size.
+        if update.attributesChanged, !box.hasViewportTypography, hasViewportTypography(cascaded) {
+            return false
+        }
         let updated = box.isGenerated ? cascaded : resolvedFontSize(in: cascaded, parent: parent)
-        let changed = Set(box.cascadedStyle.keys).union(updated.keys).filter {
-            box.cascadedStyle[$0] != updated[$0]
-        }
-        guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
-        // Inline groups and text visibility are recorded in the line commands.
-        if box.isInlineContainer || box.node.tag == "#text" {
-            if changed.contains(where: { ["opacity", "filter", "visibility"].contains($0) }) { return false }
+        if updated != box.cascadedStyle {
+            let changed = Set(box.cascadedStyle.keys).union(updated.keys).filter {
+                box.cascadedStyle[$0] != updated[$0]
+            }
+            guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
+            if update.attributesChanged, changed.contains("background-image") || changed.contains("filter") {
+                return false
+            }
+            // Inline groups and text visibility are recorded in the line commands.
+            if box.isInlineContainer || box.node.tag == "#text" {
+                if changed.contains(where: { ["opacity", "filter", "visibility"].contains($0) }) {
+                    return false
+                }
+            }
+
+            if update.attributesChanged {
+                update.previous.append((box, box.style, box.cascadedStyle, box.color))
+            }
+            for property in changed { box.style[property] = updated[property] }
+            box.cascadedStyle = updated
+            box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         }
 
-        for property in changed { box.style[property] = updated[property] }
-        box.cascadedStyle = updated
-        box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
-
-        for child in box.children where !updatePaintStyles(child, parent: box) { return false }
+        for child in box.hiddenChildren where cascadedStyle(for: child, parent: box)["display"] != "none" {
+            return false
+        }
+        if !box.node.tag.hasPrefix("#"), !box.isReplaced, box.select == nil, !generatedContentMatches(box) {
+            return false
+        }
+        for child in box.children where !updatePaintStyles(child, parent: box, update: &update) {
+            return false
+        }
         return true
     }
 
-    private func generatedPseudoElements(for node: Node, parent: Box?) -> Set<String> {
-        Set(
-            ["before", "after"].filter { pseudoElement in
-                let style = cascadedStyle(for: node, parent: parent, pseudoElement: pseudoElement)
-                return GeneratedContent.text(from: style["content"], attributes: node.attributes) != nil
-                    && style["display"] != "none"
+    private func generatedContentMatches(_ box: Box) -> Bool {
+        for (pseudo, child) in [("before", box.children.first), ("after", box.children.last)] {
+            let existing = child.flatMap {
+                $0.pseudoElement == pseudo ? $0.children.first?.node.data ?? "" : nil
             }
-        )
+            let rules = sheet.match(box.node, pseudoElement: pseudo)
+            if rules.isEmpty {
+                if existing != nil { return false }
+                continue
+            }
+            let style = sheet.style(for: rules, inheriting: box.style)
+            let expected =
+                style["display"] == "none"
+                ? nil : GeneratedContent.text(from: style["content"], attributes: box.node.attributes)
+            if existing != expected { return false }
+        }
+        return true
     }
 
     private static let textInheritedProperties = [
