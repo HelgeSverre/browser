@@ -968,6 +968,21 @@ final class Engine {
     ) -> Double {
         prepare(box, width: width)
         if let size = box.dimension("width", width, percentagesAreAuto: percentagesAreAuto) { return size }
+        return intrinsicContentWidth(
+            of: box,
+            width: width,
+            percentagesAreAuto: percentagesAreAuto,
+            maxContent: maxContent
+        )
+    }
+
+    /// Measure a prepared box whose width wasn't specified.
+    func intrinsicContentWidth(
+        of box: Box,
+        width: Double,
+        percentagesAreAuto: Bool,
+        maxContent: Bool = false
+    ) -> Double {
         if box.node.tag == "#text" {
             return preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
         }
