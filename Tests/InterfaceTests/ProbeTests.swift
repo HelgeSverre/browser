@@ -33,19 +33,6 @@ struct ProbeTests {
         )
     }
 
-    private func delta(_ first: RGBA, _ second: RGBA) -> Int {
-        max(
-            abs(first.red8 - second.red8),
-            abs(first.green8 - second.green8),
-            abs(first.blue8 - second.blue8)
-        )
-    }
-
-    private func expectClose(_ measured: RGBA, _ expected: RGBA, _ what: String) {
-        let delta = delta(measured, expected)
-        #expect(delta <= 1, "\(what): measured \(measured), expected \(expected)")
-    }
-
     @Test(arguments: Scheme.allCases)
     func tabItemFills(scheme: Scheme) throws {
         let rest = TabItem("Grid layout", leading: .letter("Grid layout", .blue))
@@ -264,8 +251,8 @@ struct ProbeTests {
         let palette = theme.palette
         // Above the surface only its faint shadow shows; a row drawn past the edge would show the accent.
         let above = try pixel(bitmap, in: surface, x: 20, y: -4)
-        #expect(delta(above, palette.window) <= 8, "above the surface: \(above)")
-        #expect(delta(above, palette.accent) > 60, "above the surface: \(above)")
+        #expect(channelDelta(above, palette.window) <= 8, "above the surface: \(above)")
+        #expect(channelDelta(above, palette.accent) > 60, "above the surface: \(above)")
         // Sampled left of the title, whose glyph edges depend on the host's text rendering.
         expectClose(try pixel(bitmap, in: surface, x: 12, y: 3), palette.accent, "the row's shown part")
         expectClose(try pixel(bitmap, in: surface, x: 0, y: 100), palette.outline, "ring over the rows")
@@ -292,7 +279,7 @@ struct ProbeTests {
         for dx in 0..<Int(side) {
             for dy in 0..<Int(side) {
                 let found = try pixel(bitmap, in: view, x: x + CGFloat(dx), y: y + CGFloat(dy))
-                if delta(found, fill) > 8 { count += 1 }
+                if channelDelta(found, fill) > 8 { count += 1 }
             }
         }
         return count

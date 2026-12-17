@@ -1,11 +1,5 @@
 import AppKit
 
-/// A view that is told when the theme above it changes: the accent of its `ThemeRoot`, or the scheme.
-@MainActor
-public protocol ThemeFollowing: AnyObject {
-    func themeDidChange()
-}
-
 /// The view that carries the accent for the views below it. The scheme comes from each view's own
 /// effective appearance, so a subtree can show another scheme by setting `appearance`.
 public final class ThemeRoot: NSView {
@@ -56,19 +50,6 @@ public final class ThemeRoot: NSView {
         for child in subviews { visit(child) }
         let theme = theme
         for handler in Array(observers.values) { handler(theme) }
-    }
-}
-
-/// Ends a `ThemeRoot.observe` registration.
-@MainActor
-public final class ThemeObservation {
-    private var stop: (() -> Void)?
-
-    init(stop: @escaping () -> Void) { self.stop = stop }
-
-    public func cancel() {
-        stop?()
-        stop = nil
     }
 }
 

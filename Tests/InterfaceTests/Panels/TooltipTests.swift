@@ -3,37 +3,6 @@ import Testing
 
 @testable import Interface
 
-/// Moves time by hand for the tooltip's delays, so no test waits.
-@MainActor
-final class ManualScheduler: DelayScheduler {
-    private(set) var now: TimeInterval = 0
-    private var queue: [(id: Int, due: TimeInterval, work: @MainActor () -> Void)] = []
-    private var nextID = 0
-
-    /// How many pieces of work wait.
-    var waiting: Int { queue.count }
-
-    func schedule(after delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> DelayedWork {
-        let id = nextID
-        nextID += 1
-        queue.append((id, now + delay, work))
-        return DelayedWork { [weak self] in self?.queue.removeAll { $0.id == id } }
-    }
-
-    /// Moves time on, running each piece of work that falls due, in order.
-    func advance(by seconds: TimeInterval) {
-        let end = now + seconds
-        // Sums such as 0.59 + 0.01 are not exact.
-        while let next = queue.filter({ $0.due <= end + 1e-9 }).min(by: { ($0.due, $0.id) < ($1.due, $1.id) })
-        {
-            queue.removeAll { $0.id == next.id }
-            now = next.due
-            next.work()
-        }
-        now = end
-    }
-}
-
 /// Tooltips of buttons in a window that is never ordered front. The pointer is replaced by the
 /// enter and exit events the buttons' tracking areas would receive, other input by the events the
 /// tooltip's monitor would see, and window changes by the notifications AppKit posts.
@@ -55,13 +24,7 @@ struct TooltipTests {
     }
 
     private func host() -> Host {
-        let window = NSWindow(
-            contentRect: NSRect(x: 200, y: 300, width: 400, height: 300),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: true
-        )
-        window.isReleasedWhenClosed = false
+        let window = testWindow()
         let root = ThemeRoot(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         root.appearance = Scheme.dark.appearance
         window.contentView = root
@@ -99,22 +62,6 @@ struct TooltipTests {
     }
     private func exit(_ control: KitControl) throws {
         control.mouseExited(with: try pointer(.mouseExited, control))
-    }
-
-    private func mouse(_ type: NSEvent.EventType, in window: NSWindow) throws -> NSEvent {
-        try #require(
-            NSEvent.mouseEvent(
-                with: type,
-                location: NSPoint(x: 5, y: 5),
-                modifierFlags: [],
-                timestamp: 0,
-                windowNumber: window.windowNumber,
-                context: nil,
-                eventNumber: 0,
-                clickCount: 1,
-                pressure: 1
-            )
-        )
     }
 
     /// Shows a control's tooltip the way the pointer does: it enters and rests for the delay.
@@ -166,36 +113,13 @@ struct TooltipTests {
         let control = host.reload
         switch trigger {
         case .exit: try exit(control)
-        case .press: control.mouseDown(with: try mouse(.leftMouseDown, in: host.window))
-        case .rightPress: tooltip.handle(try mouse(.rightMouseDown, in: host.window))
+        case .press:
+            control.mouseDown(with: try mouse(.leftMouseDown, at: NSPoint(x: 5, y: 5), in: host.window))
+        case .rightPress: tooltip.handle(try mouse(.rightMouseDown, at: NSPoint(x: 5, y: 5), in: host.window))
         case .scroll:
-            let wheel = try #require(
-                CGEvent(
-                    scrollWheelEvent2Source: nil,
-                    units: .pixel,
-                    wheelCount: 1,
-                    wheel1: -4,
-                    wheel2: 0,
-                    wheel3: 0
-                )
-            )
-            tooltip.handle(try #require(NSEvent(cgEvent: wheel)))
+            tooltip.handle(try scrollWheel(.pixel, by: -4))
         case .key:
-            let key = try #require(
-                NSEvent.keyEvent(
-                    with: .keyDown,
-                    location: .zero,
-                    modifierFlags: [],
-                    timestamp: 0,
-                    windowNumber: host.window.windowNumber,
-                    context: nil,
-                    characters: "a",
-                    charactersIgnoringModifiers: "a",
-                    isARepeat: false,
-                    keyCode: 0
-                )
-            )
-            tooltip.handle(key)
+            tooltip.handle(try key("a", in: host.window))
         case .resignKey:
             NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: host.window)
         case .resignActive:

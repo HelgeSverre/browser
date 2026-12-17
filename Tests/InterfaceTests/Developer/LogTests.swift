@@ -612,22 +612,16 @@ struct LogComponentTests {
         for view in [log, pills, prompt] as [NSView] { root.addSubview(view) }
         let bitmap = try #require(Offscreen.bitmap(of: root))
         let palette = root.theme.palette
-        func expectClose(_ x: Int, _ y: Int, _ expected: RGBA, _ what: String) throws {
-            let measured = try #require(bitmap.rgba(x: x, y: y))
-            let delta = max(
-                abs(measured.red8 - expected.red8),
-                abs(measured.green8 - expected.green8),
-                abs(measured.blue8 - expected.blue8)
-            )
-            #expect(delta <= 1, "\(what): measured \(measured), expected \(expected)")
+        func expectPixel(_ x: Int, _ y: Int, _ expected: RGBA, _ what: String) throws {
+            expectClose(try #require(bitmap.rgba(x: x, y: y)), expected, what)
         }
         // Four points in from the leading edge of each row, before its mark; rows are 25 high.
-        try expectClose(4, 12, palette.page, "plain row")
-        try expectClose(4, 37, palette.warningRow.composited(over: palette.page), "warning row")
-        try expectClose(4, 62, palette.errorRow.composited(over: palette.page), "error row")
-        try expectClose(200, 90, palette.page, "list below its rows")
+        try expectPixel(4, 12, palette.page, "plain row")
+        try expectPixel(4, 37, palette.warningRow.composited(over: palette.page), "warning row")
+        try expectPixel(4, 62, palette.errorRow.composited(over: palette.page), "error row")
+        try expectPixel(200, 90, palette.page, "list below its rows")
         // Inside the selected pill's leading padding, and the same place in the resting one.
-        try expectClose(14, 128, palette.surface, "selected pill")
-        try expectClose(200, 232, palette.page, "prompt bar")
+        try expectPixel(14, 128, palette.surface, "selected pill")
+        try expectPixel(200, 232, palette.page, "prompt bar")
     }
 }

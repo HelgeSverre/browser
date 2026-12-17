@@ -1,12 +1,5 @@
 import AppKit
 
-/// Content that scrolls when it is shown shorter than its fitting height. A `PopoverPanel` shortens
-/// only such content to the room on the screen; other content keeps its height.
-@MainActor
-public protocol ScrollingContent: NSView {}
-
-extension ListPanel: ScrollingContent {}
-
 /// A kit surface shown in a borderless child window of the window its anchor is in.
 ///
 /// A passive panel never takes keyboard focus: the parent's field keeps it and forwards keys.

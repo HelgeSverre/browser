@@ -478,11 +478,7 @@ struct ComponentTests {
         let holder = NSView()
         let label = Label("Grid layout")
         holder.addSubview(label)
-        func met() -> [NSObject] {
-            NSAccessibility.unignoredChildren(from: holder.accessibilityChildren() ?? []).compactMap {
-                $0 as? NSObject
-            }
-        }
+        func met() -> [NSObject] { children(of: holder) }
         let cell = try #require(label.cell)
         #expect(met() == [cell])
         label.automationIdentifier = "kit.label"

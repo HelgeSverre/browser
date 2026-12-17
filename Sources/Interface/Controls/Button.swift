@@ -23,6 +23,11 @@ public enum ButtonStyle {
     public static let hoverShift = 0.08
     public static let pressShift = 0.16
 
+    /// The shift for a pointer state: the press shift while pressed, the hover shift under the pointer.
+    static func shift(_ interaction: InteractionOverride) -> Double {
+        interaction.contains(.pressed) ? pressShift : interaction.contains(.hovered) ? hoverShift : 0
+    }
+
     public static func resolve(_ state: ButtonState, _ theme: Theme) -> ButtonAppearance {
         let palette = theme.palette
         let interaction = state.interaction
@@ -37,8 +42,7 @@ public enum ButtonStyle {
             )
         }
         let focused = interaction.contains(.focused)
-        let shift =
-            interaction.contains(.pressed) ? pressShift : interaction.contains(.hovered) ? hoverShift : 0
+        let shift = Self.shift(interaction)
         func filled(_ fill: RGBA, _ ink: RGBA) -> ButtonAppearance {
             ButtonAppearance(
                 fill: fill.mixed(with: palette.text, amount: shift),

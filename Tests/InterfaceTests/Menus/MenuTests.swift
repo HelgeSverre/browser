@@ -16,13 +16,7 @@ struct MenuTests {
     }
 
     private func host() -> Host {
-        let window = NSWindow(
-            contentRect: NSRect(x: 200, y: 300, width: 400, height: 300),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: true
-        )
-        window.isReleasedWhenClosed = false
+        let window = testWindow()
         let root = ThemeRoot(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         window.contentView = root
         let anchor = Button("Menu")
@@ -73,28 +67,6 @@ struct MenuTests {
         ]
     }
 
-    private func key(
-        _ characters: String,
-        code: UInt16 = 0,
-        at time: TimeInterval = 0,
-        modifiers: NSEvent.ModifierFlags = []
-    ) throws -> NSEvent {
-        try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: modifiers,
-                timestamp: time,
-                windowNumber: 0,
-                context: nil,
-                characters: characters,
-                charactersIgnoringModifiers: characters,
-                isARepeat: false,
-                keyCode: code
-            )
-        )
-    }
-
     private enum Arrow: UInt16 {
         case left = 123
         case right = 124
@@ -113,18 +85,10 @@ struct MenuTests {
     /// Moves the pointer onto an item, as the list's tracking area reports it.
     private func point(at title: String, in level: PopupMenu.Level) throws {
         let frame = try #require(level.view.list.frame(ofRow: title))
-        let event = try #require(
-            NSEvent.mouseEvent(
-                with: .mouseMoved,
-                location: level.view.list.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil),
-                modifierFlags: [],
-                timestamp: 0,
-                windowNumber: level.panel.window.windowNumber,
-                context: nil,
-                eventNumber: 0,
-                clickCount: 0,
-                pressure: 0
-            )
+        let event = try mouse(
+            .mouseMoved,
+            at: level.view.list.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil),
+            in: level.panel.window
         )
         level.view.mouseEntered(with: event)
         level.view.list.mouseMoved(with: event)
@@ -568,19 +532,7 @@ struct MenuTests {
         list.onActivate = { activated.append($0) }
         func click(_ type: NSEvent.EventType, on id: Int, _ modifiers: NSEvent.ModifierFlags = []) throws {
             let frame = try #require(list.frame(ofRow: id))
-            let event = try #require(
-                NSEvent.mouseEvent(
-                    with: type,
-                    location: NSPoint(x: frame.midX, y: frame.midY),
-                    modifierFlags: modifiers,
-                    timestamp: 0,
-                    windowNumber: 0,
-                    context: nil,
-                    eventNumber: 0,
-                    clickCount: 1,
-                    pressure: 1
-                )
-            )
+            let event = try mouse(type, at: NSPoint(x: frame.midX, y: frame.midY), modifiers: modifiers)
             switch type {
             case .rightMouseDown: list.rightMouseDown(with: event)
             case .leftMouseDown: list.mouseDown(with: event)
@@ -602,12 +554,6 @@ struct MenuTests {
     }
 
     // MARK: Accessibility
-
-    /// The elements assistive technology meets directly below an element, in its order.
-    private func children(of element: NSObject) -> [NSObject] {
-        let all = (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []
-        return NSAccessibility.unignoredChildren(from: all).compactMap { $0 as? NSObject }
-    }
 
     @Test func theAccessibilityTreeIsAMenuOfItemsInOrder() throws {
         let host = host()
