@@ -984,7 +984,8 @@ public final class Page {
     private func loadAssets(using resources: inout Resources) async throws {
         let nodes = document.descendants
         let (cssImages, faces) = styleSheet.referencedResources(in: nodes)
-        let sources = cssImages.union(nodes.compactMap(\.imageSource))
+        let elements = nodes.compactMap(\.imageSource)
+        let sources = cssImages.union(elements)
         let requested = sources.union(faces.map(\.source))
         let files = try await resources.fetch(requested) { sources.contains($0) ? .image : .font }
         if !files.isEmpty { clientGeometry?.invalidate() }
@@ -994,11 +995,18 @@ public final class Page {
             return LoadedFont(rule: rule, data: file.data)
         }
         var decoded: [URL: DecodedImage] = [:]
+        // Only replaced elements can need the crop level. Charge it once
+        // per resolved image, even when it also appears in a background.
+        let candidates = Set(elements.compactMap { files[$0]?.url })
+        var cropBytes = 32 * 1024 * 1024
         for source in sources.sorted() {
             try Task.checkCancellation()
             guard let file = files[source] else { continue }
             if decoded[file.url] == nil, decoded.count < 64 {
-                decoded[file.url] = Self.decode(file.data)
+                var available = candidates.contains(file.url) ? cropBytes : 0
+                decoded[file.url] = Self.decode(file.data, cropBytes: &available)
+                if candidates.contains(file.url) { cropBytes = available }
+                try Task.checkCancellation()
             }
             images[source] = decoded[file.url]
         }
@@ -1304,7 +1312,7 @@ public final class Page {
         if !diagnostics.contains(diagnostic) { diagnostics.append(diagnostic) }
     }
 
-    private static func decode(_ data: Data) -> DecodedImage? {
+    private static func decode(_ data: Data, cropBytes: inout Int) -> DecodedImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = metadata[kCGImagePropertyPixelWidth] as? Int,
@@ -1318,14 +1326,18 @@ public final class Page {
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maximumSide,
             ]
-            bitmap =
-                sourceAlignedMip(
-                    source,
-                    width: width,
-                    height: height,
-                    depth: metadata[kCGImagePropertyDepth] as? Int,
-                    maximumSide: maximumSide
-                ) ?? CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            if let decoded = sourceAlignedMip(
+                source,
+                width: width,
+                height: height,
+                depth: metadata[kCGImagePropertyDepth] as? Int,
+                maximumSide: maximumSide,
+                encodedBytes: data.count,
+                cropBytes: &cropBytes
+            ) {
+                return decoded
+            }
+            bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         } else {
             bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
@@ -1337,8 +1349,10 @@ public final class Page {
         width: Int,
         height: Int,
         depth: Int?,
-        maximumSide: Int
-    ) -> CGImage? {
+        maximumSide: Int,
+        encodedBytes: Int,
+        cropBytes: inout Int
+    ) -> DecodedImage? {
         let workingBytes = 128 * 1024 * 1024
         guard let depth, (1...8).contains(depth),
             BitmapMip.fitsDecodeBudget(width: width, height: height, bytes: workingBytes)
@@ -1349,7 +1363,13 @@ public final class Page {
         guard let image = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary),
             image.width == width, image.height == height
         else { return nil }
-        return BitmapMip.image(from: image, maximumSide: maximumSide, byteBudget: workingBytes)
+        return BitmapMip.image(
+            from: image,
+            maximumSide: maximumSide,
+            byteBudget: workingBytes,
+            encodedBytes: encodedBytes,
+            cropBytes: &cropBytes
+        )
     }
 
     private static func supportsStyleSheet(_ response: Response) -> Bool {
