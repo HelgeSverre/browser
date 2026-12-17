@@ -60,9 +60,6 @@ extension Box {
         // Line advances and child frames start at the content edge. Comparing
         // with the content size preserves the trailing padding at the far edge.
         let used = contentBox(in: frame).size
-        for source in textSources {
-            overflowExtent.width = max(overflowExtent.width, source.bounds.maxX - used.width)
-        }
         for child in children {
             child.resolveOverflow(offsets: offsets)
             if child["position"] == "fixed" { continue }

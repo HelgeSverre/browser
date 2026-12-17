@@ -1023,6 +1023,7 @@ final class Engine {
         parent: BlockParent? = nil
     ) {
         prepare(box, width: width)
+        box.overflowExtent = .zero
         box.lines.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
@@ -1096,7 +1097,7 @@ final class Engine {
         for child in box.children where child.outOfFlow {
             position(child, in: box, size: CGSize(width: w, height: used))
         }
-        box.overflowExtent = CGSize(width: 0, height: max(0, natural - used))
+        box.overflowExtent.height = max(0, natural - used)
         if box.overflow.scrollable { hasScrollContainers = true }
     }
 
