@@ -1,7 +1,8 @@
 import Foundation
 import Networking
 import Testing
-import Web
+
+@testable import Web
 
 @Suite("Worker owner tasks")
 struct WorkerMessagingPageTests {
@@ -16,6 +17,72 @@ struct WorkerMessagingPageTests {
         }
         #expect(page.title == title)
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("https://example.test/", true), ("http://example.test/", false),
+        ("http://127.9.8.7:8000/", true), ("http://[::1]/", true),
+        ("http://127.0.0.1%00example.test/", false), ("http://127.0.0.1.example.test/", false),
+        ("file:///tmp/page.html", true), ("file://%FF/page.html", false),
+        ("file://remote.test/page.html", false),
+    ])
+    func cryptoExposesRandomUUIDOnlyInSecureContexts(address: String, secure: Bool) async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const c = crypto;
+                  window.crypto = null;
+                  function rejects(action) {
+                    try { action(); } catch (e) { return e instanceof TypeError; }
+                    return false;
+                  }
+                  if (c === window.crypto && c instanceof Crypto && rejects(() => new Crypto()) &&
+                      Object.prototype.toString.call(c) === "[object Crypto]") {
+                    if (isSecureContext) {
+                      const first = c.randomUUID();
+                      if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(first)
+                          && first !== c.randomUUID() && rejects(() => c.randomUUID.call({})))
+                        document.title = "secure";
+                    } else if (!("randomUUID" in c)) document.title = "insecure";
+                  }
+                </script>
+                """,
+            url: try #require(URL(string: address))
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == (secure ? "secure" : "insecure"))
+    }
+
+    @Test(arguments: ["http", "https"])
+    func nestedDocumentsAndTheirWorkersRequireSecureAncestors(_ scheme: String) async throws {
+        let parent = URL(string: "https://parent.test/")!
+        let frame = InlineFrameContext(
+            budget: InlineFrameBudget(),
+            ancestorURLs: [parent, URL(string: "\(scheme)://outer.test/")!],
+            sandboxedOrigin: false
+        )
+        let page = Page(
+            html: """
+                <script>
+                  const worker = new Worker("task.js");
+                  worker.onmessage = e => document.title = [typeof crypto.randomUUID, e.data].join();
+                </script>
+                """,
+            url: URL(string: "https://child.test/")!,
+            scripting: true,
+            navigationContext: .sameSite,
+            inlineFrameContext: frame
+        )
+        defer { page.close() }
+        page.workerScriptLoader = { _ in
+            """
+            postMessage(isSecureContext && self.crypto instanceof Crypto
+              ? typeof crypto.randomUUID() : typeof crypto.randomUUID);
+            """
+        }
+        try await run(page, until: scheme == "https" ? "function,string" : "undefined,undefined")
     }
 
     @Test func onlyUncanceledErrorsReachTheOwnerConsole() async throws {

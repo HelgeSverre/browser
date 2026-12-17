@@ -606,7 +606,8 @@ public final class Page {
         var policy = ScriptPolicy(
             documentURL: url,
             headerValues: policyHeaders,
-            embedderPolicy: embedderPolicy
+            embedderPolicy: embedderPolicy,
+            ancestorURLs: inlineFrameContext.ancestorURLs
         )
         policy.network = network
         if let referrer = ReferrerPolicy.last(in: referrerHeaders) { policy.referrerPolicy = referrer }

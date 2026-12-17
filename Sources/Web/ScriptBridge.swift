@@ -189,6 +189,7 @@ final class ScriptBridge {
         _ = customElements
         DOMException.install(in: context)
         installDOMParser()
+        WebGlobals.install(in: context, isSecureContext: policy.isSecureContext)
         Navigator.window.install(in: context)
         URLBindings.install(in: context)
         ScriptStreams.install(in: context)
