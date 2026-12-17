@@ -38,6 +38,7 @@ final class ScriptBridge {
     let authorSheets: DocumentStyleSheets
     let timers: ScriptTimers
     let animationFrames: ScriptAnimationFrames
+    private let performance: PerformanceTimeline
     let messages: ScriptMessageQueue
     let fetches = ScriptFetches()
     var workers: WorkerHost?
@@ -102,6 +103,7 @@ final class ScriptBridge {
         url: URL,
         policy: ScriptPolicy,
         now: @escaping @Sendable () -> ContinuousClock.Instant,
+        timeOrigin: ContinuousClock.Instant? = nil,
         focus: DocumentFocus,
         viewportWidth: Double,
         computedStyle: @escaping (Node) -> [String: String],
@@ -110,7 +112,8 @@ final class ScriptBridge {
         self.policy = policy
         self.windowTarget = windowTarget
         timers = ScriptTimers(now: now)
-        animationFrames = ScriptAnimationFrames(now: now)
+        let clock = PerformanceClock(now: now, origin: timeOrigin)
+        animationFrames = ScriptAnimationFrames(clock: clock)
         self.document = document
         self.authorSheets = authorSheets
         self.focus = focus
@@ -122,7 +125,8 @@ final class ScriptBridge {
         textEncoding = TextEncodingInstaller(context: context)
         webAssembly = WebAssemblyHost(context: context)
         messages = ScriptMessageQueue()
-        events = EventInterfaces(context: context)
+        events = EventInterfaces(context: context, clock: clock)
+        performance = PerformanceTimeline(context: context, events: events, clock: clock, isWindow: true)
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
         events.afterCallback = { [weak self] in self?.checkpoint() }
