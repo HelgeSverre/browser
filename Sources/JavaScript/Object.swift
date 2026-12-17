@@ -192,14 +192,14 @@ public final class JSObject: CustomStringConvertible {
 
     enum HostOperations {
         case named(set: (String, JSValue) throws -> Void, remove: (String) -> Void)
-        case indexed((Int, JSValue) throws -> Void)
+        case indexed(((Int, JSValue) throws -> Void)?)
 
         func setter(for key: JSPropertyKey) -> ((JSValue) throws -> Void)? {
             guard case .string(let name) = key else { return nil }
             switch self {
             case .named(let set, _): return { try set(name, $0) }
             case .indexed(let set):
-                guard let index = JSObject.arrayIndex(name) else { return nil }
+                guard let set, let index = JSObject.arrayIndex(name) else { return nil }
                 return { try set(index, $0) }
             }
         }
@@ -301,8 +301,10 @@ public final class JSObject: CustomStringConvertible {
 
     /// Supplies properties whose names can change between script reads.
     /// Explicitly defined properties take precedence over these virtual entries.
+    /// Indexed hosts reserve numeric keys even when they have no index setter.
     package func defineLiveProperties(
         writable: Bool = false,
+        indexed: Bool = false,
         setIndex: ((Int, JSValue) throws -> Void)? = nil,
         keys: @escaping () -> [String],
         value: @escaping (String) -> JSValue?
@@ -311,7 +313,7 @@ public final class JSObject: CustomStringConvertible {
             keys: keys,
             value: value,
             writable: writable,
-            operations: setIndex.map(HostOperations.indexed)
+            operations: indexed || setIndex != nil ? .indexed(setIndex) : nil
         )
     }
 
@@ -463,9 +465,9 @@ public final class JSObject: CustomStringConvertible {
         if let stored = storage[key] { return stored }
         guard let hostProperties, let value = hostProperties.value(key) else { return nil }
         realm?.adopt(value)
-        if case .indexed = hostProperties.operations {
+        if case .indexed(let set) = hostProperties.operations {
             let index = Self.arrayIndex(key) != nil
-            return JSProperty(slot: .data(value), writable: index, enumerable: index)
+            return JSProperty(slot: .data(value), writable: index && set != nil, enumerable: index)
         }
         return JSProperty(
             slot: .data(value),
