@@ -8,6 +8,42 @@ import Testing
 @Suite struct StyleSheetCacheTests {
     private let origin = URL(string: "https://example.test/document")!
 
+    @Test("A live declaration sees interaction, ancestor attributes and media changes between reads")
+    func liveDeclarationTracksSelectorAndViewportChanges() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  span { height: 10px }
+                  section:focus-within span { height: 20px }
+                  section[data-open] span { height: 30px }
+                  @media (min-width: 400px) { section[data-open] span { height: 40px } }
+                </style>
+                <section><button>go</button><span></span></section>
+                <script>
+                  const style = getComputedStyle(document.querySelector('span'));
+                  const values = [style.height, style.getPropertyValue('height')];
+                  document.querySelector('button').focus();
+                  values.push(style.height);
+                  document.querySelector('section').dataset.open = 'yes';
+                  values.push(style.height);
+                  addEventListener('resize', () => {
+                    values.push(style.height);
+                    document.title = values.join('|');
+                  });
+                </script>
+                """,
+            url: origin
+        )
+
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 300, height: 100))
+        )
+        _ = page.viewportDidResize(to: CGSize(width: 500, height: 100))
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "10px|10px|20px|30px|40px")
+    }
+
     @Test("Author sheets reuse unchanged parses across CSSOM edits, moves, and media changes")
     func reusesIndependentAuthorSheets() async throws {
         let page = Page(

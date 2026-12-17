@@ -102,6 +102,7 @@ extension Engine {
             clippingTo inheritedClip: HitClip = HitClip(bounds: canvas),
             fixedClip inheritedFixedClip: HitClip = HitClip(bounds: canvas),
             observationClips: ObservationClips?,
+            enclosingPort: ScrollPort? = nil,
             inheritedVisibility: String = "",
             ancestorTextVisible: Bool = true,
             flow: FlowPaint? = nil
@@ -114,8 +115,13 @@ extension Engine {
             )
             let rect = space.map(local)
             let bounds = space.snapped(local)
+            let port =
+                box.overflow.scrollable && box.overflowBelow > 0 && !box.isGenerated && !box.isReplaced
+                ? ScrollPort(box: box, bounds: rect.inset(by: box.border), parent: enclosingPort)
+                : enclosingPort
             if !box.isGenerated {
                 let id = ObjectIdentifier(box.node)
+                if let port { result.scrollPorts[id] = port }
                 result.frames[id] = rect
                 if let observationClips {
                     if !observationClips.bounds.isInfinite {
@@ -208,14 +214,17 @@ extension Engine {
                 result.embeddedViewports[id] = space.map(content)
                 result.embeddedViewportOrder.append(id)
             }
-            let origin = space.map(content).origin
+            let scrolled = content.offsetBy(dx: 0, dy: -box.scrollOffset)
+            let origin = space.map(scrolled).origin
             let clip = box.clipsContents || box.isReplaced && radii != .zero
             var contentClip = hitClip
             var descendantClips = observationClips
             if let pathBounds { descendantClips?.apply(pathBounds, includesFixed: true) }
             if clip {
-                let area = box.isReplaced ? content : local.inset(by: box.border)
-                let innerRadii = radii.inset(from: local, to: area)
+                let area = box.isReplaced ? content : box.overflow.clip(local.inset(by: box.border))
+                let innerRadii =
+                    box.overflow.clipsX == box.overflow.clipsY
+                    ? radii.inset(from: local, to: area) : .zero
                 result.displayList.commands.append(.clip(space.snapped(area), radii: innerRadii))
                 let rect = space.map(area)
                 contentClip = hitClip.intersecting(rect, radii: innerRadii)
@@ -229,6 +238,9 @@ extension Engine {
                 for (fragment, target) in box.interactionFragments {
                     let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
                     interactions.record(target, fragment: rect)
+                    if let port {
+                        box.forEachInlineAncestor(of: target) { result.scrollPorts[$0] = port }
+                    }
                     if observesGeometry, !rect.isEmpty {
                         box.forEachInlineAncestor(of: target) { id in
                             inlineBounds[id] = inlineBounds[id]?.union(rect) ?? rect
@@ -317,6 +329,7 @@ extension Engine {
                 if textVisible, !clipLabel {
                     for source in box.textSources where source.isVisible {
                         guard let owner = source.owner else { continue }
+                        if let port { result.scrollPorts[ObjectIdentifier(owner)] = port }
                         interactions.recordHit(
                             owner,
                             bounds: source.bounds.offsetBy(dx: origin.x, dy: origin.y),
@@ -355,11 +368,12 @@ extension Engine {
                 let fixed = child["position"] == "fixed"
                 visit(
                     child,
-                    at: fixed ? .zero : content.origin,
+                    at: fixed ? .zero : scrolled.origin,
                     in: fixed ? viewportSpace : space,
                     clippingTo: fixed ? fixedClip : contentClip,
                     fixedClip: fixedClip,
                     observationClips: childObservationClips?.forChild(fixed: fixed),
+                    enclosingPort: fixed ? nil : port,
                     inheritedVisibility: visibility,
                     ancestorTextVisible: textVisible,
                     flow: flow
@@ -453,12 +467,24 @@ extension DecodedImage {
             destination.width * scale * 2 <= CGFloat(bitmap.width),
             destination.height * scale * 2 <= CGFloat(bitmap.height)
         else { return nil }
-        let source = CGRect(
-            x: (visible.minX - destination.minX) * CGFloat(bitmap.width) / destination.width,
-            y: (visible.minY - destination.minY) * CGFloat(bitmap.height) / destination.height,
-            width: visible.width * CGFloat(bitmap.width) / destination.width,
-            height: visible.height * CGFloat(bitmap.height) / destination.height
-        )
+        func region(in image: CGImage) -> CGRect {
+            CGRect(
+                x: (visible.minX - destination.minX) * CGFloat(image.width) / destination.width,
+                y: (visible.minY - destination.minY) * CGFloat(image.height) / destination.height,
+                width: visible.width * CGFloat(image.width) / destination.width,
+                height: visible.height * CGFloat(image.height) / destination.height
+            )
+        }
+        let source = region(in: bitmap)
+        // An aligned crop already contains complete mip blocks. Otherwise
+        // start the filter at the finer level's own enclosing pixel edges.
+        if let cropSource {
+            let detail = region(in: cropSource)
+            let blocks = source.integral.applying(CGAffineTransform(scaleX: 2, y: 2))
+            if detail.integral != blocks {
+                return .image(cropSource, visible, sampling: .cropped(detail))
+            }
+        }
         return .image(bitmap, visible, sampling: .cropped(source))
     }
 }
@@ -481,10 +507,6 @@ extension Box {
 }
 
 extension Box {
-    var clipsContents: Bool {
-        ["hidden", "clip", "scroll", "auto"].contains(self["overflow"])
-    }
-
     fileprivate var allowsStaticIndex: Bool { display.contains("flex") || display.contains("grid") }
 
     fileprivate func stackLevel(allowStatic: Bool) -> Int? {

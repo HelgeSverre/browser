@@ -1435,26 +1435,33 @@ import Web
         let page = Page(
             html: """
                 <script>
-                  function size(node) {
-                    let count = 1;
-                    if (node.children) {
-                      for (const child of node.children) count += size(child);
-                    }
+                  function childCount(children) {
+                    let count = 0;
+                    for (const child of children) count += size(child);
                     return count;
                   }
+                  function size(node) {
+                    return node.children ? 1 + childCount(node.children) : 1;
+                  }
                   let tree = {};
-                  for (let i = 0; i < 120; ++i) tree = { children: [tree] };
-                  setTimeout(() => document.title += "/" + size(tree), 0);
+                  for (let i = 0; i < 160; ++i) tree = { children: [tree] };
                   document.title = String(size(tree));
+                  setTimeout(() => {
+                    const cyclic = {};
+                    cyclic.children = [cyclic];
+                    try { size(cyclic); }
+                    catch (error) { document.title += "/" + error.name; }
+                    document.title += "/" + size(tree);
+                  }, 0);
                 </script>
                 """,
             url: origin
         )
         defer { page.close() }
         try await page.prepare(session: session)
-        #expect(page.title == "121")
+        #expect(page.title == "161")
         _ = try await page.runDueTask(session: session)
-        #expect(page.title == "121/121")
+        #expect(page.title == "161/RangeError/161")
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -1857,11 +1864,10 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test(arguments: [(3073, 5), (5, 3073), (3073, 1)])
-    func replacedElementsAndBackgroundsUseOriginalImageDimensions(width: Int, height: Int) async throws {
+    private func imageContext(width: Int, height: Int) throws -> CGContext {
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        let bitmap = try #require(
+        return try #require(
             CGContext(
                 data: nil,
                 width: width,
@@ -1872,17 +1878,26 @@ import Web
                 bitmapInfo: format
             )
         )
-        bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
-        bitmap.fill(CGRect(x: 0, y: height - 1, width: 1, height: 1))
-        bitmap.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
-        bitmap.fill(CGRect(x: width - 1, y: 0, width: 1, height: 1))
+    }
+
+    private func pngURL(_ bitmap: CGContext) throws -> String {
         let data = NSMutableData()
         let destination = try #require(
             CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
         )
         CGImageDestinationAddImage(destination, try #require(bitmap.makeImage()), nil)
         try #require(CGImageDestinationFinalize(destination))
-        let source = "data:image/png;base64,\(data.base64EncodedString())"
+        return "data:image/png;base64,\(data.base64EncodedString())"
+    }
+
+    @Test(arguments: [(3073, 5), (5, 3073), (3073, 1)])
+    func replacedElementsAndBackgroundsUseOriginalImageDimensions(width: Int, height: Int) async throws {
+        let bitmap = try imageContext(width: width, height: height)
+        bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: height - 1, width: 1, height: 1))
+        bitmap.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        bitmap.fill(CGRect(x: width - 1, y: 0, width: 1, height: 1))
+        let source = try pngURL(bitmap)
         let page = Page(
             html: """
                 <img src="\(source)" style="display:block">
@@ -1901,23 +1916,16 @@ import Web
         #expect(decoded.bitmap.width == mipWidth)
         #expect(decoded.bitmap.height == mipHeight)
 
-        let mip = try #require(
-            CGContext(
-                data: nil,
-                width: mipWidth,
-                height: mipHeight,
-                bitsPerComponent: 8,
-                bytesPerRow: mipWidth * 4,
-                space: space,
-                bitmapInfo: format
-            )
-        )
+        let mip = try imageContext(width: mipWidth, height: mipHeight)
         mip.interpolationQuality = .none
         mip.draw(decoded.bitmap, in: CGRect(x: 0, y: 0, width: mipWidth, height: mipHeight))
         let bytes = try #require(mip.data).assumingMemoryBound(to: UInt8.self)
         let expected: UInt8 = height == 1 ? 63 : 15
         let first = UnsafeBufferPointer(start: bytes, count: 4)
-        let last = UnsafeBufferPointer(start: bytes.advanced(by: (mipWidth * mipHeight - 1) * 4), count: 4)
+        let last = UnsafeBufferPointer(
+            start: bytes.advanced(by: (mipHeight - 1) * mip.bytesPerRow + (mipWidth - 1) * 4),
+            count: 4
+        )
         #expect(Array(first) == [expected, 0, 0, expected])
         #expect(Array(last) == [0, 0, expected, expected])
         #expect(layout.frames[ObjectIdentifier(image)]?.size == natural)
@@ -1927,6 +1935,39 @@ import Web
                 return false
             }
         )
+    }
+
+    @Test(arguments: [false, true])
+    func coverPreservesAnOddSourceBoundaryWhenDecodingALargeImage(vertical: Bool) async throws {
+        let width = vertical ? 20 : 3510
+        let height = vertical ? 3510 : 20
+        let bitmap = try imageContext(width: width, height: height)
+        // Cover at 1:5 fits the long axis to 702 CSS pixels. The snapped
+        // origin is -347, so only source columns (or rows) 1735..<1770 are visible.
+        bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        bitmap.fill(
+            vertical
+                ? CGRect(x: 0, y: height - 1770, width: 20, height: 35)
+                : CGRect(x: 1735, y: 0, width: 35, height: 20)
+        )
+        let source = try pngURL(bitmap)
+        let size = vertical ? "width:4px;height:7px" : "width:7px;height:4px"
+        let page = Page(
+            html: "<img src='\(source)' style='display:block;object-fit:cover;\(size)'>",
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let layout = page.layout(viewport: CGSize(width: 30, height: 30))
+        let crop = try #require(
+            layout.displayList.commands.compactMap { command -> CGImage? in
+                guard case .image(let image, _, .cropped(let rect)) = command else { return nil }
+                return image.cropping(to: rect)
+            }.first
+        )
+        bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        bitmap.draw(crop, in: CGRect(x: 0, y: height - crop.height, width: crop.width, height: crop.height))
+        let firstPixel = try #require(bitmap.data).assumingMemoryBound(to: UInt8.self)
+        #expect(firstPixel[3] == 255)
     }
 
     @Test func binaryDataImagesReplaceFallbackContentAndPreserveTheStyleAttribute() async throws {
@@ -2198,7 +2239,7 @@ import Web
         #expect(try await page.runDueTask(session: BrowserSession(), input: up)?.link?.href == "/inside")
 
         let child = try #require(page.documentViewports(in: first).first)
-        #expect(page.scrollInlineDocument(child.documentID, by: 30))
+        #expect(page.scroll(in: child.documentID, at: inside.nodeID, by: 30, layout: nil))
         let scrolled = page.layout(viewport: viewport)
         #expect(
             page.inputRegions(in: scrolled).contains {

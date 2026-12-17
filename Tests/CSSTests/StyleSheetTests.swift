@@ -15,6 +15,26 @@ struct StyleSheetTests {
         #expect(sheet.style(for: node)["color"] == "green")
     }
 
+    @Test func overflowResolvesBothAxesAfterTheCascade() {
+        let sheet = StyleSheet(
+            """
+            p { --axes: clip visible; overflow: var(--axes); overflow-y: scroll }
+            div { overflow-x: hidden; overflow: auto visible; overflow-y: invalid }
+            span { overflow: visible clip }
+            """,
+            viewportWidth: 100
+        )
+        func axes(_ tag: String) -> [String?] {
+            let style = sheet.style(for: Node(tag: tag))
+            return [style["overflow-x"], style["overflow-y"]]
+        }
+        #expect(axes("p") == ["hidden", "scroll"])
+        #expect(axes("div") == ["auto", "auto"])
+        #expect(axes("span") == ["visible", "clip"])
+        #expect(!StyleSheet.supports("overflow: auto clip visible"))
+        #expect(!StyleSheet.supports("overflow-y: visible hidden"))
+    }
+
     @Test func insetClipPathRejectsUnsupportedAndMalformedValues() {
         let sheet = StyleSheet(
             """

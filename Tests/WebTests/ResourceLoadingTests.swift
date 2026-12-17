@@ -75,6 +75,7 @@ struct ResourceLoadingTests {
                 document.head.append(parsed.querySelector('script'));
                 const container = document.createElement('div');
                 container.innerHTML = '<script src=/fragment.js><'+'/script>';
+                document.head.append(container.cloneNode(true));
                 document.head.appendChild(container.firstChild);
                 document.head.lastChild.outerHTML = '<script src=/replacement.js><'+'/script>';
                 for (const type of ['module', 'text/plain', ' ']) {
@@ -89,21 +90,26 @@ struct ResourceLoadingTests {
                 document.head.append(inert);
                 const ran = document.getElementById('ran');
                 ran.src = '/again.js';
-                document.head.append(ran);
+                document.head.append(ran, ran.cloneNode(true));
                 const moved = document.createElement('script');
                 moved.src = '/active.js';
                 moved.onload = moved.onerror = () => document.title += 'wrong';
                 document.head.append(moved);
+                document.head.append(moved.cloneNode());
                 other.head.append(moved);
-                document.getElementById('empty').src = '/active.js';
+                const empty = document.getElementById('empty');
+                const copy = empty.cloneNode();
+                copy.src = '/active.js';
+                document.head.append(copy);
+                empty.src = '/active.js';
                 </script>
                 """,
             url: URL(string: "https://example.test/")!
         )
         try await page.prepare(session: session)
         try await drainImports(on: page, session: session)
-        #expect(ModuleLoadingProtocol.paths == ["/active.js", "/active.js", "/active.js"])
-        #expect(page.title == "start!!")
+        #expect(ModuleLoadingProtocol.paths == Array(repeating: "/active.js", count: 4))
+        #expect(page.title == "start!!!")
         #expect(page.diagnostics.isEmpty)
     }
 

@@ -1001,7 +1001,7 @@ final class RendererTests: XCTestCase {
                     Color(background) / 255,
                     radius: 0
                 )
-                let list = DisplayList(size: size, commands: [fill, clip, text(Color(ink) / 255), .restore])
+                let glyphs = text(Color(ink) / 255)
                 // Independently truncate the two contributions of an 8-bit coverage mask.
                 let expected = coverage.indices.map { i -> UInt8 in
                     let channel = i % 4
@@ -1010,11 +1010,45 @@ final class RendererTests: XCTestCase {
                     let backdrop = Int(background[channel]) * (256 - alpha) / 256
                     return UInt8(source + backdrop)
                 }
-                XCTAssertTrue(try rgbaBytes(SoftwareRenderer.render(list, scale: scale)) == expected)
-                if let renderer {
-                    XCTAssertTrue(try rgbaBytes(renderer.render(list, scale: scale)) == expected)
+                let outer = CGRect(x: -26, y: -10.25, width: 98, height: 48)
+                for commands: [DrawCommand] in [
+                    [fill, clip, glyphs, .restore],
+                    [fill, .clip(outer, radius: 24), clip, glyphs, .restore, .restore],
+                ] {
+                    let list = DisplayList(size: size, commands: commands)
+                    XCTAssertTrue(try rgbaBytes(SoftwareRenderer.render(list, scale: scale)) == expected)
+                    if let renderer {
+                        XCTAssertTrue(try rgbaBytes(renderer.render(list, scale: scale)) == expected)
+                    }
                 }
             }
+        }
+    }
+
+    func testGlyphsRespectRoundedCornersFractionalEdgesAndExclusions() throws {
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 36, nil)
+        let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let fill = DrawCommand.fill(rect, color(0, 0, 0), radius: 0)
+        let text = DrawCommand.text("H", font, color(1, 1, 1), origin: CGPoint(x: 3, y: 34), spacing: .init())
+        let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        // Both samples lie inside the left stem. Only the upper one is outside the circle.
+        let cases: [(DrawCommand, UInt8, UInt8)] = [
+            (.clip(rect, radius: 0), 255, 255),
+            (.clip(rect, radius: 50), 0, 255),
+            (.clip(rect.offsetBy(dx: 8.5, dy: 0), radius: 0), 128, 128),
+            (.clipOut(CGRect(x: 0, y: 0, width: 16, height: 40), radii: .zero), 0, 0),
+        ]
+        for (clip, top, bottom) in cases {
+            let list = DisplayList(
+                size: rect.size,
+                commands: [fill, clip, .clip(rect, radius: 0), text, .restore, .restore]
+            )
+            func check(_ image: CGImage) {
+                XCTAssertEqual(pixel(image, x: 8, y: 12)[0], top, accuracy: 1)
+                XCTAssertEqual(pixel(image, x: 8, y: 30)[0], bottom, accuracy: 1)
+            }
+            try check(SoftwareRenderer.render(list))
+            if let renderer { try check(renderer.render(list)) }
         }
     }
 

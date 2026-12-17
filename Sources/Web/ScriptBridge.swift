@@ -16,6 +16,10 @@ extension JSExecutionLimits {
         var limits = webContent
         limits.maximumSourceLength = 4 * 1024 * 1024
         limits.maximumTokens = 1024 * 1024
+        // Document workers have room for calls that alternate between
+        // visiting an item and traversing its children. The interpreter
+        // still checks the native stack independently on every invocation.
+        limits.maximumCallDepth = 512
         // A single task can update several image buffers. Each channel assignment
         // evaluates multiple expressions. The host also limits elapsed time across jobs.
         limits.maximumSteps = 16 * 1024 * 1024
@@ -107,9 +111,9 @@ final class ScriptBridge {
     var writes: [String] = []
     var parserInsertion: ParserInsertion?
     var parserWriteDepth = 0
-    // The wrapper table retains parsed trees until this realm closes.
+    // The wrapper table retains parsed and cloned trees until this realm closes.
     private var remainingParsedHTMLBytes = 1_048_576
-    private var remainingParsedHTMLNodes = 16_384
+    private var remainingTreeNodes = 16_384
     var remainingParserWrites = 4096
     var remainingParserBytes = 1_048_576
     // Limit generated elements before resolving URLs or retaining a request
@@ -450,12 +454,39 @@ final class ScriptBridge {
             let parsed = HTMLParser.parseInert(
                 source,
                 fragmentContext: fragmentContext,
-                remainingNodes: &remainingParsedHTMLNodes
+                remainingNodes: &remainingTreeNodes
             )
         else {
             throw JSError.range("HTML tree limit reached")
         }
         return parsed
+    }
+
+    func cloneNode(_ receiver: JSValue, subtree: Bool) throws -> JSValue {
+        guard let node = try treeNode(from: receiver) else {
+            guard remainingTreeNodes > 0 else { throw JSError.range("Document node limit reached") }
+            remainingTreeNodes -= 1
+            return try attributeInterfaces.clone(receiver, in: self)
+        }
+        try checkNodeCapacity()
+        let copy: Node
+        do {
+            copy = try node.clone(
+                subtree: subtree,
+                remainingNodes: &remainingTreeNodes,
+                step: context.hostIterationStep
+            )
+        } catch Node.CloneError.shadowRoot {
+            throw JSHostException("NotSupportedError", "Cannot clone a shadow root")
+        } catch Node.CloneError.limitExceeded {
+            throw JSError.range("Document node limit reached")
+        }
+        if node.tag == "#document", let metadata = documentMetadata(for: node) {
+            return bind(copy, origin: metadata.origin, address: metadata.address)
+        }
+        let result = bind(copy)
+        customElements.upgradeSubtree(copy)
+        return result
     }
 
     func wrap(_ target: DOMEventTarget?) -> JSValue {

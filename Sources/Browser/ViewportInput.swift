@@ -49,11 +49,6 @@ extension Frame {
         return inputRegions.last { $0.contains(cssPoint) }
     }
 
-    func viewport(at point: CGPoint) -> DocumentViewport? {
-        let cssPoint = request.zoom.cssPoint(for: point)
-        return documentViewports.last { $0.contains(cssPoint) }
-    }
-
     func documentID(forFocusTarget id: ObjectIdentifier) -> ObjectIdentifier? {
         focusDocuments[id]
     }

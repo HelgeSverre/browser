@@ -127,6 +127,29 @@ private func horizontalRuns(in line: CTLine, origin: CGFloat, scale: Double) -> 
     return result
 }
 
+/// Integral rectangles already crop the bitmap and texture. For antialiased
+/// clips the entire padded glyph run must clear each corner on at least one axis.
+enum BitmapClip: Equatable {
+    case integral
+    case antialiased(CGRect, CornerRadii)
+    case exclusion
+
+    init(_ bounds: CGRect, radii: CornerRadii) {
+        self = radii == .zero && bounds.integral == bounds ? .integral : .antialiased(bounds, radii)
+    }
+
+    func allowsGlyphMask(in bounds: CGRect) -> Bool {
+        switch self {
+        case .integral: return true
+        case .exclusion: return false
+        case .antialiased(let rect, let radii):
+            guard rect.contains(bounds) else { return false }
+            let corners = radii.inset(from: rect, to: bounds)
+            return simd_min(corners.x, corners.y) == .zero
+        }
+    }
+}
+
 /// Reuse one 8-bit coverage bitmap within a software pass. Only clear and read
 /// the visible part of the current line, even if an earlier line was larger.
 struct GlyphMask {
@@ -151,10 +174,17 @@ struct GlyphMask {
         return mask
     }
 
-    mutating func composite(_ line: GlyphLine, into context: CGContext, origin: CGPoint, opaque: Bool) -> Bool
-    {
+    mutating func composite(
+        _ line: GlyphLine,
+        into context: CGContext,
+        origin: CGPoint,
+        clips: [BitmapClip],
+        opaque: Bool
+    ) -> Bool {
+        let bounds = line.bounds
+        guard clips.allSatisfy({ $0.allowsGlyphMask(in: bounds) }) else { return false }
         let clip = pixelRect(context.boundingBoxOfClipPath, scale: line.scale).integral
-        let visible = line.bounds.intersection(clip)
+        let visible = bounds.intersection(clip)
         guard !visible.isEmpty else { return true }
         let target = visible.offsetBy(dx: -origin.x, dy: -origin.y)
         guard target.minX >= 0, target.minY >= 0, target.maxX <= CGFloat(context.width),

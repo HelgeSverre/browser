@@ -106,10 +106,10 @@ private final class SoftwarePass {
     }
 
     private func paint(_ commands: [DrawCommand], in context: CGContext, bitmapOrigin: CGPoint?) throws {
-        var complexClips: [Bool] = []
+        var clips: [BitmapClip] = []
         var opaque = false
         defer {
-            for _ in complexClips { context.restoreGState() }
+            for _ in clips { context.restoreGState() }
         }
 
         for command in commands {
@@ -122,7 +122,7 @@ private final class SoftwarePass {
                 context.restoreGState()
                 // Source-over preserves opacity for the rest of this pass. Isolated
                 // layers start their own pass and must establish it independently.
-                if !opaque, bitmapOrigin != nil, complexClips.isEmpty, color.w == 1, radii == .zero,
+                if !opaque, bitmapOrigin != nil, clips.isEmpty, color.w == 1, radii == .zero,
                     rect.contains(context.boundingBoxOfClipPath)
                 {
                     opaque = true
@@ -146,7 +146,7 @@ private final class SoftwarePass {
                 let clip = pixelRect(context.boundingBoxOfClipPath, scale: scale)
                 guard let tile = try ShadowRaster(shadow, scale: scale, clip: clip) else { continue }
                 // Direct bitmap access would bypass a transparency layer.
-                if let bitmapOrigin, !complexClips.contains(true),
+                if let bitmapOrigin, clips.allSatisfy({ $0 == .integral }),
                     tile.composite(into: context, origin: bitmapOrigin)
                 {
                     continue
@@ -166,8 +166,14 @@ private final class SoftwarePass {
                     spacing: spacing,
                     scale: scale
                 )
-                if let bitmapOrigin, !complexClips.contains(true), text.canUseMask,
-                    glyphMask.composite(text, into: context, origin: bitmapOrigin, opaque: opaque)
+                if let bitmapOrigin, text.canUseMask,
+                    glyphMask.composite(
+                        text,
+                        into: context,
+                        origin: bitmapOrigin,
+                        clips: clips,
+                        opaque: opaque
+                    )
                 {
                     continue
                 }
@@ -227,17 +233,17 @@ private final class SoftwarePass {
                 context.addRect(context.boundingBoxOfClipPath.integral)
                 context.addPath(radii.path(in: rect))
                 context.clip(using: .evenOdd)
-                complexClips.append(true)
+                clips.append(.exclusion)
 
             case .clip(let rect, let radii):
                 context.saveGState()
                 context.addPath(radii.path(in: rect))
                 context.clip()
                 let deviceRect = pixelRect(rect, scale: scale)
-                complexClips.append(radii != .zero || deviceRect.integral != deviceRect)
+                clips.append(BitmapClip(deviceRect, radii: radii.scaled(by: scale)))
 
             case .restore:
-                if complexClips.popLast() != nil { context.restoreGState() }
+                if clips.popLast() != nil { context.restoreGState() }
 
             case .group(let bounds, let effects, let commands):
                 let visible = bounds.intersection(context.boundingBoxOfClipPath)
@@ -263,7 +269,7 @@ private final class SoftwarePass {
                     try paint(commands, in: context, bitmapOrigin: nil)
                 } else {
                     var layer = try rasterize(commands, in: allocation)
-                    if let bitmapOrigin, !complexClips.contains(true) {
+                    if let bitmapOrigin, clips.allSatisfy({ $0 == .integral }) {
                         let position = allocation.offsetBy(dx: -bitmapOrigin.x, dy: -bitmapOrigin.y).origin
                         if layer.composite(into: context, at: position, blend: effects.blend) { continue }
                     }
