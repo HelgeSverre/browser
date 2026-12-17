@@ -841,6 +841,7 @@ public final class Page {
         case .external(let path):
             do {
                 let response = try await resources.script(path, kind: script.kind, policy: policy)
+                try response.verifyScriptIntegrity(script.integrity, from: resources.base)
                 source = String(decoding: response.data, as: UTF8.self)
                 sourceName = response.url.absoluteString
             } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
@@ -880,16 +881,6 @@ public final class Page {
         resources: inout Resources
     ) async throws {
         let moduleLoader = bridge.modules
-        guard !script.requiresIntegrityCheck else {
-            if case .external(let path) = script.source,
-                let target = URL(string: path, relativeTo: url)?.absoluteURL
-            {
-                policy.network?.source(.script, from: url, policy: "Subresource integrity")
-                    .begin(target).fail(BrowserSessionError.policyRejected)
-            }
-            record(.scriptPolicyRejected)
-            return
-        }
         do {
             let entry: String
             switch script.source {
@@ -897,6 +888,7 @@ public final class Page {
                 entry = try await moduleLoader.prepareExternal(
                     source,
                     relativeTo: url,
+                    integrity: script.integrity,
                     credentials: credentials,
                     policy: policy,
                     resources: &resources

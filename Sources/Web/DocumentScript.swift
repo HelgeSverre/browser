@@ -34,9 +34,9 @@ extension Node {
         guard self["nomodule"] == nil, type.isEmpty || ScriptPolicy.javaScriptTypes.contains(type) else {
             return nil
         }
-        // Until digests can be verified, keep integrity-bearing scripts confined to the origin.
-        if self["integrity"] != nil { return .classic(.sameOriginOnly) }
         if let credentials { return .classic(.cors(credentials)) }
+        // An opaque response cannot satisfy a nonempty integrity declaration.
+        if self["integrity"]?.isEmpty == false { return .classic(.sameOriginOnly) }
         return .classic(.noCORS)
     }
 }
@@ -52,20 +52,19 @@ struct DocumentScript {
     let source: Source
     let sourceStart: (line: Int, column: Int)?
     let deferred: Bool
-    let requiresIntegrityCheck: Bool
+    let integrity: String
 
     init?(_ node: Node) {
         guard let kind = node.scriptKind else { return nil }
         self.kind = kind
+        integrity = node["integrity"] ?? ""
         sourceStart = node["src"] == nil ? node.sourceStart : nil
         source = node["src"].map(Source.external) ?? .inline(node.textContent)
         switch kind {
         case .classic:
             deferred = node["src"] != nil && node["defer"] != nil && node["async"] == nil
-            requiresIntegrityCheck = false
         case .module:
             deferred = node["async"] == nil
-            requiresIntegrityCheck = node["integrity"]?.isEmpty == false
         }
     }
 }
