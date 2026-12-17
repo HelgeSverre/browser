@@ -111,6 +111,35 @@ struct InlineTests {
         #expect(preserved[0] > preserved[1] && preserved[1] == preserved[2])
     }
 
+    @Test func ellipsisReservesItsAdvanceWithoutSplittingClustersOrChangingTheBlockFont() throws {
+        let style = "font:16px/24px Menlo; white-space:nowrap; text-overflow:ellipsis"
+        let text = "ab<span style='font-size:32px'>e\u{301}fg</span>"
+        let clipped = render(text, style: "\(style); overflow:hidden", width: 50).runs
+        let original = render(text, style: style, width: 50).runs
+        #expect(original.map(\.text).joined() == "abe\u{301}fg")
+        #expect(clipped.map(\.text).joined() == "abe\u{301}…")
+        let marker = try #require(clipped.last)
+        let first = try #require(original.first)
+        #expect(marker.font == first.font)
+        #expect(marker.origin.y == first.origin.y)
+        let reference = render("abcd<span>…</span>", style: style).runs
+        #expect(marker.origin.x == reference.last?.origin.x)
+
+        let narrow = render("ab", style: "\(style); overflow:clip", width: 5).runs
+        #expect(narrow.first?.text == "a")
+        let fits = render("abc", style: "\(style); overflow:hidden", width: 30).runs
+        #expect(fits.map(\.text).joined() == "abc")
+
+        let rtl = render("abcdefgh", style: "\(style); overflow:hidden; direction:rtl", width: 50).runs
+        #expect(rtl.sorted { $0.origin.x < $1.origin.x }.map(\.text).joined() == "…efgh")
+        let atomic = render(
+            "a<span style='display:inline-block;width:44px'>b</span>",
+            style: "\(style); overflow:hidden",
+            width: 50
+        )
+        #expect(atomic.runs.map(\.text).joined() == "a…")
+    }
+
     @Test func shapedTextAdvancesByItsMeasuredWidth() throws {
         let line = render("<span>Wide</span><span>next</span>")
         let first = try #require(line.runs.first)

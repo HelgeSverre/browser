@@ -106,13 +106,22 @@ struct FocusTargetTests {
             document,
             css: """
                 body, pre { margin:0 }
-                pre { width:50vw; padding:8px; font:20px/24px Courier; \(overflow) }
+                pre { width:50vw; padding:8px; font:20px/24px Courier; text-overflow:ellipsis; \(overflow) }
                 """,
             viewport: CGSize(width: 192, height: 60),
             images: [:],
             fonts: [:]
         )
         let initial = engine.paint(scroll: 0)
+        func paintedText(_ result: LayoutResult) -> String {
+            result.displayList.commands.compactMap { command -> String? in
+                if case .text(let value, _, _, _, _) = command { return value }
+                return nil
+            }.joined()
+        }
+        #expect(paintedText(initial) == "abcdef…")
+        let all = try #require(engine.selectAllText())
+        #expect(engine.selectedText(in: all) == "abcdefghij")
         let link = try #require(initial.focusTargets.first)
         let pre = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "pre" }))
         #expect(engine.clientBoxes(scroll: 0)[pre]?.size.width == 112)
@@ -131,6 +140,7 @@ struct FocusTargetTests {
             _ = engine.paint(scroll: 0)
             #expect(engine.scroll(at: pre, by: right) == .zero)
             let end = engine.paint(scroll: 0)
+            #expect(paintedText(end) == "abcdefghij")
             let target = try #require(end.focusTargets.first)
             #expect(abs(target.bounds.maxX - CGFloat(width + 8)) < 0.01)
             #expect(end.hitRegions.contains { $0.nodeID == link.id && $0.rect.maxX == target.bounds.maxX })
@@ -140,6 +150,7 @@ struct FocusTargetTests {
         #expect(engine.paint(scroll: 0).focusTargets.first?.bounds.maxX == 104)
         #expect(engine.scroll(at: pre, by: left) == .zero)
         #expect(engine.scroll(at: pre, by: left) == left)
+        #expect(paintedText(engine.paint(scroll: 0)) == paintedText(initial))
         #expect(engine.paint(scroll: 0).focusTargets.first?.bounds == link.bounds)
     }
 

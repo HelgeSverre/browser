@@ -89,6 +89,7 @@ extension Engine {
         )
         var interactions = InteractionGeometry(inlineOutlines: inlineOutlines)
         var observedInline = Set<ObjectIdentifier>()
+        var elidedAtomics = Set<ObjectIdentifier>()
         var inlineBounds: [ObjectIdentifier: CGRect] = [:]
         let html = root.children.first { $0.node.tag == "html" }
         let canvasSource =
@@ -168,10 +169,20 @@ extension Engine {
             }
             let effects = box.groupEffects
             let textVisible = ancestorTextVisible && effects?.opacity != 0
+            // While selecting or scrolling horizontally, expose the original
+            // line, including the part normally covered by the ellipsis.
+            let ellipsized = box.ellipsized.flatMap { content in
+                box.scrollOffset.x == 0 && selection?.containsText(in: box) != true ? content : nil
+            }
+            if let ellipsized { elidedAtomics.formUnion(ellipsized.hidden) }
             // Transparent boxes retain their hit regions and focusability.
             defer {
                 if clipPath != nil { result.displayList.commands.append(.restore) }
-                if let effects {
+                // Elision affects only paint. Preserve all child geometry and
+                // hit regions, including those behind the marker.
+                if !elidedAtomics.isEmpty, elidedAtomics.contains(ObjectIdentifier(box)) {
+                    result.displayList.commands.removeSubrange(start...)
+                } else if let effects {
                     result.displayList.commands.isolate(effects, from: start, clippedTo: canvas)
                 }
             }
@@ -363,7 +374,7 @@ extension Engine {
                 ) {
                     result.displayList.commands.append(contentsOf: commands)
                 } else {
-                    for command in box.lines where shouldPaintLine(command) {
+                    for command in ellipsized?.lines ?? box.lines where shouldPaintLine(command) {
                         // Align decoration fills with the final glyph baseline, retaining fractional advances.
                         result.displayList.commands.append(command.offset(origin, snappingFillYTo: scale))
                     }

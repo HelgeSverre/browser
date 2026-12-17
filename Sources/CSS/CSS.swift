@@ -507,6 +507,7 @@ public struct StyleSheet: Sendable {
             let inherited = inheritedProperties.contains(name) ? parent[name] : nil
             if declaration.pendingShorthand == nil,
                 name == "image-rendering" || name == "overflow-x" || name == "overflow-y"
+                    || name == "text-overflow"
             {
                 let resolved = resolver.resolve(name).flatMap { CSSPropertyValue.normalized($0, for: name) }
                 switch resolved {
@@ -1239,7 +1240,8 @@ private struct CSSParser {
             guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return [] }
             let axes = splitWhitespace(normalized)
             return [declaration("overflow-x", axes[0]), declaration("overflow-y", axes[axes.count - 1])]
-        case "overflow-x", "overflow-y", "float", "image-rendering", "object-position", "object-fit":
+        case "overflow-x", "overflow-y", "text-overflow", "float", "image-rendering", "object-position",
+            "object-fit":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return [] }
             return [declaration(name, value)]
         case "filter", "aspect-ratio":
