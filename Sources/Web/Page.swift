@@ -97,13 +97,10 @@ public final class Page {
                 return cached.sheet
             }
             let source = input.source
-            var warnings = 0
             let sheet = StyleSheet.parseAuthorSheet(input.css, viewportWidth: viewportWidth) {
                 [console, url] name, line, column in
                 // Media wrappers, rewritten URLs and CSSOM edits have no source map.
                 var position: PageConsole.Position?
-                guard warnings < 32 else { return }
-                warnings += 1
                 if let source, input.css == source.source, !source.rebased {
                     if let href = source.href {
                         position = .init(address: href.absoluteString, line: line, column: column)
@@ -118,7 +115,7 @@ public final class Page {
                 console.append(
                     .warn,
                     .diagnostic,
-                    "Unsupported CSS property: \(jsDisplayText(name, limit: 128))",
+                    "Unsupported CSS property: \(name)",
                     category: .css,
                     position: position
                 )
@@ -432,8 +429,7 @@ public final class Page {
         var navigationSource = source
         var attempt: NetworkLog.Navigation?
         defer { attempt?.abort() }
-        let maximumScriptNavigations = 8
-        for _ in 0...maximumScriptNavigations {
+        while true {
             try Task.checkCancellation()
             attempt = try networkLog?.beginNavigation(replacing: attempt)
             await progress(.requesting)
@@ -474,7 +470,6 @@ public final class Page {
             if observeIcons { page.updateIcons(in: page.document.descendants) }
             return page
         }
-        throw BrowserSessionError.tooManyRedirects
     }
 
     private static func loadDocument(
@@ -521,7 +516,6 @@ public final class Page {
             if let download = response.download { throw DownloadStarted(download: download) }
         }
         try Task.checkCancellation()
-        guard response.data.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
         let page = Page(
             html: String(decoding: response.data, as: UTF8.self),
             url: response.url,
@@ -688,7 +682,7 @@ public final class Page {
                 if let path = DocumentStyleSheets.Link(node)?.href,
                     let response = fetched[path]
                 {
-                    externalSheet = try styleSheet(for: node, response: response)
+                    externalSheet = styleSheet(for: node, response: response)
                 }
                 activateStyleSheet(node, externalSheet: externalSheet)
             case "meta":
@@ -713,7 +707,6 @@ public final class Page {
             default: break
             }
         }
-        guard !authorSheets.current.exceededLimit else { throw URLError(.dataLengthExceedsMaximum) }
         try await runTask(using: bridge, session: session) {
             bridge?.readyState = .interactive
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
@@ -786,9 +779,9 @@ public final class Page {
         }
     }
 
-    private func styleSheet(for node: Node, response: Response) throws -> DocumentStyleSheets.Sheet {
+    private func styleSheet(for node: Node, response: Response) -> DocumentStyleSheets.Sheet {
         let original = String(decoding: response.data, as: UTF8.self)
-        let source = try Self.rebaseStyleSheet(original, at: response.url)
+        let source = Self.rebaseStyleSheet(original, at: response.url)
         let sameOrigin =
             !response.crossedOrigin
             && (url.isFileURL
@@ -837,7 +830,7 @@ public final class Page {
     }
 
     /// A document without author scripts still has a realm for explicit console
-    /// input. Reuse the prepared policy and remaining resource budget without
+    /// input. Reuse the prepared policy and resources without
     /// replaying the parser or dispatching load events a second time.
     func consoleBridge(for console: PageConsole) throws -> ScriptBridge? {
         guard self.console === console else { return nil }
@@ -924,7 +917,7 @@ public final class Page {
             documentIcons?.resize(to: viewportWidth)
         }
         guard previous != size, let scripts else { return false }
-        return withScriptDeadline(using: scripts) {
+        return withScriptCancellation(using: scripts) {
             scripts.viewportDidResize(from: previous)
         }
     }
@@ -1123,11 +1116,7 @@ public final class Page {
             bridge.scrollChanged = false
             bridge.dataAttributesChanged = false
             bridge.titleChanged = false
-            let writes = performTask(
-                using: bridge,
-                cookies: cookies,
-                timeLimit: prompt == nil ? Self.taskTimeLimit : .seconds(1)
-            ) {
+            let writes = performTask(using: bridge, cookies: cookies) {
                 if let prompt {
                     bridge.evaluatePrompt(prompt.source, in: prompt.console)
                 } else if let input {
@@ -1306,16 +1295,11 @@ public final class Page {
         using bridge: ScriptBridge
     ) throws {
         guard scripts === bridge, authorSheets.hasCurrentRequest(for: node) else { return }
-        if case .success(let response) = result, Self.supportsStyleSheet(response),
-            let sheet = try? styleSheet(for: node, response: response)
-        {
-            activateStyleSheet(node, externalSheet: sheet)
-            if !authorSheets.current.exceededLimit {
-                bridge.needsLayout = true
-                try node.dispatchEvent(DOMEvent(type: "load"))
-                return
-            }
-            activateStyleSheet(node)
+        if case .success(let response) = result, Self.supportsStyleSheet(response) {
+            activateStyleSheet(node, externalSheet: styleSheet(for: node, response: response))
+            bridge.needsLayout = true
+            try node.dispatchEvent(DOMEvent(type: "load"))
+            return
         }
         record(.resourceLoadFailure)
         try node.dispatchEvent(DOMEvent(type: "error"))
@@ -1363,7 +1347,6 @@ public final class Page {
         if case .classic = script.kind, node["src"] == nil || node["async"] == nil {
             insertion = ParserInsertion(after: node, in: document) { [weak self, weak bridge] element in
                 guard let self, let bridge else { return }
-                if element.tag == "script" && !bridge.reserveGeneratedScript() { return }
                 // A blocking resource must precede later written scripts.
                 if !pending.isEmpty || !processWritten(element, using: bridge) {
                     pending.append(element)
@@ -1543,26 +1526,14 @@ public final class Page {
         bridge.workers?.startPending(session: session)
     }
 
-    private static let taskTimeLimit: Duration = .seconds(8)
-
-    // Reentrant callbacks and the microtasks they queue share the same deadline.
-    private func withScriptDeadline<T>(
-        using bridge: ScriptBridge,
-        timeLimit: Duration = Page.taskTimeLimit,
-        _ operation: () -> T
-    ) -> T {
-        let deadline = ContinuousClock.now.advanced(by: timeLimit)
-        return bridge.context.withInterruptionCheck(
-            { Task.isCancelled || .now >= deadline },
-            operation: operation
-        )
+    private func withScriptCancellation<T>(using bridge: ScriptBridge, _ operation: () -> T) -> T {
+        bridge.context.withInterruptionCheck({ Task.isCancelled }, operation: operation)
     }
 
     private func performTask(
         using bridge: ScriptBridge,
         cookies: CookieView,
         currentScript: Node? = nil,
-        timeLimit: Duration = Page.taskTimeLimit,
         _ operation: () throws -> Void
     ) -> [String] {
         bridge.cookies = cookies
@@ -1570,14 +1541,11 @@ public final class Page {
             bridge.cookies = nil
             bridge.writes.removeAll()
         }
-        withScriptDeadline(using: bridge, timeLimit: timeLimit) {
+        withScriptCancellation(using: bridge) {
             bridge.runWithCheckpoint(at: currentScript) { performScriptOperation(operation) }
         }
         if bridge.dataAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }
-        if bridge.needsLayout {
-            if authorSheets.current.exceededLimit { record(.resourceLoadFailure) }
-            interaction.reconcile()
-        }
+        if bridge.needsLayout { interaction.reconcile() }
         return bridge.writes
     }
 
@@ -1721,7 +1689,7 @@ public final class Page {
 
     /// External styles resolve relative references against the sheet's final response URL.
     /// Inline declarations keep their original spelling in the DOM.
-    static func rebaseStyleSheet(_ css: String, at base: URL) throws -> String {
+    static func rebaseStyleSheet(_ css: String, at base: URL) -> String {
         var result = ""
         var cursor = css.startIndex
         for reference in cssResourceURLs(in: css) {
@@ -1730,7 +1698,6 @@ public final class Page {
             else { continue }
             result += css[cursor..<reference.range.lowerBound]
             result += "url(\"\(target.absoluteString)\")"
-            guard result.utf8.count <= 8_388_608 else { throw URLError(.dataLengthExceedsMaximum) }
             cursor = reference.range.upperBound
         }
         if cursor == css.startIndex { return css }

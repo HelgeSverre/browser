@@ -82,29 +82,26 @@ import Web
         #expect(page.title == "safe")
     }
 
-    @Test func boundedEvaluationLeavesTheRealmUsable() async throws {
+    @Test func promptExpandsCyclicObjectsOneLevelAtATime() async throws {
         let page = Page(html: "<p>ready</p>", url: origin)
         try await page.prepare(session: session)
         let console = page.console
-        _ = try await page.evaluateConsole("while (true) {}", in: console, session: session)
-        #expect(console.snapshot.last?.level == .error)
+        let whitespace = String(repeating: " ", count: 65_536)
         let update = try await page.evaluateConsole(
-            "queueMicrotask(() => document.title = 'done'); const a = Array(100).fill(1); a[0] = a; a",
+            whitespace
+                + "queueMicrotask(() => document.title = 'done'); const a = Array(100).fill(1); a[0] = a; a",
             in: console,
             session: session
         )
         #expect(update?.title == "done")
         let array = try #require(console.snapshot.last?.preview)
         #expect(array.kind == .array && array.text == "Array(100)")
-        #expect(array.properties.count <= 5)
-        var handle = array.handle
-        for _ in 0..<8 {
-            let current = try #require(handle)
-            let children = try #require(page.expandConsole(current))
-            #expect(children.count <= 64)
-            handle = children.first?.value.handle
+        var handle = try #require(array.handle)
+        for _ in 0..<10 {
+            let children = try #require(page.expandConsole(handle))
+            #expect(children.contains { $0.name == "99" && $0.value.text == "1" })
+            handle = try #require(children.first?.value.handle)
         }
-        #expect(handle == nil)
         _ = try await page.evaluateConsole("Object('ab')", in: console, session: session)
         let boxed = try #require(console.snapshot.last?.preview)
         #expect(boxed.properties.map(\.value.text) == ["a", "b", "2"])

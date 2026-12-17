@@ -3,72 +3,14 @@ import Layout
 import Networking
 import Synchronization
 
-/// Descendants prepare on independent tasks. Charge each live document and
-/// its source against the same page-wide limits, even during replacement.
-final class InlineFrameBudget: Sendable {
-    static let maximumDepth = 8
-    static let maximumDocuments = 32
-    static let maximumSourceBytes = 1_048_576
-    static let maximumNavigations = 96
-
-    private struct Usage {
-        var navigations = 0
-        var documents = 0
-        var bytes = 0
-    }
-    private let usage = Mutex(Usage())
-
-    final class Reservation: Sendable {
-        private let owner: InlineFrameBudget
-        private let documents: Int
-        private let bytes: Int
-
-        fileprivate init(owner: InlineFrameBudget, documents: Int, bytes: Int) {
-            self.owner = owner
-            self.documents = documents
-            self.bytes = bytes
-        }
-
-        deinit {
-            owner.usage.withLock {
-                $0.documents -= documents
-                $0.bytes -= bytes
-            }
-        }
-    }
-
-    /// A load handler can continually replace a single child without ever
-    /// increasing the number of live frames.
-    func beginNavigation() -> Bool {
-        usage.withLock {
-            guard $0.navigations < Self.maximumNavigations else { return false }
-            $0.navigations += 1
-            return true
-        }
-    }
-
-    func reserve(documents: Int, bytes: Int) -> Reservation? {
-        usage.withLock {
-            guard documents <= Self.maximumDocuments - $0.documents,
-                bytes <= Self.maximumSourceBytes - $0.bytes
-            else { return nil }
-            $0.documents += documents
-            $0.bytes += bytes
-            return Reservation(owner: self, documents: documents, bytes: bytes)
-        }
-    }
-}
-
 struct InlineFrameContext: Sendable {
-    let budget: InlineFrameBudget
     let ancestorURLs: [URL]
     let sandboxedOrigin: Bool
 
-    static var root: Self { Self(budget: InlineFrameBudget(), ancestorURLs: [], sandboxedOrigin: false) }
+    static let root = Self(ancestorURLs: [], sandboxedOrigin: false)
 
-    func descendant(embeddedBy url: URL, sandboxedOrigin: Bool) -> Self? {
-        guard ancestorURLs.count < InlineFrameBudget.maximumDepth else { return nil }
-        return Self(budget: budget, ancestorURLs: [url] + ancestorURLs, sandboxedOrigin: sandboxedOrigin)
+    func descendant(embeddedBy url: URL, sandboxedOrigin: Bool) -> Self {
+        Self(ancestorURLs: [url] + ancestorURLs, sandboxedOrigin: sandboxedOrigin)
     }
 }
 
@@ -85,11 +27,9 @@ final class FrameNavigation {
     }
 
     final class Prepared: Sendable {
-        let reservation: InlineFrameBudget.Reservation
         private let page: Mutex<Page?>
 
-        fileprivate init(_ child: sending Page, reservation: InlineFrameBudget.Reservation) {
-            self.reservation = reservation
+        fileprivate init(_ child: sending Page) {
             page = Mutex(child)
         }
 
@@ -121,8 +61,7 @@ final class FrameNavigation {
             do {
                 let response = try await policy.load(url, using: session)
                 try Task.checkCancellation()
-                guard !context.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: response.url) }),
-                    let reservation = context.budget.reserve(documents: 0, bytes: response.data.count)
+                guard !context.ancestorURLs.contains(where: { $0.hasSameDocumentURL(as: response.url) })
                 else { throw URLError(.cannotLoadFromNetwork) }
                 let allowScripts =
                     scripting && policy.sandbox?.allowsScripts == true
@@ -143,7 +82,7 @@ final class FrameNavigation {
                     timeOrigin: timeOrigin,
                     now: now
                 )
-                prepared = Prepared(child, reservation: reservation)
+                prepared = Prepared(child)
             } catch {
                 prepared = nil
             }

@@ -145,7 +145,7 @@ extension ScriptBridge {
         let list = installRules([], on: object) { [weak self] rules in
             let css = rules.map(\.cssText).joined(separator: "\n")
             if let url {
-                sheet.text = (try? Page.rebaseStyleSheet(css, at: url)) ?? ""
+                sheet.text = Page.rebaseStyleSheet(css, at: url)
             } else {
                 sheet.text = css
             }

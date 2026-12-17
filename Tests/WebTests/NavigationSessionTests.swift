@@ -60,8 +60,6 @@ struct NavigationSessionTests {
                     try { history.pushState(5, '', bad); } catch (e) { results.push(e.name); }
                   }
                   try { history.replaceState(() => 1, '', '/other'); } catch (e) { results.push(e.name); }
-                  try { history.pushState(new ArrayBuffer(300000), ''); } catch (e) { results.push(e.name); }
-                  try { history.pushState(new Array(9000).fill(0), ''); } catch (e) { results.push(e.name); }
                   try { history.pushState(6); } catch (e) { results.push(e.name); }
                   const thrown = {};
                   try { history.pushState({ get a() { throw thrown; } }, ''); }
@@ -74,13 +72,12 @@ struct NavigationSessionTests {
         try await page.prepare(session: BrowserSession())
         let failures = String(repeating: "SecurityError/", count: 5)
         #expect(
-            page.title == failures + String(repeating: "DataCloneError/", count: 3)
-                + "TypeError/true/1/4/#old"
+            page.title == failures + "DataCloneError/TypeError/true/1/4/#old"
         )
         #expect(page.url == url)
     }
 
-    @Test func historyBranchesAfterTraversalAndEvictsTheOldestAddedState() async throws {
+    @Test func historyBranchesAfterTraversalAndPreservesTheFirstAddedState() async throws {
         let session = BrowserSession()
         let page = Page(
             html: """
@@ -91,7 +88,8 @@ struct NavigationSessionTests {
                   onpopstate = e => {
                     document.title += '/' + e.state;
                     if (e.state === 'start') {
-                      history.pushState('end', '', '/end');
+                      history.pushState(new ArrayBuffer(300000), '', '/end');
+                      document.title += '/' + history.state.byteLength;
                       history.forward();
                       history.go();
                     }
@@ -105,7 +103,7 @@ struct NavigationSessionTests {
         )
         try await page.prepare(session: session)
         for _ in 0..<4 { _ = try await page.runDueTask(session: session) }
-        #expect(page.title == "64/8/start")
+        #expect(page.title == "71/1/start/300000")
         #expect(page.url.path == "/end")
         #expect(page.history.next == nil)
         #expect(page.history.previous?.url.path == "/start")
@@ -415,11 +413,12 @@ struct NavigationSessionTests {
         #expect(page.diagnostics == [.navigationPolicyRejected])
     }
 
-    @Test func redirectLoopsAreBounded() async throws {
+    @Test func consecutiveScriptNavigationsCanReachTheirDestination() async throws {
         let session = BrowserSession(configuration: configuration())
-        await #expect(throws: BrowserSessionError.tooManyRedirects) {
-            _ = try await Page.load(URL(string: "https://origin.example.test/loop")!, session: session)
-        }
+        let url = URL(string: "https://origin.example.test/chain?10")!
+        let page = try await Page.load(url, session: session)
+        #expect(page.title == "Arrived")
+        #expect(page.url.query == "0")
     }
 
     @Test func redirectedPageKeepsTheSessionAndFinalURL() async throws {
@@ -673,8 +672,12 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             result = response(url, 200, ["Set-Cookie": "visited=yes; Path=/"])
         case ("origin.example.test", "/blocked"):
             result = page("<title>Stayed</title><script>window.location.href = 'file:///missing';</script>")
-        case ("origin.example.test", "/loop"):
-            result = page("<script>location.replace('/loop');</script>")
+        case ("origin.example.test", "/chain"):
+            let steps = Int(url.query ?? "") ?? 0
+            result = page(
+                steps == 0
+                    ? "<title>Arrived</title>" : "<script>location.replace('/chain?\(steps - 1)');</script>"
+            )
         case ("origin.example.test", "/start"):
             result = response(url, 302, ["Location": "https://destination.example.test/next"])
         case ("origin.unrelated.test", "/cross-reload"):
