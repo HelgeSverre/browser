@@ -107,6 +107,7 @@ private final class SoftwarePass {
 
     private func paint(_ commands: [DrawCommand], in context: CGContext, bitmapOrigin: CGPoint?) throws {
         var complexClips: [Bool] = []
+        var opaque = false
         defer {
             for _ in complexClips { context.restoreGState() }
         }
@@ -119,6 +120,13 @@ private final class SoftwarePass {
                 context.addPath(radii.path(in: rect))
                 context.fillPath()
                 context.restoreGState()
+                // Source-over preserves opacity for the rest of this pass. Isolated
+                // layers start their own pass and must establish it independently.
+                if !opaque, bitmapOrigin != nil, complexClips.isEmpty, color.w == 1, radii == .zero,
+                    rect.contains(context.boundingBoxOfClipPath)
+                {
+                    opaque = true
+                }
 
             case .stroke(let rect, let color, let width, let radii):
                 guard width > 0 else { continue }
@@ -159,7 +167,7 @@ private final class SoftwarePass {
                     scale: scale
                 )
                 if let bitmapOrigin, !complexClips.contains(true), text.canUseMask,
-                    glyphMask.composite(text, into: context, origin: bitmapOrigin)
+                    glyphMask.composite(text, into: context, origin: bitmapOrigin, opaque: opaque)
                 {
                     continue
                 }
