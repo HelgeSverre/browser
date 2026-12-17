@@ -175,6 +175,26 @@ struct FlexTests {
         #expect(second.minY == first.maxY)
     }
 
+    @Test(
+        "A definite flex basis preserves the automatic column minimum",
+        arguments: ["", "min-height:0", "overflow:auto"]
+    )
+    func columnMinimum(style: String) {
+        let document = HTMLParser.parse("<main><section><div></div></section></main>")
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                main { display:flex; flex-direction:column; width:120px }
+                section { display:flex; flex:1 0 0; \(style) }
+                div { width:100%; aspect-ratio:3/2 }
+                """,
+            viewport: CGSize(width: 320, height: 240)
+        )
+        let heights = document.descendants.filter { ["main", "section"].contains($0.tag) }
+            .map { frame(of: $0, in: result).height }
+        #expect(heights == (style.isEmpty ? [80, 80] : [0, 0]))
+    }
+
     @Test("an auto-height column uses its items' natural main sizes")
     func autoHeightColumn() {
         let document = Node(tag: "#document")

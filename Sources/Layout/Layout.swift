@@ -730,6 +730,7 @@ final class Engine {
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]
+    var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
 
     func clearMatches() { matched.removeAll(keepingCapacity: true) }
@@ -1120,6 +1121,7 @@ final class Engine {
     func layoutDocument(_ root: Box) {
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
+        columnMinimums.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         if hasScrollContainers { root.resolveOverflow(offsets: scrollOffsets) }

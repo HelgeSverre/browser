@@ -88,12 +88,14 @@ extension Engine {
                 let limits = item.heightLimits(in: height)
                 items[index].minimum = limits.lowerBound
                 items[index].maximum = limits.upperBound
-                // A measured content basis also supplies the automatic minimum
-                // for a non-scrollable item (Flexbox §4.5).
-                if !base.definite, item["min-height"].isEmpty || item["min-height"] == "auto",
-                    !item.overflow.scrollable
+                // A definite flex basis does not replace the content-based
+                // minimum of an auto-height item (Flexbox §4.5).
+                if item["min-height"].isEmpty || item["min-height"] == "auto",
+                    !item.overflow.scrollable,
+                    item.dimension("height", availableMain, percentagesAreAuto: !mainIsDefinite) == nil
                 {
-                    items[index].minimum = min(base.size, limits.upperBound)
+                    let content = base.definite ? columnMinimum(of: item, width: width) : base.size
+                    items[index].minimum = min(content, limits.upperBound)
                 }
             } else {
                 items[index].minimum = item.value("min-width", width) ?? 0
@@ -295,6 +297,17 @@ extension Engine {
         // definite or we resolved a definite basis above (Flexbox §9.8).
         layout(box, width: max(0, cross))
         return (max(0, Double(box.frame.height)), false)
+    }
+
+    // Nested columns measure descendants again during final layout. Reuse
+    // the minimum at the same width for the duration of this layout pass.
+    private func columnMinimum(of item: Box, width: Double) -> Double {
+        let id = ObjectIdentifier(item)
+        if let cached = columnMinimums[id], cached.width == width { return cached.height }
+        layout(item, width: width)
+        let height = Double(item.frame.height)
+        columnMinimums[id] = (width, height)
+        return height
     }
 
     private func flexWidth(of item: Box, width: Double, percentagesAreAuto: Bool) -> (
