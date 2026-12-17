@@ -1126,7 +1126,7 @@ private struct CSSParser {
                     || CSSPropertyValue.cssWideKeywords.contains(keyword) || keyword.contains("var(")
             else { return [] }
             return [declaration("user-select", value)]
-        case "float", "image-rendering":
+        case "float", "image-rendering", "object-position", "object-fit":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return [] }
             return [declaration(name, value)]
         case "filter", "aspect-ratio":

@@ -181,6 +181,11 @@ enum CSSPropertyValue {
         case "clip-path":
             if input.lowercased() == "none" { return "none" }
             return CSSInsetClipPath(input) == nil ? nil : input
+        case "object-position":
+            return CSSPosition(splitWhitespace(input))?.text
+        case "object-fit":
+            let keyword = input.lowercased()
+            return ["fill", "contain", "cover", "none", "scale-down"].contains(keyword) ? keyword : nil
         case "image-rendering":
             let keyword = cssUnescapeIdentifier(input)?.lowercased()
             let supported = [

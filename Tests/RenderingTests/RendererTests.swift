@@ -51,6 +51,41 @@ final class RendererTests: XCTestCase {
         compare(try gpu.render(result.displayList), defaultImage: try gpu.render(reference))
     }
 
+    func testObjectPositionUsesTheSpaceLeftByTheFittedImage() throws {
+        let red: [UInt8] = [255, 0, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+        let source = try rgbaImage(width: 2, height: 1, pixels: red + blue)
+        let result = LayoutEngine.render(
+            HTMLParser.parse(
+                "<img src=a><img src=a class=small><img src=a class=edge><img src=a class=corner>"
+            ),
+            css: """
+                body { margin: 0 }
+                img { display: block; width: 8px; height: 8px; image-rendering: pixelated;
+                      object-fit: cover; object-position: 25% }
+                .small { object-fit: contain; object-position: center 75% }
+                .edge { object-fit: scale-down; object-position: bottom 1px right 2px }
+                .corner { object-position: top right; object-position: left top 2px }
+                """,
+            viewport: CGSize(width: 10, height: 32),
+            images: ["a": source]
+        )
+        func check(_ image: CGImage) {
+            XCTAssertEqual(pixel(image, x: 5, y: 4), red)
+            XCTAssertEqual(pixel(image, x: 6, y: 4), blue)
+            XCTAssertEqual(pixel(image, x: 8, y: 4), white)
+            XCTAssertEqual(pixel(image, x: 1, y: 10), white)
+            XCTAssertEqual(pixel(image, x: 1, y: 11), red)
+            XCTAssertEqual(pixel(image, x: 5, y: 22), blue)
+            XCTAssertEqual(pixel(image, x: 6, y: 22), white)
+            XCTAssertEqual(pixel(image, x: 0, y: 28), blue)
+        }
+        check(try SoftwareRenderer.render(result.displayList))
+        try requireMetal()
+        check(try MetalRenderer().render(result.displayList))
+    }
+
     func testImageRenderingScalesCanvasBeforeClippingItsPixels() throws {
         let canvas = try XCTUnwrap(CanvasBitmap(width: 2, height: 1, availableBytes: 8))
         let colors: [UInt8] = [255, 0, 0, 255, 0, 0, 255, 255]
