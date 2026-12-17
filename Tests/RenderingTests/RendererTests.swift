@@ -1,3 +1,4 @@
+import ColorSync
 import CoreGraphics
 import CoreText
 import Foundation
@@ -10,6 +11,47 @@ import XCTest
 @testable import Rendering
 
 final class RendererTests: XCTestCase {
+    func testImageToneCurveBeforeReduction() throws {
+        // Keep sRGB primaries and give the three channels a simple ICC gamma of 2.
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let data = try XCTUnwrap(space.copyICCData())
+        let base = try XCTUnwrap(ColorSyncProfileCreate(data, nil)).takeRetainedValue()
+        let profile = try XCTUnwrap(ColorSyncProfileCreateMutableCopy(base)).takeRetainedValue()
+        let curve = Data("curv".utf8) + Data([0, 0, 0, 0, 0, 0, 0, 1, 2, 0])
+        for tag in ["rTRC", "gTRC", "bTRC"] {
+            ColorSyncProfileSetTag(profile, tag as CFString, curve as CFData)
+        }
+        let encoded = try XCTUnwrap(ColorSyncProfileCopyData(profile, nil)).takeRetainedValue()
+        let rgb = try XCTUnwrap(CGColorSpace(iccData: encoded))
+        let row: [UInt8] = [8, 10, 12, 255, 32, 0, 128, 128]
+        let control = try rgbaImage(width: 2, height: 2, pixels: row + row)
+        let image = try XCTUnwrap(control.copy(colorSpace: rgb))
+        var reduced = [BitmapMip.Pixel.zero]
+        let seeded = reduced.withUnsafeMutableBufferPointer {
+            BitmapMip(width: 2, height: 2).seed(from: image, into: $0)
+        }
+        XCTAssertTrue(seeded)
+        XCTAssertEqual(reduced[0], [19, 2, 67, 191])
+        let list = DisplayList(
+            size: CGSize(width: 5, height: 2),
+            commands: [
+                .image(image, CGRect(x: 0, y: 0, width: 2, height: 2)),
+                .image(image, CGRect(x: 2, y: 0, width: 1, height: 1)),
+                .image(control, CGRect(x: 3, y: 0, width: 2, height: 2)),
+            ]
+        )
+        func check(_ output: CGImage) {
+            // Square the straight components, apply the sRGB transfer function and premultiply.
+            XCTAssertEqual(pixel(output, x: 0, y: 0), [3, 5, 7, 255])
+            XCTAssertEqual(pixel(output, x: 1, y: 0), [35, 0, 128, 128])
+            XCTAssertEqual(pixel(output, x: 2, y: 0), [19, 2, 67, 191])
+            XCTAssertEqual(pixel(output, x: 3, y: 0), [8, 10, 12, 255])
+        }
+        check(try SoftwareRenderer.render(list))
+        try requireMetal()
+        check(try MetalRenderer().render(list))
+    }
+
     func testAutomaticReductionSamplesPixelCentersBeforeTheFirstMipLevel() throws {
         let row: [UInt8] = (0..<6).flatMap { [0, UInt8($0 % 2) * 224, 0, 255] }
         let source = try rgbaImage(width: 6, height: 3, pixels: row + row + row)
@@ -556,6 +598,53 @@ final class RendererTests: XCTestCase {
             XCTAssertEqual(row, [white, red, blue, red, red, white])
             if MTLCreateSystemDefaultDevice() != nil {
                 XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list, scale: scale)), rgbaBytes(image))
+            }
+        }
+    }
+
+    func testRoundedBackgroundColorShowsOnlyWhereTheGradientLeavesSpace() throws {
+        let document = HTMLParser.parse(
+            """
+            <div></div><div class=layers></div><div class=fade></div>
+            <div class=gap></div><div class=offset></div><div class=inner></div>
+            """
+        )
+        let css = """
+            body { margin: 0 }
+            div { width: 14px; height: 8px; padding: 2px; border-radius: 4px;
+                  background: linear-gradient(black, black), red }
+            .layers { opacity: .4; background: linear-gradient(white 50%, transparent 50%),
+                      repeating-radial-gradient(black, black 2px), red }
+            .fade { background-image: linear-gradient(to right, transparent 50%, black) }
+            .gap { background-size: 7px 100%; background-repeat: space no-repeat }
+            .offset { background-origin: content-box; background-repeat: no-repeat }
+            .inner { background-clip: content-box, border-box }
+            """
+        func check(_ image: CGImage, scale: Int) {
+            // Black over white has equal channels, even at an antialiased edge.
+            let bytes = rgbaBytes(image)
+            let end = 24 * scale * image.width * 4
+            XCTAssertTrue(stride(from: 0, to: end, by: 4).allSatisfy { bytes[$0] == bytes[$0 + 1] })
+            func sample(_ x: Int, _ y: Int) -> [UInt8] { pixel(image, x: x * scale, y: y * scale) }
+            XCTAssertEqual(sample(9, 6), [0, 0, 0, 255])
+            XCTAssertEqual(sample(9, 15), [255, 255, 255, 255])
+            XCTAssertEqual(sample(9, 21), [153, 153, 153, 255])
+            let red: [UInt8] = [255, 0, 0, 255]
+            XCTAssertEqual(sample(3, 30), red, "transparent stop")
+            XCTAssertEqual(sample(8, 42), red, "space between tiles")
+            XCTAssertEqual(sample(0, 54), red, "outside the positioned tile")
+            XCTAssertEqual(sample(0, 66), red, "outside the image clip")
+        }
+        for scale in [1.0, 2.0] {
+            let list = LayoutEngine.render(
+                document,
+                css: css,
+                viewport: CGSize(width: 18, height: 72),
+                scale: scale
+            ).displayList
+            check(try SoftwareRenderer.render(list, scale: scale), scale: Int(scale))
+            if MTLCreateSystemDefaultDevice() != nil {
+                check(try MetalRenderer().render(list, scale: scale), scale: Int(scale))
             }
         }
     }

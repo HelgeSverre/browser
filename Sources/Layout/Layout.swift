@@ -250,13 +250,24 @@ public final class LayoutEngine {
         return true
     }
 
-    package func scroll(at id: ObjectIdentifier, by delta: Double) -> Bool {
+    /// Each wheel axis chains independently until a scroll container moves.
+    package func scroll(at id: ObjectIdentifier, by delta: CGVector) -> CGVector {
+        var remaining = delta
         var port = scrollPorts[id]
-        while let current = port {
-            if current.box.overflow.allowsWheel, scroll(current, by: delta) != 0 { return true }
+        while let current = port, remaining != .zero {
+            let overflow = current.box.overflow
+            let movement = scroll(
+                current,
+                by: CGVector(
+                    dx: overflow.allowsWheelX ? remaining.dx : 0,
+                    dy: overflow.allowsWheelY ? remaining.dy : 0
+                )
+            )
+            if movement.dx != 0 { remaining.dx = 0 }
+            if movement.dy != 0 { remaining.dy = 0 }
             port = current.parent
         }
-        return false
+        return remaining
     }
 
     /// Reveal from the inside out. Each scroll changes the target for the next ancestor.
@@ -264,23 +275,23 @@ public final class LayoutEngine {
         var port = scrollPorts[id]?.ancestor(of: id)
         var target = rect
         while let current = port {
-            let delta = target.verticalRevealOffset(in: current.bounds)
-            target.origin.y -= scroll(current, by: delta)
+            let movement = scroll(current, by: target.revealOffset(in: current.bounds))
+            target = target.offsetBy(dx: -movement.dx, dy: -movement.dy)
             port = current.parent
         }
         return target
     }
 
-    private func scroll(_ port: ScrollPort, by delta: Double) -> Double {
+    private func scroll(_ port: ScrollPort, by delta: CGVector) -> CGVector {
         let box = port.box
         let previous = box.scrollOffset
-        guard delta.isFinite, delta != 0 else { return 0 }
-        let next = min(max(0, previous + delta), box.overflowBelow)
-        guard next != previous else { return 0 }
+        guard delta.dx.isFinite, delta.dy.isFinite, delta != .zero else { return .zero }
+        let next = box.clampedOffset(CGPoint(x: previous.x + delta.dx, y: previous.y + delta.dy))
+        guard next != previous else { return .zero }
         box.scrollOffset = next
         engine.scrollOffsets[box.node] = next
         textIndex = nil
-        return next - previous
+        return CGVector(dx: next.x - previous.x, dy: next.y - previous.y)
     }
 
     package enum AttributeStyleUpdate { case unchanged, paint, rebuild }
@@ -443,8 +454,8 @@ final class Box {
     }
     var frame = CGRect.zero
     let overflow: Overflow
-    var overflowBelow = 0.0
-    var scrollOffset = 0.0
+    var overflowExtent = CGSize.zero
+    var scrollOffset = CGPoint.zero
     /// First baseline exported by a flex formatting context for inline layout.
     var firstFlexBaseline: Double?
     var margin = Edges(), padding = Edges(), border = Edges()
@@ -618,6 +629,7 @@ final class Engine {
         let text: String
         let font: CTFont
         let spacing: TextSpacing
+        var isKerning = false
     }
 
     static let textMeasurementLimit = 2_048
@@ -1011,6 +1023,7 @@ final class Engine {
         parent: BlockParent? = nil
     ) {
         prepare(box, width: width)
+        box.overflowExtent = .zero
         box.lines.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
@@ -1084,7 +1097,7 @@ final class Engine {
         for child in box.children where child.outOfFlow {
             position(child, in: box, size: CGSize(width: w, height: used))
         }
-        box.overflowBelow = max(0, natural - used)
+        box.overflowExtent.height = max(0, natural - used)
         if box.overflow.scrollable { hasScrollContainers = true }
     }
 

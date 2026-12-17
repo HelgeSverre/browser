@@ -269,13 +269,13 @@ actor Content {
         return (layout ?? paintedLayout)?.selectedText(in: range)
     }
 
-    func scroll(at hit: DocumentHitRegion, by delta: Double) -> Bool {
+    func scroll(at hit: DocumentHitRegion, by delta: CGVector) -> CGVector {
         page?.scroll(
             in: hit.documentID,
             at: hit.nodeID,
             by: delta,
             layout: paintedLayout
-        ) == true
+        ) ?? delta
     }
 
     func frame(for request: FrameRequest, target: WindowTarget?) throws -> Frame? {

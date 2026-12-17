@@ -198,10 +198,6 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         return group
     }
 
-    func canOpenAll(in folder: BookmarkID) -> Bool {
-        store.value.children(of: folder).contains { $0.url != nil }
-    }
-
     /// Where a panel about a bookmark opens from.
     private typealias Anchor = (view: NSView, rect: NSRect?)
 
@@ -330,11 +326,6 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
 
     func move(_ id: BookmarkID, by offset: Int) {
         store.update { _ = $0.moveWithinParent(id, by: offset) }
-    }
-
-    func canMove(_ id: BookmarkID, by offset: Int) -> Bool {
-        var tree = store.value
-        return tree.moveWithinParent(id, by: offset)
     }
 
     /// A bookmark and a folder it can be moved to, as a "Move to" item carries them.

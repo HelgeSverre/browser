@@ -2,8 +2,6 @@ import AppKit
 import Carbon.HIToolbox
 import DOM
 import Layout
-import Networking
-import Synchronization
 import Testing
 
 @testable import Browser
@@ -203,7 +201,7 @@ struct ViewportTests {
         </style>
         <a href="/before">Before</a>
         <section>
-          <iframe srcdoc='<style>body{margin:0}div{height:20px;overflow-y:auto}a{display:block;height:12px}p{height:32px;margin:0}</style><div><a href="/inside" tabindex="1">Inside</a><p></p><a href="/second">Second</a></div>'></iframe>
+          <iframe srcdoc='<style>body{margin:0}div{height:20px;overflow:auto}a{display:block;height:12px}p{height:32px;margin:0}p+a{margin-left:100px;width:72px}</style><div><a href="/inside" tabindex="1">Inside</a><p></p><a href="/second">Second</a></div>'></iframe>
           <i></i>
         </section>
         <a href="/after">After</a>
@@ -241,11 +239,23 @@ struct ViewportTests {
         )
         let wheelPoint = CGPoint(x: childOrigin.x + 28, y: childOrigin.y + 10)
         #expect(first.hit(at: wheelPoint)?.hasWheelTarget == true)
-        viewport.scroll(at: wheelPoint, by: 36)
-        try await waitFor { viewport.frameData?.hit(at: wheelPoint)?.focusID == second.id }
+        viewport.zoom = PageZoom(percent: 200)
+        await viewport.drawing?.value
+        let zoomedPoint = CGPoint(x: wheelPoint.x * 2, y: wheelPoint.y * 2)
+        let zoomed = try #require(viewport.frameData)
+        let original = try #require(zoomed.focusTargets.first { $0.id == second.id })
+        try #require(zoomed.hit(at: zoomedPoint)?.hasWheelTarget == true)
+        viewport.scroll(at: zoomedPoint, by: CGVector(dx: 40, dy: 20))
+        try await waitFor { viewport.frameData?.request.revision != zoomed.request.revision }
+        let shifted = try #require(viewport.frameData?.focusTargets.first { $0.id == second.id })
+        #expect(shifted.bounds == original.bounds.offsetBy(dx: -20, dy: -10))
+        viewport.scroll(at: zoomedPoint, by: CGVector(dx: 104, dy: 52))
+        try await waitFor { viewport.frameData?.hit(at: zoomedPoint)?.focusID == second.id }
         #expect(viewport.frameData?.request.scroll == first.request.scroll)
-        viewport.scroll(at: wheelPoint, by: -36)
-        try await waitFor { viewport.frameData?.hit(at: wheelPoint)?.focusID == inside.id }
+        viewport.scroll(at: zoomedPoint, by: CGVector(dx: -144, dy: -72))
+        try await waitFor { viewport.frameData?.hit(at: zoomedPoint)?.focusID == inside.id }
+        viewport.zoom = PageZoom()
+        await viewport.drawing?.value
         try click(viewport, at: childLink.rect)
         await viewport.pageTasks?.value
         #expect(activated == ["/inside"])

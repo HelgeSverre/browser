@@ -145,7 +145,7 @@ struct NetworkFormatTests {
             NetworkRequest(id: UInt64(index), address: "https://example.org/\(kind.rawValue)", kind: kind)
         }
         func ids(_ kind: Filter, _ text: String = "") -> [UInt64] {
-            NetworkList.matching(requests, kind: kind, text: text).map(\.id)
+            NetworkList.matching(requests, kind: kind, text: text).shown.map(\.id)
         }
         #expect(
             Filter.allCases.map(\.title) == ["All", "Document", "Style", "Script", "Image", "Font", "Fetch"]

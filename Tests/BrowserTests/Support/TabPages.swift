@@ -6,9 +6,9 @@ import Testing
 /// Serves the test pages from memory: each path is a page, a few answer slowly, fail or set cookies,
 /// and a page without a title of its own is titled with the cookies it was sent.
 final class TabPages: URLProtocol, @unchecked Sendable {
-    static func session() -> BrowserSession {
+    static func session(serving protocols: [AnyClass] = [TabPages.self]) -> BrowserSession {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TabPages.self]
+        configuration.protocolClasses = protocols
         return BrowserSession(configuration: configuration)
     }
 

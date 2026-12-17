@@ -95,7 +95,10 @@ struct NodeInterfaces {
                 guard let bridge else { throw JSError.type("Inactive document") }
                 return try bridge.customElements.construct(target)
             },
-            configure: { bridge.installDataset(on: $0, namespace: .html) }
+            configure: {
+                bridge.installDataset(on: $0, namespace: .html)
+                bridge.installDimensions(.offset, on: $0)
+            }
         )
         svg = context.installHostInterface("SVGElement", inheriting: element) {
             bridge.installDataset(on: $0, namespace: .svg)

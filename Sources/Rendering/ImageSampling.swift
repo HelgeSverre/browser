@@ -23,7 +23,10 @@ enum ImageSampling {
         func raster(from source: CGImage) -> Raster? {
             switch self {
             case .original:
-                return nil
+                guard source.height > 0, source.width <= maximumPixels / source.height,
+                    let curve = ImageToneCurve(source)
+                else { return nil }
+                return Bitmap(source, curve: curve)?.raster
             case .reduce(let width, let height, let crop):
                 return ImageSampling.resize(source, width: width, height: height, crop: crop)
             case .replicate(let width, let height):
@@ -158,7 +161,8 @@ enum ImageSampling {
             pixels = Array(repeating: .zero, count: width * height)
         }
 
-        init?(_ source: CGImage, subset: CGRect? = nil) {
+        init?(_ source: CGImage, subset: CGRect? = nil, curve: ImageToneCurve? = nil) {
+            let curve = curve ?? ImageToneCurve(source)
             let portion = subset ?? CGRect(x: 0, y: 0, width: source.width, height: source.height)
             self.init(width: Int(portion.width), height: Int(portion.height))
             // Quartz draws bottom-up. The subset is measured from the top.
@@ -176,12 +180,13 @@ enum ImageSampling {
                         height: height,
                         bitsPerComponent: RenderLimits.bitsPerComponent,
                         bytesPerRow: width * RenderLimits.bytesPerPixel,
-                        space: RenderLimits.colorSpace,
+                        space: curve?.space ?? RenderLimits.colorSpace,
                         bitmapInfo: RenderLimits.bitmapInfo.rawValue
                     )
                 else { return false }
                 context.interpolationQuality = .none
                 context.draw(source, in: bounds)
+                curve?.apply(to: storage.bindMemory(to: Pixel.self))
                 return true
             }
             if !success { return nil }

@@ -51,7 +51,8 @@ The window chrome is drawn by the app with its own interface kit, in a light and
 | Toolbar | Back, forward, reload and an address field with suggestions. The star bookmarks the page. |
 | Bookmarks | Links and folders, shown under the toolbar, in a side panel or along the bottom, or hidden. Bookmarks can be imported from an HTML bookmarks file. |
 | Start page | What a new tab shows (`about:start`): a search field, up to eight pinned favorites and the window's tab groups, over two fading dot grids. |
-| Settings | A page in a tab (`about:settings`) with Appearance, Tabs and Bookmarks sections: colour mode (light, dark or match system), accent colour, compact tabs, group labels, where a new tab opens, bookmarks position and whether the full address shows. |
+| Settings | Open `about:settings` to change the appearance, tab and bookmark behaviour, search provider or downloads folder, or to review and clear browsing history. |
+| Developer tools | Press ⌥⌘J to open the Console. Run JavaScript in the current page or switch to Network and reload to inspect requests. Dock the panel below the page or at the side. |
 | Session restore | Windows, tabs and tab groups reopen as they were at quit. See [Using the browser](#using-the-browser). |
 
 The kit lives in the `Interface` target. `swift run Gallery` opens every component in both schemes side by side. `swift run Gallery --render <dir>` writes one PNG per board instead. The approved design is in [agent/design/shell-kit](agent/design/shell-kit), and the plan and decisions are in [agent/research/shell.md](agent/research/shell.md).
@@ -62,7 +63,7 @@ Use macOS 15 or later and Xcode. Swift 6.4.4 is the preferred toolchain. The pac
 
 | Command | Result |
 | --- | --- |
-| `just dev` | Launch an empty window with the address field focused |
+| `just dev` | Restore the development profile’s session or open a new tab |
 | `just dev https://example.com/` | Launch and navigate to the supplied URL |
 | `just screenshot https://example.com/` | Save a full-page screenshot in `agent/output/screenshot.png` and open it |
 | `just test` | Run the local tests, optionally passing SwiftPM test arguments |
@@ -80,7 +81,9 @@ Windows, bookmarks and settings are saved in a profile folder. The app keeps it 
 
 ## Using the browser
 
-Press ⌘L to enter a URL and ⌘R to reload. Each tab keeps its own document, scroll position, address and history. Tabs share an in-memory cookie jar until you quit.
+Press ⌘L to enter a URL and ⌘R to reload. Each tab keeps its own document, scroll position, address and navigation history. Tabs share an in-memory cookie jar until you quit.
+
+Use ⌘F to find text, ⌘G and ⇧⌘G to step through matches, and ⌘+, ⌘− and ⌘0 to zoom in, zoom out and reset. Open browsing history with ⌘Y and downloads with ⌥⌘L.
 
 **Tabs.** Press ⌘T or click + to open a tab and ⌘W to close it. Control-Tab and Control-Shift-Tab cycle through tabs. ⌘1 through ⌘8 select by position and ⌘9 selects the last tab. Command-click or middle-click a link to open it in the background. Hold Shift as well to switch to it.
 

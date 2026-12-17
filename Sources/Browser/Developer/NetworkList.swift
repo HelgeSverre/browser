@@ -18,27 +18,37 @@ enum NetworkList {
             }
         }
 
-        /// Whether a kind is shown under this choice. A request of no known kind shows only under All.
-        func includes(_ kind: NetworkRequest.Kind) -> Bool {
-            switch self {
-            case .all: true
-            case .document: kind == .document
-            case .style: kind == .styleSheet
-            case .script: kind == .script
-            case .image: kind == .image
-            case .font: kind == .font
-            case .fetch: kind == .fetch
+        /// A request of no known kind shows only under All.
+        init?(_ kind: NetworkRequest.Kind) {
+            switch kind {
+            case .document: self = .document
+            case .styleSheet: self = .style
+            case .script: self = .script
+            case .image: self = .image
+            case .font: self = .font
+            case .fetch: self = .fetch
+            case .other: return nil
             }
         }
     }
 
-    /// The requests of a kind whose address contains `text`, whatever its case. Blank text keeps all.
-    static func matching(_ requests: [NetworkRequest], kind: KindFilter, text: String) -> [NetworkRequest] {
+    /// Count requests matching the address filter across all kinds. Show only the selected kind.
+    static func matching(_ requests: [NetworkRequest], kind: KindFilter, text: String)
+        -> (shown: [NetworkRequest], counts: [KindFilter: Int])
+    {
         let wanted = text.trimmingCharacters(in: .whitespaces)
-        return requests.filter { request in
-            kind.includes(request.kind)
-                && (wanted.isEmpty || request.address.range(of: wanted, options: .caseInsensitive) != nil)
+        var counts: [KindFilter: Int] = [:]
+        var shown: [NetworkRequest] = []
+        for request in requests {
+            guard wanted.isEmpty || request.address.range(of: wanted, options: .caseInsensitive) != nil else {
+                continue
+            }
+            counts[.all, default: 0] += 1
+            let category = KindFilter(request.kind)
+            if let category { counts[category, default: 0] += 1 }
+            if kind == .all || kind == category { shown.append(request) }
         }
+        return (shown, counts)
     }
 
     /// The host of the document of each navigation: that of its first document request.

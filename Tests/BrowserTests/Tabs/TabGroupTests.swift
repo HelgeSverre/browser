@@ -69,7 +69,7 @@ extension ViewportTests {
             #expect(popup.keyDown(with: down))
         }
         #expect(list.highlightedItem?.title == "New Tab Group")
-        #expect(popup.keyDown(with: try keyEvent("\u{1B}", code: kVK_Escape, in: host)))
+        #expect(popup.keyDown(with: try escapeKeyDown(in: host)))
         #expect(!popup.isShown && host.firstResponder === bar.more)
         host.sendEvent(try keyEvent("\t", code: kVK_Tab, modifiers: .shift, in: host))
         #expect(host.firstResponder === bar.bookmarksPanel)

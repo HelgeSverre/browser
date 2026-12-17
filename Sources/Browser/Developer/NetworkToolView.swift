@@ -117,7 +117,11 @@ final class NetworkToolView: ThemedView {
             self.selectedID = nil
             detail.reset()
         }
-        shown = NetworkList.matching(requests, kind: kind, text: filter.text)
+        let matches = NetworkList.matching(requests, kind: kind, text: filter.text)
+        shown = matches.shown
+        kinds.options = KindFilter.allCases.map {
+            PillOption($0.title, count: "\(matches.counts[$0, default: 0])", showsCount: false)
+        }
         let hosts = NetworkList.documentHosts(of: requests)
         let pageHost = pageAddress().flatMap(NetworkFormat.host)
         let span = NetworkList.span(of: requests)

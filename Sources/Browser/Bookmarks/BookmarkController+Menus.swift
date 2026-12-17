@@ -143,6 +143,15 @@ extension BookmarkController {
         return entry
     }
 
+    private func canOpenAll(in folder: BookmarkID) -> Bool {
+        store.value.children(of: folder).contains { $0.url != nil }
+    }
+
+    private func canMove(_ id: BookmarkID, by offset: Int) -> Bool {
+        var tree = store.value
+        return tree.moveWithinParent(id, by: offset)
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if let move = item.representedObject as? MoveTarget { return canMove(move) }
         guard let id = item.representedObject as? BookmarkID else { return true }

@@ -37,7 +37,7 @@ public final class PillButton: KitControl {
     private func update() {
         title.text = option.title
         count.text = option.count ?? ""
-        count.isHidden = (option.count ?? "").isEmpty
+        count.isHidden = !option.showsCount || count.text.isEmpty
         isEnabled = option.isEnabled
         help = option.help
         invalidateIntrinsicContentSize()

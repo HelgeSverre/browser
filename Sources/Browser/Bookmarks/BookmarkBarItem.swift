@@ -14,8 +14,7 @@ final class BookmarkBarItem: NSView {
     let kind: Kind
     let button: ItemButton
     var onPress: () -> Void = {}
-    /// Opens a link's menu for assistive technology, which has no pointer to click with. A folder
-    /// shows its list instead, as a press on it does.
+    /// Opens the bookmark's context menu without a pointer.
     var onShowMenu: (() -> Void)?
 
     /// Whether the folder's list is showing. The button then keeps its hovered look.
@@ -75,11 +74,23 @@ final class BookmarkBarItem: NSView {
     }
 
     override func accessibilityPerformShowMenu() -> Bool {
-        guard kind == .folder else {
-            onShowMenu?()
-            return onShowMenu != nil
-        }
+        guard kind == .folder else { return showContextMenu() }
         if !isOpen { onPress() }
         return isOpen
+    }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard kind == .folder, onShowMenu != nil else { return nil }
+        return [
+            NSAccessibilityCustomAction(name: "Manage Folder") { [weak self] in
+                self?.showContextMenu() ?? false
+            }
+        ]
+    }
+
+    private func showContextMenu() -> Bool {
+        guard let onShowMenu else { return false }
+        onShowMenu()
+        return true
     }
 }

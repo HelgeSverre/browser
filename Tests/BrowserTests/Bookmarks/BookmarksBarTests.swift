@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Interface
 import Profile
 import Testing
@@ -876,6 +877,28 @@ extension ViewportTests {
         #expect(menu.levels.first?.list.rows.map(\.isEnabled) == [false, false])
     }
 
+    @Test func aFolderTakesTheArrowsReturnAndEscapeFromItsWindow() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, _, ids) = try windowWithBookmarks(in: browser)
+        let bar = window.bookmarks.bar
+        let folder = try #require(bar.item(for: ids["Reading"]))
+        let host = try #require(window.window)
+        var opened: String?
+        bar.onOpen = { url, _ in opened = url.path }
+        #expect(folder.accessibilityPerformPress())
+        // Moving over a nested folder keeps the keys in the current list until Return.
+        for _ in 0..<3 { NSApp.sendEvent(try keyEvent("\u{F701}", code: kVK_DownArrow, in: host)) }
+        #expect(bar.folders.levels.last?.list.highlightedID == AnyHashable(ids["Work"]))
+        NSApp.sendEvent(try keyEvent("\u{F700}", code: kVK_UpArrow, in: host))
+        NSApp.sendEvent(try keyEvent("\r", code: kVK_Return, in: host))
+        #expect(opened == "/links" && !folder.isOpen)
+
+        #expect(folder.accessibilityPerformShowMenu())
+        NSApp.sendEvent(try escapeKeyDown(in: host))
+        #expect(!folder.isOpen)
+    }
+
     @Test func aFolderOfABarUnderThePageOpensUpward() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
@@ -1360,6 +1383,15 @@ extension ViewportTests {
                 "bookmark-row-3-3-1", "bookmark-row-3-3.open-all",
             ]
         )
+        let manage = try #require(
+            controls[2].accessibilityCustomActions()?.first { $0.name == "Manage Folder" }
+        )
+        #expect(manage.handler?() == true)
+        for _ in 0..<10 where KitMenu.shown == nil { await Task.yield() }
+        #expect(!window.bookmarks.bar.folders.isOpen)
+        #expect(KitMenu.shown?.levels.first?.view.items.contains { $0.title == "Rename…" } == true)
+        KitMenu.dismiss()
+
         // The other root is a folder like any other.
         #expect(controls[3].accessibilityPerformPress())
         #expect(controls.map { $0.isAccessibilityExpanded() } == [false, false, false, true])

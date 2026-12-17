@@ -1,6 +1,4 @@
 import AppKit
-import Interface
-import Profile
 import Workspace
 
 /// The Tab menu follows the selected tab in the front window. AppKit also asks

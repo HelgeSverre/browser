@@ -20,6 +20,10 @@ package struct PageZoom: Equatable, Sendable {
         CGPoint(x: cssLength(point.x), y: cssLength(point.y))
     }
 
+    package func cssDelta(for delta: CGVector) -> CGVector {
+        CGVector(dx: cssLength(delta.dx), dy: cssLength(delta.dy))
+    }
+
     package func viewRect(for rect: CGRect) -> CGRect {
         rect.applying(CGAffineTransform(scaleX: factor, y: factor))
     }
