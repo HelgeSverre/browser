@@ -55,7 +55,7 @@ public struct PixelDifference: Sendable {
         lhs >= rhs ? lhs - rhs : rhs - lhs
     }
 
-    private static func rgbaPixels(from image: CGImage) throws -> [UInt8] {
+    static func rgbaPixels(from image: CGImage) throws -> [UInt8] {
         let byteCount = image.width * image.height * 4
         var pixels = [UInt8](repeating: 0, count: byteCount)
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!

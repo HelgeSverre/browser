@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Auto-fit cards</title>
+<style>
+section > div { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:8px }
+b { display:flex; flex-direction:column; padding:4px 8px; min-height:42px; border-radius:6px }
+span { margin-top:auto; align-self:end; font-size:12px }
+</style>
+<section title="Collapse empty tracks"><div><b>North<span>18 km</span></b><b>South<span>12 km</span></b><b>East<span>24 km</span></b></div></section>
+<section title="Reserve empty tracks"><div style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr))"><b>North<span>18 km</span></b><b>South<span>12 km</span></b><b>East<span>24 km</span></b></div></section>
+<section title="Flexible card footers"><div style="grid-auto-rows:1fr"><b>Lake<span>1 stop</span></b><b>Valley<span>3 stops</span></b><b>Forest<span>2 stops</span></b><b>Hill<span>4 stops</span></b></div></section>
+<section title="Spanning card"><div><b style="grid-column:span 2">Long trail<span>42 km</span></b><b>Loop<span>9 km</span></b><b>Path<span>6 km</span></b></div></section>

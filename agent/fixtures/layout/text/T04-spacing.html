@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Text spacing</title>
+<style>
+section > div { display:flex; gap:8px; align-items:baseline }
+b { padding:8px }
+</style>
+<section title="Letter and word spacing"><div><b>Red green blue</b><b style="letter-spacing:1.5px">Red green blue</b><b style="word-spacing:8px">Red green blue</b></div></section>
+<section title="Kerning pairs"><div style="font:32px/1.3 serif"><b style="font-kerning:none">AV To WA</b><b style="font-kerning:normal">AV To WA</b></div></section>
+<section title="Common ligatures"><div style="font:24px/1.3 serif"><b style="font-variant-ligatures:none">office flight</b><b style="font-variant-ligatures:common-ligatures">office flight</b></div></section>
+<section title="Fractional inline runs"><div style="font-size:15.5px;letter-spacing:.35px"><b>1234567890</b><b>123<i style="font-style:normal">456</i>7890</b><b>123<span style="display:inline-block;padding:0 2.25px">456</span>7890</b></div></section>

@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Negative grid lines and spans</title>
+<style>div{display:grid;grid-template-columns:repeat(4,72px);gap:4px}</style>
+<section title="Last column"><div><b style="grid-column:-2/-1"></b><b></b><b></b></div></section>
+<section title="Span from start"><div><b style="grid-column:1/span 2"></b><b></b><b></b></div></section>
+<section title="Span back from end"><div><b style="grid-column:span 2/-1"></b><b></b><b></b></div></section>
+<section title="Full explicit width"><div><b style="grid-column:1/-1"></b><b></b><b style="grid-column:-3/-1"></b></div></section>

@@ -19,8 +19,7 @@ struct ChromeCDPCapture {
         guard arguments.count == 3 || arguments.count == 5,
             let width = Int(arguments.count == 5 ? arguments[3] : "1280"),
             let height = Int(arguments.count == 5 ? arguments[4] : "900"),
-            (1...8192).contains(width), (1...8192).contains(height),
-            width * height <= 16_777_216
+            width > 0, height > 0, width <= Int.max / 4 / height
         else {
             throw CaptureError.usage
         }
@@ -43,12 +42,11 @@ struct ChromeCDPCapture {
         let chrome = try launchChrome(at: chromeURL, profileURL: profileURL, classicScrollbars: classic)
 
         defer {
-            chrome.terminate()
+            if chrome.isRunning { chrome.terminate() }
             chrome.waitUntilExit()
         }
 
-        let port = try await devToolsPort(profileURL: profileURL)
-        let endpoint = try await devToolsEndpoint(port: port)
+        let endpoint = try await devToolsEndpoint(for: chrome, profileURL: profileURL)
         let client = ChromeDevToolsClient(webSocketURL: endpoint)
         defer { client.close() }
 
@@ -180,30 +178,17 @@ struct ChromeCDPCapture {
         return process
     }
 
-    private static func devToolsPort(profileURL: URL) async throws -> Int {
+    private static func devToolsEndpoint(for chrome: Process, profileURL: URL) async throws -> URL {
+        // Chrome writes the port and browser socket path to its temporary profile.
         let activePortURL = profileURL.appendingPathComponent("DevToolsActivePort")
-        for _ in 0..<50 {
-            if let text = try? String(contentsOf: activePortURL, encoding: .utf8),
-                let line = text.split(separator: "\n").first,
-                let port = Int(line)
-            {
-                return port
-            }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        throw CaptureError.devToolsDidNotStart
-    }
-
-    private static func devToolsEndpoint(port: Int) async throws -> URL {
-        let endpointURL = URL(string: "http://127.0.0.1:\(port)/json/version")!
-        for _ in 0..<50 {
-            if let (data, response) = try? await URLSession.shared.data(from: endpointURL),
-                (response as? HTTPURLResponse)?.statusCode == 200,
-                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let value = object["webSocketDebuggerUrl"] as? String,
-                let url = URL(string: value)
-            {
-                return url
+        while chrome.isRunning {
+            if let text = try? String(contentsOf: activePortURL, encoding: .utf8) {
+                let lines = text.split(separator: "\n")
+                if lines.count >= 2, let port = UInt16(lines[0]), lines[1].hasPrefix("/devtools/browser/"),
+                    let endpoint = URL(string: "ws://127.0.0.1:\(port)\(lines[1])")
+                {
+                    return endpoint
+                }
             }
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -214,26 +199,19 @@ struct ChromeCDPCapture {
 private final class ChromeDevToolsClient {
     private let session: URLSession
     private let socket: URLSessionWebSocketTask
-    private let timeout: Task<Void, Error>
     private var nextIdentifier = 0
     private var loadedSessions = Set<String>()
 
     init(webSocketURL: URL) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.connectionProxyDictionary = [:]
-        configuration.timeoutIntervalForRequest = 10
         session = URLSession(configuration: configuration)
         socket = session.webSocketTask(with: webSocketURL)
-        socket.maximumMessageSize = 64 * 1024 * 1024
-        timeout = Task { [socket] in
-            try await Task.sleep(for: .seconds(25))
-            socket.cancel(with: .goingAway, reason: nil)
-        }
+        socket.maximumMessageSize = .max
         socket.resume()
     }
 
     func close() {
-        timeout.cancel()
         socket.cancel(with: .normalClosure, reason: nil)
         session.invalidateAndCancel()
     }
