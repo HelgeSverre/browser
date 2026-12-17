@@ -179,7 +179,7 @@ extension ScriptBridge {
         return try converted.map { value in
             if case .string(let data) = value {
                 let text = Node(tag: "#text", data: data)
-                _ = try wrapNewNode(text)
+                _ = wrapNewNode(text)
                 return text
             }
             guard let node = try treeNode(from: value) else {
@@ -237,7 +237,7 @@ extension ScriptBridge {
                     if outer {
                         try replaceMarkup(of: element, with: source)
                     } else {
-                        let fragment = try parseInertHTML(source, fragmentContext: element)
+                        let fragment = parseInertHTML(source, fragmentContext: element)
                         try insertChildren(
                             [fragment],
                             into: element.templateContents ?? element,
@@ -278,7 +278,7 @@ extension ScriptBridge {
         } else {
             context = parent
         }
-        let fragment = try parseInertHTML(source, fragmentContext: context)
+        let fragment = parseInertHTML(source, fragmentContext: context)
         try insertChildren([fragment], into: parent, at: .replace(element))
     }
 
@@ -288,12 +288,11 @@ extension ScriptBridge {
             let markup = try HTMLSerializer.serialize(
                 element,
                 includingElement: includingElement,
-                maximumBytes: JSExecutionLimits.document.maximumSourceLength,
                 step: context.hostIterationStep
             )
             return .string(markup)
         } catch is HTMLSerializer.LimitExceeded {
-            throw JSError.range("HTML serialization limit reached")
+            throw JSError.range("Cannot serialize a tree deeper than the available stack")
         }
     }
 

@@ -18,10 +18,6 @@ final class SystemAudioOutput: NSObject, AudioOutput, AVAudioPlayerDelegate {
 
     init(data: Data, finished: @escaping @Sendable (Bool) -> Void) throws {
         let player = try AVAudioPlayer(data: data)
-        guard (1...2).contains(player.numberOfChannels),
-            player.duration > 0, player.duration <= 1_800,
-            (8_000...96_000).contains(player.format.sampleRate)
-        else { throw URLError(.cannotDecodeContentData) }
         self.player = player
         self.finished = finished
         super.init()

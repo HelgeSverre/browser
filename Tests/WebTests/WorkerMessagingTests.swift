@@ -13,7 +13,8 @@ struct WorkerMessagingTests {
         let host = WorkerHost(
             context: context,
             base: URL(string: "https://example.invalid/document")!,
-            loader: { _ in "for (let i = 0; i < \(count); ++i) postMessage(i); close();" }
+            loader: { _ in "onmessage = e => { postMessage(e.data); if (e.data === \(count - 1)) close(); };"
+            }
         )
         defer { host.close() }
         try context.evaluate(
@@ -21,6 +22,7 @@ struct WorkerMessagingTests {
             const received = [];
             const worker = new Worker('numbers.js');
             worker.onmessage = event => received.push(event.data);
+            for (let i = 0; i < \(count); ++i) worker.postMessage(i);
             """
         )
 
@@ -38,8 +40,8 @@ struct WorkerMessagingTests {
         #expect(received == (0..<count).map(String.init).joined(separator: ","))
     }
 
-    @Test func bytePressureResumesOnDeliveryAndOversizeTransfersStayAttached() async throws {
-        let mailbox = WorkerMailbox(capacity: 2, byteCapacity: 8)
+    @Test func deliveryResumesBlockedTransfersWithoutLosingMessages() async throws {
+        let mailbox = WorkerMailbox(highWaterMark: 2)
         let worker = DedicatedWorkerRuntime(emit: { try mailbox.send($0) })
         defer {
             mailbox.close()
@@ -51,8 +53,8 @@ struct WorkerMessagingTests {
                 postMessage("first");
                 postMessage("second");
                 const buffer = new ArrayBuffer(16);
-                try { postMessage(buffer, [buffer]); }
-                catch (error) { error.name + '/' + buffer.byteLength; }
+                postMessage(buffer, [buffer]);
+                buffer.byteLength;
                 """
             )
         }
@@ -70,12 +72,16 @@ struct WorkerMessagingTests {
             try await Task.sleep(for: .milliseconds(1))
         }
         try #require(!worker.isExecuting)
-        #expect(await posting.value == .value("QuotaExceededError/16"))
+        #expect(await posting.value == .value("0"))
         guard case .message(let next) = mailbox.take() else {
             Issue.record("Missing second message")
             return
         }
         #expect(next.root == .string("second"))
+        guard case .message = mailbox.take() else {
+            Issue.record("Missing transferred buffer")
+            return
+        }
         #expect(!mailbox.hasEvents)
     }
 

@@ -64,7 +64,7 @@ import Web
                   observer.observe(target, {
                     childList: true, attributes: true, characterData: true, subtree: true,
                     attributeOldValue: true, characterDataOldValue: true,
-                    attributeFilter: ['data-state', 'IGNORED']
+                    attributeFilter: Array(17000).fill('IGNORED').concat('data-state')
                   });
                   const text = document.createTextNode('before');
                   target.appendChild(text);
@@ -1266,10 +1266,12 @@ import Web
         )
         try await another.prepare(session: session)
         let recent = another.console.snapshot
-        #expect(recent.count == 256)
-        #expect(recent.first?.text == "2")
-        #expect(recent.first { $0.text == "Trace" }?.frames.count == 16)
-        #expect(recent.last?.text == String(repeating: "a", count: 2047))
+        #expect(recent.count == 258)
+        #expect(recent.first?.text == "0")
+        #expect(
+            recent.first { $0.text == "Trace" }?.frames.filter { $0.functionName == "recurse" }.count == 18
+        )
+        #expect(recent.last?.text == String(repeating: "a", count: 2047) + "🌿 tail")
         #expect(page.console.snapshot == entries)
     }
 
@@ -1410,13 +1412,13 @@ import Web
         #expect(page.console.snapshot.map(\.errorClass) == entries.map(\.errorClass))
     }
 
-    @Test func asyncExecutionLimitsAreReportedOnceOutsideThePromiseChain() async throws {
+    @Test func asyncTimersReceiveAllArguments() async throws {
         let page = Page(
             html: """
                 <title>safe</title><script>
                   async function run() {
                     await 0;
-                    setTimeout(() => {}, 0, ...Array(257));
+                    setTimeout((...args) => document.title += args.length, 0, ...Array(257));
                   }
                   run().catch(() => document.title = 'caught');
                 </script>
@@ -1424,12 +1426,11 @@ import Web
                 """,
             url: origin
         )
-        try await page.prepare(session: BrowserSession())
+        let session = BrowserSession()
+        try await page.prepare(session: session)
         #expect(page.title == "safe!")
-        #expect(page.diagnostics == [.scriptResourceLimit])
-        let entries = page.console.snapshot
-        #expect(entries.map(\.text) == [PageDiagnostic.scriptResourceLimit.summary])
-        #expect(entries.first?.position?.line == 4)
+        #expect(try await page.runDueTask(session: session)?.title == "safe!257")
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func failedResourcesAreBoundedAndDoNotRevealTheirPaths() async throws {
@@ -1605,7 +1606,7 @@ import Web
                 <title>initial</title><script>
                   let result = '';
                   addEventListener('message', event => { document.title += event.data; });
-                  postMessage('blocked', 'https://elsewhere.example');
+                  for (let i = 0; i < 260; ++i) postMessage('blocked', 'https://elsewhere.example');
                   postMessage('allowed', 'https://example.org');
                   postMessage('slash', '/');
                   postMessage('any', '*');
@@ -1621,7 +1622,7 @@ import Web
 
         try await page.prepare(session: session)
         #expect(page.title == "SD")
-        #expect(try await page.runDueTask(session: session) != nil)
+        for _ in 0..<260 { _ = try await page.runDueTask(session: session) }
         #expect(page.title == "SD")
         #expect(try await page.runDueTask(session: session) != nil)
         #expect(page.title == "SDallowed")
@@ -1634,7 +1635,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func documentAndTimerCanWalkDeepTreesWithinTheScriptBudget() async throws {
+    @Test func documentAndTimerCanWalkDeepTrees() async throws {
         let session = BrowserSession()
         let page = Page(
             html: """
@@ -1767,22 +1768,25 @@ import Web
         #expect(page.nextTaskDeadline == nil)
     }
 
-    @Test func animationFramesBoundOnlyOutstandingRequests() async throws {
+    @Test func animationFramesDeliverAllOutstandingRequests() async throws {
         let page = Page(
             html: """
                 <script>
-                  function tick() {}
+                  let count = 0;
+                  function tick() { ++count; }
                   for (let i = 0; i < 1100; ++i) cancelAnimationFrame(requestAnimationFrame(tick));
-                  document.title = "bounded";
                   for (let i = 0; i < 1100; ++i) requestAnimationFrame(tick);
-                  document.title = "unbounded";
+                  requestAnimationFrame(() => document.title = String(count));
                 </script>
                 """,
             url: origin
         )
-        try await page.prepare(session: BrowserSession())
-        #expect(page.title == "bounded")
-        #expect(page.diagnostics == [.scriptResourceLimit])
+        let session = BrowserSession()
+        let clock = Mutex(ContinuousClock.now)
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        clock.withLock { $0 += .milliseconds(50) }
+        #expect(try await page.runDueTask(session: session)?.title == "1100")
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func timersShareIDsAndRespectDeadlinesCancellationAndDocumentLifetime() async throws {
@@ -1855,7 +1859,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func nestedTimersClampTheirDelayAndBoundPendingWork() async throws {
+    @Test func nestedTimersClampTheirDelayWithManyPendingTasks() async throws {
         let now = ContinuousClock.now
         let session = BrowserSession()
         let page = Page(
@@ -1864,15 +1868,15 @@ import Web
                   const tick = () => { document.title += '.'; };
                   setInterval(tick, 0);
                   for (let i = 0; i < 1100; ++i) setTimeout(tick, 5000);
-                  document.title = 'unbounded';
+                  setTimeout(() => document.title += '!', 0);
                 </script>
                 """,
             url: origin
         )
         try await page.prepare(session: session, now: { now })
-        #expect(page.diagnostics == [.scriptResourceLimit])
-        for _ in 0..<6 { _ = try await page.runDueTask(session: session) }
-        #expect(page.title == "ticks......")
+        #expect(page.diagnostics.isEmpty)
+        for _ in 0..<7 { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "ticks.!.....")
         #expect(page.nextTaskDeadline == now + .milliseconds(4))
         #expect(try await page.runDueTask(session: session) == nil)
     }
@@ -2478,7 +2482,7 @@ import Web
         #expect(restored.focus == included.focus)
     }
 
-    @Test func inlineFrameDocumentCountIsBounded() {
+    @Test func inlineFramesRetainAllSiblingDocuments() {
         let html = String(repeating: "<iframe srcdoc=''></iframe>", count: 33)
         let page = Page(
             html: "<style>body{margin:0}iframe{display:block;width:1px;height:1px;border:0}</style>\(html)",
@@ -2487,7 +2491,7 @@ import Web
 
         let result = page.layout(viewport: CGSize(width: 80, height: 80))
 
-        #expect(page.inlineFrameCount == 32)
+        #expect(page.inlineFrameCount == 33)
         #expect(page.compositedFocusTargets(in: result).focus.isEmpty)
     }
 

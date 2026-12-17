@@ -24,10 +24,7 @@ final class ScriptTimers {
     var nextDeadline: ContinuousClock.Instant? { pending.last?.deadline }
     var isDue: Bool { nextDeadline.map { $0 <= now() } ?? false }
 
-    func schedule(_ callback: JSCallback, delay: Int32, arguments: [JSValue], repeats: Bool) throws -> Int32 {
-        guard pending.count + (runningID == nil ? 0 : 1) < 1_024, arguments.count <= 256 else {
-            throw JSError.budgetExceeded("Timer capacity exceeded")
-        }
+    func schedule(_ callback: JSCallback, delay: Int32, arguments: [JSValue], repeats: Bool) -> Int32 {
         let id = nextID
         repeat {
             nextID = nextID == .max ? 1 : nextID + 1
@@ -99,7 +96,7 @@ extension ScriptTimers {
                 guard let self, let context else { return .undefined }
                 let callback = try context.callback(from: arguments.first ?? .undefined)
                 let delay = try context.int32(arguments.dropFirst().first ?? .undefined)
-                let id = try schedule(
+                let id = schedule(
                     callback,
                     delay: delay,
                     arguments: Array(arguments.dropFirst(2)),

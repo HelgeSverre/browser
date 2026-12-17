@@ -258,18 +258,7 @@ final class MutationObserverInstaller {
 
     private func attributeNames(from value: JSValue) throws -> Set<String> {
         let list = try context.property("attributeFilter", of: value)
-        guard try context.hasProperty("length", of: list) else {
-            throw JSError.type("MutationObserver attributeFilter must be a sequence")
-        }
-        let length = Int(try context.int32(try context.property("length", of: list)))
-        guard length >= 0, length <= 16_384 else {
-            throw JSError.range("MutationObserver attributeFilter is too large")
-        }
-        return try Set(
-            (0..<length).map { index in
-                try context.string(context.property(String(index), of: list))
-            }
-        )
+        return try Set(context.iterate(list).map(context.string))
     }
 
     private func makeRecord(_ mutation: DOMMutation) throws -> JSValue {

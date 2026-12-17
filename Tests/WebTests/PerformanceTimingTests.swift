@@ -115,7 +115,7 @@ import Testing
         )
     }
 
-    @Test func clearingEntriesReleasesBufferCapacity() async throws {
+    @Test func clearingMarksPreservesAllLaterEntries() async throws {
         let page = Page(
             html: """
                 <script>
@@ -125,16 +125,15 @@ import Testing
                   fill();
                   performance.clearMarks();
                   fill();
-                  document.title = "cleared";
                   fill();
-                  document.title = "unbounded";
+                  document.title = String(performance.getEntriesByName("tick").length);
                 </script>
                 """,
             url: origin
         )
         try await page.prepare(session: session)
-        #expect(page.title == "cleared")
-        #expect(page.diagnostics == [.scriptResourceLimit])
+        #expect(page.title == "1200")
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func workersHaveSeparateTimelinesAndNoWindowTimingNames() async {

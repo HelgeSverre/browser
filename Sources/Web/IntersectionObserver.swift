@@ -106,8 +106,6 @@ final class IntersectionObservers {
     private var nextOrder = 0
     private var active: [ObjectIdentifier: JSObject] = [:]
     private var targetCount = 0
-    private var queuedCount = 0
-    private var overflow = false
     private(set) var deadline: ContinuousClock.Instant?
     var wake: AsyncStream<Void>.Continuation?
     var hasTargets: Bool { targetCount > 0 }
@@ -153,9 +151,6 @@ final class IntersectionObservers {
                     let target = try bridge.wrappedElement(from: arguments.first ?? .undefined)
                     let index = observer.targets.firstIndex { $0.node === target }
                     if method == "observe", index == nil {
-                        guard targetCount < 16_384 else {
-                            throw JSError.budgetExceeded("Too many observed targets")
-                        }
                         observer.targets.append(.init(node: target))
                         targetCount += 1
                         active[ObjectIdentifier(object)] = object
@@ -196,14 +191,9 @@ final class IntersectionObservers {
                 let sample = IntersectionSample(target: target.node, time: time, root: root, layout: layout)
                 let bucket = observer.thresholdIndex(sample.ratio)
                 guard target.index != bucket || target.intersecting != sample.intersects else { continue }
-                guard queuedCount < 16_384 else {
-                    overflow = true
-                    return
-                }
                 observer.targets[index].index = bucket
                 observer.targets[index].intersecting = sample.intersects
                 observer.records.append(sample)
-                queuedCount += 1
                 if deadline == nil {
                     deadline = now
                     wake?.yield()
@@ -215,10 +205,6 @@ final class IntersectionObservers {
     func deliver() {
         guard let bridge else { return }
         deadline = nil
-        if overflow {
-            overflow = false
-            bridge.reportException(JSError.budgetExceeded("Too many intersection records"))
-        }
         let batch = active.values.compactMap { object -> (JSObject, IntersectionObserver)? in
             guard let observer = object.hostState as? IntersectionObserver, !observer.records.isEmpty else {
                 return nil
@@ -248,7 +234,6 @@ final class IntersectionObservers {
     private func takeRecords(_ observer: IntersectionObserver, in bridge: ScriptBridge) throws -> JSValue {
         let samples = observer.records
         observer.records.removeAll()
-        queuedCount -= samples.count
         return try bridge.context.makeArray(samples.map { entry($0, in: bridge) })
     }
 

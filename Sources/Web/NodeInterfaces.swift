@@ -45,7 +45,7 @@ struct NodeInterfaces {
         Self.installNodeTypes(on: node)
         let fragment = context.installHostInterface("DocumentFragment", length: 0, inheriting: node) {
             [weak bridge] object, _ in
-            _ = try bridge?.wrapNewNode(.documentFragment(), using: object)
+            _ = bridge?.wrapNewNode(.documentFragment(), using: object)
         }
         documentFragment = fragment.prototype
         bridge.installParentNodeMethods(on: fragment, for: .fragment)

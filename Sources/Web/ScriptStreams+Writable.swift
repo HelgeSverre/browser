@@ -82,7 +82,6 @@ extension ScriptStream {
         guard lock === writer else { throw JSError.type("Writer released") }
         if let writeError { throw writeError }
         guard !writeClosed, closeRequest == nil else { throw JSError.type("Writable stream is closing") }
-        guard writes.count < Self.capacity else { throw JSError.range("Writable queue full") }
         let promise = try context.makePromise()
         writes.append((StreamChunk(value, size: size, on: try controller), promise))
         writeSize += size

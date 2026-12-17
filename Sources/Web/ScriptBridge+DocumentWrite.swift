@@ -35,28 +35,9 @@ extension ScriptBridge {
             guard readyState == .complete else { return }
             throw JSHostException("InvalidStateError", "The parser insertion point is unavailable")
         }
-        // Charge unfinished tokens again when they are resumed. This also
-        // bounds repeated writes into an unterminated attribute or raw text.
-        guard parserWriteDepth < 8, remainingParserWrites > 0 else {
-            throw JSError.budgetExceeded("Document write limit reached")
-        }
-        remainingParserWrites -= 1
-        parserWriteDepth += 1
-        defer { parserWriteDepth -= 1 }
         var source = ""
-        for value in values {
-            let part = try context.string(value)
-            guard part.utf8.count <= remainingParserBytes - source.utf8.count else {
-                throw JSError.budgetExceeded("Document write limit reached")
-            }
-            source += part
-        }
+        for value in values { source += try context.string(value) }
         if lineFeed { source.append("\n") }
-        let charge = source.utf8.count + parserInsertion.pendingBytes
-        guard charge <= remainingParserBytes else {
-            throw JSError.budgetExceeded("Document write limit reached")
-        }
-        remainingParserBytes -= charge
         needsLayout = true
         parserInsertion.write(source)
     }
