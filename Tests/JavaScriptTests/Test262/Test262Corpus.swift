@@ -56,11 +56,10 @@ struct Test262Corpus {
         (path as NSString).deletingLastPathComponent
     }
 
-    func run(_ path: String) throws -> [Result] {
+    func run(_ path: String, using runner: Test262Runner) throws -> [Result] {
         let data = try Data(contentsOf: testDirectory.appending(path: path))
         let source = String(decoding: data, as: UTF8.self)
         let metadata = Test262Metadata(source: source)
-        let runner = Test262Runner(harnessDirectory: harnessDirectory, testDirectory: testDirectory)
         return Test262Runner.modes(for: metadata).map { mode in
             Result(
                 scenario: Scenario(path: path, mode: mode),
@@ -174,6 +173,7 @@ struct Test262Corpus {
         }
         var mismatches: [String] = []
         var seen: Set<String> = []
+        let hexByte = (0...UInt8.max).map { String(format: "%02x", $0) }
         for directory in ["harness", "selected/test"] {
             for subpath in try FileManager.default.subpathsOfDirectory(
                 atPath: root.appending(path: directory).path
@@ -182,7 +182,7 @@ struct Test262Corpus {
                 let path = "\(directory)/\(subpath)"
                 seen.insert(path)
                 let digest = SHA256.hash(data: try Data(contentsOf: root.appending(path: path)))
-                if expected[path] != digest.map({ String(format: "%02x", $0) }).joined() {
+                if expected[path] != digest.map({ hexByte[Int($0)] }).joined() {
                     mismatches.append(path)
                 }
             }
