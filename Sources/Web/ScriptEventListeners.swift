@@ -24,11 +24,11 @@ final class ScriptEventListeners {
     }
 
     private unowned let context: JSContext
-    private let invoke: (JSCallback, DOMEvent, _ isHandler: Bool) -> Void
+    private let invoke: (JSValue, DOMEvent, _ isHandler: Bool) -> Void
     private var listeners: [Listener: Registration] = [:]
     private var handlers: [Handler: Registration] = [:]
 
-    init(context: JSContext, invoke: @escaping (JSCallback, DOMEvent, Bool) -> Void) {
+    init(context: JSContext, invoke: @escaping (JSValue, DOMEvent, Bool) -> Void) {
         self.context = context
         self.invoke = invoke
     }
@@ -76,12 +76,11 @@ final class ScriptEventListeners {
         case .null, .undefined: return
         default: break
         }
-        guard case .object(let function) = value else { throw JSError.type("Expected a listener") }
-        _ = try context.callback(from: value)
+        guard case .object(let object) = value else { throw JSError.type("Expected a listener") }
         let listener = Listener(
             target: ObjectIdentifier(target),
             type: type,
-            callback: ObjectIdentifier(function),
+            callback: ObjectIdentifier(object),
             capture: options.capture
         )
         guard adding else {
@@ -93,11 +92,10 @@ final class ScriptEventListeners {
         guard listeners[listener] == nil else { return }
         guard listeners.count < 4096 else { throw JSError.budgetExceeded("Too many event listeners") }
         let token = target.addEventListener(type, options: options) { [weak self] event in
-            guard let self, let registration = listeners[listener],
-                let callback = try? context.callback(from: registration.value)
-            else { return }
+            guard let self, let registration = listeners[listener] else { return }
+            // Even looking up the listener's method can reenter dispatch.
             if options.once { listeners.removeValue(forKey: listener) }
-            invoke(callback, event, false)
+            invoke(registration.value, event, false)
         }
         listeners[listener] = Registration(target: target, token: token, value: value)
     }
@@ -161,10 +159,10 @@ final class ScriptEventListeners {
         let token =
             handlers[key]?.token
             ?? target.addEventListener(type) { [weak self, weak target] event in
-                guard let self, let target,
-                    let callback = try? context.callback(from: handler(type, on: target))
-                else { return }
-                invoke(callback, event, true)
+                guard let self, let target else { return }
+                let value = handler(type, on: target)
+                guard value.isCallable else { return }
+                invoke(value, event, true)
             }
         handlers[key] = Registration(target: target, token: token, value: value, compile: compile)
     }
