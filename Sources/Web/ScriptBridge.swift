@@ -69,7 +69,11 @@ final class ScriptBridge {
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
     var readyState: ReadyState = .loading
-    var pendingLoad: (() throws -> Void)?
+    var pendingLoad: (framesReady: () -> Bool, dispatch: () throws -> Void)?
+    private var readyLoad: (() throws -> Void)? {
+        guard let pendingLoad, !scriptLoader.delaysLoad, pendingLoad.framesReady() else { return nil }
+        return pendingLoad.dispatch
+    }
     private var currentScript: Node?
     let events: EventInterfaces
     var eventListeners: ScriptEventListeners { events.listeners }
@@ -219,17 +223,19 @@ final class ScriptBridge {
         )
     }
 
-    func evaluate(
-        _ source: String,
-        at element: Node? = nil,
-        sourceName: String? = nil,
-        sourceStart: JSSourcePosition? = nil
-    ) throws {
+    func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
         _ = scriptLoader
+        try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+    }
+
+    /// HTML restores currentScript after script cleanup, including the
+    /// microtask checkpoint when the outermost execution context exits.
+    func runWithCheckpoint(at element: Node?, _ operation: () -> Void) {
         let previous = currentScript
         currentScript = element?.root(composed: false).shadowOptions == nil ? element : nil
-        defer { currentScript = previous }
-        try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+        operation()
+        checkpoint()
+        currentScript = previous
     }
 
     var nextTaskDeadline: ContinuousClock.Instant? {
@@ -240,7 +246,7 @@ final class ScriptBridge {
 
     private var nextNonRenderingDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
-        if pendingLoad != nil && !scriptLoader.delaysLoad { return timers.now() }
+        if readyLoad != nil { return timers.now() }
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
@@ -266,7 +272,7 @@ final class ScriptBridge {
         // The host performs a checkpoint after each task. An immediate continuation
         // takes that turn before a timer, while a sustained chain lets timers run.
         if case .ready = continuation { return }
-        if let load = pendingLoad, !scriptLoader.delaysLoad {
+        if let load = readyLoad {
             pendingLoad = nil
             try load()
             return

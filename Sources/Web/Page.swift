@@ -566,7 +566,11 @@ public final class Page {
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
         }
         if let bridge, bridge.scriptLoader.delaysLoad {
-            bridge.pendingLoad = complete
+            bridge.pendingLoad = (
+                framesReady: { [weak self] in self?.inlineFrames.values.contains(where: \.isLoading) == false
+                },
+                dispatch: complete
+            )
         } else {
             try await runTask(using: bridge, session: session, complete)
         }
@@ -655,6 +659,9 @@ public final class Page {
     }
 
     package var hasScripts: Bool { scripts != nil }
+
+    /// After preparation the page may still need document tasks before window.load.
+    package var isLoadPending: Bool { scripts?.pendingLoad != nil }
 
     /// The embedding surface calls this before reflow so queries and their
     /// listeners observe the same viewport used for the following paint.
@@ -923,14 +930,14 @@ public final class Page {
             recordScriptLoadFailure(error)
             try node.dispatchEvent(DOMEvent(type: "error"))
         case .success(let response):
-            performScriptOperation {
-                try bridge.evaluate(
-                    String(decoding: response.data, as: UTF8.self),
-                    at: node,
-                    sourceName: response.url.absoluteString
-                )
+            bridge.runWithCheckpoint(at: node) {
+                performScriptOperation {
+                    try bridge.evaluate(
+                        String(decoding: response.data, as: UTF8.self),
+                        sourceName: response.url.absoluteString
+                    )
+                }
             }
-            bridge.checkpoint()
             try node.dispatchEvent(DOMEvent(type: "load"))
         }
     }
@@ -989,7 +996,9 @@ public final class Page {
                 record(.scriptPolicyRejected)
                 return true
             }
-            performScriptOperation { try bridge.evaluate(source, at: node) }
+            bridge.runWithCheckpoint(at: node) {
+                performScriptOperation { try bridge.evaluate(source) }
+            }
         default:
             return false
         }
@@ -1036,7 +1045,7 @@ public final class Page {
             source = text
             sourceName = url.absoluteString
         }
-        try await runTask(using: bridge, session: resources.session) {
+        try await runTask(using: bridge, session: resources.session, currentScript: node) {
             bridge.parserInsertion = insertion
             defer {
                 insertion?.write("", final: true)
@@ -1045,7 +1054,7 @@ public final class Page {
             let start = script.sourceStart.map {
                 JSSourcePosition(address: sourceName, line: $0.line, column: $0.column)
             }
-            try bridge.evaluate(source, at: node, sourceName: sourceName, sourceStart: start)
+            try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
         }
     }
 
@@ -1106,13 +1115,14 @@ public final class Page {
     private func runTask(
         using bridge: ScriptBridge?,
         session: BrowserSession,
+        currentScript: Node? = nil,
         _ operation: () throws -> Void
     ) async throws {
         try Task.checkCancellation()
         guard let bridge else { return try operation() }
         let cookies = await session.cookieView(for: url)
         try Task.checkCancellation()
-        let writes = performTask(using: bridge, cookies: cookies, operation)
+        let writes = performTask(using: bridge, cookies: cookies, currentScript: currentScript, operation)
         try await commit(writes, using: bridge, session: session)
     }
 
@@ -1135,6 +1145,7 @@ public final class Page {
     private func performTask(
         using bridge: ScriptBridge,
         cookies: CookieView,
+        currentScript: Node? = nil,
         timeLimit: Duration = Page.taskTimeLimit,
         _ operation: () throws -> Void
     ) -> [String] {
@@ -1147,8 +1158,7 @@ public final class Page {
         let deadline = ContinuousClock.now.advanced(by: timeLimit)
         let interrupted: @Sendable () -> Bool = { Task.isCancelled || .now >= deadline }
         bridge.context.withInterruptionCheck(interrupted) {
-            performScriptOperation(operation)
-            bridge.checkpoint()
+            bridge.runWithCheckpoint(at: currentScript) { performScriptOperation(operation) }
         }
         if bridge.dataAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }
         if bridge.needsLayout {

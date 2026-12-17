@@ -60,16 +60,16 @@ extension Node {
         guard htmlInterface == .webHTMLScriptElement,
             scriptState == (parser ? .parserInserted : .unprepared)
         else { return nil }
+        // HTML preparation releases parser ownership before the empty-source
+        // and type checks. A later mutation can retry those scripts as async.
         scriptState = .unprepared
-        guard scriptLanguage != nil else { return nil }
-        guard self["src"] != nil || !scriptText.isEmpty else {
-            if parser && self["async"] == nil { forceAsync = true }
-            return nil
-        }
+        if parser && self["async"] == nil { forceAsync = true }
+        guard self["src"] != nil || !scriptText.isEmpty, scriptLanguage != nil else { return nil }
         let root = root(composed: true)
         guard root.tag == "#document" else { return nil }
         // Parser scripts stay parser-owned across moves. A fresh Page.prepare
         // can replay them in a new realm without replaying dynamic scripts.
+        if parser { forceAsync = false }
         scriptState = parser ? .parserInserted : .started
         guard root === document, nodeDocument === document else { return nil }
         return DocumentScript(self)

@@ -175,6 +175,46 @@ struct ResourceLoadingTests {
         #expect(page.diagnostics == [.resourceLoadFailure])
     }
 
+    @Test(arguments: [false, true])
+    func frameLoadWaitsForChildScriptsWithoutBlockingTimers(cancel: Bool) async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceWindowProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let url = URL(string: "https://example.test/")!
+        let task = Task {
+            let page = Page(
+                html: """
+                    <iframe src=/child></iframe><script>
+                    document.querySelector('iframe').addEventListener('load', () => document.title = document.cookie);
+                    window.onload = () => document.title += '/parent';
+                    </script>
+                    """,
+                url: url
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+            try await drainImports(on: page, session: session)
+            return page.title
+        }
+        defer { task.cancel() }
+        try await ResourceWindowProtocol.waitForRequests(1)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await session.documentCookie(for: url) != "phase=timer", ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        try #require(await session.documentCookie(for: url) == "phase=timer")
+        if cancel {
+            task.cancel()
+            await #expect(throws: CancellationError.self) { try await task.value }
+            try await ResourceWindowProtocol.waitForRequests(0)
+        } else {
+            try #require(ResourceWindowProtocol.pending.withLock { $0.first }).finish()
+            let title = try await task.value
+            #expect(title == "phase=loaded/parent")
+        }
+    }
+
     @Test func orderedScriptsWaitForPredecessorsWhileAsyncScriptsRun() async throws {
         ResourceWindowProtocol.reset()
         let configuration = URLSessionConfiguration.ephemeral
@@ -182,14 +222,15 @@ struct ResourceLoadingTests {
         let session = BrowserSession(configuration: configuration)
         let page = Page(
             html: """
-                <title>start</title><script>
+                <title>start</title><script type=text/plain id=c>data</script><script>
                 for (const id of ['a','b','c']) {
-                  const s = document.createElement('script');
+                  const s = id === 'c' ? document.getElementById(id) : document.createElement('script');
+                  s.type = 'text/javascript';
                   s.id = id;
                   if (id !== 'c') s.async = false;
                   s.src = '/' + id + '.js';
-                  document.head.append(s);
-                  s.onload = () => document.title += '.';
+                  if (id !== 'c') document.head.append(s);
+                  s.onload = () => { if (document.currentScript === null) document.title += '.'; };
                 }
                 </script>
                 """,
@@ -899,6 +940,29 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        if request.url?.path == "/child" {
+            respond(
+                "text/html",
+                source: """
+                    <script>
+                    const script = document.createElement('script');
+                    script.src = '/held.js';
+                    script.onload = () => {
+                      const frame = document.createElement('iframe');
+                      frame.srcdoc = '<p>nested</p>';
+                      frame.addEventListener('load', () => document.cookie = 'phase=nested');
+                      document.body.append(frame);
+                    };
+                    document.head.append(script);
+                    setTimeout(() => document.cookie = 'phase=timer', 0);
+                    window.onload = () => {
+                      if (document.cookie === 'phase=nested') document.cookie = 'phase=loaded';
+                    };
+                    </script>
+                    """
+            )
+            return
+        }
         let request = Request(id: ObjectIdentifier(self), path: request.url?.path ?? "") { [weak self] in
             self?.finish()
         }
@@ -913,14 +977,20 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
     func finish() {
         stopLoading()
         let script = request.url?.pathExtension == "js"
+        respond(
+            script ? "text/javascript" : "text/css",
+            source: script ? "document.title += document.currentScript.id" : "body {}"
+        )
+    }
+
+    private func respond(_ mime: String, source: String) {
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: 200,
             httpVersion: nil,
-            headerFields: ["Content-Type": script ? "text/javascript" : "text/css"]
+            headerFields: ["Content-Type": mime]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        let source = script ? "document.title += document.currentScript.id" : "body {}"
         client?.urlProtocol(self, didLoad: Data(source.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
