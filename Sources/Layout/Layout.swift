@@ -1096,7 +1096,12 @@ final class Engine {
         } else if box.isTable {
             preferred = tableWidth(box, width: avail)
         } else if box.isFlex {
-            preferred = preferredFlexWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
+            preferred = preferredFlexWidth(
+                of: box,
+                width: avail,
+                percentagesAreAuto: percentagesAreAuto,
+                maxContent: maxContent
+            )
         } else {
             preferred = preferredInlineWidth(of: box, width: avail, percentagesAreAuto: percentagesAreAuto)
         }

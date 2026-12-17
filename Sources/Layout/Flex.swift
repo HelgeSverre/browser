@@ -7,14 +7,20 @@ import DOM
 /// layout. This extension deliberately keeps flex-specific state ephemeral so
 /// that a box can be laid out again after a style or viewport change.
 extension Engine {
-    func preferredFlexWidth(of box: Box, width: Double, percentagesAreAuto: Bool) -> Double {
+    func preferredFlexWidth(of box: Box, width: Double, percentagesAreAuto: Bool, maxContent: Bool) -> Double
+    {
         let isColumn = flexDirection(of: box).isColumn
         let items = box.flow
         let gap = isColumn ? 0 : flexGap(box, vertical: false, basis: width)
         var preferred = gap * Double(max(0, items.count - 1))
         for item in items {
             prepare(item, width: width)
-            let (itemWidth, _) = flexWidth(of: item, width: width, percentagesAreAuto: percentagesAreAuto)
+            let (itemWidth, _) = flexWidth(
+                of: item,
+                width: width,
+                percentagesAreAuto: percentagesAreAuto,
+                maxContent: maxContent
+            )
             let contribution = itemWidth + item.margin.horizontal
             preferred = isColumn ? max(preferred, contribution) : preferred + contribution
         }
@@ -310,15 +316,22 @@ extension Engine {
         return height
     }
 
-    private func flexWidth(of item: Box, width: Double, percentagesAreAuto: Bool) -> (
-        size: Double, definite: Bool
-    ) {
+    private func flexWidth(of item: Box, width: Double, percentagesAreAuto: Bool, maxContent: Bool = false)
+        -> (
+            size: Double, definite: Bool
+        )
+    {
         if let specified = item.dimension("width", width, percentagesAreAuto: percentagesAreAuto) {
             return (specified, true)
         }
         // A font advance can fall between layout units. Round each item up in
         // both passes so a max-content row fits the sum of its flex bases.
-        let measured = intrinsicContentWidth(of: item, width: width, percentagesAreAuto: percentagesAreAuto)
+        let measured = intrinsicContentWidth(
+            of: item,
+            width: width,
+            percentagesAreAuto: percentagesAreAuto,
+            maxContent: maxContent
+        )
         return (max(0, measured).layoutUnit(.up, scale: scale), false)
     }
 

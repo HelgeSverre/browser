@@ -408,6 +408,27 @@ struct FlexTests {
         #expect(second.minX == first.maxX)
     }
 
+    @Test("Nested flex items contribute their full width before flex shrinking", arguments: [140, 170])
+    func nestedContributions(available: Int) {
+        for (sizing, expected): (String, CGFloat) in [("max-content", 400), ("240px", 240)] {
+            let fixture = flexFixture(
+                container: "display:flex; width:\(sizing)",
+                items: ["display:flex; min-width:0", "display:flex; min-width:0"]
+            )
+            for item in fixture.items {
+                item.append(Node(tag: "div"))
+                item.append(Node(tag: "div"))
+            }
+            let result = LayoutEngine.render(
+                fixture.document,
+                css: fixture.css + "body { margin:0 } #flex > div > div { width:100px }",
+                viewport: CGSize(width: available, height: 200)
+            )
+            #expect(width(of: fixture.container, in: result) == expected)
+            #expect(frame(of: fixture.items[0].children[1], in: result).minX == expected / 4)
+        }
+    }
+
     @Test("A max-content row fits the measured widths of its text items without shrinking them")
     func fractionalContributions() {
         let fixture = flexFixture(
