@@ -60,18 +60,25 @@ extension ScriptBridge {
                 return wrap(child)
             }
         }
+        prototype.getter("isConnected") { [weak self] receiver in
+            guard let self else { return .undefined }
+            if AttributeInterfaces.isAttribute(receiver) { return .boolean(false) }
+            let node = try wrappedNode(from: receiver)
+            return .boolean(node.root(composed: true).tag == "#document")
+        }
         prototype.method("getRootNode", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
-            var root = try wrappedNode(from: receiver)
-            // Both roots coincide without shadow trees. Converting the dictionary
-            // can still run a getter that changes the tree.
+            let node = AttributeInterfaces.isAttribute(receiver) ? nil : try wrappedNode(from: receiver)
+            // Reading composed can invoke a getter that changes the tree.
+            let composed: Bool
             switch arguments.first {
-            case nil, .undefined?, .null?: break
-            case .object(let options)?: _ = try context.property("composed", of: .object(options))
+            case nil, .undefined?, .null?: composed = false
+            case .object(let options)?:
+                composed = try context.property("composed", of: .object(options)).isTruthy
             default: throw JSError.type("Expected GetRootNodeOptions")
             }
-            while let parent = root.parent { root = parent }
-            return wrap(root)
+            guard let node else { return receiver }
+            return wrap(node.root(composed: composed))
         }
     }
 
@@ -130,6 +137,7 @@ extension ScriptBridge {
 
     func installElementPrototype(on prototype: JSHostInterface) {
         installParentNodeMethods(on: prototype, for: .element)
+        installShadowHost(on: prototype)
         installElementSelectors(on: prototype)
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }

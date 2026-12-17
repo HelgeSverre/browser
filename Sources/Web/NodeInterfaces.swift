@@ -5,6 +5,7 @@ import JavaScript
 struct NodeInterfaces {
     let attributes: AttributeInterfaces
     let documentFragment: JSObject
+    private let shadowRoot: JSObject
     private let document: JSObject
     private let html: JSObject
     private let canvas: JSObject
@@ -29,6 +30,11 @@ struct NodeInterfaces {
         }
         documentFragment = fragment.prototype
         bridge.installParentNodeMethods(on: fragment, for: .fragment)
+        shadowRoot = context.installHostInterface(
+            "ShadowRoot",
+            inheriting: fragment.prototype,
+            configure: bridge.installShadowRoot
+        )
         attributes = AttributeInterfaces(bridge, inheriting: node)
         document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installParentNodeMethods(on: interface, for: .document)
@@ -93,7 +99,7 @@ struct NodeInterfaces {
     func prototype(for node: Node) -> JSObject {
         switch node.tag {
         case "#document": document
-        case "#document-fragment": documentFragment
+        case "#document-fragment": node.shadowOptions == nil ? documentFragment : shadowRoot
         case "#text": text
         case "#comment": comment
         default:

@@ -132,6 +132,70 @@ import Web
         )
     }
 
+    @Test func shadowRootAccessReflectsHostEligibilityAndMode() async throws {
+        try await check(
+            "<input><svg><foreignObject></foreignObject></svg>",
+            """
+            const attach = Element.prototype.attachShadow;
+            check(attach.length === 1 && root.shadowRoot === null &&
+              Object.getPrototypeOf(ShadowRoot) === DocumentFragment &&
+              rejects("TypeError", () => new ShadowRoot()) &&
+              rejects("TypeError", () => attach.call(document, {mode: "open"})), "interface");
+            for (const init of [undefined, null, {}, {mode: "Open"}, {mode: "closed", slotAssignment: "other"}])
+              check(rejects("TypeError", () => root.attachShadow(init)), "invalid options");
+            for (const host of [root.firstChild, root.lastChild, document.createElement("font-face"),
+                                document.createElement("a"), document.createElement("template")])
+              check(rejects("NotSupportedError", () => host.attachShadow({mode: "open"})) &&
+                host.shadowRoot === null, "invalid host");
+            const custom = document.createElement("a-panel");
+            const closed = attach.call(custom, {mode: {toString() {return "closed";}},
+              delegatesFocus: true, slotAssignment: "manual", serializable: true, clonable: true});
+            check(closed.host === custom && closed.mode === "closed" && custom.shadowRoot === null &&
+              closed.slotAssignment === "manual" && closed.delegatesFocus && closed.serializable &&
+              closed.clonable && rejects("NotSupportedError", () => custom.attachShadow({mode: "open"})),
+              "closed root");
+            const initial = window.ShadowRoot;
+            window.ShadowRoot = null;
+            const open = root.attachShadow({mode: "open"});
+            check(open instanceof initial && open instanceof DocumentFragment && open.constructor === initial &&
+              open === root.shadowRoot && open.mode === "open" && open.host === root &&
+              !open.delegatesFocus && open.slotAssignment === "named" && !open.serializable &&
+              !open.clonable && rejects("NotSupportedError", () => root.attachShadow({mode: "open"})),
+              "open root");
+            """
+        )
+    }
+
+    @Test func shadowTreesKeepQueriesSeparateAndTraverseHostsOnlyWhenComposed() async throws {
+        try await check(
+            "<i></i>",
+            """
+            const outer = root.attachShadow({mode: "open"}), inner = document.createElement("div");
+            outer.append(inner);
+            const closed = inner.attachShadow({mode: "closed"}), item = document.createElement("b");
+            item.id = "inside";
+            closed.append(item);
+            check(root.childNodes.length === 1 && outer.parentNode === null && outer.nodeType === 11 &&
+              closed.getElementById("inside") === item && closed.querySelector("b") === item &&
+              !document.getElementById("inside") && !root.querySelector("div") && !outer.querySelector("b") &&
+              item.closest("div") === null && !closed.querySelector("div b"), "boundaries");
+            check(inner.getRootNode() === outer && item.getRootNode() === closed &&
+              item.getRootNode({composed: true}) === document && closed.isConnected && item.isConnected,
+              "nested shadow roots");
+            check(rejects("HierarchyRequestError", () => closed.append(root)) &&
+              rejects("HierarchyRequestError", () => item.appendChild(inner)) &&
+              rejects("HierarchyRequestError", () => item.insertBefore(outer, null)) &&
+              root.isConnected && outer.firstChild === inner && closed.firstChild === item, "cycle");
+            const fragment = document.createDocumentFragment();
+            check(item.getRootNode({get composed() { fragment.append(root); return true; }}) === fragment &&
+              !item.isConnected && closed.getRootNode({composed: true}) === fragment &&
+              closed.getRootNode({composed: false}) === closed, "detached host");
+            check(rejects("HierarchyRequestError", () => closed.replaceChildren(fragment)) &&
+              fragment.firstChild === root && closed.firstChild === item, "fragment cycle");
+            """
+        )
+    }
+
     @Test func insertingAFragmentGroupsRemovalAndAdditionWithSiblingBoundaries() async throws {
         try await check(
             "<i></i><b></b>",

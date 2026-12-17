@@ -309,8 +309,12 @@ final class ScriptBridge {
         objects[ObjectIdentifier(target)] = object
     }
 
-    func wrapNewNode(_ node: Node, using object: JSObject? = nil) throws -> JSValue {
+    func checkNodeCapacity() throws {
         guard nodes.count < 16_384 else { throw JSError.range("Document node limit reached") }
+    }
+
+    func wrapNewNode(_ node: Node, using object: JSObject? = nil) throws -> JSValue {
+        try checkNodeCapacity()
         return bind(node, to: object)
     }
 

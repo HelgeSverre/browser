@@ -159,6 +159,11 @@ final class AttributeInterfaces {
     private let mapPrototype: JSObject
     private var collections: [ObjectIdentifier: JSObject] = [:]
 
+    static func isAttribute(_ receiver: JSValue) -> Bool {
+        guard case .object(let object) = receiver else { return false }
+        return object.hostState is AttributeView
+    }
+
     init(_ bridge: ScriptBridge, inheriting node: JSObject) {
         let context = bridge.context
         attrPrototype = context.installHostInterface("Attr", inheriting: node) {

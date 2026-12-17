@@ -5,6 +5,21 @@ public enum NodeNamespace: Sendable {
     case mathML
 }
 
+package struct ShadowRootOptions {
+    package enum Mode: String { case open, closed }
+    package enum SlotAssignment: String { case named, manual }
+
+    package let mode: Mode
+    package var delegatesFocus = false
+    package var serializable = false
+    package var clonable = false
+    package var slotAssignment: SlotAssignment = .named
+
+    package init(mode: Mode) {
+        self.mode = mode
+    }
+}
+
 /// A mutable node in an HTML document tree.
 ///
 /// Nodes carry tree data and event listeners. CSS, layout, paint and JavaScript
@@ -94,9 +109,50 @@ public final class Node: DOMEventTarget {
         return data
     }
 
+    package private(set) var shadowRoot: Node?
+    package private(set) var shadowOptions: ShadowRootOptions?
+    package weak var documentFragmentHost: Node?
     package static func documentFragment() -> Node { Node(tag: "#document-fragment") }
     package var isDocumentFragment: Bool { tag == "#document-fragment" }
     package var isParentNode: Bool { isElement || tag == "#document" || isDocumentFragment }
+
+    /// DOM §4.2.2. Only shadow trees participate in composed traversal.
+    /// Other hosted fragments still participate in cycle checks.
+    package func root(composed: Bool) -> Node {
+        var node = self
+        while let next = node.parent
+            ?? (composed && node.shadowOptions != nil ? node.documentFragmentHost : nil)
+        {
+            node = next
+        }
+        return node
+    }
+
+    package func attachShadow(_ options: ShadowRootOptions) -> Node? {
+        guard namespace == .html, shadowRoot == nil, isValidShadowHostName else { return nil }
+        let root = Node.documentFragment()
+        root.shadowOptions = options
+        root.documentFragmentHost = self
+        shadowRoot = root
+        return root
+    }
+
+    /// DOM §4.9 and HTML §4.13.3, valid custom element names.
+    private var isValidShadowHostName: Bool {
+        switch tag {
+        case "article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6",
+            "header", "main", "nav", "p", "section", "span":
+            return true
+        case "annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri",
+            "font-face-format", "font-face-name", "missing-glyph":
+            return false
+        default:
+            guard let first = tag.utf8.first, (97...122).contains(first), tag.utf8.contains(45) else {
+                return false
+            }
+            return !tag.utf8.contains { (65...90).contains($0) || Self.invalidNameByte($0) }
+        }
+    }
 
     package enum InsertionError: Error {
         case hierarchyRequest
@@ -142,7 +198,7 @@ public final class Node: DOMEventTarget {
         while let current = ancestor {
             if nodes.contains(where: { $0 === current }) { throw .hierarchyRequest }
             remaining -= 1
-            ancestor = current.parent
+            ancestor = current.parent ?? current.documentFragmentHost
         }
         if let reference, reference.parent !== self { throw .notFound }
         let additions = Self.insertionNodes(nodes)
@@ -189,7 +245,7 @@ public final class Node: DOMEventTarget {
         var ancestor: Node? = self
         while let current = ancestor {
             if current === child { return false }
-            ancestor = current.parent
+            ancestor = current.parent ?? current.documentFragmentHost
         }
         updateChildren(adding: [child], replacingAll: false)
         return true
