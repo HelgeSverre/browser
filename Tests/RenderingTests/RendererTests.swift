@@ -1143,6 +1143,14 @@ final class RendererTests: XCTestCase {
                 ),
                 .shadow(BoxShadow(rect, color: color(1, 0, 0), spread: 2)),
                 .shadow(BoxShadow(rect, color: color(0, 1, 0), spread: 1, inset: true)),
+                .shadow(
+                    BoxShadow(
+                        CGRect(x: 2, y: 4, width: 16, height: 18),
+                        color: color(0.2, 0.4, 0.8, 0.4),
+                        blur: 2,
+                        offset: CGSize(width: 20, height: 0)
+                    )
+                ),
             ]
         )
         for scale in [1, 2] {
@@ -1153,6 +1161,11 @@ final class RendererTests: XCTestCase {
             XCTAssertEqual(pixel(software, x: 14 * scale, y: 14 * scale), [0, 0, 0, 0])
             XCTAssertGreaterThan(pixel(software, x: 14 * scale, y: 21 * scale)[3], 180)
             XCTAssertEqual(pixel(software, x: 11 * scale, y: 21 * scale), [13, 26, 39, 255])
+            // At the blurred left edge, the mask scales both the premultiplied ink and its alpha.
+            XCTAssertEqual(
+                pixel(software, x: 22 * scale, y: 14 * scale),
+                scale == 1 ? [13, 28, 56, 69] : [11, 24, 49, 60]
+            )
             if MTLCreateSystemDefaultDevice()?.supportsFamily(.apple2) == true {
                 let metal = try MetalRenderer().render(list, scale: Double(scale))
                 XCTAssertTrue(rgbaBytes(metal) == rgbaBytes(software))
