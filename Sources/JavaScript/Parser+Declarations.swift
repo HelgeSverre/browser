@@ -13,9 +13,6 @@ extension JSParser {
         -> JSFunctionNode
     {
         try nested {
-            if isAsync, name == "await" {
-                throw JSSyntaxFailure("'await' cannot be bound in an async function")
-            }
             let outer = state
             let inner = FunctionState(strict: outer.strict, isFunction: true)
             inner.isAsync = isAsync
@@ -171,12 +168,11 @@ extension JSParser {
                         advance()
                     }
                 }
+                let isAsync = consumeAsyncMethodPrefix()
                 let isGenerator = consume("*")
                 var kind = JSClassMember.Kind.method
-                let isAsync = try consumeAsyncMethodPrefix()
-                if isGenerator, isAsync { throw JSSyntaxFailure.unsupported("an async generator method") }
                 let keyToken = current
-                if !isAsync, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
+                if !isAsync, !isGenerator, case .identifier(let word) = keyToken.kind, !keyToken.escaped,
                     ["get", "set"].contains(word)
                 {
                     switch peek() {
@@ -200,7 +196,9 @@ extension JSParser {
                 }
 
                 guard isPunctuator("(") else {
-                    guard !isAsync else { throw JSSyntaxFailure("expected '(' after an async method name") }
+                    guard !isAsync, !isGenerator else {
+                        throw JSSyntaxFailure("expected '(' after a method name")
+                    }
                     guard kind == .method else {
                         throw JSSyntaxFailure("expected '(' after an accessor name")
                     }

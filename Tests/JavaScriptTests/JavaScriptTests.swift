@@ -827,6 +827,13 @@ struct JavaScriptTests {
             try pending.observePromise(pending.evaluate("pending")) { _ in }
         }
 
+        _ = try pending.evaluate(
+            "async function* wait() { await new Promise(() => {}) } var it = wait(); it.next()"
+        )
+        #expect(throws: JSError.budgetExceeded("maximumQueuedJobs reached")) {
+            try pending.evaluate("it.next()")
+        }
+
         let resolvedThenExhausted = JSContext(
             limits: .init(maximumSteps: 64, maximumQueuedJobs: 4, maximumJobsPerCheckpoint: 4)
         )
@@ -889,6 +896,7 @@ struct JavaScriptTests {
             "function* read(item) { yield 1; return item } const item = {}; item.it = read(item); item.it.next(); return item",
             "function* read(item) { return item + (yield) } const item = {}; item.it = read(item); item.it.next(); return item",
             "function* read(item) { for (const entry of [item]) yield } const item = {}; item.it = read(item); item.it.next(); return item",
+            "async function* wait() { await item.block } const item = { block: new Promise(() => {}) }; item.it = wait(); item.it.next(); item.it.next(item); return item",
             "const owner = {}; owner.settled = Promise.resolve(owner); return owner",
             "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
             "const owner = {}; (function () { owner.arguments = arguments })(owner); return owner",
