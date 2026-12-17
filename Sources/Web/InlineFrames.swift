@@ -175,12 +175,6 @@ final class InlineFrameDocument {
     deinit { close() }
 }
 
-private struct FocusTraversal {
-    var focus: [FocusTarget] = []
-    var programmatic: [FocusTarget] = []
-    var documentOwners: [ObjectIdentifier: ObjectIdentifier] = [:]
-}
-
 extension Page {
     package var inlineFrameCount: Int { inlineFrames.count }
 
@@ -239,15 +233,17 @@ extension Page {
         focus: [FocusTarget], programmatic: [FocusTarget],
         documentOwners: [ObjectIdentifier: ObjectIdentifier]
     ) {
-        var targets = FocusTraversal()
-        collectFocusTargets(in: result, origin: .zero, into: &targets)
-        targets.focus.sort { lhs, rhs in
-            let lhsIndex = lhs.tabIndex ?? 0
-            let rhsIndex = rhs.tabIndex ?? 0
-            if lhsIndex == 0 || rhsIndex == 0 { return lhsIndex > rhsIndex }
-            return lhsIndex < rhsIndex
+        var focus: [FocusTarget] = []
+        var programmatic: [FocusTarget] = []
+        var documentOwners: [ObjectIdentifier: ObjectIdentifier] = [:]
+        visitFocusTargets(in: result, order: \.focusTargets, origin: .zero) { target, _ in
+            focus.append(target)
         }
-        return (targets.focus, targets.programmatic, targets.documentOwners)
+        visitFocusTargets(in: result, order: \.programmaticFocusTargets, origin: .zero) { target, owner in
+            programmatic.append(target)
+            documentOwners[target.id] = owner
+        }
+        return (focus, programmatic, documentOwners)
     }
 
     package func scrollInlineDocument(_ documentID: ObjectIdentifier, by delta: Double) -> Bool {
@@ -322,31 +318,26 @@ extension Page {
         }
     }
 
-    private func collectFocusTargets(
+    // Layout supplies both tabindex order and tree order per document. In each
+    // walk an iframe is a placeholder for its child, never an extra Tab stop.
+    private func visitFocusTargets(
         in result: LayoutResult,
+        order: KeyPath<LayoutResult, [FocusTarget]>,
         origin: CGPoint,
-        into targets: inout FocusTraversal
+        _ visit: (FocusTarget, ObjectIdentifier) -> Void
     ) {
-        let programmatic = Dictionary(
-            uniqueKeysWithValues: result.programmaticFocusTargets.map { ($0.id, $0) }
-        )
-        let eligible = Set(result.focusTargets.map(\.id))
         let documentID = ObjectIdentifier(document)
-        for node in document.descendants {
-            let id = ObjectIdentifier(node)
-            if node.tag == "iframe", let frame = inlineFrames[id], let child = frame.paintedResult,
-                let viewport = result.embeddedViewports[id]
-            {
-                frame.page.collectFocusTargets(
+        for target in result[keyPath: order] {
+            if let viewport = result.embeddedViewports[target.id] {
+                guard let frame = inlineFrames[target.id], let child = frame.paintedResult else { continue }
+                frame.page.visitFocusTargets(
                     in: child,
+                    order: order,
                     origin: viewport.origin.translated(by: origin),
-                    into: &targets
+                    visit
                 )
-            } else if let target = programmatic[id] {
-                let positioned = translated(target, by: origin)
-                targets.programmatic.append(positioned)
-                if eligible.contains(id) { targets.focus.append(positioned) }
-                targets.documentOwners[id] = documentID
+            } else {
+                visit(origin == .zero ? target : translated(target, by: origin), documentID)
             }
         }
     }
