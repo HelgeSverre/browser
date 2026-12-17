@@ -1,25 +1,25 @@
 import Foundation
+import Synchronization
 
 /// Work that runs at most once. Cancelling drops the closure, and with it whatever the closure keeps alive.
-final class ScheduledWork: Cancellable, @unchecked Sendable {
-    private let lock = NSLock()
-    private var work: (@Sendable () -> Void)?
+final class ScheduledWork: Cancellable, Sendable {
+    private let work: Mutex<(@Sendable () -> Void)?>
 
     init(_ work: @escaping @Sendable () -> Void) {
-        self.work = work
+        self.work = Mutex(work)
     }
 
     var isPending: Bool {
-        lock.withLock { work != nil }
+        work.withLock { $0 != nil }
     }
 
     func cancel() {
-        lock.withLock { work = nil }
+        work.withLock { $0 = nil }
     }
 
     /// The work, unless it was cancelled or taken before.
     func take() -> (@Sendable () -> Void)? {
-        lock.withLock {
+        work.withLock { work in
             defer { work = nil }
             return work
         }

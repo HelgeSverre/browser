@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 /// The stored form of every profile file: `{"value": …, "version": N}`.
 struct Envelope<Value> {
@@ -20,13 +21,12 @@ private struct EnvelopeHeader: Decodable {
 ///
 /// Every write goes through ``write(_:to:generation:)``. It holds the lock while writing and drops a
 /// generation that is not newer than the last one written, so a late queued write cannot replace newer data.
-final class ProfileFiles: @unchecked Sendable {
+final class ProfileFiles: Sendable {
     let directory: URL
     /// Another open descriptor holds `profile.lock`, so this profile reads its files and never changes them.
     let isReadOnly: Bool
     private let lockDescriptor: Int32
-    private let lock = NSLock()
-    private var states: [String: FileState] = [:]
+    private let states = Mutex<[String: FileState]>([:])
 
     private struct FileState {
         var issued: UInt64 = 0
@@ -138,7 +138,7 @@ final class ProfileFiles: @unchecked Sendable {
 
     /// The next generation for a write of `name`. Later calls return larger numbers.
     func nextGeneration(for name: String) -> UInt64 {
-        lock.withLock {
+        states.withLock { states in
             states[name, default: FileState()].issued += 1
             return states[name, default: FileState()].issued
         }
@@ -146,18 +146,18 @@ final class ProfileFiles: @unchecked Sendable {
 
     /// Whether a write of `generation` or a newer one has succeeded.
     func hasWritten(_ name: String, through generation: UInt64) -> Bool {
-        lock.withLock { states[name, default: FileState()].written >= generation }
+        states.withLock { $0[name, default: FileState()].written >= generation }
     }
 
     /// Whether the last write attempted for `name` failed.
     func writeFailed(_ name: String) -> Bool {
-        lock.withLock { states[name]?.failed ?? false }
+        states.withLock { $0[name]?.failed ?? false }
     }
 
     /// Replaces `name`'s file with `data`, unless the profile is read-only or a write of this generation or
     /// a newer one already succeeded.
     func write(_ data: Data, to name: String, generation: UInt64) {
-        lock.withLock {
+        states.withLock { states in
             var state = states[name, default: FileState()]
             guard !isReadOnly, generation > state.written else { return }
             do {

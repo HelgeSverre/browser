@@ -1,20 +1,20 @@
 import Foundation
+import Synchronization
 
 /// Holds scheduled work until the caller runs it, for tests that must not wait.
-public final class ManualWriteScheduler: WriteScheduler, @unchecked Sendable {
-    private let lock = NSLock()
-    private var scheduled: [ScheduledWork] = []
+public final class ManualWriteScheduler: WriteScheduler, Sendable {
+    private let scheduled = Mutex<[ScheduledWork]>([])
 
     public init() {}
 
     /// Work scheduled and neither cancelled nor run.
     public var pendingCount: Int {
-        lock.withLock { scheduled.count { $0.isPending } }
+        scheduled.withLock { $0.count { $0.isPending } }
     }
 
     public func schedule(_ work: @escaping @Sendable () -> Void) -> any Cancellable {
         let item = ScheduledWork(work)
-        lock.withLock { scheduled.append(item) }
+        scheduled.withLock { $0.append(item) }
         return item
     }
 
@@ -30,7 +30,7 @@ public final class ManualWriteScheduler: WriteScheduler, @unchecked Sendable {
     /// Removes the pending work without running it, as a queue does when it starts an item, so a cancel
     /// afterwards has no effect. Running the result later models a write that was already under way.
     public func takePending() -> [@Sendable () -> Void] {
-        lock.withLock {
+        scheduled.withLock { scheduled in
             defer { scheduled.removeAll() }
             return scheduled.compactMap { $0.take() }
         }
