@@ -162,7 +162,7 @@ final class DocumentImages {
 
     private func complete(_ selection: Selection, success: Bool, notify: Bool = true) {
         selection.state = success ? .available : .broken
-        if notify && events.count < 4096 { events.append((selection, success ? "load" : "error")) }
+        if notify { events.append((selection, success ? "load" : "error")) }
     }
 
     func deliver() throws {
