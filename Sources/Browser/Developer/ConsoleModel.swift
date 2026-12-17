@@ -36,6 +36,30 @@ final class ConsoleModel {
         }
     }
 
+    enum SourceFilter {
+        case all
+        case category(ConsoleMessage.Category)
+        case prompt
+
+        static let options: [Self] = [.all] + ConsoleMessage.Category.allCases.map(Self.category) + [.prompt]
+
+        var title: String {
+            switch self {
+            case .all: "All sources"
+            case .category(let category): category.chip
+            case .prompt: "Prompt"
+            }
+        }
+
+        func includes(_ row: Row) -> Bool {
+            switch self {
+            case .all: true
+            case .category(let category): !row.message.isFromPrompt && row.message.category == category
+            case .prompt: row.message.isFromPrompt
+            }
+        }
+    }
+
     /// How many rows each level choice shows.
     struct Counts: Equatable {
         var all = 0
