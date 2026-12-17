@@ -7,6 +7,32 @@ import Testing
 
 @Suite("Generated content")
 struct GeneratedContentTests {
+    @Test(arguments: ["flex", "grid"])
+    func contentsPromotesGeneratedAndNestedItems(display: String) throws {
+        let document = HTMLParser.parse("<main><div><span><a href='/next'>Go</a></span></div></main>")
+        let link = try #require(document.descendants.first { $0.tag == "a" })
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                main { display:\(display); grid-template-columns:1fr 1fr; width:100% }
+                div, span { display:contents; font-size:10vw }
+                div::before { content:""; display:block }
+                div::before, a { flex:1; height:1em }
+                """,
+            viewport: CGSize(width: 100, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+        for width: CGFloat in [100, 160] {
+            engine.resize(to: CGSize(width: width, height: 80))
+            let result = engine.paint(scroll: 0)
+            let expected = CGRect(x: width / 2, y: 0, width: width / 2, height: width / 10)
+            #expect(result.frames[ObjectIdentifier(link)] == expected)
+            #expect(result.links.first?.href == "/next")
+        }
+    }
+
     @Test func universalGeneratedContentIsLimitedToElements() throws {
         let document = HTMLParser.parse("<body><main>sample</main></body>")
         let result = LayoutEngine.render(

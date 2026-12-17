@@ -479,6 +479,10 @@ final class Box {
     var style: [String: String]
     let usedUserSelect: UsedUserSelect
     var children: [Box] = []
+    // Keep the inheritance path through display:contents for paint-only
+    // recascades. Formatting and painting use the flattened children.
+    fileprivate var childrenBeforeFlattening: [Box]?
+    fileprivate var styleChildren: [Box] { childrenBeforeFlattening ?? children }
     fileprivate var hiddenChildren: [Node] = []
     var display: String
     var font: CTFont { fontCascade.primary }
@@ -730,6 +734,7 @@ final class Engine {
     let fonts: FontBook
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
     var textMeasurements: [TextMeasurementKey: Double] = [:]
+    var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
 
     func clearMatches() { matched.removeAll(keepingCapacity: true) }
@@ -760,7 +765,9 @@ final class Engine {
     }
 
     func reflow(_ box: Box, parent: Box? = nil) -> Box {
-        if box.hasViewportTypography { return build(box.node, parent: parent) }
+        if box.hasViewportTypography || box.childrenBeforeFlattening != nil {
+            return build(box.node, parent: parent)
+        }
         box.viewport = viewport
         box.frame = .zero
         box.ellipsized = nil
@@ -811,7 +818,13 @@ final class Engine {
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
             }
         }
-        fixupTableChildren(of: box)
+        // CSS Display §2.5. Generate children (including pseudo-elements)
+        // with their own inherited style before removing boxless wrappers.
+        if box.children.contains(where: { $0.display == "contents" }) {
+            box.childrenBeforeFlattening = box.children
+            box.children = box.children.flatMap { $0.display == "contents" ? $0.children : [$0] }
+        }
+        if box.display != "contents" { fixupTableChildren(of: box) }
         return box
     }
 
@@ -980,14 +993,14 @@ final class Engine {
         {
             return false
         }
-        for child in box.children where !updatePaintStyles(child, parent: box, update: &update) {
+        for child in box.styleChildren where !updatePaintStyles(child, parent: box, update: &update) {
             return false
         }
         return true
     }
 
     private func generatedContentMatches(_ box: Box) -> Bool {
-        for (pseudo, child) in [("before", box.children.first), ("after", box.children.last)] {
+        for (pseudo, child) in [("before", box.styleChildren.first), ("after", box.styleChildren.last)] {
             let existing = child.flatMap {
                 $0.pseudoElement == pseudo ? $0.children.first?.node.data ?? "" : nil
             }
@@ -1120,6 +1133,7 @@ final class Engine {
     func layoutDocument(_ root: Box) {
         hasScrollContainers = false
         layout(root, width: viewport.width, height: viewport.height)
+        columnMinimums.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         if hasScrollContainers { root.resolveOverflow(offsets: scrollOffsets) }
