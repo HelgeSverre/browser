@@ -14,6 +14,7 @@ final class WorkerModuleLoader {
     private let schedule: @Sendable (Reply?) -> Void
     private var pending: [(ModuleMap.Graph, JSHostPromise)] = []
     private var active: Task<Void, Never>?
+    private var mutedScripts: Set<String> = []
 
     init(
         context: JSContext,
@@ -38,8 +39,20 @@ final class WorkerModuleLoader {
 
     deinit { active?.cancel() }
 
-    func execute() throws -> JSValue {
-        try script.execute(in: map)
+    func execute(report: @escaping (JSValue) -> Void) throws -> JSValue {
+        try script.execute(
+            in: map,
+            mute: { [weak self] in self?.mutedScripts.insert($0) },
+            report: report
+        )
+    }
+
+    func errorSource(_ position: JSSourcePosition?) -> String? {
+        guard let address = position?.address else {
+            return mutedScripts.isEmpty ? script.base.absoluteString : nil
+        }
+        guard !mutedScripts.contains(address) else { return nil }
+        return address == script.identity ? script.base.absoluteString : address
     }
 
     /// Each network reply resumes the walk as a new task. A cache hit also

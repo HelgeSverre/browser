@@ -53,18 +53,34 @@ actor Content {
         self.session = session
     }
 
-    func navigate(to url: URL, action: NavigationAction = .direct, viewport: LayoutViewport? = nil)
-        async throws
-        -> (url: URL, title: String)
-    {
-        if action != .userReload, action != .scriptReload, let page,
+    func navigate(
+        to url: URL,
+        action: NavigationAction = .direct,
+        viewport: LayoutViewport? = nil,
+        history committed: NavigationHistory? = nil,
+        replacing entry: NavigationHistory.Entry? = nil
+    ) async throws -> (url: URL, title: String, history: NavigationHistory) {
+        try Task.checkCancellation()
+        let history = committed ?? page?.history ?? NavigationHistory()
+        let reload = action == .userReload || action == .scriptReload
+        let target = entry ?? (reload ? history.current : nil)
+        let traversing = target != nil && target != history.current
+        if let target, !history.contains(target) { throw CancellationError() }
+        if traversing, let target, let page, history.current == page.history.current,
+            page.traverse(to: target)
+        {
+            textSelection.endDrag()
+            pendingFragment = target.url.fragment
+            return (page.url, page.title, page.history)
+        }
+        if !traversing, !reload, let page, history.current == page.history.current,
             page.url.fragment != nil || url.fragment != nil,
             page.url.hasSameDocumentURL(as: url)
         {
             textSelection.endDrag()
             pendingFragment = url.fragment
-            page.updateFragment(to: url)
-            return (url, page.title)
+            page.updateFragment(to: url, replace: target != nil)
+            return (url, page.title, page.history)
         }
         let source: NavigationSource =
             switch action {
@@ -73,7 +89,15 @@ actor Content {
             case .initiatedBy(let document): .initiatedBy(document)
             case .userReload: .userReload(page?.navigationContext ?? .sameSite)
             }
-        let loaded = try await Page.load(url, source: source, session: session, viewport: viewport)
+        let loaded = try await Page.load(
+            url,
+            source: source,
+            session: session,
+            viewport: viewport,
+            history: history,
+            replacing: target,
+            restoring: traversing || reload
+        )
         try Task.checkCancellation()
         page?.close()
         page = loaded
@@ -81,7 +105,7 @@ actor Content {
         paintedLayout = nil
         textSelection = ViewportSelection()
         pendingFragment = loaded.url.fragment
-        return (loaded.url, loaded.title)
+        return (loaded.url, loaded.title, loaded.history)
     }
 
     func close() {
@@ -125,6 +149,10 @@ actor Content {
         else { return nil }
         try Task.checkCancellation()
         update.needsLayout = update.applyLayout(to: &layout)
+        if let fragment = update.scrollToFragment {
+            pendingFragment = fragment
+            update.needsLayout = true
+        }
         if let selectionChange {
             textSelection.apply(selectionChange, canceled: update.canceled)
             // The viewport invalidates the rendered frame for style and selection changes.
