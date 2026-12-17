@@ -1,10 +1,15 @@
 import JavaScript
 
-final class StreamWriter {
+final class StreamWriter: JSReferenceHolder {
     var closed: JSHostPromise
     var ready: JSHostPromise
     private var blocked = true
     private var closedSettled = false
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(closed)
+        graph.visit(ready)
+    }
 
     init(stream: ScriptStream) throws {
         guard stream.writer == nil else { throw JSError.type("Writable stream is locked") }
@@ -122,10 +127,11 @@ extension ScriptStream {
             } else {
                 try processWrite()
             }
-        } else if let closeRequest {
+        } else if closeRequest != nil {
             writing = true
             try writable.clear(in: self)
             try observe(finish(.close)) { stream, result in
+                guard let closeRequest = stream.closeRequest else { return }
                 stream.writing = false
                 stream.closeRequest = nil
                 let abort = stream.abortRequest
@@ -208,12 +214,8 @@ extension ScriptStream {
                 try rejectClose(error)
                 return
             }
-            try observe(finish(.abort(reason))) { stream, result in
-                switch result {
-                case .success: try stream.context.resolve(abortRequest.promise, with: .undefined)
-                case .failure(let reason): try stream.context.reject(abortRequest.promise, because: reason)
-                }
-                try stream.rejectClose(error)
+            try forward(finish(.abort(reason)), to: abortRequest.promise) { stream in
+                if let error = stream.writeError { try stream.rejectClose(error) }
             }
         } else {
             if kind == .writable { clear() }
@@ -254,7 +256,10 @@ extension ScriptStream {
             name = kind == .transform ? "flush" : "close"
             arguments = kind == .transform ? [.object(try controller)] : []
         }
+        finishOperation = operation
         try run(name, arguments) { stream, outcome in
+            guard let promise = stream.finishPromise, let operation = stream.finishOperation else { return }
+            stream.finishOperation = nil
             do {
                 _ = try outcome.get()
                 if stream.kind == .transform {

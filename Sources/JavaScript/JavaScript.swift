@@ -138,6 +138,38 @@ package struct JSHostPromise {
     package var value: JSValue { .object(capability.promise) }
 }
 
+extension JSReferenceGraph {
+    package mutating func visit(_ promise: JSHostPromise?) {
+        visit(record: promise?.capability)
+    }
+}
+
+/// Keep a thrown script value outside the potentially shared Swift error box.
+/// Each stored copy then contributes exactly one reference to the graph.
+package enum JSStoredError {
+    case thrown(JSValue)
+    case native(any Error)
+
+    package init(_ error: any Error) {
+        if let thrown = error as? JSThrow {
+            self = .thrown(thrown.value)
+        } else {
+            self = .native(error)
+        }
+    }
+
+    package var error: any Error {
+        switch self {
+        case .thrown(let value): JSThrow(value: value)
+        case .native(let error): error
+        }
+    }
+
+    package func visitReferences(_ graph: inout JSReferenceGraph) {
+        if case .thrown(let value) = self { graph.visit(value) }
+    }
+}
+
 /// A small, independent ECMAScript interpreter.
 ///
 /// This type contains no DOM implementation. Browser-facing code installs a
@@ -440,13 +472,19 @@ public final class JSContext {
     /// Adopt a value or thenable using this realm's intrinsics. The reaction runs as a Promise job.
     /// Forward failures with `reject(_:because:)` to retain the original JavaScript rejection value.
     /// Errors thrown by the reaction itself are reported at the microtask checkpoint.
+    /// Hold script state in `captures` and refer to it weakly from the closure so the cycle
+    /// pass can see the full chain from either handler, including after it becomes a queued job.
     package func observePromise(
         _ value: JSValue,
+        retaining captures: (any JSReferenceHolder)? = nil,
         _ reaction: @escaping (Result<JSValue, any Error>) throws -> Void
     ) throws {
         try perform {
             if case .object(let object) = value, let realm = object.realm, realm !== interpreter.realm {
                 throw JSError.type("promise input belongs to a different context")
+            }
+            if let owner = captures as? JSObject, owner.realm !== interpreter.realm {
+                throw JSError.type("promise observer belongs to a different context")
             }
             try interpreter.withActivation {
                 let promise = try interpreter.promiseResolve(interpreter.realm.adopt(value))
@@ -458,6 +496,8 @@ public final class JSContext {
                     try reaction(.failure(JSThrow(value: arguments.at(0))))
                     return .undefined
                 }
+                fulfilled.captures = captures
+                rejected.captures = captures
                 try interpreter.performPromiseThen(
                     promise,
                     onFulfilled: .object(fulfilled),

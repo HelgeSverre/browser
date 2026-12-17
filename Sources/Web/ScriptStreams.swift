@@ -2,7 +2,7 @@ import JavaScript
 
 /// The controller owns the native state. Endpoints and locks keep it alive via
 /// private slots so references from callbacks back to wrappers are traceable.
-final class ScriptStream {
+final class ScriptStream: JSReferenceHolder {
     enum Kind {
         case readable, writable, transform
 
@@ -43,7 +43,11 @@ final class ScriptStream {
     var readSize = 0.0
     var readClosing = false
     var readClosed = false
-    var readError: (any Error)?
+    private var readFailure: JSStoredError?
+    var readError: (any Error)? {
+        get { readFailure?.error }
+        set { readFailure = newValue.map(JSStoredError.init) }
+    }
     var pulling = false
     var pullAgain = false
     var readStarted = false
@@ -56,12 +60,36 @@ final class ScriptStream {
     // A nil reason denotes an abort requested after erroring had begun.
     var abortRequest: (promise: JSHostPromise, reason: JSValue?)?
     var writeClosed = false
-    var writeError: (any Error)?
+    private var writeFailure: JSStoredError?
+    var writeError: (any Error)? {
+        get { writeFailure?.error }
+        set { writeFailure = newValue.map(JSStoredError.init) }
+    }
     var writing = false
     var waitingForRead = false
     var backpressure = true
     var writeStarted = false
     var finishPromise: JSHostPromise?
+    var finishOperation: Finish?
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        reads.claimStorage()
+        writes.claimStorage()
+        graph.visit(record: reader)
+        graph.visit(record: writer)
+        for request in reads { graph.visit(request) }
+        for request in writes { graph.visit(request.promise) }
+        graph.visit(closeRequest)
+        graph.visit(abortRequest?.promise)
+        graph.visit(abortRequest?.reason)
+        graph.visit(finishPromise)
+        switch finishOperation {
+        case .cancel(let reason), .abort(let reason): graph.visit(reason)
+        case .close, nil: break
+        }
+        readFailure?.visitReferences(&graph)
+        writeFailure?.visitReferences(&graph)
+    }
 
     init(_ kind: Kind, controller: JSObject, arguments: [JSValue], context: JSContext) throws {
         self.kind = kind
@@ -115,12 +143,7 @@ final class ScriptStream {
         let gate: JSHostPromise
         if kind == .transform {
             let shared = try context.makePromise()
-            try observe(start.value) { stream, outcome in
-                switch outcome {
-                case .success: try stream.context.resolve(shared, with: .undefined)
-                case .failure(let error): try stream.context.reject(shared, because: error)
-                }
-            }
+            try forward(start.value, to: shared)
             gate = shared
         } else {
             gate = start
@@ -173,8 +196,40 @@ final class ScriptStream {
 
     func observe(_ value: JSValue, then reaction: @escaping Reaction) throws {
         let object = try controller
-        try context.observePromise(value) { result in
-            if let stream = object.hostState as? ScriptStream { try reaction(stream, result) }
+        try context.observePromise(value, retaining: object) { [weak object] result in
+            if let stream = object?.hostState as? ScriptStream { try reaction(stream, result) }
+        }
+    }
+
+    /// A request no longer in a queue still lives until its reaction runs.
+    private final class Settlement: JSReferenceHolder {
+        let owner: JSObject
+        let request: JSHostPromise
+
+        init(_ owner: JSObject, _ request: JSHostPromise) {
+            self.owner = owner
+            self.request = request
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            graph.visit(.object(owner))
+            graph.visit(request)
+        }
+    }
+
+    func forward(
+        _ value: JSValue,
+        to request: JSHostPromise,
+        then reaction: ((ScriptStream) throws -> Void)? = nil
+    ) throws {
+        let state = try Settlement(controller, request)
+        try context.observePromise(value, retaining: state) { [weak state] result in
+            guard let state, let stream = state.owner.hostState as? ScriptStream else { return }
+            switch result {
+            case .success: try stream.context.resolve(state.request, with: .undefined)
+            case .failure(let error): try stream.context.reject(state.request, because: error)
+            }
+            try reaction?(stream)
         }
     }
 
