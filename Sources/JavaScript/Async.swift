@@ -98,11 +98,13 @@ final class JSAsyncExecution: JSReferenceHolder {
     }
 
     func start() throws {
-        run { [unowned self] in self.finish($0) }
+        runInScope { [unowned self] in self.finish($0) }
         if let failure = call?.failure { throw failure }
     }
 
-    func startGenerator(_ completion: @escaping (Result<JSCompletion, Error>) -> Void) { run(completion) }
+    func startGenerator(_ completion: @escaping (Result<JSCompletion, Error>) -> Void) {
+        runInScope(completion)
+    }
 
     private func finish(_ result: Result<JSCompletion, Error>) {
         guard let call, !call.completed else { return }
@@ -315,7 +317,12 @@ final class JSAsyncExecution: JSReferenceHolder {
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         let blockScope = interpreter.lexicalScope(block.declarations, in: parent)
-        run(block.statements, in: blockScope, completion: completion)
+        let blockFrame = nestedExecution(block.statements, in: blockScope)
+        if blockScope === parent {
+            blockFrame.run(completion)
+        } else {
+            blockFrame.runInScope(completion)
+        }
     }
 
     /// The discriminant stays live only while case tests can still inspect it.
@@ -625,6 +632,13 @@ final class JSAsyncExecution: JSReferenceHolder {
         body: JSStatement,
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
+        if binding.resource != nil {
+            do {
+                let inner = try binding.bind(item, using: interpreter, in: scope)
+                nestedExecution([body], in: inner).runInScope(completion)
+            } catch { completion(.failure(error)) }
+            return
+        }
         let iteration = nestedExecution([body], in: binding.makeScope(interpreter, in: scope))
         iteration.bind(binding.target, to: item, mode: binding.mode) { [unowned iteration] bound in
             switch bound {
@@ -787,21 +801,28 @@ final class JSAsyncExecution: JSReferenceHolder {
         }
         // The nested frame holds the loop scope while the initializer is suspended.
         let setup = nestedExecution(initializer.map { [$0] } ?? [], in: initialScope)
-        setup.run { [unowned self, unowned setup] result in
-            guard case .success(.normal) = result else {
-                completion(result)
-                return
+        // A resource in a classic for head lives across all iterations.
+        let ownsResources = initializer?.isResourceDeclaration == true
+        let copiedBindings = ownsResources ? [] : perIteration
+        setup.run { [unowned setup] result in
+            func finish(_ result: Result<JSCompletion, Error>) {
+                if ownsResources {
+                    setup.disposeResources(after: result, completion: completion)
+                } else {
+                    completion(result)
+                }
             }
+            guard case .success(.normal) = result else { return finish(result) }
             let firstScope =
-                perIteration.isEmpty ? setup.scope : self.interpreter.copyBindings(of: setup.scope)
-            self.executeForIteration(
+                copiedBindings.isEmpty ? setup.scope : setup.interpreter.copyBindings(of: setup.scope)
+            setup.executeForIteration(
                 test,
                 update: update,
                 body: body,
-                perIteration: perIteration,
+                perIteration: copiedBindings,
                 labels: labels,
                 scope: firstScope,
-                completion: completion
+                completion: finish
             )
         }
     }
@@ -940,6 +961,39 @@ final class JSAsyncExecution: JSReferenceHolder {
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         nestedExecution(statements, in: scope).run(completion)
+    }
+
+    /// A frame owning a lexical environment releases its resources on every exit.
+    /// Frames that merely evaluate part of a loop or reuse a parent's scope do not.
+    private func runInScope(_ completion: @escaping (Result<JSCompletion, Error>) -> Void) {
+        run { [unowned self] in self.disposeResources(after: $0, completion: completion) }
+    }
+
+    private func disposeResources(
+        after result: Result<JSCompletion, Error>,
+        completion: @escaping (Result<JSCompletion, Error>) -> Void
+    ) {
+        guard !scope.resources.isEmpty else { return completion(result) }
+        let depth = keep(Self.held(result))
+        unowned let frame = self
+        var disposal = JSResourceDisposal()
+        func resume(_ previous: Result<JSValue, Error>?) {
+            var resumed = previous
+            var pending = frame.completion(at: depth)
+            while let value = disposal.next(
+                in: frame.scope,
+                using: frame.interpreter,
+                pending: &pending,
+                resumed: resumed
+            ) {
+                frame.place(Self.held(pending), at: depth)
+                resumed = immediate({ frame.awaitValue(value, completion: $0) }, afterSuspension: resume)
+                if resumed == nil { return }
+            }
+            frame.release(from: depth)
+            completion(pending)
+        }
+        resume(nil)
     }
 
     private func run(_ completion: @escaping (Result<JSCompletion, Error>) -> Void) {
@@ -1805,10 +1859,11 @@ final class JSAsyncExecution: JSReferenceHolder {
         switch statement {
         case .located(_, let body): return containsAwait(body)
         case .expression(let expression), .return(let expression?): return containsAwait(expression)
-        case .variable(_, let declarations):
-            return declarations.contains {
-                $0.initializer.map(containsAwait) == true || $0.pattern.map(containsAwait) == true
-            }
+        case .variable(let kind, let declarations):
+            return kind == .awaitUsing
+                || declarations.contains {
+                    $0.initializer.map(containsAwait) == true || $0.pattern.map(containsAwait) == true
+                }
         case .throw(let expression): return containsAwait(expression)
         case .block(let block): return block.statements.contains(where: containsAwait)
         case .if(let test, let yes, let no):
@@ -1818,8 +1873,9 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .for(let initializer, let test, let update, let body, _):
             return initializer.map(containsAwait) == true || test.map(containsAwait) == true
                 || update.map(containsAwait) == true || containsAwait(body)
-        case .forIn(_, let target, let object, let body, let iteration):
-            return iteration == .awaitOf || containsAwait(object) || containsAwait(target)
+        case .forIn(let kind, let target, let object, let body, let iteration):
+            return kind == .awaitUsing || iteration == .awaitOf || containsAwait(object)
+                || containsAwait(target)
                 || containsAwait(body)
         case .try(let block, let parameter, let handler, let finalizer):
             return block.statements.contains(where: containsAwait) || parameter.map(containsAwait) == true

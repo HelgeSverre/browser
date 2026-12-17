@@ -39,6 +39,8 @@ extension Array where Element == JSValue {
 struct JSWellKnownSymbols {
     let iterator = JSSymbol("Symbol.iterator")
     let asyncIterator = JSSymbol("Symbol.asyncIterator")
+    let dispose = JSSymbol("Symbol.dispose")
+    let asyncDispose = JSSymbol("Symbol.asyncDispose")
     let hasInstance = JSSymbol("Symbol.hasInstance")
     let toPrimitive = JSSymbol("Symbol.toPrimitive")
     let toStringTag = JSSymbol("Symbol.toStringTag")
@@ -1425,10 +1427,8 @@ final class JSInterpreter {
             let iterator = try makeGenerator(node, function: function, scope: environments.body)
             return (.object(iterator), environments.function)
         }
-        for statement in node.body {
-            if case .returned(let value) = try execute(statement, in: environments.body) {
-                return (value, environments.function)
-            }
+        if case .returned(let value) = try executeList(node.body, in: environments.body) {
+            return (value, environments.function)
         }
         return (.undefined, environments.function)
     }

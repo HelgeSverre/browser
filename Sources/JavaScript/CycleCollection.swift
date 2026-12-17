@@ -229,6 +229,11 @@ extension JSObject: JSReferenceHolder {
 extension JSScope: JSReferenceHolder {
     func visitReferences(_ graph: inout JSReferenceGraph) {
         bindings.claimStorage()
+        resources.claimStorage()
+        for resource in resources {
+            graph.visit(resource.value)
+            graph.visit(resource.method)
+        }
         graph.visit(parent)
         graph.visit(object)
         graph.visit(thisValue)

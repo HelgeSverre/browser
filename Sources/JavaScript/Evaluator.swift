@@ -96,12 +96,14 @@ enum JSIterationSource {
 struct JSIterationBinding {
     let target: JSPattern
     let mode: JSBindingMode
+    let resource: JSVariableKind?
     private let names: [String]
 
     init(_ kind: JSVariableKind?, _ target: JSPattern) {
         self.target = target
         mode = JSBindingMode(kind)
-        names = kind == .let || kind == .const ? target.boundNames : []
+        resource = kind?.isResource == true ? kind : nil
+        names = kind == .let || kind?.isConstant == true ? target.boundNames : []
     }
 
     func makeScope(_ interpreter: JSInterpreter, in parent: JSScope) -> JSScope {
@@ -115,6 +117,7 @@ struct JSIterationBinding {
 
     func bind(_ item: JSValue, using interpreter: JSInterpreter, in parent: JSScope) throws -> JSScope {
         let scope = makeScope(interpreter, in: parent)
+        if let resource { try interpreter.addDisposableResource(item, kind: resource, in: scope) }
         try interpreter.bind(target, to: item, mode: mode, in: scope)
         return scope
     }
@@ -124,6 +127,11 @@ extension JSInterpreter {
     // MARK: Statements
 
     func executeList(_ statements: [JSStatement], in scope: JSScope) throws -> JSCompletion {
+        let result = Result { try executeStatements(statements, in: scope) }
+        return try disposeResources(in: scope, after: result)
+    }
+
+    private func executeStatements(_ statements: [JSStatement], in scope: JSScope) throws -> JSCompletion {
         var value: JSValue?
         for statement in statements {
             switch try execute(statement, in: scope) {
@@ -305,7 +313,8 @@ extension JSInterpreter {
     }
 
     private func executeBlock(_ block: JSBlockNode, in scope: JSScope) throws -> JSCompletion {
-        try executeList(block.statements, in: blockScope(block, parent: scope))
+        if block.declarations.isEmpty { return try executeStatements(block.statements, in: scope) }
+        return try executeList(block.statements, in: blockScope(block, parent: scope))
     }
 
     func lexicalScope(_ declarations: JSDeclarations, in scope: JSScope) -> JSScope {
@@ -350,8 +359,10 @@ extension JSInterpreter {
             let holder = try lookup(declarator.name, in: scope)
             try writeBinding(declarator.name, value(), in: holder)
         } else {
+            let initialValue = try value()
+            if kind.isResource { try addDisposableResource(initialValue, kind: kind, in: scope) }
             scope.bindings[declarator.name] = JSScope.Binding(
-                value: try value(),
+                value: initialValue,
                 mutable: kind == .let,
                 lexical: true
             )
@@ -377,6 +388,13 @@ extension JSInterpreter {
         if !perIteration.isEmpty {
             loopScope = makeScope(parent: scope)
             instantiate(JSDeclarations(lexicals: perIteration), in: loopScope)
+        }
+        if let initializer, initializer.isResourceDeclaration {
+            let result = Result {
+                _ = try execute(initializer, in: loopScope)
+                return try executeFor(nil, test, update, body, [], in: loopScope, labels: labels)
+            }
+            return try disposeResources(in: loopScope, after: result)
         }
         if let initializer { _ = try execute(initializer, in: loopScope) }
         // Each iteration gets a fresh copy of the loop's lexical bindings for closures to capture.
@@ -406,7 +424,9 @@ extension JSInterpreter {
         var value: JSValue = .undefined
 
         func iteration(_ item: JSValue) throws -> JSCompletion {
-            try execute(body, in: binding.bind(item, using: self, in: scope))
+            let inner = try binding.bind(item, using: self, in: scope)
+            guard binding.resource != nil else { return try execute(body, in: inner) }
+            return try disposeResources(in: inner, after: Result { try execute(body, in: inner) })
         }
 
         let source = try JSIterationSource(subject, isOf: isOf, using: self)
@@ -498,7 +518,7 @@ extension JSInterpreter {
         guard let start = search.start else { return .normal(.undefined) }
         var value: JSValue = .undefined
         for clause in cases[start...] {
-            switch try executeList(clause.body, in: inner) {
+            switch try executeStatements(clause.body, in: inner) {
             case .normal(let result): value = result ?? value
             case .breakTo(let label, let result):
                 return label == nil ? .normal(result ?? value) : .breakTo(label, result ?? value)
