@@ -5,10 +5,10 @@ import Interface
 /// empty compact toolbar gives the title bar its height and keeps the lights centred in it.
 @MainActor
 final class ChromeWindow: NSWindow {
-    /// Receives right clicks and control-clicks inside its bounds, and with them presses of the other
-    /// buttons and scrolling. The toolbar view over the title bar swallows right clicks before any
-    /// content view is asked, so none of these is left to it.
-    weak var tabStripEventTarget: NSView?
+    /// The view in the title bar that receives the pointer events inside its bounds that are not plain
+    /// left clicks: right clicks, control-clicks, presses of the other buttons and scrolling. The
+    /// toolbar view over the title bar swallows them before any content view is asked.
+    weak var titleBarPointerTarget: NSView?
     private var windowedStripHeight: CGFloat = 0
 
     /// Field editor commands collapse Return and Shift-Return into the same selector.
@@ -24,7 +24,7 @@ final class ChromeWindow: NSWindow {
             return
         }
         if [.rightMouseDown, .otherMouseDown, .scrollWheel].contains(event.type) || event.isControlClick,
-            let target = tabStripEventTarget,
+            let target = titleBarPointerTarget,
             !target.isHiddenOrHasHiddenAncestor,
             target.bounds.contains(target.convert(event.locationInWindow, from: nil))
         {

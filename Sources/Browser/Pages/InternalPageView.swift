@@ -2,8 +2,7 @@ import AppKit
 import Interface
 import Profile
 
-/// Makes the view a tab shows for an internal page. Each page's own view replaces its placeholder
-/// here, in one line.
+/// Makes the view a tab shows for an internal page.
 @MainActor
 enum InternalPageView {
     /// - Parameters:

@@ -139,7 +139,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         configureTabReordering()
         configureTabSearch()
         configureTabCommands()
-        window.tabStripEventTarget = tabStrip
+        window.titleBarPointerTarget = tabStrip
         let root = ThemeBridge.installRoot(in: window, accent: profile.settings.value.accent)
         let chrome = ChromeView(
             strip: tabStrip,
