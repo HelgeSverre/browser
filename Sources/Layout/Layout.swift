@@ -25,6 +25,7 @@ public struct LayoutResult {
     package var overridesNativeFocus = Set<ObjectIdentifier>()
     var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     package var hitRegions: [HitRegion] = []
+    package var listBoxes: [ListBoxSnapshot] = []
     /// Ancestor clipping in viewport coordinates, before applying the observer root.
     /// An absent entry has no clip. A null entry has no intersection.
     package var ancestorClips: [ObjectIdentifier: CGRect] = [:]
@@ -755,6 +756,7 @@ final class Engine {
         }
         box.hasViewportTypography = responsiveFont
         if node.tag == "select" {
+            if node.isListBox { box.children = buildRows(in: box) }
             let control = SelectControl(box, engine: self)
             box.select = control
             if !control.label.isEmpty {
@@ -826,7 +828,7 @@ final class Engine {
         return box.display == "none" ? nil : box
     }
 
-    private func cascadedStyle(
+    func cascadedStyle(
         for node: Node,
         parent: Box?,
         pseudoElement: String? = nil
@@ -850,6 +852,10 @@ final class Engine {
             matched[id] = rules
         }
         var style = sheet.style(for: rules, inheriting: inherited)
+        if source.isListBox {
+            style["overflow-x"] = "hidden"
+            style["overflow-y"] = "auto"
+        }
         if ["td", "th"].contains(source.tag) {
             var ancestor = source.parent
             while let current = ancestor, current.tag != "table" { ancestor = current.parent }
@@ -865,7 +871,7 @@ final class Engine {
         return style
     }
 
-    private func resolvedFontSize(in original: [String: String], parent: Box?) -> [String: String] {
+    func resolvedFontSize(in original: [String: String], parent: Box?) -> [String: String] {
         var style = original
         if let size = style["font-size"],
             let pixels = CSSLength(
@@ -1159,6 +1165,8 @@ final class Engine {
             natural = size.height
         } else if box.usesTextControl {
             natural = box.textControlHeight
+        } else if box.select != nil, box.node.isListBox {
+            natural = box.layoutListBox(width: w)
         } else if box.isGrid {
             natural = grid(box, width: w, height: h)
         } else if box.isFlex {
@@ -1183,7 +1191,7 @@ final class Engine {
         for child in box.children where child.outOfFlow {
             position(child, in: box, size: CGSize(width: w, height: used))
         }
-        box.overflowExtent.height = max(0, natural - used)
+        box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, natural - used)
         if box.overflow.scrollable { hasScrollContainers = true }
     }
 

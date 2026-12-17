@@ -474,6 +474,53 @@ struct InlineTests {
         #expect(try !lastWordsShareLine("amber violet<br>cobalt", wrapping: "pretty"))
     }
 
+    @Test func listBoxesReserveRowsAndPaintVisibleGroupAndOptionLabels() throws {
+        let document = HTMLParser.parse(
+            """
+            <select multiple><option hidden>Omitted<optgroup label=Group disabled><option>A</optgroup>
+            <option style='display:none'>Omitted<option label=B selected>C</select>
+            <select size=2><option>One<option>Two<option>Three</select>
+            """
+        )
+        let layout = LayoutEngine(
+            document,
+            css: "option:checked {color:red}",
+            viewport: CGSize(width: 360, height: 160),
+            images: [:],
+            fonts: [:]
+        )
+        let result = layout.paint(scroll: 0)
+        let selects = document.descendants.filter { $0.tag == "select" }
+        let labels = result.displayList.commands.compactMap { command -> String? in
+            guard case .text(let text, _, _, _, _) = command else { return nil }
+            return text
+        }
+        #expect(labels.prefix(5) == ["Group", "A", "B", "One", "Two"])
+        let row = try #require(result.frames[ObjectIdentifier(selects[0].options[1])])
+        let multiple = try #require(result.frames[ObjectIdentifier(selects[0])])
+        let single = try #require(result.frames[ObjectIdentifier(selects[1])])
+        #expect(multiple.height - single.height == 2 * row.height)
+        #expect(row.minY > multiple.minY)
+        #expect(
+            result.displayList.commands.contains { command in
+                guard case .text("B", _, let color, _, _) = command else { return false }
+                return color == SIMD4(1, 0, 0, 1)
+            }
+        )
+        let first = ObjectIdentifier(selects[1].options[0])
+        let last = ObjectIdentifier(selects[1].options[2])
+        #expect(result.hitRegions.contains { $0.nodeID == first && $0.hasWheelTarget })
+        #expect(!result.hitRegions.contains { $0.nodeID == last })
+        let wheel = CGVector(dx: 0, dy: row.height * 2)
+        #expect(layout.scroll(at: first, by: wheel) == .zero)
+        let scrolled = layout.paint(scroll: 0)
+        #expect(
+            scrolled.hitRegions.contains { $0.nodeID == last && $0.focusID == ObjectIdentifier(selects[1]) }
+        )
+        #expect(!scrolled.hitRegions.contains { $0.nodeID == first })
+        #expect(layout.scroll(at: last, by: wheel) == wheel)
+    }
+
     @Test func selectPaintsLiveSelectionIncludingNoSelection() throws {
         let document = HTMLParser.parse(
             "<select><option selected>A</option><option label=B>C</option></select>"

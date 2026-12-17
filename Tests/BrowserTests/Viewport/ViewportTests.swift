@@ -799,6 +799,38 @@ struct ViewportTests {
         }
     }
 
+    @Test func listBoxExposesLiveSelectionAndRevealsKeyboardTarget() async throws {
+        let html = """
+            <select size=2 aria-label=Choices>
+              <option selected>A<option>B<option disabled>C<option>D
+            </select>
+            """
+        try await withSelectionPage(html) { view, window, _ in
+            let elements = view.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement }
+            let list = try #require(elements?.first { $0.accessibilityRole() == .list })
+            #expect(list.accessibilityLabel() == "Choices")
+            let rows = try #require(list.accessibilityChildren() as? [NSAccessibilityElement])
+            #expect(rows.map { $0.accessibilityLabel() } == ["A", "B", "C", "D"])
+            #expect(!rows[2].isAccessibilityEnabled())
+            #expect(rows[0].isAccessibilitySelected())
+            let bounds = try #require(view.frameData?.focusTargets.first?.bounds)
+            let second = CGRect(x: bounds.midX, y: bounds.minY + bounds.height * 0.75, width: 1, height: 1)
+            view.mouseDown(with: try mouseEvent(.leftMouseDown, in: view, at: second))
+            view.mouseUp(with: try mouseEvent(.leftMouseUp, in: view, at: second))
+            await view.pageTasks?.value
+            await view.drawing?.value
+            #expect(list.accessibilityValue() as? String == "B")
+            view.keyDown(with: try keyEvent("", code: kVK_End, in: window))
+            await view.pageTasks?.value
+            await view.drawing?.value
+            let selected = try #require(list.accessibilitySelectedChildren() as? [NSAccessibilityElement])
+            #expect(selected.map { $0.accessibilityLabel() } == ["D"])
+            #expect(rows[3].isAccessibilitySelected())
+            #expect(bounds.height >= rows[3].accessibilityFrameInParentSpace().maxY)
+            #expect(view.frameData?.request.scroll == 0)
+        }
+    }
+
     @Test func selectMenuRoutesChoicesToAZoomedFrameAndDismissesWithoutChanging() async throws {
         let html = """
             <style>body{margin:0}iframe{margin-left:12px;width:130px;height:46px;border:0}</style>
