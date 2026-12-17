@@ -76,14 +76,21 @@ enum MenuCommands {
         return command.isEnabled?(window) ?? true
     }
 
-    /// The window's own commands as one menu, for the toolbar's menu button.
+    /// The window's own commands as one menu, for the toolbar's menu button. A rule stands only
+    /// between two commands: one that would open or close the menu, or follow another, is left out.
     static func actionsMenu(in window: BrowserWindow) -> NSMenu {
         let menu = NSMenu()
+        func addSeparator() {
+            if let last = menu.items.last, !last.isSeparatorItem { menu.addItem(.separator()) }
+        }
+        defer {
+            if let last = menu.items.last, last.isSeparatorItem { menu.removeItem(last) }
+        }
         for group in [MenuCommand.Menu.file, .view, .go, .history, .tab, .window] {
-            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            addSeparator()
             for command in shared where command.menu == group && !command.isHiddenAlternate {
                 guard let action = command.action else {
-                    menu.addItem(.separator())
+                    addSeparator()
                     continue
                 }
                 // The keys are shown beside the title. Only the menu bar's items answer to them.
@@ -92,7 +99,7 @@ enum MenuCommands {
                 item.tag = command.tag
             }
         }
-        menu.addItem(.separator())
+        addSeparator()
         window.addZoomMenu(to: menu)
         return menu
     }

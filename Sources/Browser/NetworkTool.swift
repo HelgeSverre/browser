@@ -434,7 +434,8 @@ final class NetworkDetailView: ThemedView {
             case .response: [type, size, truncated, format, body, note].filter { !$0.isHidden }
             case .timing: timing.parts
             }
-        return [close, tabs] + shown
+        // A label is met as its text, not as the view around it.
+        return NSAccessibility.unignoredChildren(from: [close, tabs] + shown)
     }
 }
 
@@ -700,8 +701,14 @@ final class NetworkToolView: ThemedView {
 
     override func accessibilityChildren() -> [Any]? {
         let bar: [NSView] = [filter, kinds, preserve, skipCache]
-        if isEmpty { return bar + [emptyHeading, emptyText, reloadPage] }
-        return bar + [table, totals] + (detail.isHidden ? [] : [detail])
+        let rest: [NSView] =
+            if isEmpty {
+                [emptyHeading, emptyText, reloadPage]
+            } else {
+                [table, totals] + (detail.isHidden ? [] : [detail])
+            }
+        // The filter is met as its field and a label as its text, not as the views around them.
+        return NSAccessibility.unignoredChildren(from: bar + rest)
     }
 }
 

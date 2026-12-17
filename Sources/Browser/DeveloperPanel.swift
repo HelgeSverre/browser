@@ -330,8 +330,10 @@ final class DeveloperPanelView: NSView {
     override func accessibilityLabel() -> String? { "Developer panel" }
     override func isAccessibilityEnabled() -> Bool { true }
 
+    // A part that is not an element itself, such as a field's frame, gives way to what it holds.
     override func accessibilityChildren() -> [Any]? {
-        [tools, clear, dockToggle, close] + (tool == .console ? console.parts : [network]) + [resizer]
+        let shown: [NSView] = tool == .console ? console.parts : [network]
+        return NSAccessibility.unignoredChildren(from: [tools, clear, dockToggle, close] + shown + [resizer])
     }
 }
 

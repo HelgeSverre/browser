@@ -52,7 +52,9 @@ final class FindBar: NSView {
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
     override func accessibilityLabel() -> String? { "Find in page" }
     override func isAccessibilityEnabled() -> Bool { true }
-    override func accessibilityChildren() -> [Any]? { [field.editor, count, previous, next, close] }
+    override func accessibilityChildren() -> [Any]? {
+        NSAccessibility.unignoredChildren(from: [field.editor, count, previous, next, close])
+    }
 
     func dismiss() {
         viewport?.onSearchResults = nil

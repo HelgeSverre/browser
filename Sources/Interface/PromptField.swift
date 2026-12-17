@@ -393,6 +393,7 @@ public final class PromptField: KitView, NSTextFieldDelegate {
         completions = Array(names.prefix(PromptFieldStyle.maximumCompletions))
         highlightedCompletion = 0
         let owner = automationIdentifier
+        completionPanel.automationIdentifier = owner.map { "\($0).completions.panel" }
         completionList.automationIdentifier = owner.map { "\($0).completions" }
         completionList.items = completions.enumerated().map { index, name in
             .row(ListRow(id: index, title: name, identifier: owner.map { "\($0).completion.\(index)" }))

@@ -153,6 +153,14 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
             guard let self else { return }
             KitMenu.popUpContextMenu(menu(for: id), named: .bookmark, with: event, for: bar)
         }
+        // Assistive technology waits for its answer, so the menu opens after the request has
+        // returned, as a tab's does.
+        bar.onShowMenu = { [weak self] id, point in
+            Task { [weak self] in
+                guard let self else { return }
+                KitMenu.popUp(menu(for: id), named: .bookmark, at: point, in: bar)
+            }
+        }
         bar.menuForRow = { [weak self] id in self?.menu(for: id) }
         bar.onOpenAll = { [weak self] folder in self?.openAll(in: folder) }
         panel.onOpen = { [weak self] url, inNewTab in self?.open(url, inNewTab: inNewTab) }
@@ -162,6 +170,12 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         panel.onContextMenu = { [weak self] id, event in
             guard let self else { return }
             KitMenu.popUpContextMenu(menu(for: id), named: .bookmark, with: event, for: panel)
+        }
+        panel.onShowMenu = { [weak self] id, point in
+            Task { [weak self] in
+                guard let self else { return }
+                KitMenu.popUp(menu(for: id), named: .bookmark, at: point, in: panel)
+            }
         }
         let star = window.address.star
         star.target = window
@@ -200,6 +214,8 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         star.isEnabled = url != nil
         star.isOn = isBookmarked
         star.label = isBookmarked ? "Edit Bookmark" : "Bookmark This Page"
+        // The tooltip names what a press does now.
+        star.help = star.label
     }
 
     func bookmarkPage() {

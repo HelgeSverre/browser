@@ -1,0 +1,13 @@
+#!/bin/sh
+# try <attempts> <burst steps…>: repeat a burst of real input until it runs through. A burst stops
+# when someone else moves the pointer or takes the front; this waits and tries again.
+here="$(cd "$(dirname "$0")" && pwd)"
+n="$1"; shift
+i=0
+while [ "$i" -lt "$n" ]; do
+  out="$("$here/qa" burst "$@" 2>&1)"; code=$?
+  if [ $code -eq 0 ]; then printf '%s\n' "$out"; exit 0; fi
+  printf '%s\n' "$out" | tail -1 >&2
+  i=$((i + 1)); sleep 3
+done
+exit 1

@@ -334,10 +334,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSMenuItemValid
         profile.settings.update { $0.bookmarksPosition = next }
     }
 
-    /// Hide the bookmarks wherever they show, or show them again where they last were.
+    /// Hide the bookmarks wherever they show, or show them again where they last were. Hiding
+    /// this way is not a place the panel returns to: closing the panel afterwards still puts the
+    /// bookmarks where they were before it opened.
     @objc func toggleBookmarksBar(_ sender: Any?) {
         let next = bookmarksPosition == .hidden ? positionWhenShown : .hidden
+        let beforePanel = positionWithoutPanel
         profile.settings.update { $0.bookmarksPosition = next }
+        positionWithoutPanel = beforePanel
     }
 
     // MARK: - Tabs

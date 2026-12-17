@@ -13,12 +13,12 @@ final class ViewportScroller: NSScroller {
     init() {
         let width = Self.trackWidth
         super.init(frame: CGRect(x: 0, y: 0, width: width, height: width * 2))
-        setAccessibilityIdentifier("page-scrollbar")
-        setAccessibilityLabel("Page")
         autoresizingMask = [.minXMargin, .height]
         isHidden = true
         alphaValue = 0
         wantsLayer = true
+        setAccessibilityLabel("Vertical scroll bar")
+        setAccessibilityIdentifier("page-scroll-bar")
     }
 
     required init?(coder: NSCoder) { nil }

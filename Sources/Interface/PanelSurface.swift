@@ -50,7 +50,10 @@ public final class PanelSurface: KitView {
     public override func isAccessibilityElement() -> Bool { true }
     public override func accessibilityRole() -> NSAccessibility.Role? { .group }
     public override func accessibilityLabel() -> String? { label ?? content?.accessibilityLabel() }
-    public override func accessibilityChildren() -> [Any]? { content.map { [$0] } ?? [] }
+    // Content that is not an element itself gives way to the elements it holds.
+    public override func accessibilityChildren() -> [Any]? {
+        content.map { NSAccessibility.unignoredChildren(from: [$0]) } ?? []
+    }
 
     public override var intrinsicContentSize: NSSize { content?.fittingSize ?? .zero }
 

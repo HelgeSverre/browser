@@ -1,4 +1,6 @@
+import ConformanceSupport
 import Foundation
+import Synchronization
 import XCTest
 
 @testable import Networking
@@ -268,6 +270,58 @@ final class BrowserSessionTests: XCTestCase {
             source: .userReload(redirected.navigationContext)
         )
         XCTAssertEqual(String(decoding: reloaded.data, as: UTF8.self), "lax=1")
+    }
+
+    func testReloadRevalidatesAFreshDocumentAndUpdatesTheCachedCopy() async throws {
+        let server = Mutex((edited: false, validators: [String?]()))
+        let modified = "Wed, 01 Jan 2020 00:00:00 GMT"
+        try await withLoopbackServer { line, headers, _ in
+            if line.hasPrefix("GET /redirect ") {
+                return ("302 Found\r\nLocation: /document", "")
+            }
+            guard line.hasPrefix("GET /document ") else { return ("400 Bad Request", "") }
+            let validator = headers["if-modified-since"]
+            let edited = server.withLock {
+                $0.validators.append(validator)
+                return $0.edited
+            }
+            let date = edited ? "Fri, 01 Jan 2021 00:00:00 GMT" : modified
+            if validator == date {
+                return ("304 Not Modified\r\nLast-Modified: \(date)", nil)
+            }
+            return (
+                "200 OK\r\nLast-Modified: \(date)\r\nContent-Type: text/html", edited ? "edited" : "original"
+            )
+        } run: { base in
+            let url = base.appendingPathComponent("document")
+            let session = BrowserSession()
+            let original = try await session.navigate(to: url)
+            let cached = try await session.navigate(to: url)
+            XCTAssertEqual(original.data, Data("original".utf8))
+            XCTAssertEqual(cached.data, original.data)
+            XCTAssertEqual(server.withLock { $0.validators }, [nil])
+
+            let redirect = base.appendingPathComponent("redirect")
+            let validated = try await session.navigate(to: redirect, source: .scriptReload)
+            XCTAssertEqual(validated.url, url)
+            XCTAssertEqual(validated.data, original.data)
+            server.withLock { $0.edited = true }
+            let changed = try await session.navigate(to: url, source: .userReload(.sameSite))
+            XCTAssertEqual(changed.data, Data("edited".utf8))
+            let revisited = try await session.navigate(to: url)
+            XCTAssertEqual(revisited.data, changed.data)
+            XCTAssertEqual(server.withLock { $0.validators }, [nil, modified, modified])
+
+            let log = NetworkLog()
+            log.isRecording = true
+            log.disableCache = true
+            _ = try await session.navigate(
+                to: url,
+                source: .userReload(.sameSite),
+                inspector: NetworkLog.Source(log.navigate(), kind: .document)
+            )
+            XCTAssertEqual(server.withLock { $0.validators }, [nil, modified, modified, nil])
+        }
     }
 
     func testNavigationRedirectsRemainCrossSiteAfterASchemeChange() async throws {

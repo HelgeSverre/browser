@@ -1070,6 +1070,11 @@ struct ViewportTests {
         #expect(moved.rect.minY > previous.rect.minY + 170)
 
         let scroller = viewport.scroller
+        // Automation and assistive technology meet it by name, as every part of the window.
+        #expect(
+            seen(scroller)
+                == Seen(identifier: "page-scroll-bar", role: .scrollBar, label: "Vertical scroll bar")
+        )
         let edge = CGPoint(x: 328, y: 70)
         #expect(scroller.alphaValue == 0)
         #expect(viewport.hitTest(edge) === viewport)

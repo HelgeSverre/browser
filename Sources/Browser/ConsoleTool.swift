@@ -164,7 +164,7 @@ final class ConsoleToolView: NSView {
 
     /// A value on one line, coloured by what it is. An accessor is shown as `(…)` and a proxy by
     /// that word: neither is ever asked for more. With `properties`, an array or an object is
-    /// followed by the first few of them.
+    /// followed by the first few of them, an array without its length.
     static func runs(_ preview: ConsoleMessage.Preview, properties: Bool = true) -> [LogRun] {
         let text = shown(preview.text)
         switch preview.kind {
@@ -181,23 +181,16 @@ final class ConsoleToolView: NSView {
             guard text.hasPrefix("ƒ ") else { return [LogRun(text)] }
             return [LogRun("ƒ ", .keyword), LogRun(String(text.dropFirst(2)))]
         case .array, .object:
-            guard properties, !preview.properties.isEmpty else { return [LogRun(text)] }
-            if preview.kind == .array {
-                return [LogRun(text + " [")] + arrayItems(preview.properties) + [LogRun("]")]
-            }
-            var runs = [LogRun(text + " {")]
-            for (index, property) in preview.properties.enumerated() {
-                if index > 0 { runs.append(LogRun(", ")) }
-                runs += [LogRun(shown(property.name), .secondary), LogRun(": ")]
-                runs += Self.runs(property.value, properties: false)
-            }
-            return runs + [LogRun("}")]
+            guard properties else { return [LogRun(text)] }
+            let array = preview.kind == .array
+            let items = propertyRuns(preview.properties, array: array)
+            guard !items.isEmpty else { return [LogRun(text)] }
+            return [LogRun(text + (array ? " [" : " {"))] + items + [LogRun(array ? "]" : "}")]
         }
     }
 
-    /// Own properties include length and named fields after the ordered indices.
-    /// Represent even a very large gap with a single run.
-    private static func arrayItems(_ properties: [ConsoleMessage.Property]) -> [LogRun] {
+    /// Array indices precede length and named fields. Represent even a large gap with one run.
+    private static func propertyRuns(_ properties: [ConsoleMessage.Property], array: Bool) -> [LogRun] {
         var runs: [LogRun] = []
         var next: UInt32 = 0
         func append(_ item: [LogRun]) {
@@ -210,16 +203,18 @@ final class ConsoleToolView: NSView {
             append([LogRun(missing == 1 ? "empty" : "empty × \(missing)", .tertiary)])
         }
         for property in properties {
-            if property.name == "length" {
+            if array, property.name == "length" {
                 if let length = UInt32(property.value.text) { gap(to: length) }
-                break
-            }
-            guard let index = UInt32(property.name), index < .max, String(index) == property.name else {
                 continue
             }
-            gap(to: index)
-            append(Self.runs(property.value, properties: false))
-            next = index + 1
+            let value = Self.runs(property.value, properties: false)
+            if array, let index = UInt32(property.name), index < .max, String(index) == property.name {
+                gap(to: index)
+                append(value)
+                next = index + 1
+            } else {
+                append([LogRun(shown(property.name), .secondary), LogRun(": ")] + value)
+            }
         }
         return runs
     }

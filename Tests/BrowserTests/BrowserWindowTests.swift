@@ -477,10 +477,12 @@ struct Seen: Equatable, CustomStringConvertible {
 }
 
 extension ViewportTests {
-    /// The elements assistive technology meets directly below `element`, in its order.
+    /// The elements assistive technology meets directly below `element`, in its order. The system
+    /// serves the children an element lists as they are: a view listed there is met even when it is
+    /// not an accessibility element, as a part without a role or a name.
     func children(of element: NSObject) -> [NSObject] {
         let all = (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []
-        return NSAccessibility.unignoredChildren(from: all).compactMap { $0 as? NSObject }
+        return all.compactMap { $0 as? NSObject }
     }
 
     /// Every element below `element`, depth first, as automation walks the tree.
