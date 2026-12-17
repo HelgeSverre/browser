@@ -9,16 +9,9 @@ import Workspace
 /// Moving bookmarks between folders from their menus, and control-clicks that open the same menus as
 /// right clicks, in the same series as the other AppKit cases.
 extension ViewportTests {
-    /// The bookmarks of a test, by title.
-    private struct Folders {
-        let ids: [String: BookmarkID]
-
-        subscript(title: String) -> BookmarkID { ids[title]! }
-    }
-
     /// A bar of a link, a folder holding a link and a folder of one link, and another link; the other
     /// root holds a folder of one link.
-    private func windowWithFolders(in browser: Browser) throws -> (window: BrowserWindow, ids: Folders) {
+    private func windowWithFolders(in browser: Browser) throws -> (window: BrowserWindow, ids: BookmarkIDs) {
         var ids: [String: BookmarkID] = [:]
         try browser.profile.bookmarks.update { tree in
             func add(_ node: Bookmark, to parent: BookmarkID) throws {
@@ -41,11 +34,7 @@ extension ViewportTests {
             try add(try link("Delta"), to: try #require(ids["Archive"]))
         }
         let window = try #require(browser.openTab().host as? BrowserWindow)
-        return (window, Folders(ids: ids))
-    }
-
-    private func titles(in folder: BookmarkID, of browser: Browser) -> [String] {
-        browser.profile.bookmarks.value.children(of: folder).map(\.title)
+        return (window, BookmarkIDs(ids: ids))
     }
 
     /// The "Move to" submenu of a bookmark's menu.

@@ -56,3 +56,54 @@ struct Landing: Sendable, CustomTestStringConvertible {
         }
     }
 }
+
+/// The bookmarks a test made, by title.
+struct BookmarkIDs {
+    let ids: [String: BookmarkID]
+
+    subscript(title: String) -> BookmarkID { ids[title]! }
+}
+
+/// Bookmarks in a window.
+extension ViewportTests {
+    /// A bookmark of a test page.
+    func link(_ title: String, _ path: String) throws -> Bookmark {
+        Bookmark(title: title, url: try #require(URL(string: "https://example.test\(path)")))
+    }
+
+    /// A window whose bar holds two links and then a folder with two links and a folder of one, with
+    /// the bookmarks at `position` when one is given.
+    func windowWithBookmarks(
+        in browser: Browser,
+        position: Settings.BookmarksPosition? = nil
+    ) throws -> (window: BrowserWindow, tab: BrowserTab, ids: BookmarkIDs) {
+        var ids: [String: BookmarkID] = [:]
+        try browser.profile.bookmarks.update { tree in
+            func add(_ node: Bookmark, to parent: BookmarkID) throws {
+                ids[node.title] = node.id
+                try tree.add(node, to: parent, at: nil)
+            }
+            try add(link("Alpha", "/start"), to: tree.bar)
+            try add(link("Beta", "/control"), to: tree.bar)
+            try add(Bookmark(folder: "Reading"), to: tree.bar)
+            let reading = try #require(ids["Reading"])
+            try add(link("Gamma", "/next"), to: reading)
+            try add(link("Delta", "/links"), to: reading)
+            try add(Bookmark(folder: "Work"), to: reading)
+            try add(link("Epsilon", "/actions"), to: try #require(ids["Work"]))
+        }
+        if let position { browser.profile.settings.update { $0.bookmarksPosition = position } }
+        let tab = browser.openTab()
+        let window = try #require(tab.host as? BrowserWindow)
+        return (window, tab, BookmarkIDs(ids: ids))
+    }
+
+    /// The titles in a folder of the browser's bookmarks.
+    func titles(in folder: BookmarkID, of browser: Browser) -> [String] {
+        browser.profile.bookmarks.value.children(of: folder).map(\.title)
+    }
+
+    func barTitles(of browser: Browser) -> [String] {
+        titles(in: browser.profile.bookmarks.value.bar, of: browser)
+    }
+}

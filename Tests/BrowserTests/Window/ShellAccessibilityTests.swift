@@ -84,9 +84,6 @@ extension ViewportTests {
     /// the other root, an empty folder among them; a favorite.
     private func populatedWindow(in browser: Browser) async throws -> BrowserWindow {
         try browser.profile.bookmarks.update { tree in
-            func link(_ title: String, _ path: String) throws -> Bookmark {
-                Bookmark(title: title, url: try #require(URL(string: "https://example.test\(path)")))
-            }
             try tree.add(try link("Alpha", "/start"), to: tree.bar, at: nil)
             let reading = Bookmark(folder: "Reading")
             try tree.add(reading, to: tree.bar, at: nil)

@@ -178,53 +178,8 @@ struct BookmarkTreeDropTests {
     }
 }
 
-/// The bookmarks a test made, by title.
-private struct Made {
-    var ids: [String: BookmarkID] = [:]
-
-    subscript(title: String) -> BookmarkID { ids[title]! }
-}
-
 /// The bookmarks panel in a window, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func link(_ title: String, _ path: String) throws -> Bookmark {
-        Bookmark(title: title, url: try #require(URL(string: "https://example.test\(path)")))
-    }
-
-    /// A window with the panel open over a bar of two links and then a folder with two links and a
-    /// folder of one.
-    private func windowWithPanel(
-        in browser: Browser
-    ) throws -> (window: BrowserWindow, tab: BrowserTab, ids: Made) {
-        var ids: [String: BookmarkID] = [:]
-        try browser.profile.bookmarks.update { tree in
-            func add(_ node: Bookmark, to parent: BookmarkID) throws {
-                ids[node.title] = node.id
-                try tree.add(node, to: parent, at: nil)
-            }
-            try add(link("Alpha", "/start"), to: tree.bar)
-            try add(link("Beta", "/control"), to: tree.bar)
-            try add(Bookmark(folder: "Reading"), to: tree.bar)
-            let reading = try #require(ids["Reading"])
-            try add(link("Gamma", "/next"), to: reading)
-            try add(link("Delta", "/links"), to: reading)
-            try add(Bookmark(folder: "Work"), to: reading)
-            try add(link("Epsilon", "/actions"), to: try #require(ids["Work"]))
-        }
-        browser.profile.settings.update { $0.bookmarksPosition = .side }
-        let tab = browser.openTab()
-        let window = try #require(tab.host as? BrowserWindow)
-        return (window, tab, Made(ids: ids))
-    }
-
-    private func titles(in folder: BookmarkID, of browser: Browser) -> [String] {
-        browser.profile.bookmarks.value.children(of: folder).map(\.title)
-    }
-
-    private func barTitles(of browser: Browser) -> [String] {
-        titles(in: browser.profile.bookmarks.value.bar, of: browser)
-    }
-
     private func shownTitles(in panel: BookmarksPanel) -> [String] { panel.tree.rows.map(\.node.title) }
 
     /// The row of the tree with a title, as assistive technology meets it.
@@ -415,7 +370,7 @@ extension ViewportTests {
     @Test func thePanelMirrorsTheBookmarkTreeAndKeepsItsOpenFoldersThroughChanges() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
-        let (window, _, ids) = try windowWithPanel(in: browser)
+        let (window, _, ids) = try windowWithBookmarks(in: browser, position: .side)
         let panel = window.bookmarks.panel
         let store = browser.profile.bookmarks
         let reading = ids["Reading"]
@@ -497,7 +452,7 @@ extension ViewportTests {
     @Test func rowsAreSelectedOpenedAndActivatedWithThePointerAndTheKeyboard() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
-        let (window, tab, ids) = try windowWithPanel(in: browser)
+        let (window, tab, ids) = try windowWithBookmarks(in: browser, position: .side)
         let panel = window.bookmarks.panel
         let tree = panel.tree
         func selected() -> String? {
@@ -598,7 +553,7 @@ extension ViewportTests {
     @Test func aRowDraggedOverTheTreeIsDroppedWhereTheRulesSayAndAFolderItIsHeldOnOpens() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
-        let (window, _, ids) = try windowWithPanel(in: browser)
+        let (window, _, ids) = try windowWithBookmarks(in: browser, position: .side)
         let panel = window.bookmarks.panel
         let tree = panel.tree
         let store = browser.profile.bookmarks
@@ -687,7 +642,7 @@ extension ViewportTests {
     @Test func aPressOnARowThatStaysWithinTheThresholdIsTheTreesAndADragIsRefusedOrGivenUp() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
-        let (window, tab, ids) = try windowWithPanel(in: browser)
+        let (window, tab, ids) = try windowWithBookmarks(in: browser, position: .side)
         let panel = window.bookmarks.panel
         let tree = panel.tree
         let strip = window.tabStrip
@@ -787,7 +742,7 @@ extension ViewportTests {
     @Test func deleteRemovesTheSelectedBookmarkAndAsksBeforeAFolderThatHoldsAny() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
-        let (window, _, ids) = try windowWithPanel(in: browser)
+        let (window, _, ids) = try windowWithBookmarks(in: browser, position: .side)
         let panel = window.bookmarks.panel
         let store = browser.profile.bookmarks
         try store.update { try $0.add(try link("Eta", "/page"), to: $0.other, at: nil) }
@@ -838,7 +793,7 @@ extension ViewportTests {
     @Test func aRightClickAndTheHeadingButtonOfferTheBarsCommandsForThePanelsRows() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
-        let (window, _, ids) = try windowWithPanel(in: browser)
+        let (window, _, ids) = try windowWithBookmarks(in: browser, position: .side)
         let bookmarks = window.bookmarks
         let panel = bookmarks.panel
         let store = browser.profile.bookmarks
@@ -950,7 +905,7 @@ extension ViewportTests {
     @Test func openingAFolderAsAGroupOpensItsOwnLinksUnderItsNameAndSelectsTheFirst() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
-        let (window, tab, ids) = try windowWithPanel(in: browser)
+        let (window, tab, ids) = try windowWithBookmarks(in: browser, position: .side)
         let bookmarks = window.bookmarks
         let store = browser.profile.bookmarks
         let reading = ids["Reading"]
@@ -1077,7 +1032,7 @@ extension ViewportTests {
     @Test func theAccessibilityTreeNamesThePanelItsRowsAndTheToggle() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
-        let (window, tab, ids) = try windowWithPanel(in: browser)
+        let (window, tab, ids) = try windowWithBookmarks(in: browser, position: .side)
         try browser.profile.bookmarks.update { try $0.add(try link("Eta", "/page"), to: $0.other, at: nil) }
         let root = try #require(window.window?.contentView)
         let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }

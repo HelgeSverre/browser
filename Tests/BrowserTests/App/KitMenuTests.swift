@@ -99,11 +99,6 @@ extension ViewportTests {
         return (window, ids)
     }
 
-    private func barTitles(of browser: Browser) -> [String] {
-        let tree = browser.profile.bookmarks.value
-        return tree.children(of: tree.bar).map(\.title)
-    }
-
     // MARK: Reading a menu description
 
     @Test func aMenuDescriptionBecomesKitItemsWithItsKeysChecksAndNames() throws {

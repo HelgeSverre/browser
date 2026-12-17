@@ -197,52 +197,8 @@ struct BookmarkBarDropTests {
     }
 }
 
-/// The bookmarks a test made, by title.
-private struct Named {
-    let ids: [String: BookmarkID]
-
-    subscript(title: String) -> BookmarkID { ids[title]! }
-}
-
 /// Bookmarks in a window, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func link(_ title: String, _ path: String) throws -> Bookmark {
-        Bookmark(title: title, url: try #require(URL(string: "https://example.test\(path)")))
-    }
-
-    /// A window whose bar holds two links and then a folder with two links and a folder of one.
-    private func windowWithBookmarks(
-        in browser: Browser
-    ) throws -> (window: BrowserWindow, tab: BrowserTab, ids: Named) {
-        var ids: [String: BookmarkID] = [:]
-        try browser.profile.bookmarks.update { tree in
-            func add(_ node: Bookmark, to parent: BookmarkID) throws {
-                ids[node.title] = node.id
-                try tree.add(node, to: parent, at: nil)
-            }
-            try add(link("Alpha", "/start"), to: tree.bar)
-            try add(link("Beta", "/control"), to: tree.bar)
-            try add(Bookmark(folder: "Reading"), to: tree.bar)
-            let reading = try #require(ids["Reading"])
-            try add(link("Gamma", "/next"), to: reading)
-            try add(link("Delta", "/links"), to: reading)
-            try add(Bookmark(folder: "Work"), to: reading)
-            let work = try #require(ids["Work"])
-            try add(link("Epsilon", "/actions"), to: work)
-        }
-        let tab = browser.openTab()
-        let window = try #require(tab.host as? BrowserWindow)
-        return (window, tab, Named(ids: ids))
-    }
-
-    private func titles(in folder: BookmarkID, of browser: Browser) -> [String] {
-        browser.profile.bookmarks.value.children(of: folder).map(\.title)
-    }
-
-    private func barTitles(of browser: Browser) -> [String] {
-        titles(in: browser.profile.bookmarks.value.bar, of: browser)
-    }
-
     /// Choose the item at the end of a path of titles, as the keyboard would after walking there.
     /// It fails when an item on the way is missing or the last one is disabled.
     /// An item of the menu's own commands has no target; it reaches the front window, here `window`.
