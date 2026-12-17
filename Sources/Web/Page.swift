@@ -19,6 +19,7 @@ public final class Page {
     // Native observers can subscribe before script and frame loads start dispatching events.
     private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
+    private var clientGeometry: ClientGeometry?
     private var promptResources: Resources?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
@@ -201,6 +202,7 @@ public final class Page {
         promptResources = nil
         scripts?.close()
         scripts = nil
+        clientGeometry = nil
         closeInlineFrames()
     }
 
@@ -219,7 +221,24 @@ public final class Page {
         } else {
             didPaint = nil
         }
-        return LayoutEngine(
+        let layout = buildLayout(
+            viewport: viewport,
+            scale: scale,
+            scrollbarStyle: scrollbarStyle,
+            didPaint: didPaint
+        )
+        if let clientGeometry { layout.didPresent = clientGeometry.didPresent }
+        return layout
+    }
+
+    // Synchronous script reads can reflow without dispatching resize events or observing a paint.
+    private func buildLayout(
+        viewport: CGSize,
+        scale: Double,
+        scrollbarStyle: ScrollbarStyle,
+        didPaint: ((CGSize, LayoutResult) -> Void)? = nil
+    ) -> LayoutEngine {
+        LayoutEngine(
             document,
             sheet: styleSheet,
             viewport: viewport,
@@ -426,6 +445,15 @@ public final class Page {
         close()
         console = network.console
         permitsScripting = scriptingEnabled && scripting
+        if permitsScripting {
+            clientGeometry = ClientGeometry { [weak self] viewport in
+                self?.buildLayout(
+                    viewport: viewport.size,
+                    scale: viewport.scale,
+                    scrollbarStyle: viewport.scrollbarStyle
+                )
+            }
+        }
         frameClock = now
         self.timeOrigin = timeOrigin ?? now()
         var resources = Resources(base: url, session: session, network: network)
@@ -574,6 +602,7 @@ public final class Page {
             computedStyle: { [weak self] node in self?.computedStyle(for: node) ?? [:] },
             workerScriptLoader: workerScriptLoader
         )
+        bridge.clientGeometry = clientGeometry
         try console.install(in: bridge.context)
         bridge.reportException = { [weak self] in self?.recordRuntimeFailure($0) }
         scripts = bridge

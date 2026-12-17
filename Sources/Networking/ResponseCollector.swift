@@ -167,7 +167,8 @@ final class ResponseCollector: NSObject, URLSessionDataDelegate {
             let writer = DownloadWriter(folder: downloadFolder, response: http, updates: updates.continuation)
             let download = Download(filename: writer.filename, updates: updates.stream, task: dataTask)
             pending = PendingDownload(download: download, writer: writer)
-        } else if response.expectedContentLength > Int64(limit) {
+        } else if dataTask.originalRequest?.httpMethod != "HEAD", response.expectedContentLength > Int64(limit) {
+            // HEAD reports the size of the corresponding GET without transferring its body.
             finish(dataTask, error: BrowserSessionError.responseTooLarge)
             completionHandler(.cancel)
             return
