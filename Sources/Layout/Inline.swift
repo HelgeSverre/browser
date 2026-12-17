@@ -4,6 +4,8 @@ import DOM
 import Foundation
 import Graphics
 
+private typealias InlineText = (text: String, box: Box, baselineRoot: Box?)
+
 extension Engine {
     /// Max-content measurement takes forced breaks only. Defer a collapsed
     /// space until the next run, including across inline element boundaries.
@@ -11,18 +13,21 @@ extension Engine {
         var maximum = 0.0
         var line = 0.0
         var pendingSpace: Double?
+        var previous: InlineText?
 
         func finishLine() {
             maximum = max(maximum, line)
             line = 0
             pendingSpace = nil
+            previous = nil
         }
-        func append(_ advance: Double) {
+        func append(_ advance: Double, text: InlineText? = nil) {
             if let pendingSpace { line += pendingSpace }
             pendingSpace = nil
-            line += advance
+            line += advance + kerning(from: previous, to: text)
+            previous = text
         }
-        func visit(_ item: Box) {
+        func visit(_ item: Box, baselineRoot: Box? = nil) {
             if item.node.tag == "#text" {
                 for piece in inlinePieces(item, mode: whitespaceMode(of: item)) {
                     switch piece {
@@ -30,9 +35,13 @@ extension Engine {
                     case .space(let left, let right):
                         if line > 0, pendingSpace == nil {
                             let spacing = spaceSpacing(in: item, left: left, right: right)
-                            pendingSpace = textWidth(" ", box: item, spacing: spacing)
+                            let space = (" ", item, baselineRoot)
+                            pendingSpace =
+                                textWidth(" ", box: item, spacing: spacing)
+                                + kerning(from: previous, to: space)
+                            previous = space
                         }
-                    case .word(let word): append(textWidth(word, box: item))
+                    case .word(let word): append(textWidth(word, box: item), text: (word, item, baselineRoot))
                     }
                 }
             } else if item.node.tag == "br" {
@@ -41,7 +50,8 @@ extension Engine {
                 prepare(item, width: width)
                 let edges = item.extras.width + item.margin.horizontal
                 if edges != 0 { append(edges) }
-                for child in item.children where !child.outOfFlow { visit(child) }
+                let root = item.changesBaseline ? item : baselineRoot
+                for child in item.children where !child.outOfFlow { visit(child, baselineRoot: root) }
             } else {
                 let advance =
                     intrinsic(item, width: width, percentagesAreAuto: percentagesAreAuto)
@@ -94,6 +104,11 @@ extension Engine {
     // Attach both pair adjustments to the space so trimming it removes them.
     // Only measure adjacent clusters, reusing the bounded text width cache.
     fileprivate func spaceSpacing(in box: Box, left: Character?, right: Character?) -> TextSpacing {
+        let kern = spaceKerning(in: box, left: left, right: right)
+        return TextSpacing(letter: box.spacing.letter, word: box.spacing.word + kern)
+    }
+
+    private func spaceKerning(in box: Box, left: Character?, right: Character?) -> Double {
         func width(_ text: String) -> Double {
             textWidth(text, box: box, spacing: TextSpacing())
         }
@@ -101,7 +116,47 @@ extension Engine {
         var kern = 0.0
         if let left { kern += pairs.adjustment(left, side: .before, width: width) }
         if let right { kern += pairs.adjustment(right, side: .after, width: width) }
-        return TextSpacing(letter: box.spacing.letter, word: box.spacing.word + kern)
+        return kern
+    }
+
+    // A change of color or link ownership does not interrupt shaping (CSS Text §8.2).
+    // Only adjust a pair of separate, horizontal glyphs. A ligature or contextual
+    // substitution cannot be reproduced by moving independently shaped runs.
+    fileprivate func kerning(from left: InlineText?, to right: InlineText?) -> Double {
+        guard let left, let right, left.box !== right.box,
+            left.baselineRoot === right.baselineRoot, left.box.spacing == right.box.spacing,
+            let last = left.text.last, let first = right.text.first
+        else { return 0 }
+        if left.box.fontCascade.spaceKerning === right.box.fontCascade.spaceKerning {
+            if last == " " { return spaceKerning(in: left.box, left: nil, right: first) }
+            if first == " " { return spaceKerning(in: left.box, left: last, right: nil) }
+        }
+        let lhs = String(last)
+        let rhs = String(first)
+        guard lhs.utf16.count == 1, rhs.utf16.count == 1 else { return 0 }
+        var font = left.box.font
+        var other = right.box.font
+        left.box.fontCascade.forEachRun(in: lhs) { font = $1 }
+        right.box.fontCascade.forEachRun(in: rhs) { other = $1 }
+        guard font == other else { return 0 }
+        let pair = lhs + rhs
+        let key = TextMeasurementKey(text: pair, font: font, spacing: TextSpacing(), isKerning: true)
+        return measurement(key) { pairKerning(pair, font: font) }
+    }
+
+    private func pairKerning(_ pair: String, font: CTFont) -> Double {
+        var glyphs = [CGGlyph](repeating: 0, count: 2)
+        guard CTFontGetGlyphsForCharacters(font, Array(pair.utf16), &glyphs, 2) else { return 0 }
+        let line = CTLineCreateWithAttributedString(attributedText(pair, font: font, spacing: TextSpacing()))
+        let runs = CTLineGetGlyphRuns(line) as NSArray
+        guard runs.count == 1 else { return 0 }
+        let run = runs[0] as! CTRun
+        guard CTRunGetGlyphCount(run) == 2, !CTRunGetStatus(run).contains(.rightToLeft) else { return 0 }
+        var shaped = [CGGlyph](repeating: 0, count: 2)
+        CTRunGetGlyphs(run, CFRangeMake(0, 2), &shaped)
+        guard shaped == glyphs else { return 0 }
+        let advance = CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, nil, 2)
+        return CTLineGetTypographicBounds(line, nil, nil, nil) - advance
     }
 
     private func runWidth(_ text: String, font: CTFont, spacing: TextSpacing) -> Double {
@@ -111,10 +166,16 @@ extension Engine {
             shouldCache
             ? TextMeasurementKey(text: text, font: font, spacing: spacing)
             : nil
+        return measurement(key) {
+            let attributed = attributedText(text, font: font, spacing: spacing)
+            let line = CTLineCreateWithAttributedString(attributed)
+            return CTLineGetTypographicBounds(line, nil, nil, nil)
+        }
+    }
+
+    private func measurement(_ key: TextMeasurementKey?, compute: () -> Double) -> Double {
         if let key, let width = textMeasurements[key] { return width }
-        let attributed = attributedText(text, font: font, spacing: spacing)
-        let line = CTLineCreateWithAttributedString(attributed)
-        let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+        let width = compute()
         guard let key else { return width }
         if textMeasurements.count >= Self.textMeasurementLimit {
             textMeasurements.removeAll(keepingCapacity: true)
@@ -248,6 +309,11 @@ extension Engine {
 }
 
 extension Box {
+    fileprivate var changesBaseline: Bool {
+        let alignment = self["vertical-align"].lowercased()
+        return !alignment.isEmpty && alignment != "baseline"
+    }
+
     var isInlineContainer: Bool {
         display == "inline" && !isReplaced && !isTable && !usesNativeRange && node.tag != "#text"
             && node.tag != "br"
@@ -295,11 +361,13 @@ final class InlineContext {
 
     let box: Box
     let parent: InlineContext?
+    let baselineRoot: Box?
     let groups: [Group]
 
     init(_ box: Box, parent: InlineContext?) {
         self.box = box
         self.parent = parent
+        baselineRoot = box.changesBaseline ? box : parent?.baselineRoot
         var groups = parent?.groups ?? []
         if let effects = box.groupEffects {
             groups.append(Group(box: box, effects: effects))
@@ -334,6 +402,11 @@ private struct InlinePosition {
 private enum InlineItem {
     case text(String, box: Box, breakBefore: Bool, context: InlineContext?, spacing: TextSpacing)
     case atomic(Box, context: InlineContext?)
+
+    var text: InlineText? {
+        guard case .text(let string, let box, _, let context, _) = self else { return nil }
+        return (string, box, context?.baselineRoot)
+    }
 
     var box: Box {
         switch self {
@@ -434,7 +507,8 @@ private struct InlineLineAccumulator {
             }
             return
         }
-        if doesWrap, !items.isEmpty, used + itemWidth > width {
+        let kern = engine.kerning(from: items.last?.text, to: item.text)
+        if doesWrap, !items.isEmpty, used + kern + itemWidth > width {
             if item.isSpace {
                 // A collapsed space at the beginning of a wrapped line is
                 // discarded by CSS whitespace processing.
@@ -452,10 +526,10 @@ private struct InlineLineAccumulator {
                     trailing = Array(items[boundary...])
                 }
                 items.removeSubrange(boundary...)
-                used = items.reduce(0) { $0 + measure($1) }
+                used = lineWidth()
                 flush(.soft)
                 items = trailing
-                used = trailing.reduce(0) { $0 + measure($1) }
+                used = lineWidth()
             } else if canBreakLongWords(item.box) {
                 flush(.soft, then: .none)
             }
@@ -468,7 +542,7 @@ private struct InlineLineAccumulator {
                 updateSpan()
             }
         }
-        append(item, width: itemWidth)
+        append(item, width: itemWidth + (items.isEmpty ? 0 : kern))
     }
 
     enum LineBreak { case soft, forced, end }
@@ -570,10 +644,14 @@ private struct InlineLineAccumulator {
     private mutating func paintCurrentLine() {
         let (positions, height) = alignLine()
         var x = left + alignedX(for: used)
-        // Spaced fragments snap their paint advances independently. Keep the
-        // layout cursor fractional for decoration and interaction geometry.
-        var trackedX = x
-        for (item, position) in zip(items, positions) {
+        // Round only at fragment boundaries. Words in one text node share
+        // their fractional advance, even when drawn in separate commands.
+        var fragmentStart = x
+        var paintShift = 0.0
+        var leading = 0.0
+        for index in items.indices {
+            let item = items[index]
+            let position = positions[index]
             let box = item.box
             switch item {
             case .text(let string, _, _, let context, let spacing):
@@ -581,13 +659,17 @@ private struct InlineLineAccumulator {
                     transition(to: context?.groups ?? [])
                 }
                 let baseline = position.group.offset + position.baseline
-                let spaced = box.spacing != TextSpacing()
-                let paintX = spaced ? trackedX : x
+                let next = index + 1 < items.count ? items[index + 1].text : nil
+                // Split pair kerning between the two fragments. The second
+                // glyph receives both halves, including its leading offset.
+                let trailing = engine.kerning(from: item.text, to: next) / 2
+                let paintX = x + paintShift + leading
                 let visibleGroup = !openGroups.contains { $0.group.effects.opacity == 0 }
                 let owner = interactionOwner(for: box.node) ?? interactionOwner(for: container.node)
                 let visible = visibleGroup && !["hidden", "collapse"].contains(box["visibility"])
                 let generated = box.node.parent?.tag == "#generated"
-                let itemWidth = engine.textWidth(string, box: box, spacing: spacing) {
+                var remaining = string.utf8.count
+                let advance = engine.textWidth(string, box: box, spacing: spacing) {
                     run,
                     font,
                     offset,
@@ -595,15 +677,22 @@ private struct InlineLineAccumulator {
                     let origin = CGPoint(x: paintX + offset, y: baseline)
                     let command = DrawCommand.text(run, font, box.color, origin: origin, spacing: spacing)
                     let ascent = CTFontGetAscent(font)
+                    // Selection backgrounds meet at the logical edge even
+                    // when the glyphs overlap it. Only adjust the outer runs.
+                    let start = remaining == string.utf8.count && leading != 0 ? x : origin.x
+                    remaining -= run.utf8.count
+                    let end =
+                        remaining == 0 && trailing != 0
+                        ? x + leading + offset + width + trailing : origin.x + width
                     container.textSources.append(
                         TextSource(
                             node: ObjectIdentifier(box.node),
                             owner: owner,
                             command: command,
                             bounds: CGRect(
-                                x: origin.x,
+                                x: start,
                                 y: origin.y - ascent,
-                                width: width,
+                                width: end - start,
                                 height: ascent + CTFontGetDescent(font)
                             ),
                             separator: separator,
@@ -615,6 +704,7 @@ private struct InlineLineAccumulator {
                     if visible && !generated { separator = .none }
                     container.lines.append(command)
                 }
+                let itemWidth = advance + leading + trailing
                 appendTextDecorations(
                     for: box,
                     x: x,
@@ -627,7 +717,12 @@ private struct InlineLineAccumulator {
                     )
                 }
                 x += itemWidth
-                trackedX = spaced ? trackedX + itemWidth.layoutUnit(.up) : x
+                if next?.box !== box {
+                    let fragmentWidth = x - fragmentStart
+                    paintShift += fragmentWidth.layoutUnit(.up) - fragmentWidth
+                    fragmentStart = x
+                }
+                leading = trailing
             case .atomic(let box, _):
                 separator = .block
                 let itemWidth = measure(item)
@@ -637,12 +732,23 @@ private struct InlineLineAccumulator {
                     container.interactionFragments.append((box.frame, owner))
                 }
                 x += itemWidth
-                trackedX = x
+                fragmentStart = x
+                paintShift = 0
             }
         }
         cursor += height
         items.removeAll(keepingCapacity: true)
         used = 0
+    }
+
+    private func lineWidth() -> Double {
+        var previous: InlineText?
+        var total = 0.0
+        for item in items {
+            total += engine.kerning(from: previous, to: item.text) + measure(item)
+            previous = item.text
+        }
+        return total
     }
 
     private func measure(_ item: InlineItem) -> Double {
@@ -761,7 +867,7 @@ private struct InlineLineAccumulator {
         guard let last = items.last, last.isSpace, engine.whitespaceMode(of: last.box).collapses
         else { return }
         items.removeLast()
-        used -= measure(last)
+        used -= measure(last) + engine.kerning(from: items.last?.text, to: last.text)
     }
 
     private func breakText(_ text: String, box: Box, width: Double) -> [String] {
