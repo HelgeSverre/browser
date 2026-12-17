@@ -86,6 +86,7 @@ final class JSInterpreter {
     let booleanPrototype: JSObject
     let symbolPrototype: JSObject
     let promisePrototype: JSObject
+    let datePrototype: JSObject
     let regExpPrototype: JSObject
     let arrayBufferPrototype: JSObject
     let typedArrayPrototype: JSObject
@@ -132,6 +133,7 @@ final class JSInterpreter {
         booleanPrototype = JSObject(prototype: objectPrototype, kind: .boolean)
         symbolPrototype = JSObject(prototype: objectPrototype)
         promisePrototype = JSObject(prototype: objectPrototype)
+        datePrototype = JSObject(prototype: objectPrototype)
         regExpPrototype = JSObject(prototype: objectPrototype)
         arrayBufferPrototype = JSObject(prototype: objectPrototype)
         typedArrayPrototype = JSObject(prototype: objectPrototype)
@@ -149,7 +151,8 @@ final class JSInterpreter {
         globalObjectScope.thisValue = .object(globalObject)
         for object in [
             objectPrototype, functionPrototype, asyncFunctionPrototype, arrayPrototype, stringPrototype,
-            numberPrototype, booleanPrototype, symbolPrototype, regExpPrototype, errorPrototype,
+            numberPrototype, booleanPrototype, symbolPrototype, datePrototype, regExpPrototype,
+            errorPrototype,
             globalObject, promisePrototype, arrayBufferPrototype, typedArrayPrototype, dataViewPrototype,
         ] {
             realm.register(object)

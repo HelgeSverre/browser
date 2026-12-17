@@ -80,6 +80,17 @@ describe("regular expressions", () => {
         expect(/\p{Lu}+/u.exec("abCDe")[0]).toBe("CD");
     });
 
+    test("Unicode script extensions replace the default script set for shared characters", () => {
+        expect(/^\p{Script=Common}\p{sc=Inherited}$/u.test("\u30FC\u3099")).toBe(true);
+        expect(/^\p{scx=Kana}\p{Script_Extensions=Hiragana}$/v.test("\u30FC\u3099")).toBe(true);
+        expect(/^\P{scx=Zyyy}\P{scx=Qaai}$/u.test("\u30FC\u3099")).toBe(true);
+        expect(/^[\p{sc=Deseret}&&\p{scx=Dsrt}]$/v.test("\u{10400}")).toBe(true);
+        expect(/\p{sc=Unknown}/u.test("\u{10FFFF}")).toBe(true);
+        for (const name of ["Latin", "Script", "sc=latin", "Scx=Latn", "sc=Kana", "scx=Not_A_Script"]) {
+            expect(() => new RegExp("\\p{" + name + "}", "u")).toThrow(SyntaxError);
+        }
+    });
+
     test("case folding applies to Unicode captures and backreferences", () => {
         expect([/(𐐀)\1/iu.test("𐐀𐐨"), /(𐐀)\1/iv.test("𐐀𐐨"),
             /(?<=\1(𐐀))x/iu.test("𐐀𐐨x"), /(?<=\1(𐐀))x/iu.test("b𐐨x")])
