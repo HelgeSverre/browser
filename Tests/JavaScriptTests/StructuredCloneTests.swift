@@ -4,6 +4,45 @@ import Testing
 
 @Suite("Structured JavaScript value cloning")
 struct StructuredCloneTests {
+    @Test("cloning dates and regular expressions preserves internal values and rebuilds aliases")
+    func clonesIntrinsicValuesInReceivingRealm() throws {
+        let sender = JSContext()
+        let receiver = JSContext()
+        let value = try sender.evaluate(
+            """
+            const date = new Date(-1234);
+            const expression = new RegExp("a/b", "ig");
+            expression.lastIndex = 3;
+            const poison = { enumerable: true, get() { throw new Error("observable read"); } };
+            Object.defineProperty(date, "getTime", poison);
+            Object.defineProperty(expression, "source", poison);
+            Object.defineProperty(expression, "flags", poison);
+            [date, new Date(NaN), expression, date, expression]
+            """
+        )
+        let clone = try sender.serializeStructuredClone(value)
+        sender.invalidate()
+        try receiver.evaluate(
+            """
+            const OriginalDate = Date, OriginalRegExp = RegExp;
+            Date = RegExp = function() { throw new Error("observable construction"); };
+            """
+        )
+        receiver.setGlobal("copy", value: try receiver.reconstructStructuredClone(clone))
+        #expect(
+            try receiver.evaluate(
+                """
+                const [date, invalid, expression, sameDate, sameExpression] = copy;
+                date instanceof OriginalDate && date === sameDate && date.getTime() === -1234 &&
+                    invalid instanceof OriginalDate && Number.isNaN(invalid.getTime()) &&
+                    expression instanceof OriginalRegExp && expression === sameExpression &&
+                    expression.lastIndex === 0 && expression.flags === "gi" &&
+                    expression.test("A/b") && expression.lastIndex === 3
+                """
+            ).description == "true"
+        )
+    }
+
     @Test("cloning copies the backing bytes once and preserves distinct overlapping views")
     func clonesViewsInReceivingRealm() throws {
         let sender = JSContext()
@@ -105,7 +144,7 @@ struct StructuredCloneTests {
             try context.serializeStructuredClone(throwing)
         }
 
-        for source in ["function value() {} value", "Symbol('value')", "new Date()"] {
+        for source in ["function value() {} value", "Symbol('value')", "new Proxy(new Date(), {})"] {
             #expect(throws: JSStructuredCloneError.unsupportedValue) {
                 try context.serializeStructuredClone(try context.evaluate(source))
             }
@@ -121,11 +160,20 @@ struct StructuredCloneTests {
                 limits: .init(maximumDepth: 1)
             )
         }
-        #expect(throws: JSStructuredCloneError.maximumByteCountExceeded) {
-            try context.serializeStructuredClone(
-                try context.evaluate("'text'"),
-                limits: .init(maximumBytes: 3)
-            )
+        for source in ["'text'", "new Date(0)", "/ab/gi"] {
+            #expect(throws: JSStructuredCloneError.maximumByteCountExceeded) {
+                try context.serializeStructuredClone(
+                    try context.evaluate(source),
+                    limits: .init(maximumBytes: 3)
+                )
+            }
+        }
+        let expression = try context.serializeStructuredClone(context.evaluate("/abc/"))
+        let limited = JSContext(limits: .init(maximumSourceLength: 2))
+        #expect(
+            throws: JSError.budgetExceeded("regular expression source is larger than maximumSourceLength")
+        ) {
+            try limited.reconstructStructuredClone(expression)
         }
         let value = try context.evaluate("new Uint8Array(8)")
         let buffer = try context.evaluate("new ArrayBuffer(1)")
@@ -148,13 +196,16 @@ struct StructuredCloneTests {
         #expect(try context.copiedArrayBufferBytes(buffer) == [0])
     }
 
-    @Test("clone input rejects invalid backing references and ranges before allocating views")
-    func rejectsMalformedViewReferences() throws {
+    @Test("clone input rejects invalid intrinsic values and view references")
+    func rejectsMalformedIntrinsicValues() throws {
         let context = JSContext()
         for node in [
             JSStructuredCloneNode.view(.typedArray(.uint8), buffer: 1, byteOffset: 0, byteLength: 0),
             .view(.typedArray(.uint32), buffer: 0, byteOffset: 0, byteLength: 1),
             .view(.dataView, buffer: 0, byteOffset: 1, byteLength: Int.max),
+            .date(.infinity),
+            .regExp(source: "(", flags: ""),
+            .regExp(source: "", flags: "gg"),
         ] {
             let clone = JSStructuredClone(root: .reference(1), nodes: [.arrayBuffer([1]), node])
             #expect(throws: JSStructuredCloneError.invalidGraph) {
