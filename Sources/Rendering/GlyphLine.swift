@@ -24,12 +24,21 @@ struct GlyphLine {
     private let runs: [HorizontalRun]?
 
     init(_ string: String, font: CTFont, color: Color, origin: CGPoint, spacing: TextSpacing, scale: Double) {
-        let text = attributedText(string, font: font, spacing: spacing, color: cgColor(color))
-        line = CTLineCreateWithAttributedString(text)
+        // Simple horizontal glyphs take ink from the drawing context. Keep the
+        // foreground attribute up front for potential bidi, mark and color runs
+        // so whole-line drawing doesn't need to shape them a second time.
+        let deferInk =
+            string.utf8.allSatisfy { $0 < 0x80 } && CTFontGetMatrix(font).isIdentity
+            && !CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs)
+        func shape(_ ink: CGColor?) -> CTLine {
+            CTLineCreateWithAttributedString(attributedText(string, font: font, spacing: spacing, color: ink))
+        }
+        let shaped = shape(deferInk ? nil : cgColor(color))
+        runs = horizontalRuns(in: shaped, origin: origin.x, scale: scale)
+        line = deferInk && runs == nil ? shape(cgColor(color)) : shaped
         self.color = color
         self.origin = origin
         self.scale = scale
-        runs = horizontalRuns(in: line, origin: origin.x, scale: scale)
     }
 
     var canUseMask: Bool {
@@ -47,7 +56,7 @@ struct GlyphLine {
         return try SoftwareRenderer.bitmap(in: bounds, scale: scale) { draw(in: $0) }
     }
 
-    func draw(in context: CGContext, mask: Bool = false) {
+    func draw(in context: CGContext, maskBounds: CGRect? = nil) {
         context.saveGState()
         defer {
             context.restoreGState()
@@ -62,11 +71,20 @@ struct GlyphLine {
             CTLineDraw(line, context)
             return
         }
-        context.translateBy(x: 0, y: baseline)
-        context.scaleBy(x: 1, y: -1)
+        if let maskBounds {
+            // The reusable mask is already y-up, unlike the display list.
+            context.translateBy(
+                x: -maskBounds.minX,
+                y: CGFloat(context.height) + maskBounds.minY - baseline * scale
+            )
+            context.scaleBy(x: scale, y: scale)
+        } else {
+            context.translateBy(x: 0, y: baseline)
+            context.scaleBy(x: 1, y: -1)
+            context.setFillColor(cgColor(color))
+        }
         context.textMatrix = .identity
         context.textPosition = .zero
-        if !mask { context.setFillColor(cgColor(color)) }
         for run in runs {
             CTFontDrawGlyphs(run.font, run.glyphs, run.positions, run.glyphs.count, context)
         }
@@ -132,7 +150,8 @@ struct GlyphMask {
         return mask
     }
 
-    mutating func composite(_ line: GlyphLine, into context: CGContext, origin: CGPoint) -> Bool {
+    mutating func composite(_ line: GlyphLine, into context: CGContext, origin: CGPoint, opaque: Bool) -> Bool
+    {
         let clip = pixelRect(context.boundingBoxOfClipPath, scale: line.scale).integral
         let visible = line.bounds.intersection(clip)
         guard !visible.isEmpty else { return true }
@@ -149,20 +168,20 @@ struct GlyphMask {
         let bytes = UnsafeMutableRawBufferPointer(start: storage, count: context.bytesPerRow * context.height)
         return bytes.withMemoryRebound(to: Raster.Pixel.self) { pixels in
             // Keep Core Graphics source-over on translucent surfaces. Check before writing.
-            for y in 0..<height {
-                let row = start + y * pitch
-                for x in 0..<width where pixels[row + x].w != 255 { return false }
+            if !opaque {
+                for y in 0..<height {
+                    let row = start + y * pitch
+                    var alpha = UInt8.max
+                    for x in 0..<width { alpha &= pixels[row + x].w }
+                    if alpha != .max { return false }
+                }
             }
 
             guard let mask = bitmap(width: width, height: height), let buffer = mask.data else {
                 return false
             }
-            mask.saveGState()
             mask.clear(CGRect(x: 0, y: mask.height - height, width: width, height: height))
-            mask.translateBy(x: -visible.minX, y: CGFloat(mask.height) + visible.minY)
-            mask.scaleBy(x: line.scale, y: -line.scale)
-            line.draw(in: mask, mask: true)
-            mask.restoreGState()
+            line.draw(in: mask, maskBounds: visible)
             mask.flush()
 
             let ink = SIMD4<UInt16>(
