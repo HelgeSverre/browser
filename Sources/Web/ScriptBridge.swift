@@ -361,7 +361,9 @@ final class ScriptBridge {
             node.textContent = text
             self?.needsLayout = true
         }
-        object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
+        if node.htmlInterface != .webHTMLScriptElement {
+            object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
+        }
         guard node.isElement else { return .object(object) }
         if node.tag == "style" || node.tag == "link" {
             object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)

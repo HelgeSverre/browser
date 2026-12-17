@@ -4,6 +4,22 @@ import JavaScript
 import Networking
 
 enum ScriptKind: Sendable {
+    /// supports() matches keywords exactly. Markup also accepts classic MIME types.
+    enum Language: String {
+        case classic, module
+
+        init?(typeAttribute: String?) {
+            let type = typeAttribute?.trimmingCharacters(in: .whitespacesAndNewlines).asciiLowercased ?? ""
+            if type == "module" {
+                self = .module
+            } else if type.isEmpty || ScriptPolicy.javaScriptTypes.contains(type) {
+                self = .classic
+            } else {
+                return nil
+            }
+        }
+    }
+
     enum ClassicMode: Sendable {
         case noCORS
         case cors(ScriptCredentials)
@@ -23,17 +39,20 @@ enum ScriptKind: Sendable {
 }
 
 extension Node {
+    /// Child text content excludes text nested in descendant elements.
+    var scriptText: String {
+        children.lazy.filter { $0.tag == "#text" }.map(\.data).joined()
+    }
+
     var scriptKind: ScriptKind? {
-        let type = self["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard let type = ScriptKind.Language(typeAttribute: self["type"]) else { return nil }
         // An empty or invalid setting is anonymous. Only a missing attribute
         // selects no-CORS for a classic script.
         let credentials: ScriptCredentials? = self["crossorigin"].map {
             $0.asciiLowercased == "use-credentials" ? .include : .sameOrigin
         }
-        if type == "module" { return .module(credentials ?? .sameOrigin) }
-        guard self["nomodule"] == nil, type.isEmpty || ScriptPolicy.javaScriptTypes.contains(type) else {
-            return nil
-        }
+        if type == .module { return .module(credentials ?? .sameOrigin) }
+        guard self["nomodule"] == nil else { return nil }
         // Until digests can be verified, keep integrity-bearing scripts confined to the origin.
         if self["integrity"] != nil { return .classic(.sameOriginOnly) }
         if let credentials { return .classic(.cors(credentials)) }
@@ -58,7 +77,7 @@ struct DocumentScript {
         guard let kind = node.scriptKind else { return nil }
         self.kind = kind
         sourceStart = node["src"] == nil ? node.sourceStart : nil
-        source = node["src"].map(Source.external) ?? .inline(node.textContent)
+        source = node["src"].map(Source.external) ?? .inline(node.scriptText)
         switch kind {
         case .classic:
             deferred = node["src"] != nil && node["defer"] != nil && node["async"] == nil

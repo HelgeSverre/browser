@@ -10,6 +10,7 @@ struct NodeInterfaces {
     private let html: JSObject
     private let canvas: JSObject
     private let meta: JSObject
+    private let script: JSObject
     private let template: JSObject
     private let svg: JSObject
     private let mathML: JSObject
@@ -88,6 +89,11 @@ struct NodeInterfaces {
             inheriting: html,
             configure: bridge.installMetaPrototype
         )
+        script = context.installHostInterface(
+            WebInterface.webHTMLScriptElement.rawValue,
+            inheriting: html,
+            configure: bridge.installScriptPrototype
+        )
         template = context.installHostInterface("HTMLTemplateElement", inheriting: html) { interface in
             interface.getter("content") { [weak bridge] receiver in
                 guard let bridge else { return .undefined }
@@ -123,16 +129,23 @@ struct NodeInterfaces {
         default:
             switch node.namespace {
             case .html:
-                switch node.tag {
-                case "canvas": canvas
-                case "meta": meta
-                case "template": template
+                switch node.htmlInterface {
+                case .webHTMLCanvasElement: canvas
+                case .webHTMLMetaElement: meta
+                case .webHTMLScriptElement: script
+                case .webHTMLTemplateElement: template
                 default: html
                 }
             case .svg: svg
             case .mathML: mathML
             }
         }
+    }
+}
+
+extension Node {
+    var htmlInterface: WebInterface? {
+        namespace == .html ? HTMLTag(rawValue: tag)?.webInterface : nil
     }
 }
 

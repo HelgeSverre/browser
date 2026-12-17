@@ -191,6 +191,94 @@ import Web
         )
     }
 
+    @Test func scriptElementsHaveRealmPrototypesAndResolveLiveSources() async throws {
+        try await check(
+            "<script type=text/plain src=a.js>one</script><svg><script type=text/plain></script></svg>",
+            """
+            const parsed = root.firstChild, foreign = root.lastChild.firstChild;
+            const Script = HTMLScriptElement, proto = Script.prototype;
+            check(parsed instanceof Script && parsed === document.querySelector("script") &&
+              parsed.ownerDocument === document && parsed.constructor === Script &&
+              Object.getPrototypeOf(proto) === HTMLElement.prototype &&
+              Object.getPrototypeOf(Script) === HTMLElement && !(foreign instanceof Script) &&
+              foreign instanceof SVGElement && foreign.src === undefined, "interfaces");
+            const src = Object.getOwnPropertyDescriptor(proto, "src");
+            check(rejects("TypeError", () => new Script()) && rejects("TypeError", () => Script()) &&
+              rejects("TypeError", () => src.get.call(foreign)) &&
+              rejects("TypeError", () => src.set.call(root, "file")), "receivers");
+            check(Script.supports("classic") && Script.supports("module") && !Script.supports("Module") &&
+              !Script.supports("text/javascript") && rejects("TypeError", () => Script.supports()), "types");
+            window.HTMLScriptElement = null;
+            const dynamic = document.createElement("SCRIPT");
+            check(dynamic instanceof Script && dynamic.src === "" && parsed.src === "https://example.org/a.js" &&
+              parsed.getAttribute("src") === "a.js", "source");
+            const base = document.createElement("base");
+            base.setAttribute("href", "/lib/");
+            document.head.append(base);
+            dynamic.src = {toString() { return "a b.js"; }};
+            check(dynamic.getAttribute("src") === "a b.js" && dynamic.src === "https://example.org/lib/a%20b.js" &&
+              parsed.src === "https://example.org/lib/a.js", "base");
+            """
+        )
+    }
+
+    @Test func scriptElementsReflectMarkupAndDynamicAsyncState() async throws {
+        try await check(
+            "<script type=text/plain defer crossorigin=invalid></script>",
+            """
+            const parsed = root.firstChild, s = document.createElement("script");
+            check(parsed.type === "text/plain" && parsed.defer && !parsed.async &&
+              parsed.crossOrigin === "anonymous" && s.crossOrigin === null && s.async &&
+              !s.hasAttribute("async") && s.fetchPriority === "auto", "initial");
+            s.setAttribute("ASYNC", "false");
+            s.removeAttribute("async");
+            check(!s.async, "async removed");
+            const observer = new MutationObserver(() => {});
+            observer.observe(s, {attributes: true});
+            s.type = "module";
+            s.integrity = "value";
+            s.noModule = true;
+            s.defer = true;
+            s.async = true;
+            check(observer.takeRecords().map(r => r.attributeName).join() === "type,integrity,nomodule,defer,async" &&
+              s.getAttribute("nomodule") === "" && s.type === "module" && s.integrity === "value", "records");
+            s.noModule = s.defer = s.async = false;
+            s.crossOrigin = "USE-CREDENTIALS";
+            s.referrerPolicy = "ORIGIN";
+            s.fetchPriority = "High";
+            check(!s.hasAttribute("defer") && !s.noModule && !s.async && s.crossOrigin === "use-credentials" &&
+              s.getAttribute("crossorigin") === "USE-CREDENTIALS" && s.referrerPolicy === "origin" &&
+              s.fetchPriority === "high", "reflections");
+            s.crossOrigin = null;
+            s.setAttribute("referrerpolicy", "unknown");
+            const tokens = s.blocking;
+            s.blocking = "render render";
+            check(s.crossOrigin === null && !s.hasAttribute("crossorigin") && s.referrerPolicy === "" &&
+              tokens === s.blocking && tokens.length === 1 && tokens.supports("render"), "tokens");
+            tokens.remove("render");
+            check(s.getAttribute("blocking") === "", "token write");
+            """
+        )
+    }
+
+    @Test func scriptElementsReadOnlyDirectTextForScriptSource() async throws {
+        try await check(
+            "<script type=text/plain>one</script>",
+            """
+            const s = root.firstChild, nested = document.createElement("i");
+            nested.textContent = "skip";
+            s.append(nested, "two");
+            check(s.text === "onetwo" && s.textContent === "oneskiptwo", "child text");
+            s.text = {toString() { return "three"; }};
+            check(s.childNodes.length === 1 && s.firstChild.nodeValue === "three", "replace");
+            s.innerText = "a\\r\\nb";
+            check(s.children[0].localName === "br" && s.text === "ab", "break");
+            s.textContent = null;
+            check(!s.firstChild && s.text === "", "clear");
+            """
+        )
+    }
+
     @Test func customElementUpgradesKeepIdentityAndInitializeFieldsOnce() async throws {
         try await check(
             "<x-item data-v=1></x-item>",
