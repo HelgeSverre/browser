@@ -102,12 +102,13 @@ private struct HorizontalRun {
 /// Snap the final position of each shaped glyph independently in backing pixels.
 private func horizontalRuns(in line: CTLine, origin: CGFloat, scale: Double) -> [HorizontalRun]? {
     var result: [HorizontalRun] = []
-    for value in CTLineGetGlyphRuns(line) as NSArray {
-        let run = value as! CTRun
+    let runs = CTLineGetGlyphRuns(line) as NSArray
+    for index in 0..<runs.count {
+        let run = runs[index] as! CTRun
         let count = CTRunGetGlyphCount(run)
         guard count > 0, !CTRunGetStatus(run).contains(.rightToLeft),
             CTRunGetTextMatrix(run).isIdentity,
-            let fontValue = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName]
+            let fontValue = (CTRunGetAttributes(run) as NSDictionary).object(forKey: kCTFontAttributeName)
         else { return nil }
         let font = fontValue as! CTFont
         guard CTFontGetMatrix(font).isIdentity,
@@ -180,17 +181,19 @@ struct GlyphMask {
             guard let mask = bitmap(width: width, height: height), let buffer = mask.data else {
                 return false
             }
-            mask.clear(CGRect(x: 0, y: mask.height - height, width: width, height: height))
+            // Reuse the same top-left rows we read below, even when the mask is larger.
+            let maskPitch = mask.bytesPerRow
+            for y in 0..<height { memset(buffer + y * maskPitch, 0, width) }
             line.draw(in: mask, maskBounds: visible)
             mask.flush()
 
             let ink = SIMD4<UInt16>(
                 (simd_clamp(line.color, .zero, Color(repeating: 1)) * 255).rounded(.toNearestOrAwayFromZero)
             )
-            let coverage = UnsafeRawBufferPointer(start: buffer, count: mask.bytesPerRow * height)
+            let coverage = UnsafeRawBufferPointer(start: buffer, count: maskPitch * height)
             for y in 0..<height {
                 let row = start + y * pitch
-                let alpha = y * mask.bytesPerRow
+                let alpha = y * maskPitch
                 for x in 0..<width where coverage[alpha + x] > 0 {
                     // Match the Metal glyph mask. Each contribution truncates separately.
                     let a = UInt16(coverage[alpha + x])
