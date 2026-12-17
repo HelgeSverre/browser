@@ -938,7 +938,9 @@ public final class Page {
                 || scripts.workers?.hasPending == true || hasAudio
             if waitForPaint {
                 scripts.intersectionObservers.wake = wake
-                fetching = fetching || scripts.intersectionObservers.hasTargets
+                scripts.resizeObservers.wake = wake
+                fetching =
+                    fetching || scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
             }
         }
         for child in inlineFrames.values {

@@ -8,6 +8,7 @@ final class ClientGeometry {
     private weak var layout: LayoutEngine?
     private(set) var viewport: LayoutViewport?
     private var boxes: [ObjectIdentifier: ClientBox]?
+    weak var resizeObservers: ResizeObservers?
     private let rebuild: (LayoutViewport) -> LayoutEngine?
 
     init(viewport: LayoutViewport?, rebuild: @escaping (LayoutViewport) -> LayoutEngine?) {
@@ -32,11 +33,18 @@ final class ClientGeometry {
         self.layout = layout
         self.viewport = viewport
         boxes = nil
+        resizeObservers?.presented(layout)
     }
 
     func invalidate() {
         layout = nil
         boxes = nil
+        resizeObservers?.invalidated = true
+    }
+
+    func resizeBoxes(for targets: Set<ObjectIdentifier>) -> [ObjectIdentifier: ResizeBox] {
+        guard let viewport else { return [:] }
+        return (layout ?? rebuild(viewport))?.resizeBoxes(for: targets) ?? [:]
     }
 
     func frameViewports() -> [ObjectIdentifier: LayoutViewport] {

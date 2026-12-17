@@ -55,6 +55,10 @@ public final class LayoutEngine {
         root.clientBoxes(scroll: scroll, scale: engine.scale, viewport: engine.viewport)
     }
 
+    package func resizeBoxes(for targets: Set<ObjectIdentifier>) -> [ObjectIdentifier: ResizeBox] {
+        root.resizeBoxes(for: targets, scale: engine.scale)
+    }
+
     /// Report the initial layout and subsequent reflows even for clipped
     /// frames, which never request an embedded display list.
     package var didLayoutEmbeddedViewports: (([ObjectIdentifier: LayoutViewport]) -> Void)? {
