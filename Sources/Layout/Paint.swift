@@ -244,8 +244,7 @@ extension Engine {
                 if box.usesNativeRange, bounds.intersects(canvas) {
                     box.paintRange(in: space.snapped(content), commands: &result.displayList.commands)
                 }
-                if box.usesTextControl, bounds.intersects(canvas) {
-                    let field = TextControlGeometry(box, bounds: space.map(content))
+                if let field = box.textGeometry, bounds.intersects(canvas) {
                     var hint = Color(0.33, 0.33, 0.33, 1)
                     if field.showsPlaceholder {
                         let rules = sheet.match(box.node, pseudoElement: "placeholder")
@@ -264,6 +263,8 @@ extension Engine {
                         } ?? controlSelectionPalette
                     field.paint(
                         box: box,
+                        bounds: space.map(content),
+                        origin: origin,
                         placeholderColor: hint,
                         palette: palette,
                         scale: scale,

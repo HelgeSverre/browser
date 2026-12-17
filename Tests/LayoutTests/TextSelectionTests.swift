@@ -48,7 +48,7 @@ struct TextSelectionTests {
         let textarea = try #require(document.descendants.first { $0.tag == "textarea" })
         let engine = LayoutEngine(
             document,
-            css: "body { margin: 0 } textarea { font: 16px/20px Menlo; width: 100px; height: 90px }",
+            css: "body { margin: 0 } textarea { font: 16px/20px Menlo; width: 100px; height: 40px }",
             viewport: CGSize(width: 200, height: 150),
             images: [:],
             fonts: [:]
@@ -78,6 +78,11 @@ struct TextSelectionTests {
         )
         #expect(end.rect.minY - first.rect.minY == 56)
         #expect(engine.textControlPosition(in: textarea, at: end.rect.origin, scroll: 4) == 16)
+        _ = engine.paint(scroll: 0)
+        #expect(engine.scroll(at: ObjectIdentifier(textarea), by: CGVector(dx: 0, dy: 100)) == .zero)
+        #expect(engine.textControlPosition(in: textarea, at: first.rect.origin, scroll: 0) == third.offset)
+        let painted = engine.paint(scroll: 0).displayList.commands
+        #expect(!painted.contains { if case .text("x", _, _, _, _) = $0 { true } else { false } })
     }
 
     @Test func passwordMaskCaretsRespectUTF16ClusterOffsetsAndFocus() throws {
@@ -86,12 +91,14 @@ struct TextSelectionTests {
         let input = try #require(document.descendants.first { $0.tag == "input" })
         let engine = LayoutEngine(
             document,
-            css: "body { margin: 0 } input { font: 16px Menlo; width: 100px; caret-color: red }",
+            css: "body { margin: 0 } input { font: 16px Menlo; width: 14px; caret-color: red }",
             viewport: CGSize(width: 150, height: 80),
             images: [:],
             fonts: [:]
         )
         let throughCluster = "é👩🏽‍🔬".utf16.count
+        let client = try #require(engine.clientBoxes(scroll: 0)[ObjectIdentifier(input)])
+        #expect(engine.scroll(client, to: CGPoint(x: 100, y: 0)))
         input.setTextSelection(start: throughCluster, end: throughCluster)
         let caret = try #require(
             engine.textControlPosition(in: input, from: throughCluster, movingByLines: 0, scroll: 0)
@@ -107,6 +114,7 @@ struct TextSelectionTests {
         input.userActionState = .focus
         #expect(engine.updateUserActions(.focus))
         let painted = try #require(redCaret())
+        #expect(client.rects.first?.contains(painted) == true)
         #expect(abs(painted.minX - caret.rect.minX) <= 0.5)
         let palette = SelectionPalette(foreground: Color(1, 0, 1, 1), background: Color(0, 1, 0, 1))
         input.setTextSelection(start: 1, end: throughCluster)

@@ -588,6 +588,7 @@ public final class Page {
             }
             interaction.focus.textEditing.geometry = clientGeometry
             interaction.rangeInteraction.geometry = clientGeometry
+            interaction.focus.textEditing.scrollOffsets = scrollOffsets
             scrollOffsets.didScroll = { [weak clientGeometry] node in clientGeometry?.elementDidScroll(node) }
         }
         frameClock = now

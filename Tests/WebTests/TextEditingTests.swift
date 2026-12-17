@@ -7,6 +7,59 @@ import Testing
 @testable import Web
 
 @Suite struct TextEditingTests {
+    @Test func fieldScrollSurvivesSelectionAndRevealsUserEdits() async throws {
+        let page = Page(
+            html: """
+                <style>input,textarea { width:44px; height:20px; font:16px/20px monospace }</style>
+                <input value="abcdefghijkl"><textarea wrap=off>abcdefghijkl
+                m
+                n</textarea>
+                <script>
+                const field = document.querySelector("input"), area = document.querySelector("textarea");
+                field.scrollLeft = 20;
+                field.select();
+                area.scrollLeft = 15;
+                area.scrollTop = 100;
+                area.select();
+                document.title = [field.scrollLeft, area.scrollLeft, area.scrollTop].join(",");
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let viewport = CGSize(width: 320, height: 160)
+        try await page.prepare(session: session, viewport: LayoutViewport(size: viewport))
+        #expect(page.title == "20,15,40")
+        let field = try #require(page.document.descendants.first { $0.tag == "input" })
+        let area = try #require(page.document.descendants.first { $0.tag == "textarea" })
+        let layout = page.makeLayout(viewport: viewport)
+        _ = layout.paint(scroll: 0)
+        let geometry = try #require(page.clientGeometry)
+        #expect(geometry.box(for: field)?.scrollOffset.x == 20)
+        #expect(geometry.box(for: area)?.scrollOffset == CGPoint(x: 15, y: 40))
+
+        func send(_ action: DocumentInput.Action) async throws {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+        try await send(.focus(ObjectIdentifier(field)))
+        try await send(.key(KeyboardEventDetails(key: "End", code: "End"), down: true))
+        let end = try #require(geometry.box(for: field))
+        #expect(end.scrollOffset.x > 20)
+        try await send(.key(KeyboardEventDetails(key: "x", code: "KeyX"), down: true))
+        let edited = try #require(geometry.box(for: field))
+        #expect(edited.scrollOffset.x > end.scrollOffset.x)
+        #expect(edited.scrollOffset.x == edited.scrollSize.width - edited.size.width)
+        try await send(.key(KeyboardEventDetails(key: "Home", code: "Home"), down: true))
+        #expect(geometry.box(for: field)?.scrollOffset.x == 0)
+        // A redundant move must not leave a pending reveal for a later reflow.
+        try await send(.key(KeyboardEventDetails(key: "Home", code: "Home"), down: true))
+        #expect(geometry.scroll(field, axis: \.x, to: 10))
+        let reflow = page.makeLayout(viewport: viewport)
+        #expect(reflow.clientBoxes(scroll: 0)[ObjectIdentifier(field)]?.scrollOffset.x == 10)
+    }
+
     @Test func pointerAndVerticalKeysUseThePaintedCaretWithoutScripts() async throws {
         let page = Page(
             html: """
