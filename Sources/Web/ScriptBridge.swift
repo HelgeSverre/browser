@@ -29,7 +29,7 @@ final class ScriptBridge {
 
     let context = JSContext(limits: .document, redactThrownValues: true)
     let prompt = ConsolePrompt()
-    lazy var modules = DocumentModuleLoader(context: context) { [weak self] in
+    lazy var scriptLoader = DocumentScriptLoader(context: context) { [weak self] in
         self?.policy.referrerPolicy ?? .noReferrer
     }
     let document: Node
@@ -70,6 +70,12 @@ final class ScriptBridge {
     let windowTarget: DOMEventTarget
     var window: JSObject { context.globalObject }
     var readyState: ReadyState = .loading
+    var pendingLoad: (framesReady: () -> Bool, dispatch: () throws -> Void)?
+    private var readyLoad: (() throws -> Void)? {
+        guard let pendingLoad, !scriptLoader.delaysLoad, pendingLoad.framesReady() else { return nil }
+        return pendingLoad.dispatch
+    }
+    private var currentScript: Node?
     let events: EventInterfaces
     var eventListeners: ScriptEventListeners { events.listeners }
     var mediaEvents: [ObjectIdentifier: (media: String, matches: Bool)] = [:]
@@ -106,7 +112,18 @@ final class ScriptBridge {
     private var remainingParsedHTMLNodes = 16_384
     var remainingParserWrites = 4096
     var remainingParserBytes = 1_048_576
-    var remainingWrittenScripts = 128
+    // Limit generated elements before resolving URLs or retaining a request
+    // snapshot. Even invalid or policy-blocked sources cost preparation work.
+    private var remainingGeneratedScripts = 128
+
+    func reserveGeneratedScript() -> Bool {
+        guard remainingGeneratedScripts > 0 else {
+            reportException(JSError.budgetExceeded("Document script limit reached"))
+            return false
+        }
+        remainingGeneratedScripts -= 1
+        return true
+    }
 
     init(
         document: Node,
@@ -165,6 +182,7 @@ final class ScriptBridge {
         installDOMParser()
         Navigator.window.install(in: context)
         URLBindings.install(in: context)
+        ScriptStreams.install(in: context)
         _ = mutationObservers
         _ = intersectionObservers
         for name in ["window", "self", "frames", "parent", "top"] {
@@ -196,6 +214,7 @@ final class ScriptBridge {
             loader: workerScriptLoader
         )
         host.defineAccessor("defaultView", getter: { [weak window] in window.map(JSValue.object) ?? .null })
+        host.defineAccessor("currentScript") { [weak self] in self?.wrap(self?.currentScript) ?? .null }
         host.defineAccessor("readyState", getter: { [weak self] in .string(self?.readyState.rawValue ?? "") })
         host.defineAccessor(
             "cookie",
@@ -209,8 +228,18 @@ final class ScriptBridge {
     }
 
     func evaluate(_ source: String, sourceName: String? = nil, sourceStart: JSSourcePosition? = nil) throws {
-        _ = modules
+        _ = scriptLoader
         try context.evaluate(source, sourceName: sourceName, sourceStart: sourceStart)
+    }
+
+    /// HTML restores currentScript after script cleanup, including the
+    /// microtask checkpoint when the outermost execution context exits.
+    func runWithCheckpoint(at element: Node?, _ operation: () -> Void) {
+        let previous = currentScript
+        currentScript = element?.root(composed: false).shadowOptions == nil ? element : nil
+        operation()
+        checkpoint()
+        currentScript = previous
     }
 
     var nextTaskDeadline: ContinuousClock.Instant? {
@@ -221,6 +250,7 @@ final class ScriptBridge {
 
     private var nextNonRenderingDeadline: ContinuousClock.Instant? {
         var deadline = timers.nextDeadline
+        if readyLoad != nil { return timers.now() }
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
@@ -229,7 +259,9 @@ final class ScriptBridge {
             let now = timers.now()
             deadline = min(deadline ?? now, now)
         }
-        if let reply = modules.nextDeadline(now: timers.now()) { deadline = min(deadline ?? reply, reply) }
+        if let reply = scriptLoader.nextDeadline(now: timers.now()) {
+            deadline = min(deadline ?? reply, reply)
+        }
         switch continuation {
         case .none: return deadline
         case .ready: return timers.now()
@@ -241,10 +273,16 @@ final class ScriptBridge {
         nextTaskDeadline.map { $0 <= timers.now() } ?? false
     }
 
-    func runNextTask(session: BrowserSession) throws {
+    func runNextTask(session: BrowserSession, execute: (Node, Result<Response, Error>) throws -> Void) throws
+    {
         // The host performs a checkpoint after each task. An immediate continuation
         // takes that turn before a timer, while a sustained chain lets timers run.
         if case .ready = continuation { return }
+        if let load = readyLoad {
+            pendingLoad = nil
+            try load()
+            return
+        }
         // A stream of messages must not starve an earlier rendering opportunity.
         if let frame = animationFrames.nextDeadline, frame <= timers.now(),
             nextNonRenderingDeadline.map({ frame < $0 }) ?? true
@@ -265,7 +303,9 @@ final class ScriptBridge {
             return
         }
         if try workers?.deliverNext() == true { return }
-        if try modules.deliver(before: timers.nextDeadline, now: timers.now()) { return }
+        if try scriptLoader.deliver(before: timers.nextDeadline, now: timers.now(), execute: execute) {
+            return
+        }
         if let event = audio.nextDeadline, event <= timers.now(),
             event <= (timers.nextDeadline ?? event), event <= (fetches.nextDeadline ?? event)
         {
@@ -310,7 +350,8 @@ final class ScriptBridge {
         fetches.cancelAll()
         workers?.close()
         workers = nil
-        modules.cancelDynamicImports()
+        pendingLoad = nil
+        scriptLoader.cancelAll()
         mutationObservers.close()
         intersectionObservers.close()
         attributeInterfaces.close()
@@ -323,6 +364,7 @@ final class ScriptBridge {
     }
 
     func attributeDidChange(_ name: String, on node: Node) {
+        if name.asciiLowercased == "src", node["src"] != nil { prepareInsertedScript(node) }
         // Custom data attributes do not directly alter DOM structure, resource URLs, or named access.
         if node.namespace == .html, name.asciiLowercased.hasPrefix("data-"),
             !["base", "iframe", "link", "meta", "script", "style", "template"].contains(node.tag)
@@ -424,7 +466,10 @@ final class ScriptBridge {
             node.textContent = text
             self?.needsLayout = true
         }
-        if node.htmlInterface != .webHTMLScriptElement {
+        if node.htmlInterface == .webHTMLScriptElement {
+            eventListeners.installHandler("load", on: object, target: node)
+            eventListeners.installHandler("error", on: object, target: node)
+        } else {
             object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
         }
         guard node.isElement else { return .object(object) }

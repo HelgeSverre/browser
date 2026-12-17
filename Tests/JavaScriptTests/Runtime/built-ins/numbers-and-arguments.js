@@ -19,6 +19,59 @@ describe("coercion and numeric formatting", () => {
         expect("1" == 1).toBe(true);
     });
 
+    test("BigInt conversions preserve integer precision and reject implicit narrowing", () => {
+        const value = BigInt("  +18446744073709551617 ");
+        expect(typeof value).toBe("bigint");
+        expect(value).toBe(0x1_00000000_00000001n);
+        expect(value.toString(16)).toBe("10000000000000001");
+        expect(BigInt("0b111") + BigInt("0o10")).toBe(15n);
+        expect(BigInt(2 ** 100)).toBe(1n << 100n);
+        expect(BigInt(true)).toBe(1n);
+        expect(Object(value).valueOf()).toBe(value);
+        expect(({ 18446744073709551617n: 1 })[value]).toBe(1);
+        expect(value == "18446744073709551617").toBe(true);
+        expect(value > Number(value)).toBe(true);
+        expect(value == Number(value)).toBe(false);
+        expect(1n < "1.5").toBe(false);
+        expect(1n < 1.5).toBe(true);
+        expect(() => new BigInt(1)).toThrow(TypeError);
+        expect(() => BigInt(1.5)).toThrow(RangeError);
+        expect(() => BigInt("-0x1")).toThrow(SyntaxError);
+        for (const invalid of ["01n", "1.0n", "2e1n", "0b1_n", "1na"])
+            expect(() => eval(invalid)).toThrow(SyntaxError);
+        expect(() => BigInt.asUintN(8, 1)).toThrow(TypeError);
+        expect(() => +value).toThrow(TypeError);
+        expect(() => value + 1).toThrow(TypeError);
+    });
+
+    test("BigInt arithmetic carries, divides toward zero and sign-extends", () => {
+        let n = 2n ** 64n - 1n;
+        expect(n++).toBe(18446744073709551615n);
+        expect("" + n).toBe("18446744073709551616");
+        const product = (n + 1n) * (n - 1n);
+        expect(product).toBe((1n << 128n) - 1n);
+        expect(-product / (n + 2n)).toBe(2n - n);
+        expect(-product % (n + 2n)).toBe(-3n);
+        expect(-5n >> 1n).toBe(-3n);
+        expect(~n & -1n).toBe(-n - 1n);
+        expect(BigInt.asUintN(64, -1n)).toBe(n - 1n);
+        expect(BigInt.asIntN(65, n)).toBe(-n);
+        expect(() => 1n / 0n).toThrow(RangeError);
+        expect(() => 2n ** -1n).toThrow(RangeError);
+        expect(() => 1n >>> 1n).toThrow(TypeError);
+        expect(() => 1n << n).toThrow(RangeError);
+    });
+
+    test("integer strings beyond the storage limit remain comparable and require valid digits", () => {
+        const large = "9".repeat(5000);
+        expect(large > 0n).toBe(true);
+        expect(0n > "-" + large).toBe(true);
+        expect(large + "x" >= 0n).toBe(false);
+        expect(0n == large + "x").toBe(false);
+        expect(() => BigInt(large + "x")).toThrow(SyntaxError);
+        expect(() => BigInt(large)).toThrow(RangeError);
+    });
+
     test("number formatting uses the binary value and specified precision", () => {
         expect((0.5).toFixed(0)).toBe("1");
         expect((2.5).toFixed(0)).toBe("3");

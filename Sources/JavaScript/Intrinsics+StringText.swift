@@ -56,15 +56,15 @@ extension JSInterpreter {
         }
 
         method(stringPrototype, "codePointAt", 1) { interpreter, this, arguments, _ in
-            let units = Array(try interpreter.thisString(this, "String.prototype.codePointAt").utf16)
+            let text = try interpreter.thisString(this, "String.prototype.codePointAt")
             let position = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard position >= 0, position < Double(units.count) else { return .undefined }
-            let index = Int(position)
-            let first = units[index]
-            guard UTF16.isLeadSurrogate(first), index + 1 < units.count,
-                UTF16.isTrailSurrogate(units[index + 1])
+            guard let index = Int(exactly: position), let first = JSText.codeUnit(text, at: index) else {
+                return .undefined
+            }
+            guard UTF16.isLeadSurrogate(first), let second = JSText.codeUnit(text, at: index + 1),
+                UTF16.isTrailSurrogate(second)
             else { return .number(Double(first)) }
-            return .number(Double(UTF16.decode(UTF16.EncodedScalar([first, units[index + 1]])).value))
+            return .number(Double(UTF16.decode(UTF16.EncodedScalar([first, second])).value))
         }
         method(stringPrototype, "at", 1) { interpreter, this, arguments, _ in
             let text = try interpreter.thisString(this, "String.prototype.at")

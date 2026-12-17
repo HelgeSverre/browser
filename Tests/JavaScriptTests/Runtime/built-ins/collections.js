@@ -19,3 +19,16 @@ test("string methods chain without changing the receiver", () => {
     expect(" A,B,C ".trim().toLowerCase().split(",")[1]).toBe("b");
     expect("hello".replace("ell", "ipp")).toBe("hippo");
 });
+
+test("string positions count UTF-16 code units even inside a surrogate pair", () => {
+    const text = "é😀z";
+    expect(text.charCodeAt(1)).toBe(0xD83D);
+    expect(text.charCodeAt(2)).toBe(0xDE00);
+    expect(text.codePointAt(1)).toBe(0x1F600);
+    expect(text.codePointAt(2)).toBe(0xDE00);
+    expect(text.charCodeAt(3)).toBe(122);
+    for (const position of [-Infinity, -1, 4, Infinity]) {
+        expect(text.charCodeAt(position)).toBe(NaN);
+        expect(text.codePointAt(position)).toBe(undefined);
+    }
+});

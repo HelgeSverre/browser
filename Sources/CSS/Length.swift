@@ -52,14 +52,13 @@ package struct CSSLength {
     static func calculatedPercentage(_ value: String) -> Double? {
         guard value.utf8.count <= 65_536 else { return nil }
         var parser = LengthExpressionParser(
-            value,
             fontSize: 0,
             rootFontSize: 0,
             zeroAdvance: nil,
             viewport: .zero,
             percentageBasis: 100
         )
-        guard parser.hasOnlyNumbersAndPercentages, case .length(let result) = parser.parse(),
+        guard case .length(let result) = parser.parse(value, percentagesOnly: true),
             result.isFinite
         else { return nil }
         return result
@@ -69,14 +68,13 @@ package struct CSSLength {
     package func evaluate(_ value: String, basis: Double) -> Value? {
         guard !value.isEmpty, value.utf8.count <= 65_536 else { return nil }
         var parser = LengthExpressionParser(
-            value,
             fontSize: fontSize,
             rootFontSize: rootFontSize,
             zeroAdvance: zeroAdvance,
             viewport: viewport,
             percentageBasis: basis
         )
-        guard let result = parser.parse(), result.rawValue.isFinite else { return nil }
+        guard let result = parser.parse(value), result.rawValue.isFinite else { return nil }
         return result
     }
 }
@@ -99,14 +97,12 @@ private struct LengthExpressionParser {
     private let percentageBasis: Double
 
     init(
-        _ value: String,
         fontSize: Double,
         rootFontSize: Double,
         zeroAdvance: Double?,
         viewport: CGSize,
         percentageBasis: Double
     ) {
-        self.tokens = Self.tokenize(value) + [.end]
         self.fontSize = fontSize
         self.rootFontSize = rootFontSize
         self.zeroAdvance = zeroAdvance
@@ -114,12 +110,21 @@ private struct LengthExpressionParser {
         self.percentageBasis = percentageBasis
     }
 
-    var hasOnlyNumbersAndPercentages: Bool {
+    private var hasOnlyNumbersAndPercentages: Bool {
         for case .number(_, let unit) in tokens where !unit.isEmpty && unit != "%" { return false }
         return true
     }
 
-    mutating func parse() -> Value? {
+    mutating func parse(_ input: String, percentagesOnly: Bool = false) -> Value? {
+        // A bare number or dimension needs no expression tokens. Let the
+        // full parser handle operators, whitespace and unknown suffixes.
+        if !percentagesOnly, let number = numberPrefix(input),
+            let result = dimension(number.value, unit: String(input[number.end...]))
+        {
+            return result
+        }
+        tokens = Self.tokenize(input) + [.end]
+        if percentagesOnly && !hasOnlyNumbersAndPercentages { return nil }
         let result = expression()
         return peek == .end ? result : nil
     }

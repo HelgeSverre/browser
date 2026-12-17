@@ -412,6 +412,9 @@ extension JSParser {
             if token.legacyOctal, state.strict { throw JSSyntaxFailure("octal literal in strict mode code") }
             advance()
             return .literal(.number(value))
+        case .bigInt(let value):
+            advance()
+            return .literal(.bigInt(value))
         case .string(let value):
             if token.legacyOctal, state.strict { throw JSSyntaxFailure("octal escape in strict mode code") }
             advance()
@@ -582,6 +585,10 @@ extension JSParser {
             if token.legacyOctal, state.strict { throw JSSyntaxFailure("octal literal in strict mode code") }
             advance()
             let name = JSNumber.string(from: value)
+            return (.fixed(name), name)
+        case .bigInt(let value):
+            advance()
+            let name = value.description
             return (.fixed(name), name)
         case .punctuator("["):
             advance()

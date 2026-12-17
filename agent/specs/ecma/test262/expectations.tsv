@@ -16,8 +16,6 @@ built-ins/Array/prototype/map/15.4.4.19-8-c-ii-1.js	sloppy	limit
 built-ins/Array/prototype/map/15.4.4.19-8-c-ii-1.js	strict	limit
 built-ins/Array/prototype/some/15.4.4.17-7-c-ii-2.js	sloppy	limit
 built-ins/Array/prototype/some/15.4.4.17-7-c-ii-2.js	strict	limit
-built-ins/Array/prototype/toSorted/comparefn-not-a-function.js	sloppy	unsupported-syntax
-built-ins/Array/prototype/toSorted/comparefn-not-a-function.js	strict	unsupported-syntax
 built-ins/Function/prototype/toString/built-in-function-object.js	sloppy	limit
 built-ins/Function/prototype/toString/built-in-function-object.js	strict	limit
 built-ins/Function/prototype/toString/method-computed-property-name.js	sloppy	assertion
@@ -64,48 +62,16 @@ built-ins/RegExp/S15.10.2.8_A3_T16.js	sloppy	exception: SyntaxError
 built-ins/RegExp/S15.10.2.8_A3_T16.js	strict	exception: SyntaxError
 built-ins/RegExp/character-class-escape-non-whitespace.js	sloppy	limit
 built-ins/RegExp/character-class-escape-non-whitespace.js	strict	limit
-built-ins/RegExp/prototype/dotAll/this-val-non-obj.js	sloppy	unsupported-syntax
-built-ins/RegExp/prototype/dotAll/this-val-non-obj.js	strict	unsupported-syntax
 built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T2.js	sloppy	limit
 built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T2.js	strict	limit
 built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T3.js	sloppy	limit
 built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T3.js	strict	limit
 built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T4.js	sloppy	limit
 built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T4.js	strict	limit
-built-ins/RegExp/prototype/flags/this-val-non-obj.js	sloppy	unsupported-syntax
-built-ins/RegExp/prototype/flags/this-val-non-obj.js	strict	unsupported-syntax
-built-ins/RegExp/prototype/global/this-val-non-obj.js	sloppy	unsupported-syntax
-built-ins/RegExp/prototype/global/this-val-non-obj.js	strict	unsupported-syntax
-built-ins/RegExp/prototype/hasIndices/this-val-non-obj.js	sloppy	unsupported-syntax
-built-ins/RegExp/prototype/hasIndices/this-val-non-obj.js	strict	unsupported-syntax
-built-ins/RegExp/prototype/ignoreCase/this-val-non-obj.js	sloppy	unsupported-syntax
-built-ins/RegExp/prototype/ignoreCase/this-val-non-obj.js	strict	unsupported-syntax
-built-ins/RegExp/prototype/multiline/this-val-non-obj.js	sloppy	unsupported-syntax
-built-ins/RegExp/prototype/multiline/this-val-non-obj.js	strict	unsupported-syntax
-built-ins/RegExp/prototype/source/this-val-non-obj.js	sloppy	unsupported-syntax
-built-ins/RegExp/prototype/source/this-val-non-obj.js	strict	unsupported-syntax
-built-ins/RegExp/prototype/sticky/this-val-non-obj.js	sloppy	unsupported-syntax
-built-ins/RegExp/prototype/sticky/this-val-non-obj.js	strict	unsupported-syntax
-built-ins/RegExp/prototype/unicode/this-val-non-obj.js	sloppy	unsupported-syntax
-built-ins/RegExp/prototype/unicode/this-val-non-obj.js	strict	unsupported-syntax
-built-ins/RegExp/prototype/unicodeSets/this-val-non-obj.js	sloppy	unsupported-syntax
-built-ins/RegExp/prototype/unicodeSets/this-val-non-obj.js	strict	unsupported-syntax
 built-ins/String/prototype/codePointAt/return-first-code-unit.js	sloppy	assertion
 built-ins/String/prototype/codePointAt/return-first-code-unit.js	strict	assertion
 built-ins/String/prototype/codePointAt/return-single-code-unit.js	sloppy	assertion
 built-ins/String/prototype/codePointAt/return-single-code-unit.js	strict	assertion
-built-ins/String/prototype/match/cstm-matcher-on-bigint-primitive.js	sloppy	unsupported-syntax
-built-ins/String/prototype/match/cstm-matcher-on-bigint-primitive.js	strict	unsupported-syntax
-built-ins/String/prototype/matchAll/cstm-matchall-on-bigint-primitive.js	sloppy	unsupported-syntax
-built-ins/String/prototype/matchAll/cstm-matchall-on-bigint-primitive.js	strict	unsupported-syntax
-built-ins/String/prototype/replace/cstm-replace-on-bigint-primitive.js	sloppy	unsupported-syntax
-built-ins/String/prototype/replace/cstm-replace-on-bigint-primitive.js	strict	unsupported-syntax
-built-ins/String/prototype/replaceAll/cstm-replaceall-on-bigint-primitive.js	sloppy	unsupported-syntax
-built-ins/String/prototype/replaceAll/cstm-replaceall-on-bigint-primitive.js	strict	unsupported-syntax
-built-ins/String/prototype/search/cstm-search-on-bigint-primitive.js	sloppy	unsupported-syntax
-built-ins/String/prototype/search/cstm-search-on-bigint-primitive.js	strict	unsupported-syntax
-built-ins/String/prototype/split/cstm-split-on-bigint-primitive.js	sloppy	unsupported-syntax
-built-ins/String/prototype/split/cstm-split-on-bigint-primitive.js	strict	unsupported-syntax
 built-ins/StringIteratorPrototype/next/next-iteration-surrogate-pairs.js	sloppy	assertion
 built-ins/StringIteratorPrototype/next/next-iteration-surrogate-pairs.js	strict	assertion
 built-ins/Symbol/species/builtin-getter-name.js	sloppy	exception: TypeError
@@ -249,10 +215,6 @@ language/eval-code/direct/async-gen-named-func-expr-no-pre-existing-arguments-bi
 language/eval-code/direct/async-gen-named-func-expr-no-pre-existing-arguments-bindings-are-present-declare-arguments.js	sloppy	unsupported-syntax
 language/expressions/arrow-function/static-init-await-reference.js	sloppy	missing-early-error
 language/expressions/arrow-function/static-init-await-reference.js	strict	missing-early-error
-language/expressions/assignment/destructuring/default-expr-throws-iterator-return-is-not-callable.js	sloppy	unsupported-syntax
-language/expressions/assignment/destructuring/default-expr-throws-iterator-return-is-not-callable.js	strict	unsupported-syntax
-language/expressions/assignment/destructuring/target-assign-throws-iterator-return-is-not-callable.js	sloppy	unsupported-syntax
-language/expressions/assignment/destructuring/target-assign-throws-iterator-return-is-not-callable.js	strict	unsupported-syntax
 language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
 language/expressions/class/cpn-class-expr-accessors-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
 language/expressions/class/cpn-class-expr-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError

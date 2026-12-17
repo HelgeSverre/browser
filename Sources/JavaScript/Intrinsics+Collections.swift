@@ -571,10 +571,12 @@ extension JSInterpreter {
             return .string(JSText.unit(text, at: Int(position)) ?? "")
         }
         method(stringPrototype, "charCodeAt", 1) { interpreter, this, arguments, _ in
-            let units = Array(try interpreter.thisString(this, "String.prototype.charCodeAt").utf16)
+            let text = try interpreter.thisString(this, "String.prototype.charCodeAt")
             let position = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard position >= 0, position < Double(units.count) else { return .number(.nan) }
-            return .number(Double(units[Int(position)]))
+            guard let index = Int(exactly: position), let unit = JSText.codeUnit(text, at: index) else {
+                return .number(.nan)
+            }
+            return .number(Double(unit))
         }
         method(stringPrototype, "indexOf", 1) { interpreter, this, arguments, _ in
             let units = Array(try interpreter.thisString(this, "String.prototype.indexOf").utf16)

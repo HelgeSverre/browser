@@ -83,6 +83,19 @@ import Testing
         #expect(!ElementSelector(":not(span, p)").matches(target))
     }
 
+    @Test func classIndexAndTokenSelectorsSplitOnlyAtASCIIWhitespace() {
+        let node = Node(tag: "p", attributes: ["class": "first\u{a0}last\tother"])
+        let selector = #".first\a0 last.other"#
+        let sheet = StyleSheet("\(selector) {color: red} .first {color: blue}", viewportWidth: 800)
+        #expect(ElementSelector(selector).matches(node))
+        #expect(ElementSelector("[class~='first\u{a0}last']").matches(node))
+        #expect(sheet.style(for: node)["color"] == "red")
+
+        node.setAttribute("class", value: "first\u{c}last other")
+        #expect(!ElementSelector(selector).matches(node))
+        #expect(sheet.style(for: node)["color"] == "blue")
+    }
+
     @Test func hostSelectorsAreValidButNeverMatchInDocumentScope() throws {
         let document = Node(tag: "#document")
         let root = Node(tag: "html", attributes: ["class": "active"])

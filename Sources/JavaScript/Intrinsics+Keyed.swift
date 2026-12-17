@@ -16,6 +16,7 @@ enum JSCollectionKey: Hashable {
     case null
     case boolean(Bool)
     case number(Double)
+    case bigInt(JSBigInt)
     case nan
     case string(Text)
     case reference(ObjectIdentifier)
@@ -26,6 +27,7 @@ enum JSCollectionKey: Hashable {
         case .null: self = .null
         case .boolean(let flag): self = .boolean(flag)
         case .number(let number): self = number.isNaN ? .nan : .number(number == 0 ? 0 : number)
+        case .bigInt(let value): self = .bigInt(value)
         case .string(let text): self = .string(Text(value: text))
         case .object(let object): self = .reference(ObjectIdentifier(object))
         case .symbol(let symbol): self = .reference(ObjectIdentifier(symbol))
