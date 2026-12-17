@@ -5,6 +5,21 @@ public enum NodeNamespace: Sendable {
     case mathML
 }
 
+package struct ShadowRootOptions {
+    package enum Mode: String { case open, closed }
+    package enum SlotAssignment: String { case named, manual }
+
+    package let mode: Mode
+    package var delegatesFocus = false
+    package var serializable = false
+    package var clonable = false
+    package var slotAssignment: SlotAssignment = .named
+
+    package init(mode: Mode) {
+        self.mode = mode
+    }
+}
+
 /// A mutable node in an HTML document tree.
 ///
 /// Nodes carry tree data and event listeners. CSS, layout, paint and JavaScript
@@ -17,16 +32,36 @@ public final class Node: DOMEventTarget {
 
     public let tag: String
     public let namespace: NodeNamespace
+    package let isElement: Bool
     package var attributeList: AttributeList
     public var attributes: [String: String] {
         get { attributeList.values }
         set { attributeList.replace(with: newValue) }
     }
     public var children: [Node]
-    public weak var parent: Node?
+    public weak var parent: Node? {
+        didSet {
+            if let parent, parent.inTemplateDocument != inTemplateDocument {
+                inTemplateDocument = parent.inTemplateDocument
+            }
+        }
+    }
+    package private(set) var templateContents: Node?
+    /// Removal preserves the node document. Insertion adopts ordinary descendants
+    /// with their parent, but nested template contents remain in the inert document.
+    package var inTemplateDocument = false {
+        didSet {
+            if oldValue != inTemplateDocument {
+                shadowRoot?.inTemplateDocument = inTemplateDocument
+                for child in children { child.inTemplateDocument = inTemplateDocument }
+            }
+        }
+    }
     package var mutationRegistrations: [DOMMutationRegistration] = []
     package var userActionState: UserActionState = []
     package weak var documentWindow: DOMEventTarget?
+    /// HTML §4.12.1. Parser-created scripts start with this flag cleared.
+    package var forceAsync = false
     /// First character after the opening tag of a parser-inserted raw text element.
     package var sourceStart: (line: Int, column: Int)?
 
@@ -62,9 +97,17 @@ public final class Node: DOMEventTarget {
     ) {
         self.tag = tag
         self.namespace = namespace
+        self.isElement = !tag.hasPrefix("#")
         self.attributeList = attributes
         self.children = []
         self.data = data
+        super.init()
+        if namespace == .html, tag == "template" {
+            let content = Node.documentFragment()
+            content.documentFragmentHost = self
+            content.inTemplateDocument = true
+            templateContents = content
+        }
     }
 
     public subscript(attribute: String) -> String? {
@@ -94,39 +137,125 @@ public final class Node: DOMEventTarget {
         return data
     }
 
-    /// DOM §4.2.6. Multiple arguments form a temporary fragment. Repeated
-    /// nodes move to their last position, with removals in argument order.
-    package func insertChildren(_ nodes: [Node], replacingAll: Bool) -> Bool {
-        guard isElement || tag == "#document" else { return false }
-        var additions = nodes
-        if nodes.count > 1 {
-            var seen = Set<ObjectIdentifier>()
-            additions = nodes.reversed().filter { seen.insert(ObjectIdentifier($0)).inserted }.reversed()
+    package private(set) var shadowRoot: Node?
+    package private(set) var shadowOptions: ShadowRootOptions?
+    package weak var documentFragmentHost: Node?
+    package static func documentFragment() -> Node { Node(tag: "#document-fragment") }
+    package var isDocumentFragment: Bool { tag == "#document-fragment" }
+    package var isParentNode: Bool { isElement || tag == "#document" || isDocumentFragment }
+
+    /// DOM §4.2.2. Only shadow trees participate in composed traversal.
+    /// Other hosted fragments still participate in cycle checks.
+    package func root(composed: Bool) -> Node {
+        var node = self
+        while let next = node.parent
+            ?? (composed && node.shadowOptions != nil ? node.documentFragmentHost : nil)
+        {
+            node = next
         }
-        guard additions.allSatisfy(canInsert) else { return false }
+        return node
+    }
+
+    package func attachShadow(_ options: ShadowRootOptions) -> Node? {
+        guard namespace == .html, shadowRoot == nil, isValidShadowHostName else { return nil }
+        let root = Node.documentFragment()
+        root.inTemplateDocument = inTemplateDocument
+        root.shadowOptions = options
+        root.documentFragmentHost = self
+        shadowRoot = root
+        return root
+    }
+
+    /// DOM §4.9 and HTML §4.13.3, valid custom element names.
+    private var isValidShadowHostName: Bool {
+        switch tag {
+        case "article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6",
+            "header", "main", "nav", "p", "section", "span":
+            return true
+        default: return Self.isValidCustomElementName(tag)
+        }
+    }
+
+    package static func isValidCustomElementName(_ tag: String) -> Bool {
+        switch tag {
+        case "annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri",
+            "font-face-format", "font-face-name", "missing-glyph":
+            return false
+        default:
+            guard let first = tag.utf8.first, (97...122).contains(first), tag.utf8.contains(45) else {
+                return false
+            }
+            return !tag.utf8.contains { (65...90).contains($0) || Self.invalidNameByte($0) }
+        }
+    }
+
+    package enum InsertionError: Error {
+        case hierarchyRequest
+        case notFound
+    }
+
+    /// DOM §4.2.6. Plan the contents of the temporary fragment without
+    /// moving anything. A fragment contributes its children only once and
+    /// excludes any that earlier arguments already moved out of it.
+    private static func insertionNodes(_ nodes: [Node]) -> [Node] {
+        guard nodes.count > 1 else {
+            if let first = nodes.first, first.isDocumentFragment { return first.children }
+            return nodes
+        }
+        var moved = Set<ObjectIdentifier>()
+        var additions: [Node] = []
+        var repeated = false
+        for node in nodes {
+            let first = moved.insert(ObjectIdentifier(node)).inserted
+            if node.isDocumentFragment {
+                guard first else { continue }
+                for child in node.children where moved.insert(ObjectIdentifier(child)).inserted {
+                    additions.append(child)
+                }
+            } else {
+                if !first { repeated = true }
+                additions.append(node)
+            }
+        }
+        // A repeated node finishes at the position of its last occurrence.
+        guard repeated else { return additions }
+        moved.removeAll(keepingCapacity: true)
+        return additions.reversed().filter { moved.insert(ObjectIdentifier($0)).inserted }.reversed()
+    }
+
+    package func insertChildren(_ nodes: [Node], before reference: Node? = nil, replacingAll: Bool = false)
+        throws(InsertionError)
+    {
+        guard isParentNode else { throw .hierarchyRequest }
+        // DOM §4.2.3 checks cycles before the reference child's parentage.
+        var remaining = Self.maximumTreeDepth
+        var ancestor: Node? = self
+        while let current = ancestor {
+            if nodes.contains(where: { $0 === current }) { throw .hierarchyRequest }
+            remaining -= 1
+            ancestor = current.parent ?? current.documentFragmentHost
+        }
+        if let reference, reference.parent !== self { throw .notFound }
+        let additions = Self.insertionNodes(nodes)
+        guard additions.allSatisfy({ $0.tag != "#document" && $0.fits(depth: remaining) }) else {
+            throw .hierarchyRequest
+        }
         if tag == "#document" {
             let existing = replacingAll ? 0 : childElementCount
             guard !additions.contains(where: { $0.tag == "#text" }),
                 existing + additions.count(where: \.isElement) <= 1
-            else { return false }
+            else { throw .hierarchyRequest }
         }
-        if nodes.count > 1 {
-            for child in nodes { child.parent?.remove(child) }
+        // Inserting a node before itself still removes and reinserts it.
+        let next = reference === nodes.first ? reference?.nextSibling : reference
+        for child in nodes {
+            if child.isDocumentFragment {
+                child.updateChildren(adding: [], replacingAll: true)
+            } else if nodes.count > 1 {
+                child.parent?.remove(child)
+            }
         }
-        updateChildren(adding: additions, replacingAll: replacingAll)
-        return true
-    }
-
-    private func canInsert(_ child: Node) -> Bool {
-        guard child.tag != "#document" else { return false }
-        var remaining = Self.maximumTreeDepth
-        var parent: Node? = self
-        while let node = parent {
-            remaining -= 1
-            if node === child { return false }
-            parent = node.parent
-        }
-        return child.fits(depth: remaining)
+        updateChildren(adding: additions, replacingAll: replacingAll, before: next)
     }
 
     private func fits(depth: Int) -> Bool {
@@ -137,20 +266,28 @@ public final class Node: DOMEventTarget {
     /// Returns false when the operation would introduce a tree cycle.
     @discardableResult
     public func append(_ child: Node) -> Bool {
+        if child.isDocumentFragment || isDocumentFragment {
+            do {
+                try insertChildren([child])
+                return true
+            } catch {
+                return false
+            }
+        }
         // A node cannot become its own descendant. Rejecting the mutation keeps
         // traversal, layout and lifetime management finite even for callers
         // outside the parser.
         var ancestor: Node? = self
         while let current = ancestor {
             if current === child { return false }
-            ancestor = current.parent
+            ancestor = current.parent ?? current.documentFragmentHost
         }
         updateChildren(adding: [child], replacingAll: false)
         return true
     }
 
     /// Queue one destination record while preserving removals from other parents.
-    private func updateChildren(adding added: [Node], replacingAll: Bool) {
+    private func updateChildren(adding added: [Node], replacingAll: Bool, before next: Node? = nil) {
         let removed = replacingAll ? children : []
         guard !removed.isEmpty || !added.isEmpty else { return }
         if replacingAll {
@@ -162,16 +299,18 @@ public final class Node: DOMEventTarget {
             }
         }
         for child in added { child.parent?.remove(child) }
-        let previous = children.last
+        let index = next.flatMap { sibling in children.firstIndex { $0 === sibling } } ?? children.endIndex
+        let previous = index == 0 ? nil : children[index - 1]
         for child in added { child.parent = self }
-        children.append(contentsOf: added)
+        children.insert(contentsOf: added, at: index)
         queueMutation(
             DOMMutation(
                 type: .childList,
                 target: self,
                 addedNodes: added,
                 removedNodes: removed,
-                previousSibling: previous
+                previousSibling: previous,
+                nextSibling: next
             )
         )
     }
@@ -215,7 +354,9 @@ public final class Node: DOMEventTarget {
             else { return nil }
         default: return nil
         }
-        return Node(tag: name.asciiLowercased)
+        let node = Node(tag: name.asciiLowercased)
+        node.forceAsync = node.tag == "script"
+        return node
     }
 
     private static func invalidNameByte(_ byte: UInt8) -> Bool {
@@ -225,13 +366,16 @@ public final class Node: DOMEventTarget {
         }
     }
 
+    package static func isValidAttributeName(_ name: String) -> Bool {
+        !name.isEmpty && !name.utf8.contains(where: { $0 == 61 || Self.invalidNameByte($0) })
+    }
+
     @discardableResult
     package func setAttribute(_ name: String, value: String) -> Bool {
-        guard !name.isEmpty, !name.utf8.contains(where: { $0 == 61 || Self.invalidNameByte($0) }) else {
-            return false
-        }
+        guard Self.isValidAttributeName(name) else { return false }
         let key = name.asciiLowercased
         let oldValue = attributes[key]
+        if key == "async", oldValue == nil { forceAsync = false }
         attributeList[key] = value
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)

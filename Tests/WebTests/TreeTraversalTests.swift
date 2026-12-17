@@ -10,6 +10,10 @@ import Web
                 <section>\(markup)</section><script>
                   const root = document.querySelector('section');
                   function check(ok, message) { if (!ok) throw new Error(message); }
+                  function rejects(name, action) {
+                    try { action(); } catch (error) { return error.name === name; }
+                    return false;
+                  }
                   try {
                     \(script)
                     document.title = "passed";
@@ -23,6 +27,34 @@ import Web
         #expect(page.title == "passed")
     }
 
+    @Test func containmentFollowsOrdinaryParentsAcrossTreeBoundaries() async throws {
+        try await check(
+            "<template><b id=item>text</b></template>",
+            """
+            const contains = Node.prototype.contains, template = root.firstChild;
+            const fragment = template.content, item = fragment.firstChild, text = item.firstChild;
+            check(contains.length === 1 && contains === root.contains && contains.call(text, text) &&
+              !root.contains(null) && !root.contains(undefined), "identity and nullable argument");
+            const fake = Object.create(Node.prototype);
+            check(rejects("TypeError", () => contains.call(fake, null)) &&
+              rejects("TypeError", () => root.contains()) &&
+              rejects("TypeError", () => root.contains(fake)), "conversion");
+            const attr = item.getAttributeNode("id");
+            check(attr.contains(attr) && !item.contains(attr) && !attr.contains(item) &&
+              rejects("TypeError", () => attr.contains(1)), "attribute ownership");
+            check(fragment.contains(text) && !template.contains(text) && !document.contains(text),
+              "template content");
+            root.append(fragment);
+            check(document.contains(text) && root.contains(item) && !fragment.contains(item), "insertion");
+            item.remove();
+            check(!document.contains(item) && item.contains(text) && !text.contains(item), "detached");
+            const shadow = root.attachShadow({mode: "closed"});
+            shadow.append(item);
+            check(shadow.contains(text) && !root.contains(shadow) && !document.contains(text), "shadow tree");
+            """
+        )
+    }
+
     @Test func elementNavigationTracksDirectChildrenAcrossMovesAndRemovals() async throws {
         try await check(
             "start<i id=one><b></b></i>text<!--note--><svg></svg>end",
@@ -30,6 +62,17 @@ import Web
             const html = document.documentElement, elements = root.children;
             const first = root.querySelector('i'), last = root.querySelector('svg');
             const text = first.nextSibling, note = last.previousSibling;
+            const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "parentElement");
+            check(descriptor && descriptor.set === undefined && descriptor.get.call(text) === root, "parent getter");
+            check(rejects("TypeError", () => descriptor.get.call(Object.create(Node.prototype))) &&
+              rejects("TypeError", () => descriptor.get.call(null)), "invalid parent receiver");
+            check(document.parentElement === null && html.parentElement === null &&
+              html.parentNode === document, "document parent");
+            const attr = first.getAttributeNode("id");
+            check(attr.ownerElement === first && attr.parentElement === null &&
+              descriptor.get.call(attr) === null, "attribute parent");
+            check(first.parentElement === root && last.parentElement === root &&
+              text.parentElement === root && note.parentElement === root, "element parent");
             check(document.firstElementChild === html && document.lastElementChild === html &&
               document.childElementCount === 1 && document.children[0] === html, "document");
             check(document.nextElementSibling === undefined && document.previousElementSibling === undefined &&
@@ -41,11 +84,420 @@ import Web
               last.previousElementSibling === first && last.nextElementSibling === null, "siblings");
             check(text.nextElementSibling === last && note.previousElementSibling === first, "character data");
             first.append(last);
+            check(last.parentElement === first && last.parentNode === first, "new parent");
             check(elements.length === 1 && root.lastElementChild === first && first.lastElementChild === last &&
               first.nextElementSibling === null && last.previousElementSibling === first.firstChild, "move");
             first.remove();
+            check(first.parentElement === null && last.parentElement === first, "detached subtree");
             check(elements.length === 0 && root.childElementCount === 0 && root.firstElementChild === null &&
               root.lastElementChild === null && note.previousElementSibling === null, "removal");
+            """
+        )
+    }
+
+    @Test func insertBeforeMovesNodesAndRepairsTraversal() async throws {
+        try await check(
+            "<i></i>text<b></b>",
+            """
+            const a = root.firstChild, text = a.nextSibling, b = root.lastChild;
+            const insert = Node.prototype.insertBefore;
+            check(insert.length === 2 && root.insertBefore === insert, "prototype");
+            const it = document.createNodeIterator(root);
+            it.nextNode();
+            check(it.nextNode() === a && insert.call(root, a, b) === a, "return node");
+            check(it.referenceNode === root && it.nextNode() === text && it.nextNode() === a, "iterator");
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, { childList: true });
+            root.insertBefore(a, a);
+            const records = observer.takeRecords();
+            check(records.length === 2 && records[0].removedNodes[0] === a && records[1].addedNodes[0] === a &&
+              records[1].previousSibling === text && records[1].nextSibling === b, "self reference");
+            check(root.insertBefore(b, text) === b && root.firstChild === b, "move to front");
+            check(root.insertBefore(b, undefined) === b && root.lastChild === b &&
+              root.insertBefore(text, null) === text && root.lastChild === text, "append");
+            """
+        )
+    }
+
+    @Test func insertBeforeRejectsInvalidArgumentsWithoutMovingNodes() async throws {
+        try await check(
+            "<i>old</i>",
+            """
+            const item = root.firstChild, text = item.firstChild, outside = document.createElement("aside");
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, { childList: true, subtree: true });
+            check(rejects("TypeError", () => root.insertBefore(item)) &&
+              rejects("TypeError", () => root.insertBefore({}, null)) &&
+              rejects("TypeError", () => root.insertBefore(item, {})) &&
+              rejects("TypeError", () => root.insertBefore.call({}, item, null)), "arguments");
+            check(rejects("HierarchyRequestError", () => text.insertBefore(item, outside)) &&
+              rejects("HierarchyRequestError", () => item.insertBefore(root, outside)) &&
+              rejects("NotFoundError", () => document.insertBefore(text, outside)) &&
+              rejects("HierarchyRequestError", () => document.insertBefore(text, null)), "precedence");
+            check(rejects("NotFoundError", () => root.insertBefore(item, text)) &&
+              rejects("NotFoundError", () => root.insertBefore(item, outside)), "wrong parent");
+            check(root.firstChild === item && item.firstChild === text && !observer.takeRecords().length, "unchanged");
+            """
+        )
+    }
+
+    @Test func nestedTemplateContentsShareAnInertOwnerUntilAdoption() async throws {
+        try await check(
+            "<template><i id=a>text</i><template><b></b></template></template>",
+            """
+            const outer = root.firstChild, fresh = document.createElement("template");
+            check(outer instanceof HTMLTemplateElement && fresh instanceof HTMLTemplateElement, "interface");
+            const get = Object.getOwnPropertyDescriptor(HTMLTemplateElement.prototype, "content").get;
+            const fragment = outer.content, inert = fragment.ownerDocument;
+            check(fragment instanceof DocumentFragment && get.call(outer) === fragment &&
+              fragment.parentNode === null && !outer.hasChildNodes() && !outer.textContent, "fragment");
+            check(rejects("TypeError", () => get.call(root)) &&
+              rejects("HierarchyRequestError", () => fragment.append(outer)), "receiver and cycle");
+            const item = fragment.getElementById("a"), inner = fragment.querySelector("template");
+            check(!document.getElementById("a") && !outer.querySelector("i") && !fragment.querySelector("b") &&
+              inner.content.firstElementChild.localName === "b", "scope");
+            check(inert instanceof Document && inert !== document && inert.defaultView === null &&
+              inert.documentElement === null && fresh.content.ownerDocument === inert &&
+              inner.ownerDocument === inert && inner.content.ownerDocument === inert, "owner");
+            const id = item.getAttributeNode("id"), attr = inert.createAttribute("title");
+            check(inert.createElement("template").content.ownerDocument === inert &&
+              inert.createTextNode("").ownerDocument === inert && inert.createDocumentFragment().ownerDocument === inert &&
+              id.ownerDocument === inert && attr.ownerDocument === inert, "inert factories");
+            item.setAttributeNode(attr);
+            item.removeAttribute("title");
+            item.remove();
+            check(item.ownerDocument === inert && item.firstChild.ownerDocument === inert, "detached");
+            root.append(item);
+            check(item.ownerDocument === document && item.firstChild.ownerDocument === document &&
+              id.ownerDocument === document && attr.ownerDocument === inert &&
+              document.getElementById("a") === item, "adopted");
+            fresh.content.append(item);
+            check(item.ownerDocument === inert && item.getRootNode() === fresh.content, "returned");
+
+            const host = inert.createElement("div"), shadow = host.attachShadow({mode: "closed"});
+            shadow.append(item);
+            check(shadow.ownerDocument === inert && item.ownerDocument === inert, "inert shadow");
+            root.append(host);
+            check(shadow.ownerDocument === document && item.ownerDocument === document &&
+              item.isConnected, "adopted shadow");
+            fresh.content.append(host);
+            check(shadow.ownerDocument === inert && item.ownerDocument === inert &&
+              !item.isConnected && item.getRootNode({composed:true}) === fresh.content, "returned shadow");
+            """
+        )
+    }
+
+    @Test func documentFragmentsHaveIndependentLiveChildrenAndScopedQueries() async throws {
+        try await check(
+            "<i id=key></i>",
+            """
+            const fragment = new DocumentFragment(), other = document.createDocumentFragment();
+            check(fragment !== other && fragment instanceof DocumentFragment && other instanceof Node &&
+              other.constructor === DocumentFragment && Object.getPrototypeOf(DocumentFragment) === Node &&
+              fragment.ownerDocument === document && fragment.nodeName === "#document-fragment" &&
+              fragment.nodeType === 11 && fragment.nodeType === Node.DOCUMENT_FRAGMENT_NODE, "identity");
+            check(!(fragment instanceof Element) && fragment.tagName === undefined &&
+              fragment.getElementsByTagName === undefined && fragment.matches === undefined &&
+              fragment.remove === undefined && fragment.attributes === undefined, "fragment interface");
+            check(rejects("TypeError", () => DocumentFragment()) &&
+              rejects("TypeError", () => DocumentFragment.prototype.append.call(root, "wrong")) &&
+              rejects("TypeError", () => document.createDocumentFragment.call(fragment)), "receiver");
+            const children = fragment.children, list = fragment.childNodes;
+            const a = document.createElement("i"), b = document.createElement("b");
+            b.id = "key";
+            a.append(b);
+            fragment.append("start", a);
+            const found = fragment.querySelectorAll("i > b");
+            check(children === fragment.children && children[0] === a && fragment.childElementCount === 1 &&
+              list[0].nodeType === 3 && fragment.textContent === "start" && b.getRootNode() === fragment &&
+              fragment.getElementById("key") === b && document.getElementById("key") === root.firstChild &&
+              fragment.querySelector("#key") === b && found[0] === b, "scoped query");
+            check(other.appendChild(fragment) === fragment && !children.length && !list.length &&
+              fragment.getElementById("key") === null && found[0] === b &&
+              other.firstElementChild === a && b.getRootNode() === other, "moving a fragment");
+            """
+        )
+    }
+
+    @Test func scriptElementsHaveRealmPrototypesAndResolveLiveSources() async throws {
+        try await check(
+            "<script type=text/plain src=a.js>one</script><svg><script type=text/plain></script></svg>",
+            """
+            const parsed = root.firstChild, foreign = root.lastChild.firstChild;
+            const Script = HTMLScriptElement, proto = Script.prototype;
+            check(parsed instanceof Script && parsed === document.querySelector("script") &&
+              parsed.ownerDocument === document && parsed.constructor === Script &&
+              Object.getPrototypeOf(proto) === HTMLElement.prototype &&
+              Object.getPrototypeOf(Script) === HTMLElement && !(foreign instanceof Script) &&
+              foreign instanceof SVGElement && foreign.src === undefined, "interfaces");
+            const src = Object.getOwnPropertyDescriptor(proto, "src");
+            check(rejects("TypeError", () => new Script()) && rejects("TypeError", () => Script()) &&
+              rejects("TypeError", () => src.get.call(foreign)) &&
+              rejects("TypeError", () => src.set.call(root, "file")), "receivers");
+            check(Script.supports("classic") && Script.supports("module") && !Script.supports("Module") &&
+              !Script.supports("text/javascript") && rejects("TypeError", () => Script.supports()), "types");
+            window.HTMLScriptElement = null;
+            const dynamic = document.createElement("SCRIPT");
+            check(dynamic instanceof Script && dynamic.src === "" && parsed.src === "https://example.org/a.js" &&
+              parsed.getAttribute("src") === "a.js", "source");
+            const base = document.createElement("base");
+            base.setAttribute("href", "/lib/");
+            document.head.append(base);
+            dynamic.src = {toString() { return "a b.js"; }};
+            check(dynamic.getAttribute("src") === "a b.js" && dynamic.src === "https://example.org/lib/a%20b.js" &&
+              parsed.src === "https://example.org/lib/a.js", "base");
+            """
+        )
+    }
+
+    @Test func scriptElementsReflectMarkupAndDynamicAsyncState() async throws {
+        try await check(
+            "<script type=text/plain defer crossorigin=invalid></script>",
+            """
+            const parsed = root.firstChild, s = document.createElement("script");
+            check(parsed.type === "text/plain" && parsed.defer && !parsed.async &&
+              parsed.crossOrigin === "anonymous" && s.crossOrigin === null && s.async &&
+              !s.hasAttribute("async") && s.fetchPriority === "auto", "initial");
+            s.setAttribute("ASYNC", "false");
+            s.removeAttribute("async");
+            check(!s.async, "async removed");
+            const observer = new MutationObserver(() => {});
+            observer.observe(s, {attributes: true});
+            s.type = "module";
+            s.integrity = "value";
+            s.noModule = true;
+            s.defer = true;
+            s.async = true;
+            check(observer.takeRecords().map(r => r.attributeName).join() === "type,integrity,nomodule,defer,async" &&
+              s.getAttribute("nomodule") === "" && s.type === "module" && s.integrity === "value", "records");
+            s.noModule = s.defer = s.async = false;
+            s.crossOrigin = "USE-CREDENTIALS";
+            s.referrerPolicy = "ORIGIN";
+            s.fetchPriority = "High";
+            check(!s.hasAttribute("defer") && !s.noModule && !s.async && s.crossOrigin === "use-credentials" &&
+              s.getAttribute("crossorigin") === "USE-CREDENTIALS" && s.referrerPolicy === "origin" &&
+              s.fetchPriority === "high", "reflections");
+            s.crossOrigin = null;
+            s.setAttribute("referrerpolicy", "unknown");
+            const tokens = s.blocking;
+            s.blocking = "render render";
+            check(s.crossOrigin === null && !s.hasAttribute("crossorigin") && s.referrerPolicy === "" &&
+              tokens === s.blocking && tokens.length === 1 && tokens.supports("render"), "tokens");
+            tokens.remove("render");
+            check(s.getAttribute("blocking") === "", "token write");
+            """
+        )
+    }
+
+    @Test func scriptElementsReadOnlyDirectTextForScriptSource() async throws {
+        try await check(
+            "<script type=text/plain>one</script>",
+            """
+            const s = root.firstChild, nested = document.createElement("i");
+            nested.textContent = "skip";
+            s.append(nested, "two");
+            check(s.text === "onetwo" && s.textContent === "oneskiptwo", "child text");
+            s.text = {toString() { return "three"; }};
+            check(s.childNodes.length === 1 && s.firstChild.nodeValue === "three", "replace");
+            s.innerText = "a\\r\\nb";
+            check(s.children[0].localName === "br" && s.text === "ab", "break");
+            s.textContent = null;
+            check(!s.firstChild && s.text === "", "clear");
+            """
+        )
+    }
+
+    @Test func customElementUpgradesKeepIdentityAndInitializeFieldsOnce() async throws {
+        try await check(
+            "<x-item data-v=1></x-item>",
+            """
+            const parsed = root.firstChild, loose = document.createElement("x-item");
+            const shadow = root.attachShadow({mode: "closed"});
+            const inside = document.createElement("x-item");
+            shadow.append(inside);
+            let log = [];
+            class Item extends HTMLElement {
+              #value = 7;
+              constructor() { super(); log.push(this); }
+              read() { return this.#value; }
+              static get observedAttributes() { return ["data-v"]; }
+              attributeChangedCallback(name, before, after) { log.push(name, before, after); }
+              disconnectedCallback() { log.push("disconnected"); }
+              connectedCallback() { log.push("connected"); }
+            }
+            check(window.customElements instanceof CustomElementRegistry &&
+              customElements.get("x-item") === undefined, "empty registry");
+            customElements.define("x-item", Item);
+            check(customElements.get("x-item") === Item && customElements.getName(Item) === "x-item" &&
+              parsed === root.firstChild && parsed instanceof Item && parsed instanceof HTMLElement &&
+              parsed.read() === 7 && inside === log[0] && log[1] === "connected" && log[2] === parsed &&
+              log.slice(3).join() === "data-v,,1,connected", "upgrade order");
+            check(!(loose instanceof Item), "detached");
+            customElements.upgrade(loose);
+            customElements.upgrade(loose);
+            check(log.length === 8 && loose.read() === 7 && log[7] === loose, "explicit upgrade");
+            const created = document.createElement("X-Item"), direct = new Item();
+            check(created instanceof Item && created.read() === 7 && created.ownerDocument === document &&
+              created.localName === "x-item" && direct.tagName === "X-ITEM" &&
+              direct.constructor === Item && direct !== created, "construction");
+            root.append(created);
+            created.remove();
+            check(log[10] === "connected" && log[11] === "disconnected", "insertion and removal");
+            """
+        )
+    }
+
+    @Test func customRegistryRejectsInvalidNamesAndDuplicateDefinitions() async throws {
+        try await check(
+            "",
+            """
+            class Item extends HTMLElement {}
+            check(rejects("TypeError", () => new HTMLElement()) &&
+              rejects("TypeError", () => new Item()) &&
+              rejects("TypeError", () => customElements.define("x-test", () => {})) &&
+              rejects("TypeError", () => customElements.get.call({}, "x-test")), "constructors");
+            for (const name of ["item", "Upper-name", "font-face", "1-b", "a- b"])
+              check(rejects("SyntaxError", () => customElements.define(name, Item)), name);
+            class Unrelated {}
+            customElements.define("x-plain", Unrelated);
+            const plain = Reflect.construct(HTMLElement, [], Unrelated);
+            check(plain instanceof Unrelated && plain.nodeName === undefined &&
+              plain.localName === undefined, "prototype selection");
+            class Invalid extends HTMLElement { get connectedCallback() { return 1; } }
+            check(rejects("TypeError", () => customElements.define("x-test", Invalid)), "bad callback");
+            customElements.define("x-test", Item);
+            check(rejects("NotSupportedError", () => customElements.define("x-test", class {})) &&
+              rejects("NotSupportedError", () => customElements.define("x-other", Item)) &&
+              customElements.get("x-test") === Item && customElements.get("x-other") === undefined,
+              "duplicate");
+            """
+        )
+    }
+
+    @Test func shadowRootAccessReflectsHostEligibilityAndMode() async throws {
+        try await check(
+            "<input><svg><foreignObject></foreignObject></svg>",
+            """
+            const attach = Element.prototype.attachShadow;
+            check(attach.length === 1 && root.shadowRoot === null &&
+              Object.getPrototypeOf(ShadowRoot) === DocumentFragment &&
+              rejects("TypeError", () => new ShadowRoot()) &&
+              rejects("TypeError", () => attach.call(document, {mode: "open"})), "interface");
+            for (const init of [undefined, null, {}, {mode: "Open"}, {mode: "closed", slotAssignment: "other"}])
+              check(rejects("TypeError", () => root.attachShadow(init)), "invalid options");
+            for (const host of [root.firstChild, root.lastChild, document.createElement("font-face"),
+                                document.createElement("a"), document.createElement("template")])
+              check(rejects("NotSupportedError", () => host.attachShadow({mode: "open"})) &&
+                host.shadowRoot === null, "invalid host");
+            const custom = document.createElement("a-panel");
+            const closed = attach.call(custom, {mode: {toString() {return "closed";}},
+              delegatesFocus: true, slotAssignment: "manual", serializable: true, clonable: true});
+            check(closed.host === custom && closed.mode === "closed" && custom.shadowRoot === null &&
+              closed.slotAssignment === "manual" && closed.delegatesFocus && closed.serializable &&
+              closed.clonable && rejects("NotSupportedError", () => custom.attachShadow({mode: "open"})),
+              "closed root");
+            const initial = window.ShadowRoot;
+            window.ShadowRoot = null;
+            const open = root.attachShadow({mode: "open"});
+            check(open instanceof initial && open instanceof DocumentFragment && open.constructor === initial &&
+              open === root.shadowRoot && open.mode === "open" && open.host === root &&
+              !open.delegatesFocus && open.slotAssignment === "named" && !open.serializable &&
+              !open.clonable && rejects("NotSupportedError", () => root.attachShadow({mode: "open"})),
+              "open root");
+            """
+        )
+    }
+
+    @Test func shadowTreesKeepQueriesSeparateAndTraverseHostsOnlyWhenComposed() async throws {
+        try await check(
+            "<i></i>",
+            """
+            const outer = root.attachShadow({mode: "open"}), inner = document.createElement("div");
+            outer.append(inner);
+            const closed = inner.attachShadow({mode: "closed"}), item = document.createElement("b");
+            item.id = "inside";
+            closed.append(item);
+            check(root.childNodes.length === 1 && outer.parentNode === null && outer.nodeType === 11 &&
+              closed.getElementById("inside") === item && closed.querySelector("b") === item &&
+              !document.getElementById("inside") && !root.querySelector("div") && !outer.querySelector("b") &&
+              item.closest("div") === null && !closed.querySelector("div b"), "boundaries");
+            check(inner.getRootNode() === outer && item.getRootNode() === closed &&
+              item.getRootNode({composed: true}) === document && closed.isConnected && item.isConnected,
+              "nested shadow roots");
+            check(rejects("HierarchyRequestError", () => closed.append(root)) &&
+              rejects("HierarchyRequestError", () => item.appendChild(inner)) &&
+              rejects("HierarchyRequestError", () => item.insertBefore(outer, null)) &&
+              root.isConnected && outer.firstChild === inner && closed.firstChild === item, "cycle");
+            const fragment = document.createDocumentFragment();
+            check(item.getRootNode({get composed() { fragment.append(root); return true; }}) === fragment &&
+              !item.isConnected && closed.getRootNode({composed: true}) === fragment &&
+              closed.getRootNode({composed: false}) === closed, "detached host");
+            check(rejects("HierarchyRequestError", () => closed.replaceChildren(fragment)) &&
+              fragment.firstChild === root && closed.firstChild === item, "fragment cycle");
+            """
+        )
+    }
+
+    @Test func insertingAFragmentGroupsRemovalAndAdditionWithSiblingBoundaries() async throws {
+        try await check(
+            "<i></i><b></b>",
+            """
+            const f = document.createDocumentFragment(), left = root.firstChild, right = root.lastChild;
+            const item = document.createElement("em");
+            f.append(item, "text");
+            const text = f.lastChild;
+            const observer = new MutationObserver(() => {});
+            observer.observe(f, { childList: true, subtree: true, attributes: true });
+            observer.observe(root, { childList: true });
+            check(root.insertBefore(f, right) === f && f.parentNode === null && !f.firstChild &&
+              left.nextSibling === item && item.nextSibling === text && right.previousSibling === text, "move");
+            item.id = "moved";
+            const records = observer.takeRecords(), removed = records[0], added = records[1];
+            check(records.length === 3 && removed.target === f && removed.removedNodes.length === 2 &&
+              removed.removedNodes[0] === item && removed.removedNodes[1] === text &&
+              removed.previousSibling === null && removed.nextSibling === null &&
+              added.target === root && added.addedNodes.length === 2 && added.addedNodes[0] === item &&
+              added.addedNodes[1] === text && added.previousSibling === left && added.nextSibling === right &&
+              records[2].target === item && records[2].type === "attributes", "grouped records");
+            check(root.appendChild(f) === f && !observer.takeRecords().length, "empty fragment");
+            f.append(item, text);
+            root.replaceChildren(text, f, left, f);
+            check(root.childNodes.length === 3 && root.firstChild === text && text.nextSibling === item &&
+              root.lastChild === left && !f.firstChild, "repeated fragment and direct child");
+            """
+        )
+    }
+
+    @Test func invalidFragmentInsertionDoesNotDetachAnyChildren() async throws {
+        try await check(
+            "<i></i>",
+            """
+            const f = new DocumentFragment(), a = document.createElement("aside");
+            const b = document.createElement("b"), nested = document.createElement("span");
+            a.append(nested);
+            f.append(a, b);
+            const observer = new MutationObserver(() => {});
+            observer.observe(f, { childList: true, subtree: true });
+            observer.observe(document, { childList: true, subtree: true });
+            const html = document.documentElement;
+            check(rejects("HierarchyRequestError", () => document.replaceChildren(f)) &&
+              rejects("HierarchyRequestError", () => nested.appendChild(f)) &&
+              rejects("HierarchyRequestError", () => f.appendChild(f)) &&
+              rejects("NotFoundError", () => root.insertBefore(f, a)) &&
+              rejects("HierarchyRequestError", () => document.append(root.firstChild, f)), "invalid tree");
+            check(f.firstChild === a && a.nextSibling === b && nested.parentNode === a &&
+              document.documentElement === html && root.firstChild && !observer.takeRecords().length, "atomic");
+            f.replaceChildren("text");
+            check(rejects("HierarchyRequestError", () => document.replaceChildren(f)) &&
+              rejects("HierarchyRequestError", () => f.firstChild.appendChild(new DocumentFragment())) &&
+              f.textContent === "text", "character data");
+            f.replaceChildren(a);
+            check(rejects("HierarchyRequestError", () => document.appendChild(f)) && f.firstChild === a,
+              "existing document element");
+            document.replaceChildren(f);
+            const moved = document.documentElement === a && !f.firstChild;
+            document.replaceChildren(html);
+            check(moved, "valid replacement");
             """
         )
     }
@@ -82,10 +534,6 @@ import Web
             "old",
             """
             const html = document.documentElement, text = root.firstChild, next = document.createElement('main');
-            function rejects(name, action) {
-              try { action(); } catch (error) { return error.name === name; }
-              return false;
-            }
             check(text.replaceChildren === undefined &&
               rejects('TypeError', () => Element.prototype.replaceChildren.call(text)), "receiver");
             check(rejects('TypeError', () => root.replaceChildren(text, Symbol())) &&

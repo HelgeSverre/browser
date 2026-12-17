@@ -30,8 +30,6 @@ built-ins/Function/prototype/toString/private-static-method-class-expression.js	
 built-ins/Function/prototype/toString/private-static-method-class-expression.js	strict	assertion
 built-ins/Function/prototype/toString/private-static-method-class-statement.js	sloppy	assertion
 built-ins/Function/prototype/toString/private-static-method-class-statement.js	strict	assertion
-built-ins/Object/prototype/toString/proxy-function-async.js	sloppy	assertion
-built-ins/Object/prototype/toString/proxy-function-async.js	strict	assertion
 built-ins/Object/seal/seal-asyncgeneratorfunction.js	sloppy	unsupported-syntax
 built-ins/Object/seal/seal-asyncgeneratorfunction.js	strict	unsupported-syntax
 built-ins/Object/seal/seal-bigint64array.js	sloppy	exception: ReferenceError
@@ -66,10 +64,6 @@ built-ins/RegExp/S15.10.2.8_A3_T16.js	sloppy	exception: SyntaxError
 built-ins/RegExp/S15.10.2.8_A3_T16.js	strict	exception: SyntaxError
 built-ins/RegExp/character-class-escape-non-whitespace.js	sloppy	limit
 built-ins/RegExp/character-class-escape-non-whitespace.js	strict	limit
-built-ins/RegExp/match-indices/indices-array-non-unicode-match.js	sloppy	limit
-built-ins/RegExp/match-indices/indices-array-non-unicode-match.js	strict	limit
-built-ins/RegExp/match-indices/indices-array-unicode-match.js	sloppy	limit
-built-ins/RegExp/match-indices/indices-array-unicode-match.js	strict	limit
 built-ins/RegExp/prototype/dotAll/this-val-non-obj.js	sloppy	unsupported-syntax
 built-ins/RegExp/prototype/dotAll/this-val-non-obj.js	strict	unsupported-syntax
 built-ins/RegExp/prototype/exec/S15.10.6.2_A3_T2.js	sloppy	limit
@@ -527,8 +521,6 @@ language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-pr
 language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js	strict	assertion
 language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	sloppy	exception: SyntaxError
 language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	strict	exception: SyntaxError
-language/statements/class/subclass/superclass-async-function.js	sloppy	exception: TypeError
-language/statements/class/subclass/superclass-async-function.js	strict	exception: TypeError
 language/statements/function/S13.2.1_A1_T1.js	sloppy	limit
 language/statements/function/S13.2.1_A1_T1.js	strict	limit
 language/statements/switch/scope-lex-async-generator.js	sloppy	unsupported-syntax

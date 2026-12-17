@@ -258,6 +258,30 @@ import Testing
         #expect(ElementSelector(":nth-child(2n + 1)").matches(third))
     }
 
+    @Test func structuralSelectorsCountLiveElementSiblingsByNamespaceAndType() {
+        let parent = Node(tag: "div")
+        let first = Node(tag: "a")
+        let graphic = Node(tag: "a", namespace: .svg)
+        let last = Node(tag: "a")
+        let comment = Node(tag: "#comment")
+        for child in [first, comment, graphic, Node(tag: "#text"), last] { parent.append(child) }
+
+        let second = ElementSelector(":nth-child(2):nth-last-child(2)")
+        let lastLink = ElementSelector(":nth-of-type(2):nth-last-of-type(1)")
+        #expect(second.matches(graphic))
+        #expect(ElementSelector(":only-of-type").matches(graphic))
+        #expect(!ElementSelector(":first-child").matches(comment))
+        #expect(lastLink.matches(last))
+
+        parent.append(first)
+        #expect(!second.matches(graphic))
+        #expect(second.matches(last))
+        #expect(lastLink.matches(first))
+        parent.remove(last)
+        #expect(ElementSelector(":only-child:only-of-type:first-child:last-of-type").matches(last))
+        #expect(!lastLink.matches(last))
+    }
+
     @Test func nthGrammarSeparatesSignsDimensionsAndOffsets() {
         let valid = [
             ("5n", "5n"), ("5N", "5n"), ("5n- 5", "5n-5"), ("-5n- 5", "-5n-5"),

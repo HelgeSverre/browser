@@ -20,6 +20,7 @@ struct WebAssemblySpecTests {
         while let test = try scanner.nextBinary() {
             let context = Comment(rawValue: "\(file):\(test.line) \(test.assertion)")
             let result = try test.validate()
+            #expect(try test.matchesStreaming(result), context)
             switch test.assertion {
             case .module:
                 #expect(result == .valid, context)
@@ -132,21 +133,47 @@ private struct BinaryCase {
     let assertion: Assertion
     let bytes: [UInt8]
 
-    func validate() throws -> Outcome {
-        // Locals are run-length encoded. Allow these two tiny modules to reach
-        // the Core u32 overflow check before the implementation's resource cap.
-        var limits = WebAssemblyDecodingLimits.default
+    private var limits: WebAssemblyDecodingLimits {
+        // Run-length encoded locals can reach the Core u32 overflow check before the resource cap.
         if case .malformed("too many locals") = assertion {
-            limits = .init(maximumVectorLength: Int(UInt32.max) + 2)
+            return .init(maximumVectorLength: Int(UInt32.max) + 2)
         }
+        return .default
+    }
+
+    func validate() throws -> Outcome {
         let module: WebAssemblyModule
         do {
             module = try WebAssemblyModule(bytes: bytes, limits: limits)
         } catch let error as WebAssemblyBinaryError {
             return .framing(error)
         }
+        return try outcome { try module.validate() }
+    }
+
+    func matchesStreaming(_ buffered: Outcome) throws -> Bool {
+        let streamed = try outcome {
+            var stream = WebAssemblyStreamingDecoder(limits: limits)
+            for byte in bytes { try stream.append([byte]) }
+            return try stream.finish()
+        }
+        guard case .framing(let error) = buffered else { return streamed == buffered }
+        if streamed == .payload(error) { return true }
+        // A malformed payload can fail before a subsequent framing error is visible.
+        // Verify the exact error on the longest completely framed prefix.
+        guard case .malformed = assertion, streamed != .valid else { return false }
+        for end in bytes.indices.reversed() {
+            guard let prefix = try? WebAssemblyModule(bytes: Array(bytes.prefix(end)), limits: limits) else {
+                continue
+            }
+            return try outcome { try prefix.validate() } == streamed
+        }
+        return false
+    }
+
+    private func outcome(_ validate: () throws -> WebAssemblyValidatedModule) throws -> Outcome {
         do {
-            _ = try module.validate()
+            _ = try validate()
             return .valid
         } catch let error as WebAssemblyBinaryError {
             return .payload(error)

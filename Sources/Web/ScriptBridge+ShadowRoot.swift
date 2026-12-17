@@ -1,0 +1,69 @@
+import DOM
+import JavaScript
+
+extension ScriptBridge {
+    func installShadowHost(on prototype: JSHostInterface) {
+        prototype.getter("shadowRoot") { [weak self] receiver in
+            guard let self, let root = try wrappedElement(from: receiver).shadowRoot,
+                root.shadowOptions?.mode == .open
+            else { return .null }
+            return wrap(root)
+        }
+        prototype.method("attachShadow", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let host = try wrappedElement(from: receiver)
+            let options = try shadowRootOptions(arguments.first)
+            try checkNodeCapacity()
+            guard !customElements.disablesShadow(for: host), let root = host.attachShadow(options) else {
+                throw JSHostException("NotSupportedError", "Cannot attach a shadow root to this element")
+            }
+            return wrap(root)
+        }
+    }
+
+    private func shadowRootOptions(_ value: JSValue?) throws -> ShadowRootOptions {
+        guard let value, case .object = value else { throw JSError.type("Expected ShadowRootInit") }
+        // Web IDL dictionary members are converted in lexicographic order,
+        // before checking whether the element is already a shadow host.
+        let clonable = try context.property("clonable", of: value).isTruthy
+        let delegatesFocus = try context.property("delegatesFocus", of: value).isTruthy
+        let mode = try context.string(context.property("mode", of: value))
+        guard let mode = ShadowRootOptions.Mode(rawValue: mode) else {
+            throw JSError.type("Invalid ShadowRoot mode")
+        }
+        var options = ShadowRootOptions(mode: mode)
+        options.clonable = clonable
+        options.delegatesFocus = delegatesFocus
+        options.serializable = try context.property("serializable", of: value).isTruthy
+        let slots = try context.property("slotAssignment", of: value)
+        if case .undefined = slots { return options }
+        guard let assignment = try ShadowRootOptions.SlotAssignment(rawValue: context.string(slots)) else {
+            throw JSError.type("Invalid slot assignment mode")
+        }
+        options.slotAssignment = assignment
+        return options
+    }
+
+    func installShadowRoot(on prototype: JSHostInterface) {
+        prototype.getter("host") { [weak self] receiver in
+            guard let self else { return .undefined }
+            let node = try wrappedNode(from: receiver)
+            guard node.shadowOptions != nil else { throw JSError.type("Expected a ShadowRoot") }
+            return wrap(node.documentFragmentHost)
+        }
+
+        func option(_ name: String, _ read: @escaping (ShadowRootOptions) -> JSValue) {
+            prototype.getter(name) { [weak self] receiver in
+                guard let options = try self?.wrappedNode(from: receiver).shadowOptions else {
+                    throw JSError.type("Expected a ShadowRoot")
+                }
+                return read(options)
+            }
+        }
+        option("mode") { .string($0.mode.rawValue) }
+        option("slotAssignment") { .string($0.slotAssignment.rawValue) }
+        option("delegatesFocus") { .boolean($0.delegatesFocus) }
+        option("serializable") { .boolean($0.serializable) }
+        option("clonable") { .boolean($0.clonable) }
+    }
+}

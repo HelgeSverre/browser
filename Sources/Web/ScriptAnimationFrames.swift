@@ -1,0 +1,89 @@
+import JavaScript
+
+/// Window rendering opportunities share the document's monotonic clock. The
+/// viewport sleeps until the first deadline and paints the resulting changes.
+final class ScriptAnimationFrames {
+    private struct Request {
+        let handle: UInt32
+        let callback: JSCallback
+    }
+
+    private static let interval = Duration.seconds(1.0 / 60)
+    private let clock: PerformanceClock
+    private var lastHandle: UInt32 = 0
+    private var pending: [Request] = []
+    private var delivering: [Request] = []
+    private(set) var nextDeadline: ContinuousClock.Instant?
+
+    init(clock: PerformanceClock) {
+        self.clock = clock
+    }
+
+    func install(in context: JSContext) {
+        let request = context.makeHostFunction("requestAnimationFrame", length: 1) {
+            [weak self, weak context] arguments in
+            guard let self, let context else { return .undefined }
+            let callback = try context.callback(from: arguments.first ?? .undefined)
+            return .number(Double(try schedule(callback)))
+        }
+        let cancel = context.makeHostFunction("cancelAnimationFrame", length: 1) {
+            [weak self, weak context] arguments in
+            guard let self, let context else { return .undefined }
+            guard let value = arguments.first else { throw JSError.type("Missing frame handle") }
+            let handle = UInt32(bitPattern: try context.int32(value))
+            pending.removeAll { $0.handle == handle }
+            delivering.removeAll { $0.handle == handle }
+            if pending.isEmpty { nextDeadline = nil }
+            return .undefined
+        }
+        context.globalObject["requestAnimationFrame"] = .object(request)
+        context.globalObject["cancelAnimationFrame"] = .object(cancel)
+    }
+
+    private func schedule(_ callback: JSCallback) throws -> UInt32 {
+        guard pending.count + delivering.count < 1_024 else {
+            throw JSError.budgetExceeded("Animation frame capacity exceeded")
+        }
+        lastHandle &+= 1
+        if pending.isEmpty { nextDeadline = clock.now() + Self.interval }
+        pending.append(Request(handle: lastHandle, callback: callback))
+        return lastHandle
+    }
+
+    func cancelAll() {
+        pending.removeAll()
+        delivering.removeAll()
+        nextDeadline = nil
+    }
+
+    func timestamp(at instant: ContinuousClock.Instant) -> Double {
+        clock.timestamp(at: instant)
+    }
+
+    func run(in bridge: ScriptBridge) {
+        let instant = clock.now()
+        guard let deadline = nextDeadline, deadline <= instant else { return }
+        let timestamp = timestamp(at: instant)
+        // Snapshot this opportunity in reverse so each callback can be removed
+        // before invocation. Cancellation still sees the rest of the batch.
+        delivering = pending.reversed()
+        pending.removeAll(keepingCapacity: true)
+        nextDeadline = nil
+        while !delivering.isEmpty {
+            if bridge.context.interruptionRequested {
+                pending.insert(contentsOf: delivering.reversed(), at: 0)
+                delivering.removeAll()
+                nextDeadline = clock.now() + Self.interval
+                return
+            }
+            let request = delivering.removeLast()
+            do {
+                try bridge.context.invoke(request.callback, arguments: [.number(timestamp)])
+            } catch {
+                bridge.reportException(error)
+            }
+            // Page performs the final checkpoint at the end of the task.
+            if !delivering.isEmpty { bridge.checkpoint() }
+        }
+    }
+}

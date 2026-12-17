@@ -1382,6 +1382,122 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func animationFramesRunOneOrderedBatchBeforeLayout() async throws {
+        let session = BrowserSession()
+        let clock = Mutex(ContinuousClock.now)
+        let page = Page(
+            html: """
+                <title>start</title><p>old</p><script>
+                  setTimeout(() => document.title += "T", 0);
+                  let first;
+                  window.requestAnimationFrame(function (now) {
+                    "use strict";
+                    if (this === undefined && now >= 100 && now < 200) first = now;
+                    document.title += "A";
+                    cancelAnimationFrame(later);
+                    queueMicrotask(() => { document.title += "M"; cancelAnimationFrame(other); });
+                    requestAnimationFrame(next => {
+                      if (next > first) document.title += "C";
+                      requestAnimationFrame(unexpected);
+                    });
+                    throw new Error("sample");
+                  });
+                  function unexpected() { document.title = "unexpected"; }
+                  const later = requestAnimationFrame(unexpected);
+                  const other = requestAnimationFrame(unexpected);
+                  requestAnimationFrame(now => {
+                    if (now === first && document.title === "startTAM") document.title += "B";
+                    document.querySelector("p").textContent = "new";
+                  });
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        #expect(try await page.runDueTask(session: session)?.title == "startT")
+        #expect(try await page.runDueTask(session: session) == nil)
+        let frame = try #require(page.nextTaskDeadline)
+        clock.withLock { $0 = frame + .milliseconds(100) }
+        let update = try #require(try await page.runDueTask(session: session))
+        #expect(update.needsLayout)
+        #expect(update.title == "startTAMB")
+        #expect(page.document.descendants.first { $0.tag == "p" }?.textContent == "new")
+        #expect(page.diagnostics == [.scriptRuntimeFailure])
+        #expect(try await page.runDueTask(session: session) == nil)
+        let next = try #require(page.nextTaskDeadline)
+        clock.withLock { $0 = next }
+        #expect(try await page.runDueTask(session: session)?.title == "startTAMBC")
+        #expect(page.nextTaskDeadline != nil)
+        page.close()
+        clock.withLock { $0 += .seconds(1) }
+        #expect(page.nextTaskDeadline == nil)
+        #expect(try await page.runDueTask(session: session) == nil)
+    }
+
+    @Test func cancellingTheLastAnimationFrameLeavesNoDeadline() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const errors = [];
+                  try { requestAnimationFrame({}); } catch (e) { errors.push(e.name); }
+                  try { cancelAnimationFrame(); } catch (e) { errors.push(e.name); }
+                  const id = requestAnimationFrame(() => {});
+                  cancelAnimationFrame(String(id));
+                  cancelAnimationFrame(id);
+                  if (Number.isInteger(id)) document.title = errors.join();
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "TypeError,TypeError")
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func overdueRenderingCanProceedBetweenPostedMessages() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>start</title><script>
+                  window.addEventListener("message", e => {
+                    document.title += e.data;
+                    if (e.data === "A") postMessage("B", "*");
+                  });
+                  postMessage("A", "*");
+                  requestAnimationFrame(() => document.title += "F");
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        #expect(try await page.runDueTask(session: session)?.title == "startA")
+        clock.withLock { $0 += .milliseconds(50) }
+        #expect(try await page.runDueTask(session: session)?.title == "startAF")
+        #expect(try await page.runDueTask(session: session)?.title == "startAFB")
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func animationFramesBoundOnlyOutstandingRequests() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  function tick() {}
+                  for (let i = 0; i < 1100; ++i) cancelAnimationFrame(requestAnimationFrame(tick));
+                  document.title = "bounded";
+                  for (let i = 0; i < 1100; ++i) requestAnimationFrame(tick);
+                  document.title = "unbounded";
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "bounded")
+        #expect(page.diagnostics == [.scriptResourceLimit])
+    }
+
     @Test func timersShareIDsAndRespectDeadlinesCancellationAndDocumentLifetime() async throws {
         let session = BrowserSession()
         let time = Mutex(ContinuousClock.now)
@@ -1665,18 +1781,25 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func replacedElementsAndBackgroundsUseOriginalImageDimensions() async throws {
+    @Test(arguments: [(3073, 5), (5, 3073), (3073, 1)])
+    func replacedElementsAndBackgroundsUseOriginalImageDimensions(width: Int, height: Int) async throws {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         let bitmap = try #require(
             CGContext(
                 data: nil,
-                width: 3072,
-                height: 5,
+                width: width,
+                height: height,
                 bitsPerComponent: 8,
                 bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGImageAlphaInfo.none.rawValue
+                space: space,
+                bitmapInfo: format
             )
         )
+        bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: height - 1, width: 1, height: 1))
+        bitmap.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        bitmap.fill(CGRect(x: width - 1, y: 0, width: 1, height: 1))
         let data = NSMutableData()
         let destination = try #require(
             CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
@@ -1692,11 +1815,35 @@ import Web
             url: origin
         )
         try await page.prepare(session: BrowserSession())
-        let layout = page.layout(viewport: CGSize(width: 3200, height: 80))
+        let layout = page.layout(viewport: CGSize(width: 3200, height: 3200))
         let image = try #require(page.document.descendants.first { $0.tag == "img" })
         let natural = CGSize(width: bitmap.width, height: bitmap.height)
         let decoded = try #require(page.images[source])
-        #expect(decoded.bitmap.width < bitmap.width)
+        #expect(decoded.naturalSize == natural)
+        let mipWidth = max(1, width / 2)
+        let mipHeight = max(1, height / 2)
+        #expect(decoded.bitmap.width == mipWidth)
+        #expect(decoded.bitmap.height == mipHeight)
+
+        let mip = try #require(
+            CGContext(
+                data: nil,
+                width: mipWidth,
+                height: mipHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: mipWidth * 4,
+                space: space,
+                bitmapInfo: format
+            )
+        )
+        mip.interpolationQuality = .none
+        mip.draw(decoded.bitmap, in: CGRect(x: 0, y: 0, width: mipWidth, height: mipHeight))
+        let bytes = try #require(mip.data).assumingMemoryBound(to: UInt8.self)
+        let expected: UInt8 = height == 1 ? 63 : 15
+        let first = UnsafeBufferPointer(start: bytes, count: 4)
+        let last = UnsafeBufferPointer(start: bytes.advanced(by: (mipWidth * mipHeight - 1) * 4), count: 4)
+        #expect(Array(first) == [expected, 0, 0, expected])
+        #expect(Array(last) == [0, 0, expected, expected])
         #expect(layout.frames[ObjectIdentifier(image)]?.size == natural)
         #expect(
             layout.displayList.commands.contains {
@@ -1827,12 +1974,19 @@ import Web
     }
 
     @Test func inlineFramesResizeNestAndReleaseReplacedDocuments() async throws {
-        let nested = "<style>body{margin:0}div{width:100%;height:20px;background:#0000ff}</style><div></div>"
-        let child =
-            "<style>body{margin:0}section{width:50vw;height:10px;background:#ff0000}iframe{display:block;width:40px;height:20px;border:0}</style><section></section><iframe srcdoc='\(nested)'></iframe>"
+        let nested = """
+            <style>body{margin:0}div{width:100%;height:20px;background:#0000ff}</style>
+            <div></div><a href=/nested tabindex=1>Nested</a>
+            """
+        let child = """
+            <style>body{margin:0}section{width:50vw;height:10px;background:#ff0000}iframe{display:block;width:40px;height:20px;border:0}</style>
+            <section></section><a href=/child tabindex=-1>Child</a><iframe srcdoc='\(nested)'></iframe>
+            """
         let page = Page(
-            html:
-                "<style>body{margin:0}iframe{display:block;width:50%;height:50px;border:0}</style><iframe srcdoc=\"\(child)\"></iframe>",
+            html: """
+                <style>body{margin:0}iframe{display:block;width:50%;height:50px;border:0}</style>
+                <a href=/before tabindex=2>Before</a><iframe srcdoc="\(child)"></iframe><a href=/after>After</a>
+                """,
             url: origin
         )
         try await page.prepare(session: BrowserSession())
@@ -1851,16 +2005,41 @@ import Web
         #expect(fill(Color(1, 0, 0, 1), in: narrow)?.size == CGSize(width: 50, height: 10))
         #expect(fill(Color(1, 0, 0, 1), in: wide)?.size == CGSize(width: 75, height: 10))
         #expect(fill(Color(0, 0, 1, 1), in: wide)?.size == CGSize(width: 40, height: 20))
-        iframe.attributes["srcdoc"] =
-            "<style>body{margin:0}div{width:100%;height:20px;background:#00ff00}</style><div></div>"
+
+        let rootID = ObjectIdentifier(page.document)
+        let documents = page.documentViewports(in: wide)
+        let childID = try #require(documents.first?.documentID)
+        let nestedID = try #require(documents.dropFirst().first?.documentID)
+        let focus = page.compositedFocusTargets(in: wide)
+        #expect(focus.programmatic.map(\.href) == ["/before", "/child", "/nested", "/after"])
+        #expect(focus.focus.map(\.href) == ["/nested", "/before", "/after"])
         #expect(
-            page.layout(viewport: CGSize(width: 200, height: 100)).displayList.commands.contains { command in
-                if case .fill(_, let color, _) = command { return color == Color(0, 1, 0, 1) }
-                return false
-            }
+            focus.programmatic.map { focus.documentOwners[$0.id] } == [rootID, childID, nestedID, rootID]
+        )
+
+        iframe.attributes["srcdoc"] =
+            "<style>body{margin:0}div{width:100%;height:20px;background:#00ff00}</style><div></div><a href=/replacement>Replacement</a>"
+        let replaced = page.layout(viewport: CGSize(width: 200, height: 100))
+        #expect(fill(Color(0, 1, 0, 1), in: replaced) != nil)
+        let replacementID = try #require(page.documentViewports(in: replaced).first?.documentID)
+        let replacedFocus = page.compositedFocusTargets(in: replaced)
+        #expect(replacedFocus.programmatic.map(\.href) == ["/before", "/replacement", "/after"])
+        #expect(replacedFocus.focus.map(\.href) == ["/before", "/replacement", "/after"])
+        #expect(
+            replacedFocus.documentOwners
+                == Dictionary(
+                    uniqueKeysWithValues: zip(
+                        replacedFocus.programmatic.map(\.id),
+                        [rootID, replacementID, rootID]
+                    )
+                )
         )
         #expect(iframe.parent?.remove(iframe) == true)
-        _ = page.layout(viewport: CGSize(width: 200, height: 100))
+        let removed = page.layout(viewport: CGSize(width: 200, height: 100))
+        let remaining = page.compositedFocusTargets(in: removed)
+        #expect(remaining.programmatic.map(\.href) == ["/before", "/after"])
+        #expect(Set(remaining.documentOwners.values) == [rootID])
+        #expect(remaining.documentOwners.count == 2)
         #expect(page.inlineFrameCount == 0)
     }
 

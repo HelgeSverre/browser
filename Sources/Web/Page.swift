@@ -40,6 +40,7 @@ public final class Page {
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
     private(set) var frameClock: @Sendable () -> ContinuousClock.Instant = { .now }
+    private var timeOrigin: ContinuousClock.Instant?
     let inlineFrameContext: InlineFrameContext
     var inlineFrames: [ObjectIdentifier: InlineFrameDocument] = [:]
 
@@ -210,6 +211,14 @@ public final class Page {
     ) -> LayoutEngine {
         synchronizeInlineFrames()
         _ = viewportDidResize(to: viewport.width)
+        let didPaint: ((CGSize, LayoutResult) -> Void)?
+        if let observers = scripts?.intersectionObservers, observers.hasTargets {
+            didPaint = { [weak observers] viewport, result in
+                observers?.update(viewport: viewport, layout: result)
+            }
+        } else {
+            didPaint = nil
+        }
         return LayoutEngine(
             document,
             sheet: styleSheet,
@@ -228,7 +237,8 @@ public final class Page {
                     scale: scale,
                     scrollbarStyle: scrollbarStyle
                 )
-            }
+            },
+            didPaint: didPaint
         )
     }
 
@@ -329,6 +339,7 @@ public final class Page {
         progress: @escaping ProgressHandler,
         navigation: NetworkLog.Navigation?
     ) async throws -> sending Page {
+        let timeOrigin = ContinuousClock.now
         let network = DocumentNetwork(navigation: navigation)
         let initiator: URL? = if case .initiatedBy(let origin) = source { origin } else { nil }
         let inspector = network.source(.document, from: initiator)
@@ -373,7 +384,8 @@ public final class Page {
             referrerHeaders: response.headerValues(for: "Referrer-Policy"),
             embedderPolicy: response.headerValues(for: "Cross-Origin-Embedder-Policy").first,
             network: network,
-            progress: progress
+            progress: progress,
+            timeOrigin: timeOrigin
         )
         return page
     }
@@ -408,12 +420,14 @@ public final class Page {
         embedderPolicy: String?,
         network: DocumentNetwork,
         progress: ProgressHandler = { _ in },
+        timeOrigin: ContinuousClock.Instant? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws {
         close()
         console = network.console
         permitsScripting = scriptingEnabled && scripting
         frameClock = now
+        self.timeOrigin = timeOrigin ?? now()
         var resources = Resources(base: url, session: session, network: network)
         let elements = document.descendants
         // A fresh console must see warnings even when preparing the same DOM again.
@@ -553,6 +567,7 @@ public final class Page {
             url: url,
             policy: policy,
             now: frameClock,
+            timeOrigin: timeOrigin,
             focus: interaction.focus,
             audio: audio,
             viewportWidth: viewportWidth,
@@ -581,6 +596,7 @@ public final class Page {
 
     package struct TaskUpdate: Sendable {
         package var needsLayout: Bool
+        package let dataAttributesChanged: Bool
         package let userActions: UserActionState
         package let focus: FocusChange?
         package let canceled: Bool
@@ -588,6 +604,25 @@ public final class Page {
         package let title: String?
         package let navigation: DocumentNavigation?
         package let link: (href: String, target: String?)?
+
+        /// Apply document changes to the retained layout and report whether the frame needs painting.
+        package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
+            if needsLayout {
+                layout = nil
+                return true
+            }
+            guard let current = layout else { return dataAttributesChanged }
+            if dataAttributesChanged {
+                switch current.updateAttributeStyles() {
+                case .unchanged: return false
+                case .paint: return true
+                case .rebuild:
+                    layout = nil
+                    return true
+                }
+            }
+            return current.updateUserActions(userActions)
+        }
     }
 
     package var hasScripts: Bool { scripts != nil }
@@ -629,14 +664,16 @@ public final class Page {
 
     /// Register before reading deadlines so even a reply racing with sleep
     /// either appears in the snapshot or wakes the waiting event loop.
-    package func observeTasks(_ wake: AsyncStream<Void>.Continuation)
+    /// The viewport also waits for paints, while loading-only callers may
+    /// finish once network and worker activity settles.
+    package func observeTasks(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool = false)
         -> (deadline: ContinuousClock.Instant?, fetching: Bool)
     {
-        let fetching = observePendingWork(wake)
+        let fetching = observePendingWork(wake, waitForPaint: waitForPaint)
         return (nextTaskDeadline, fetching)
     }
 
-    private func observePendingWork(_ wake: AsyncStream<Void>.Continuation) -> Bool {
+    private func observePendingWork(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool) -> Bool {
         var fetching = false
         if let scripts {
             scripts.fetches.observe(wake)
@@ -646,10 +683,16 @@ public final class Page {
             fetching =
                 scripts.fetches.hasPending || scripts.modules.hasPendingDynamicImport
                 || scripts.workers?.hasPending == true || hasAudio
+            if waitForPaint {
+                scripts.intersectionObservers.wake = wake
+                fetching = fetching || scripts.intersectionObservers.hasTargets
+            }
         }
         for child in inlineFrames.values {
             child.navigation?.observe(wake)
-            if child.page.observePendingWork(wake) || child.isLoading { fetching = true }
+            if child.page.observePendingWork(wake, waitForPaint: waitForPaint) || child.isLoading {
+                fetching = true
+            }
         }
         return fetching
     }
@@ -719,6 +762,7 @@ public final class Page {
             try Task.checkCancellation()
             guard scripts === bridge else { return nil }
             bridge.needsLayout = false
+            bridge.dataAttributesChanged = false
             bridge.titleChanged = false
             let writes = performTask(
                 using: bridge,
@@ -750,8 +794,11 @@ public final class Page {
         if scripts?.needsLayout == true { startFrameNavigations(using: session) }
         outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
+        let dataAttributesChanged = scripts?.dataAttributesChanged == true
+        scripts?.dataAttributesChanged = false
         return TaskUpdate(
             needsLayout: arrival != nil || scripts?.needsLayout == true,
+            dataAttributesChanged: dataAttributesChanged,
             userActions: outcome.changes,
             focus: focus,
             canceled: outcome.canceled,
@@ -778,6 +825,7 @@ public final class Page {
         else { return nil }
         return TaskUpdate(
             needsLayout: child.updateAfterTask(update),
+            dataAttributesChanged: false,
             userActions: [],
             focus: update.focus,
             canceled: update.canceled,
@@ -895,6 +943,7 @@ public final class Page {
         case .external(let path):
             do {
                 let response = try await resources.script(path, kind: script.kind, policy: policy)
+                try response.verifyScriptIntegrity(script.integrity, from: resources.base)
                 source = String(decoding: response.data, as: UTF8.self)
                 sourceName = response.url.absoluteString
             } catch BrowserSessionError.policyRejected, BrowserSessionError.corsRejected {
@@ -934,16 +983,6 @@ public final class Page {
         resources: inout Resources
     ) async throws {
         let moduleLoader = bridge.modules
-        guard !script.requiresIntegrityCheck else {
-            if case .external(let path) = script.source,
-                let target = URL(string: path, relativeTo: url)?.absoluteURL
-            {
-                policy.network?.source(.script, from: url, policy: "Subresource integrity")
-                    .begin(target).fail(BrowserSessionError.policyRejected)
-            }
-            record(.scriptPolicyRejected)
-            return
-        }
         do {
             let entry: String
             switch script.source {
@@ -951,6 +990,7 @@ public final class Page {
                 entry = try await moduleLoader.prepareExternal(
                     source,
                     relativeTo: url,
+                    integrity: script.integrity,
                     credentials: credentials,
                     policy: policy,
                     resources: &resources
@@ -1036,6 +1076,7 @@ public final class Page {
             performScriptOperation(operation)
             bridge.checkpoint()
         }
+        if bridge.dataAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }
         if bridge.needsLayout {
             if authorSheets.current.exceededLimit { record(.resourceLoadFailure) }
             interaction.reconcile()
@@ -1128,11 +1169,38 @@ public final class Page {
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maximumSide,
             ]
-            bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            bitmap =
+                sourceAlignedMip(
+                    source,
+                    width: width,
+                    height: height,
+                    depth: metadata[kCGImagePropertyDepth] as? Int,
+                    maximumSide: maximumSide
+                ) ?? CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         } else {
             bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
         return bitmap.map { DecodedImage(bitmap: $0, naturalSize: CGSize(width: width, height: height)) }
+    }
+
+    private static func sourceAlignedMip(
+        _ source: CGImageSource,
+        width: Int,
+        height: Int,
+        depth: Int?,
+        maximumSide: Int
+    ) -> CGImage? {
+        let workingBytes = 128 * 1024 * 1024
+        guard let depth, (1...8).contains(depth),
+            BitmapMip.fitsDecodeBudget(width: width, height: height, bytes: workingBytes)
+        else { return nil }
+        // Keep ImageIO's ordinary orientation and cache one lazy decode across
+        // the band draws. The mip helper checks the native stride before drawing.
+        let options = [kCGImageSourceShouldCache: true, kCGImageSourceShouldCacheImmediately: false]
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary),
+            image.width == width, image.height == height
+        else { return nil }
+        return BitmapMip.image(from: image, maximumSide: maximumSide, byteBudget: workingBytes)
     }
 
     private static func supportsStyleSheet(_ response: Response) -> Bool {

@@ -121,10 +121,40 @@
     }
    },
    "workers": {
+    "constructors": {
+     "Worker": {
+      "terminate.js": [
+       "e6349c3320eea9612b33f012cc855f2e51a3d4a1",
+       []
+      ]
+     }
+    },
+    "interfaces": {
+     "DedicatedWorkerGlobalScope": {
+      "postMessage": {
+       "second-argument-dictionary.js": [
+        "0cb80f8faeb1b4a496ed6cfd29a9ecf531f662d3",
+        []
+       ]
+      }
+     },
+     "WorkerGlobalScope": {
+      "close": {
+       "sending-messages.js": [
+        "2e0a89828880ac462103ae7188d3a0abcd79c5b0",
+        []
+       ]
+      }
+     }
+    },
     "modules": {
      "resources": {
       "dynamic-import-given-url-worker.js": [
        "55102759352c5564e832e37bb8c7f0e7bd007f4d",
+       []
+      ],
+      "export-on-load-script.js": [
+       "7d1b122c32259c0972556bb036be69b785351357",
        []
       ],
       "import-meta-url-export.js": [
@@ -134,8 +164,54 @@
       "import-meta-url-worker.js": [
        "7887836a6cc1a5c321ebbe2efa0e5724796c281c",
        []
+      ],
+      "post-message-on-load-worker.js": [
+       "e1c547ab6a4d577280442dbfcbec5a5ec9296666",
+       []
+      ],
+      "static-import-syntax-error.js": [
+       "3a20e792c455ee53c26066f99afd79b041a46fb6",
+       []
+      ],
+      "static-import-worker.js": [
+       "19a347999d386fd4df8dc831c6d164b27630ef7a",
+       []
+      ],
+      "syntax-error.js": [
+       "8c5c4df671bcc3f75ac1e474fc651927e57e8701",
+       []
       ]
      }
+    },
+    "semantics": {
+     "run-a-worker": {
+      "001.js": [
+       "33ed47f1b442a20b5fae4f6eca626c4707659d6c",
+       []
+      ]
+     }
+    },
+    "support": {
+     "Worker-structure-message.js": [
+      "81cd98243b4d6d21977da64d8fa858747b6ddbe3",
+      []
+     ],
+     "WorkerBasic.js": [
+      "6bb6d32b141916146257bbad665e2526111a0849",
+      []
+     ],
+     "WorkerDataCloneErr.js": [
+      "b7e8b0ae167626aedeeaa2c56c2552c4972618c5",
+      []
+     ],
+     "WorkerGlobalScope-close.js": [
+      "e2b1c0a2fddfeafd701d7b1a0cbcba87e69a51bc",
+      []
+     ],
+     "check-error-arguments.js": [
+      "64441f9225ec6cb662ace4b3f137fcc20121d125",
+      []
+     ]
     }
    }
   },
@@ -1259,9 +1335,404 @@
        ]
       ]
      }
+    },
+    "webapi": {
+     "body.any.js": [
+      "4db7e8d123cfb6bba8b2a429cd5bc6ac1efb89ef",
+      [
+       "wasm/webapi/body.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/body.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/body.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/body.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "empty-body.any.js": [
+      "0771647b708ec3b347b0bb62039377ed623b634d",
+      [
+       "wasm/webapi/empty-body.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/empty-body.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/empty-body.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/empty-body.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ]
+     ],
+     "instantiateStreaming-omitted-imports.any.js": [
+      "192b7316a548ffe0317bbf23afd6ab5ed7331985",
+      [
+       "wasm/webapi/instantiateStreaming-omitted-imports.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/instantiateStreaming-omitted-imports.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/instantiateStreaming-omitted-imports.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/instantiateStreaming-omitted-imports.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "invalid-args.any.js": [
+      "b27e018a984e398b6c001426abdf8cfdc641f782",
+      [
+       "wasm/webapi/invalid-args.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-args.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-args.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-args.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ]
+     ],
+     "invalid-code.any.js": [
+      "37373d49971a3d89b04720cc10669f4929fc9142",
+      [
+       "wasm/webapi/invalid-code.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-code.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-code.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/invalid-code.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ],
+         [
+          "script",
+          "/wasm/jsapi/wasm-module-builder.js"
+         ]
+        ]
+       }
+      ]
+     ],
+     "rejected-arg.any.js": [
+      "49018db5e89eb0fa49bf9b6fa1017c9bfea7c3cd",
+      [
+       "wasm/webapi/rejected-arg.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/rejected-arg.any.serviceworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/rejected-arg.any.sharedworker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ],
+      [
+       "wasm/webapi/rejected-arg.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,worker"
+         ]
+        ]
+       }
+      ]
+     ]
     }
    },
    "workers": {
+    "Worker-structure-message.html": [
+     "9eb12dc6c55bc8252ee92746259ef10f4b9a08be",
+     [
+      null,
+      {}
+     ]
+    ],
+    "WorkerGlobalScope-close.html": [
+     "08ab1ca515c60b6ecf1d3e4555d8ade349e28c13",
+     [
+      null,
+      {}
+     ]
+    ],
+    "Worker_basic.htm": [
+     "d2b57b4918b06c1d8fa9e31c83bc2f36a5d34496",
+     [
+      null,
+      {}
+     ]
+    ],
+    "constructors": {
+     "Worker": {
+      "terminate.html": [
+       "b9af76e2fb1b526c3327c3683b37b3ae6bdfebfe",
+       [
+        null,
+        {}
+       ]
+      ]
+     }
+    },
+    "dedicated-worker-parse-error-failure.html": [
+     "ed475dab105fcddb5640c2d9d7176a629a1f1437",
+     [
+      null,
+      {}
+     ]
+    ],
+    "interfaces": {
+     "DedicatedWorkerGlobalScope": {
+      "postMessage": {
+       "second-argument-dictionary.html": [
+        "1749644908f20bb4704c80325f28604e9b2a32b7",
+        [
+         null,
+         {}
+        ]
+       ]
+      }
+     },
+     "WorkerGlobalScope": {
+      "close": {
+       "sending-messages.html": [
+        "da7da66d25b848e872aecc9cd99e11b7722e4289",
+        [
+         null,
+         {}
+        ]
+       ]
+      }
+     }
+    },
     "modules": {
      "dedicated-worker-import-meta.html": [
       "97a5da870f8d713287ace636660d759b9e61486b",
@@ -1269,7 +1740,39 @@
        null,
        {}
       ]
+     ],
+     "dedicated-worker-options-type.html": [
+      "bb37a18f2cc93312fd10fd7e0ed64d7be738a45f",
+      [
+       null,
+       {}
+      ]
+     ],
+     "dedicated-worker-parse-error-failure.html": [
+      "343bfe289f30c27509118741ace57db19b6b270f",
+      [
+       null,
+       {}
+      ]
      ]
+    },
+    "postMessage_DataCloneErr.htm": [
+     "24093ce4e3e5da43640eee8a524f2b32233ee112",
+     [
+      null,
+      {}
+     ]
+    ],
+    "semantics": {
+     "run-a-worker": {
+      "001.html": [
+       "71e48c277114440c988a125b98a23ac30d735e73",
+       [
+        null,
+        {}
+       ]
+      ]
+     }
     }
    }
   }

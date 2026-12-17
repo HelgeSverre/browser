@@ -180,13 +180,13 @@ extension Node {
     package var nodeType: UInt32 {
         switch tag {
         case "#document": 9
+        case "#document-fragment": 11
         case "#text": 3
         case "#comment": 8
         default: 1
         }
     }
 
-    package var isElement: Bool { !tag.hasPrefix("#") }
     package var elementChildren: [Node] { children.filter(\.isElement) }
     package var firstElementChild: Node? { children.first(where: \.isElement) }
     package var lastElementChild: Node? { children.last(where: \.isElement) }
@@ -226,7 +226,8 @@ extension Node {
         return node
     }
 
-    fileprivate func contains(_ node: Node) -> Bool {
+    /// DOM §4.4. Inclusive ancestry follows ordinary parents and stops at the tree root.
+    package func contains(_ node: Node) -> Bool {
         var current: Node? = node
         while let candidate = current {
             if candidate === self { return true }

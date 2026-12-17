@@ -72,15 +72,17 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private var events: WorkerEvents?
         private var textEncoding: TextEncodingInstaller?
         private var webAssembly: WebAssemblyHost?
+        private let clock = PerformanceClock()
+        private var performance: PerformanceTimeline?
         private let timers = ScriptTimers(now: { .now })
         private let fetches = ScriptFetches()
         private var session: BrowserSession?
         private var alarm: Task<Void, Error>?
         private var alarmDeadline: ContinuousClock.Instant?
         var modules: WorkerModuleLoader?
-        private let emit: @Sendable (DedicatedWorkerEvent) -> Void
+        private let emit: @Sendable (DedicatedWorkerEvent) throws -> Void
 
-        init(limits: DedicatedWorkerLimits, emit: @escaping @Sendable (DedicatedWorkerEvent) -> Void) {
+        init(limits: DedicatedWorkerLimits, emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void) {
             self.limits = limits
             self.emit = emit
         }
@@ -124,7 +126,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 try events?.dispatch("message", data: data)
                 return try finish("undefined", in: context, stopped: stopped)
             } catch is JSStructuredCloneError {
-                emit(.messageError)
+                try? emit(.messageError)
                 return .value("undefined")
             } catch let error as JSError {
                 return .failure(error)
@@ -133,7 +135,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             }
         }
 
-        func report(_ error: JSError) { emit(.scriptError(error)) }
+        func report(_ error: JSError) { try? emit(.scriptError(error)) }
 
         func installFetch(for script: WorkerScript, in context: JSContext) {
             session = script.session
@@ -179,6 +181,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             events = nil
             textEncoding = nil
             webAssembly = nil
+            performance = nil
             context?.invalidate()
             context = nil
         }
@@ -188,8 +191,17 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.setInterruptionCheck(stopped)
             DOMException.install(in: context)
             textEncoding = TextEncodingInstaller(context: context)
-            webAssembly = WebAssemblyHost(context: context)
-            let interfaces = EventInterfaces(context: context)
+            webAssembly = WebAssemblyHost(
+                context: context,
+                consumeResponse: ScriptResponse.consumeWebAssembly
+            )
+            let interfaces = EventInterfaces(context: context, clock: clock)
+            performance = PerformanceTimeline(
+                context: context,
+                events: interfaces,
+                clock: clock,
+                isWindow: false
+            )
             let scope = context.installHostInterface(
                 "WorkerGlobalScope",
                 inheriting: interfaces.targetPrototype
@@ -209,7 +221,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 guard let self, let context = self.context else {
                     throw JSError.host("worker context is closed")
                 }
-                try context.cloneMessage(arguments) { clone in self.emit(.message(clone)) }
+                try context.cloneMessage(arguments) { clone in try self.emit(.message(clone)) }
                 return .undefined
             }
             self.context = context
@@ -226,7 +238,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     package init(
         limits: DedicatedWorkerLimits = .init(),
         onClose: @escaping @Sendable () -> Void = {},
-        emit: @escaping @Sendable (DedicatedWorkerEvent) -> Void = { _ in }
+        emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void = { _ in }
     ) {
         self.limits = limits
         self.onClose = onClose

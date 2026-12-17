@@ -1,0 +1,155 @@
+import JavaScript
+import WebAssembly
+
+/// Both engines evaluate the expression once, then call its result with no arguments.
+struct ScriptWorkload: Sendable {
+    let name: String
+    let source: String
+    let expected: Int
+}
+
+enum ScriptBenchmarks {
+    /// A trial can reuse one realm across samples. Drop its cyclic intrinsics on teardown.
+    private final class Realm {
+        let context = JSContext()
+        deinit { context.invalidate() }
+    }
+
+    static let shared = [
+        ScriptWorkload(
+            name: "js.sum",
+            source: """
+                (function () {
+                    var sum = 0;
+                    for (var i = 10000; i > 0; --i) sum += i;
+                    return sum;
+                })
+                """,
+            expected: 10_000 * 10_001 / 2
+        ),
+        ScriptWorkload(
+            name: "js.typed-array",
+            source: """
+                (bytes => function () {
+                    var sum = 0;
+                    var key = bytes[0] === 0 ? 1 : 0;
+                    for (var i = 0; i < 4096; ++i) {
+                        bytes[i] = (i & 127) + key;
+                        sum += bytes[i] - key;
+                    }
+                    return sum;
+                })(new Uint8Array(4096))
+                """,
+            expected: 32 * 127 * 128 / 2
+        ),
+    ]
+
+    static func make() -> [Benchmark] {
+        let scripts = shared.map { workload in
+            Benchmark(workload.name) {
+                let realm = Realm()
+                let callback = try realm.context.callback(from: realm.context.evaluate(workload.source))
+                return Trial {
+                    try realm.context.invoke(callback)
+                } check: { result in
+                    guard case .number(let number) = result else { return false }
+                    return number == Double(workload.expected)
+                }
+            }
+        }
+        return [parseModule()] + scripts + [collectCycles()] + wasm()
+    }
+
+    private static func parseModule() -> Benchmark {
+        let functions = (0..<256).map {
+            "export function scale\($0)(x) { return x * \($0) + 1; }"
+        }
+        let source = (["import 'start';"] + functions + ["import 'end';"]).joined(separator: "\n")
+        return Benchmark("js.parse-module", units: source.utf8.count, unit: "bytes") {
+            let realm = Realm()
+            let meta = JSObject()
+            return Trial {
+                try realm.context.parseModule(source, sourceName: "math.js", importMeta: meta)
+            } check: {
+                $0.requestedSpecifiers == ["start", "end"]
+            }
+        }
+    }
+
+    private static func collectCycles() -> Benchmark {
+        // Stay below the automatic collection interval so setup leaves the cycles intact.
+        let count = 2_048
+        return Benchmark("js.collect-cycles", units: count, unit: "cycles") {
+            let realm = Realm()
+            let seed = try realm.context.evaluate(
+                """
+                const keep = { value: 17 };
+                keep.self = keep;
+                (function () {
+                    for (var i = 0; i < \(count); ++i) {
+                        var item = {};
+                        item.self = item;
+                    }
+                })
+                """
+            )
+            let callback = try realm.context.callback(from: seed)
+            return Trial(before: { _ = try realm.context.invoke(callback) }) {
+                realm.context.collectCycles()
+            } check: { pass in
+                guard pass.reclaimed >= count else { return false }
+                return try realm.context.evaluate("keep.self === keep && keep.value === 17").isTruthy
+            }
+        }
+    }
+
+    private static func wasm() -> [Benchmark] {
+        let functions = 512
+        let bytes = sumModule(functions: functions)
+        return [
+            Benchmark("wasm.validate", units: bytes.count, unit: "bytes") {
+                Trial {
+                    try WebAssemblyModule(bytes: bytes).validate()
+                } check: {
+                    $0.functions.count == functions
+                }
+            },
+            Benchmark("wasm.sum") {
+                let instance = try WebAssemblyInstance(module: WebAssemblyModule(bytes: bytes).validate())
+                guard case .function(let sum) = instance.export("sum") else {
+                    throw BenchmarkError.invalidResult("wasm.sum")
+                }
+                return Trial {
+                    try sum.call([.i32(10_000)])
+                } check: {
+                    $0 == [.i32(50_005_000)]
+                }
+            },
+        ]
+    }
+
+    /// Repeat a small (i32) -> i32 function to give validation enough work. Export the first.
+    private static func sumModule(functions: Int) -> [UInt8] {
+        func size(_ n: Int) -> [UInt8] {
+            if n < 128 { return [UInt8(n)] }
+            return [UInt8(n & 127) | 128] + size(n >> 7)
+        }
+        var bytes: [UInt8] = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
+        func section(_ id: UInt8, _ payload: [UInt8]) {
+            bytes += [id] + size(payload.count) + payload
+        }
+        section(1, [1, 0x60, 1, 0x7f, 1, 0x7f])
+        section(3, size(functions) + Array(repeating: 0, count: functions))
+        section(7, [1, 3, 115, 117, 109, 0, 0])
+        let body: [UInt8] = [
+            1, 1, 0x7f, 0x03, 0x40,  // local sum, loop
+            0x20, 1, 0x20, 0, 0x6a, 0x21, 1,  // sum += n
+            0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0,  // repeat while --n
+            0x0b, 0x20, 1, 0x0b,  // end loop, return sum
+        ]
+        var code = size(functions)
+        for _ in 0..<functions { code += size(body.count) + body }
+        section(10, code)
+        return bytes
+    }
+}

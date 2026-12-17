@@ -1,5 +1,7 @@
 import ConformanceSupport
+import DOM
 import Foundation
+import Layout
 import Networking
 import Synchronization
 import Testing
@@ -23,6 +25,33 @@ struct ResourceLoadingTests {
         try await page.prepare(session: BrowserSession(configuration: configuration))
         #expect(ResourceSelectionProtocol.requested.withLock { $0 } == ["mark.png"])
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func templateResourcesStayInertAndFollowingSiblingsRun() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: #"""
+                <head><title>start</title><template><link rel="stylesheet" href="/style">
+                <script src="/hidden.js"></script><script>document.title += "bad"</script></template></head>
+                <body><template><img src="/image"><iframe src="/frame"></iframe></template>
+                <script>
+                  document.write('<template><script>document.title += "bad"<\/script></template>');
+                </script>
+                <script src="/active.js"></script>
+                """#,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        #expect(ModuleLoadingProtocol.paths == ["/active.js"])
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "start!")
+        #expect(!page.document.descendants.contains { ["img", "iframe", "link"].contains($0.tag) })
+        let contents = page.document.descendants.compactMap(\.templateContents)
+        let inertNodes = contents.flatMap(\.descendants)
+        #expect(inertNodes.contains { $0["src"] == "/hidden.js" })
+        let image = try #require(inertNodes.first { $0.tag == "img" })
+        let layout = page.layout(viewport: CGSize(width: 200, height: 100))
+        #expect(layout.frames[ObjectIdentifier(image)] == nil)
     }
 
     @Test func networkErrorsReachConsoleWithoutRecording() async throws {
@@ -648,6 +677,7 @@ private final class ModuleLoadingProtocol: URLProtocol, @unchecked Sendable {
                 )
             case "/style": (200, ["Content-Type": "text/css"], "body{color:blue}")
             case "/image": (200, ["Content-Type": "image/png"], "image")
+            case "/active.js": (200, ["Content-Type": "text/javascript"], "document.title += '!'")
             case "/script":
                 (
                     200, ["Content-Type": "text/javascript"],
