@@ -402,6 +402,9 @@ extension Page {
                 )
             } else if let clip {
                 var child = target
+                if let local = target.textInput?.origin {
+                    child.textInput?.origin = local.translated(by: origin)
+                }
                 child.rects = target.rects.map { $0.offsetBy(dx: origin.x, dy: origin.y) }
                 let local = target.scrollClip?.offsetBy(dx: origin.x, dy: origin.y)
                 child.scrollClip = local?.intersection(clip) ?? clip

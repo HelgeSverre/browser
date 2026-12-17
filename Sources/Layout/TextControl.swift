@@ -310,6 +310,26 @@ final class TextControlGeometry {
         )
     }
 
+    /// Project only the focused field's insertion points. Shaped Core Text lines
+    /// and the control itself stay on the document executor.
+    private(set) lazy var inputLines: [FocusTarget.TextInput.Line] = {
+        let displayed = showsPlaceholder ? lines.prefix(1) : lines[...]
+        return displayed.map { line in
+            var stops: [FocusTarget.TextInput.Stop] = []
+            var index = line.localRange.lowerBound
+            while true {
+                let offset = line.paragraphOffset + index
+                stops.append(.init(offset: sourceOffset(offset), x: line.x(for: offset)))
+                if showsPlaceholder || index >= line.localRange.upperBound { break }
+                index = min(
+                    NSMaxRange(line.paragraph.rangeOfComposedCharacterSequence(at: index)),
+                    line.localRange.upperBound
+                )
+            }
+            return .init(top: line.top, height: height, stops: stops)
+        }
+    }()
+
     func paint(
         box: Box,
         bounds: CGRect,
@@ -322,15 +342,18 @@ final class TextControlGeometry {
         guard !bounds.isEmpty else { return }
         let focused = box.node.userActionState.contains(.focus) && !box.node.isDisabledFormControl
         let selection = focused ? box.node.textSelection?.range : nil
-        let selected =
+        func displayRange(_ range: Range<Int>?) -> Range<Int>? {
             showsPlaceholder
-            ? nil
-            : selection.map {
-                Self.displayOffset(
-                    $0.lowerBound,
-                    offsets: offsets
-                )..<Self.displayOffset($0.upperBound, offsets: offsets)
-            }
+                ? nil
+                : range.map {
+                    Self.displayOffset(
+                        $0.lowerBound,
+                        offsets: offsets
+                    )..<Self.displayOffset($0.upperBound, offsets: offsets)
+                }
+        }
+        let selected = displayRange(selection)
+        let marked = displayRange(focused ? box.node.markedTextRange : nil)
         commands.append(.clip(bounds.snapped(to: scale), radii: .zero))
         for line in lines {
             let top = origin.y + line.top
@@ -361,6 +384,17 @@ final class TextControlGeometry {
                     commands.append(.clip(rect, radii: .zero))
                     commands.append(contentsOf: selectedCommands)
                     commands.append(.restore)
+                }
+            }
+            if let marked {
+                for interval in line.selectedIntervals(marked) {
+                    let rule = CGRect(
+                        x: origin.x + interval.lowerBound,
+                        y: top + height - 1,
+                        width: interval.upperBound - interval.lowerBound,
+                        height: 1
+                    )
+                    commands.append(.fill(rule.snapped(to: scale), color, radii: .zero))
                 }
             }
         }

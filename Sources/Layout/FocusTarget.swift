@@ -24,6 +24,19 @@ public struct FocusTarget: Sendable, Identifiable, Equatable {
         package let editable: Bool
         package let secure: Bool
         package let selection: Range<Int>
+        package let marked: Range<Int>?
+        package let value: String?
+        package struct Stop: Sendable, Equatable {
+            package let offset: Int
+            package let x: Double
+        }
+        package struct Line: Sendable, Equatable {
+            package let top: Double
+            package let height: Double
+            package let stops: [Stop]
+        }
+        package let lines: [Line]
+        package var origin: CGPoint
         package var canCopy: Bool { !secure && !selection.isEmpty }
     }
     package var textInput: TextInput?
@@ -114,6 +127,8 @@ struct InteractionGeometry {
         let containsEmbeddedContent: Bool
     }
 
+    var textLines: [FocusTarget.TextInput.Line] = []
+    var textOrigin = CGPoint.zero
     private var fragments: [ObjectIdentifier: [CGRect]] = [:]
     private var rendered: [ObjectIdentifier: Rendered] = [:]
     private var paintOrder: [ObjectIdentifier] = []
@@ -202,10 +217,15 @@ struct InteractionGeometry {
             focus.scrollClip = result.scrollPorts[id]?.ancestor(of: id)?.clip
             focus.isRangeInput = node.isRangeInput
             if let selection = node.textSelection {
+                let focused = node.userActionState.contains(.focus)
                 focus.textInput = .init(
                     editable: node["readonly"] == nil,
                     secure: node.isPasswordField,
-                    selection: selection.range
+                    selection: selection.range,
+                    marked: node.markedTextRange,
+                    value: focused && !node.isPasswordField ? node.controlValue : nil,
+                    lines: focused ? textLines : [],
+                    origin: focused ? textOrigin : .zero
                 )
             }
             result.programmaticFocusTargets.append(focus)

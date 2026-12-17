@@ -239,6 +239,77 @@ import Testing
         )
     }
 
+    @Test func compositionEventsSurroundEachEditAndEndBeforeBlur() async throws {
+        let page = Page(
+            html: """
+                <input value=abc><script>
+                const field = document.querySelector("input");
+                field.dispatchEvent(new CompositionEvent("compositionupdate", {data: "z"}));
+                field.onkeyup = e => { document.title += "keyup/" + e.isComposing + "|"; };
+                for (const type of ["compositionstart","compositionupdate","beforeinput","input","compositionend","change","blur"]) {
+                    field.addEventListener(type, e => {
+                        if (e instanceof InputEvent) {
+                            if (!e.isComposing || e.inputType !== "insertCompositionText" || e.cancelable) throw Error();
+                            e.preventDefault();
+                        }
+                        document.title += [type, e.data, field.value].join("/") + "|";
+                    });
+                }
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let field = try #require(page.document.descendants.first { $0.tag == "input" })
+        let id = ObjectIdentifier(field)
+        func send(_ action: DocumentInput.Action) async throws {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+        try await send(.focus(id))
+        try await send(.edit(.mark("x", selected: 1..<1, replacing: 1..<2, continuing: false), target: id))
+        let release = DocumentInput.Action.key(KeyboardEventDetails(key: "x", code: "KeyX"), down: false)
+        try await send(release)
+        try await send(.edit(.insert("é", replacing: nil, composing: true), target: id))
+        try await send(release)
+        try await send(.edit(.mark("y", selected: 1..<1, replacing: nil, continuing: false), target: id))
+        try await send(.edit(.mark("", selected: 0..<0, replacing: nil, continuing: true), target: id))
+        try await send(.focus(nil))
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title.split(separator: "|") == [
+                "compositionstart/b/abc", "compositionupdate/x/abc", "beforeinput/x/abc", "input/x/axc",
+                "keyup/true", "compositionupdate/é/axc", "beforeinput/é/axc", "input/é/aéc",
+                "compositionend/é/aéc", "keyup/false",
+                "compositionstart//aéc", "compositionupdate/y/aéc", "beforeinput/y/aéc", "input/y/aéyc",
+                "compositionupdate//aéyc", "beforeinput//aéyc", "input//aéc", "compositionend//aéc",
+                "change//aéc", "blur//aéc",
+            ]
+        )
+    }
+
+    @Test func staleCompositionCannotEditAfterListenersCancelOrRedirectFocus() throws {
+        let field = Node(tag: "input")
+        let editor = TextEditing()
+        var focused = true
+        var canceled = true
+        var endings: [String] = []
+        _ = field.addEventListener("compositionstart") { if canceled { $0.preventDefault() } }
+        _ = field.addEventListener("compositionend") { endings.append($0.compositionData ?? "?") }
+        _ = field.addEventListener("beforeinput") { _ in focused = false }
+        for prevent in [true, false] {
+            canceled = prevent
+            _ = try editor.perform(.mark("x", selected: 1..<1, replacing: nil, continuing: false), in: field)
+            { focused }
+            focused = true
+            _ = try editor.perform(.insert("y", replacing: nil, composing: true), in: field) { focused }
+        }
+        #expect(endings == ["", ""])
+        #expect(field.controlValue.isEmpty)
+    }
+
     @Test func cancelableEditsCommitOnceBeforeBlur() async throws {
         let page = Page(
             html: """

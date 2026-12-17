@@ -70,6 +70,8 @@ final class DocumentFocus {
             transition(to: nil, visible: false, preventScroll: false)
             return
         }
+        textEditing.reconcileComposition(in: focused)
+        guard self.focused === focused else { return }
         let currentPath = focused.flatTreeElementAncestors
         if focusedPath.elementsEqual(currentPath, by: { $0 === $1 }) { return }
         clearState(for: focusedPath)

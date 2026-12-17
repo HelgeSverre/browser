@@ -258,6 +258,10 @@ extension Engine {
                 if box.usesNativeRange, bounds.intersects(canvas) {
                     box.paintRange(in: space.snapped(content), commands: &result.displayList.commands)
                 }
+                if let field = box.textGeometry, box.node.userActionState.contains(.focus) {
+                    interactions.textLines = field.inputLines
+                    interactions.textOrigin = origin
+                }
                 if let field = box.textGeometry, bounds.intersects(canvas) {
                     var hint = Color(0.33, 0.33, 0.33, 1)
                     if field.showsPlaceholder {
