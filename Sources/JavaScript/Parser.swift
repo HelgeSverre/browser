@@ -27,9 +27,9 @@ final class JSParser {
         /// A static block allows neither `return` nor `await`.
         var isStaticBlock = false
         var varNames: [String] = []
-        var varSet: Set<String> = []
-        var parameters: Set<String> = []
-        var labels: [(name: String, isLoop: Bool)] = []
+        var varSet: Set<JSName> = []
+        var parameters: Set<JSName> = []
+        var labels: [(name: JSName, isLoop: Bool)] = []
         var loopDepth = 0
         var switchDepth = 0
         var blocks: [BlockState] = []
@@ -42,21 +42,21 @@ final class JSParser {
 
     final class BlockState {
         let isFunctionTop: Bool
-        let catchParameters: Set<String>
+        let catchParameters: Set<JSName>
         /// Annex B lets a `var` redeclare a catch parameter that is a plain identifier.
         let catchIsSimple: Bool
         var declarations = JSDeclarations()
-        var lexicalNames: Set<String> = []
-        var functionNames: Set<String> = []
+        var lexicalNames: Set<JSName> = []
+        var functionNames: Set<JSName> = []
         /// Async and generator functions stay lexical even in sloppy blocks.
         /// Ordinary functions can use the Annex B block-declaration extension instead.
-        var lexicalFunctionNames: Set<String> = []
+        var lexicalFunctionNames: Set<JSName> = []
         /// `var` names declared in this block or in a block nested inside it.
-        var varNames: Set<String> = []
+        var varNames: Set<JSName> = []
 
         init(isFunctionTop: Bool = false, catchParameters: [String] = [], catchIsSimple: Bool = true) {
             self.isFunctionTop = isFunctionTop
-            self.catchParameters = Set(catchParameters)
+            self.catchParameters = Set(catchParameters.lazy.map(JSName.init))
             self.catchIsSimple = catchIsSimple
         }
     }
@@ -71,14 +71,14 @@ final class JSParser {
         }
 
         struct Frame {
-            var declared: [String: Declared] = [:]
+            var declared: [JSName: Declared] = [:]
             /// Names referred to, which may be declared later in this class or by an enclosing one.
             var used: [String] = []
         }
 
         var frames: [Frame] = []
         /// Names the code around a direct `eval` declares.
-        var outer: Set<String> = []
+        var outer: Set<JSName> = []
 
         func declare(_ name: String, _ kind: JSClassMember.Kind, isStatic: Bool) throws {
             var entry = frames[frames.count - 1].declared[name] ?? Declared(isStatic: isStatic)
@@ -101,7 +101,7 @@ final class JSParser {
 
         func use(_ name: String) throws {
             if frames.isEmpty {
-                guard outer.contains(name) else {
+                guard outer.contains(JSName(name)) else {
                     throw JSSyntaxFailure("private name '#\(name)' is not declared")
                 }
             } else {
@@ -170,7 +170,7 @@ final class JSParser {
         var allowsSuperCall = false
         var allowsNewTarget = false
         var forbidsArguments = false
-        var privateNames: Set<String> = []
+        var privateNames: Set<JSName> = []
         var dynamicImportReferrer: JSDynamicImportReferrer?
     }
 
@@ -223,7 +223,7 @@ final class JSParser {
             program.moduleImports = moduleImports
             // Resolve exported imports directly at their original module. This
             // both preserves live identity and detects circular re-exports.
-            var aliases: [String: (JSModuleRequest, String)] = [:]
+            var aliases: [JSName: (JSModuleRequest, String)] = [:]
             for entry in moduleImports {
                 if case .named(let name) = entry.importedName {
                     aliases[entry.localName] = (entry.request, name)
@@ -238,29 +238,29 @@ final class JSParser {
             }
             var seen = Set<JSModuleRequest>()
             program.moduleRequests = moduleRequests.filter { seen.insert($0).inserted }
-            try validateModule(program)
+            try validateModule(program, top: top)
         }
         return program
     }
 
-    private func validateModule(_ program: JSProgramNode) throws {
-        var exported: Set<[UInt16]> = []
+    private func validateModule(_ program: JSProgramNode, top: BlockState) throws {
+        var exported: Set<JSName> = []
         for entry in program.moduleExports {
             let name: String? =
                 switch entry {
                 case .local(let exportedName, _), .indirect(let exportedName, _, _): exportedName
                 case .all: nil
                 }
-            if let name, !exported.insert(Array(name.utf16)).inserted {
+            if let name, !exported.insert(JSName(name)).inserted {
                 throw JSSyntaxFailure("duplicate export '\(name)'")
             }
         }
-        let declared = Set(
-            program.varNames + program.declarations.lexicals.map(\.name)
-                + program.declarations.functions.map(\.declarationName)
-                + program.moduleImports.map(\.localName)
-        )
-        for case .local(_, let localName) in program.moduleExports where !declared.contains(localName) {
+        for case .local(_, let localName) in program.moduleExports {
+            let key = JSName(localName)
+            if top.lexicalNames.contains(key) || top.functionNames.contains(key) || top.varNames.contains(key)
+            {
+                continue
+            }
             throw JSSyntaxFailure("exported binding '\(localName)' is not declared")
         }
     }
@@ -423,60 +423,63 @@ final class JSParser {
     }
 
     func declareVar(_ name: String) throws {
+        let key = JSName(name)
         for block in state.blocks.reversed() {
-            if block.lexicalNames.contains(name)
-                || (!block.isFunctionTop && block.functionNames.contains(name))
+            if block.lexicalNames.contains(key)
+                || (!block.isFunctionTop && block.functionNames.contains(key))
             {
                 throw JSSyntaxFailure("'\(name)' has already been declared")
             }
-            if !block.catchIsSimple, block.catchParameters.contains(name) {
+            if !block.catchIsSimple, block.catchParameters.contains(key) {
                 throw JSSyntaxFailure("'\(name)' has already been declared")
             }
-            block.varNames.insert(name)
+            block.varNames.insert(key)
         }
-        if state.varSet.insert(name).inserted { state.varNames.append(name) }
+        if state.varSet.insert(key).inserted { state.varNames.append(name) }
     }
 
     func declareLexical(_ name: String, isConstant: Bool) throws {
         guard name != "let" else { throw JSSyntaxFailure("'let' cannot be a lexically bound name") }
         guard let block = state.blocks.last else { return }
-        if block.lexicalNames.contains(name) || block.functionNames.contains(name)
-            || block.varNames.contains(name) || block.catchParameters.contains(name)
-            || (block.isFunctionTop && state.isFunction && state.parameters.contains(name))
+        let key = JSName(name)
+        if block.lexicalNames.contains(key) || block.functionNames.contains(key)
+            || block.varNames.contains(key) || block.catchParameters.contains(key)
+            || (block.isFunctionTop && state.isFunction && state.parameters.contains(key))
         {
             throw JSSyntaxFailure("'\(name)' has already been declared")
         }
-        block.lexicalNames.insert(name)
+        block.lexicalNames.insert(key)
         block.declarations.lexicals.append(JSLexicalName(name: name, isConstant: isConstant))
     }
 
     func declareFunction(_ node: JSFunctionNode) throws {
         guard let block = state.blocks.last else { return }
         let name = node.declarationName
+        let key = JSName(name)
         if block.isFunctionTop {
-            guard !block.lexicalNames.contains(name) else {
+            guard !block.lexicalNames.contains(key) else {
                 throw JSSyntaxFailure("'\(name)' has already been declared")
             }
-            block.varNames.insert(name)
-            block.functionNames.insert(name)
+            block.varNames.insert(key)
+            block.functionNames.insert(key)
         } else {
             let isLexical = state.strict || node.isAsync || node.isGenerator
-            if block.lexicalNames.contains(name) || block.varNames.contains(name)
-                || block.catchParameters.contains(name)
-                || ((isLexical || block.lexicalFunctionNames.contains(name))
-                    && block.functionNames.contains(name))
+            if block.lexicalNames.contains(key) || block.varNames.contains(key)
+                || block.catchParameters.contains(key)
+                || ((isLexical || block.lexicalFunctionNames.contains(key))
+                    && block.functionNames.contains(key))
             {
                 throw JSSyntaxFailure("'\(name)' has already been declared")
             }
-            block.functionNames.insert(name)
-            if isLexical { block.lexicalFunctionNames.insert(name) }
+            block.functionNames.insert(key)
+            if isLexical { block.lexicalFunctionNames.insert(key) }
             // Annex B.3.3 only applies to ordinary block-level function declarations.
             let conflicts = state.blocks.dropLast().contains {
-                $0.lexicalNames.contains(name) || $0.catchParameters.contains(name)
+                $0.lexicalNames.contains(key) || $0.catchParameters.contains(key)
             }
-            if !isLexical, !conflicts, !state.parameters.contains(name) {
+            if !isLexical, !conflicts, !state.parameters.contains(key) {
                 node.hoistsToVarScope = true
-                if state.varSet.insert(name).inserted { state.varNames.append(name) }
+                if state.varSet.insert(key).inserted { state.varNames.append(name) }
             }
         }
         block.declarations.functions.append(node)

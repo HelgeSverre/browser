@@ -124,7 +124,7 @@ final class JSInterpreter {
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     var makeHostException: ((JSInterpreter, JSHostException) -> JSObject)?
-    var hostFunctions: [String: ([JSValue]) throws -> JSValue] = [:]
+    var hostFunctions: [JSName: ([JSValue]) throws -> JSValue] = [:]
     var dynamicImportHandler: JSDynamicImportHandler?
     /// A FIFO with a moving read index. Cleared slots release consumed callbacks and reactions eagerly;
     /// compaction only moves the remaining suffix after enough entries have been consumed.
@@ -1467,13 +1467,13 @@ final class JSInterpreter {
             } else {
                 object.defineOwn("callee", .hidden(.object(function)))
                 object.parameterScope = scope
-                for (index, parameter) in node.parameters.enumerated() where index < arguments.count {
-                    object.mappedParameters[String(index)] = parameter
-                }
-                // A repeated name mirrors only its last parameter.
-                for (index, parameter) in node.parameters.enumerated()
-                where node.parameters[(index + 1)...].contains(parameter) {
-                    object.mappedParameters[String(index)] = nil
+                // A repeated name mirrors only its last parameter, even if that argument was omitted.
+                var mapped: Set<JSName> = []
+                for index in node.parameters.indices.reversed() {
+                    let name = node.parameters[index]
+                    if mapped.insert(JSName(name)).inserted, index < arguments.count {
+                        object.mappedParameters[String(index)] = name
+                    }
                 }
             }
             scope.declare("arguments", .object(object))

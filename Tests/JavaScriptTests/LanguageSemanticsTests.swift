@@ -27,6 +27,8 @@ struct LanguageSemanticsTests {
             "async () => { for await (let x = 2 of []) {} }", "async () => { for aw\\u0061it (x of []) {} }",
             "if (true) label: function f() {}", "with ({}) function f() {}", "while (false) function f() {}",
             "'use strict'; label: function f() {}", "f() &&= 1;", "f() ??= 1;",
+            #"let é, \u00e9;"#, #"let e\u0301, e\u{301};"#, #"é: { break e\u0301; }"#,
+            #"class C { #é; read() { return this.#e\u0301; } }"#,
             "let twice; let twice;", "({ a = 1 })", "function f(a = 1) { 'use strict'; }",
             "function f() { super.x; }", "class A { constructor() {} constructor() {} }",
             "/(/", "/a**/", "/\\1/u", "/[b-a]/", "/(?<n>a)(?<n>b)/", "/a/gg", "/{1}/u",
@@ -52,6 +54,22 @@ struct LanguageSemanticsTests {
             try JSContext().checkSyntax(source)
             Issue.record("Accepted invalid source: \(source)")
         } catch JSError.syntax {}
+    }
+
+    @Test("bindings compare decoded identifiers without Unicode normalization")
+    func identifierIdentity() throws {
+        for source in [
+            #"let é = 7, e\u0301 = 2; \u00e9 - é"#,
+            #"var Å = 7, A\u030a = 2; Å - globalThis.Å"#,
+            #"((K, K) => K - \u212a)(7, 2)"#,
+            #"let { é, ...rest } = { é: 7, e\u0301: 2 }; é - rest.é"#,
+            #"function f(é, e\u0301) { é = 7; return arguments[0] - é; } f(1, 2)"#,
+            #"try { throw [7, 2]; } catch ([é, e\u0301]) { é - é; }"#,
+            #"class C { #é = 7; #e\u0301 = 2; read() { return this.#é - this.#é; } } new C().read()"#,
+            #"let x = 5; é: { e\u0301: { break é; } x = 0; } x;"#,
+        ] {
+            #expect(try JSContext().evaluate(source).description == "5", "\(source)")
+        }
     }
 
     @Test("standalone modules are strict, isolate bindings, and expose host metadata")
@@ -364,6 +382,36 @@ struct LanguageSemanticsTests {
         #expect(try graph.evaluate("entry").description == "4")
     }
 
+    @Test("imports, re-exports and namespaces preserve distinct decoded names")
+    func moduleIdentifierIdentity() throws {
+        let context = JSContext()
+        func record(_ source: String) throws -> JSModuleRecord {
+            try context.parseModule(source, sourceName: "module.js", importMeta: JSObject())
+        }
+        let source = try record(#"export const é = 7, e\u0301 = 2;"#)
+        let relay = try record(#"import { é, é } from 'source'; export { \u00e9, e\u0301 };"#)
+        let entry = try record(
+            #"""
+            import { é, é } from 'relay';
+            import * as ns from 'relay';
+            [é, é, ns.é, ns.é, ...Object.keys(ns).map(k => ns[k])].join()
+            """#
+        )
+        let records = ["source": source, "relay": relay, "entry": entry]
+        let graph = try context.makeModuleGraph(records: records) { _, request in request }
+        #expect(try graph.evaluate("entry").description == "7,2,7,2,2,7")
+
+        let conflicting = [
+            "source": source,
+            "a": try record("export { é as value } from 'source'"),
+            "b": try record(#"export { e\u0301 as value } from 'source'"#),
+            "both": try record("export * from 'a'; export * from 'b'"),
+            "entry": try record("import { value } from 'both'"),
+        ]
+        let ambiguous = try context.makeModuleGraph(records: conflicting) { _, request in request }
+        #expect(throws: JSError.syntax("ambiguous module export 'value'")) { try ambiguous.evaluate("entry") }
+    }
+
     @Test("Quoted export names allow well-formed Unicode including a literal replacement character")
     func quotedModuleNames() throws {
         let context = JSContext()
@@ -394,6 +442,9 @@ struct LanguageSemanticsTests {
             "export default function() {}()",
             "export default async function*() {}()",
             "export default class {}.name",
+            #"const é = 1; export { e\u0301 };"#,
+            #"import { é } from 'm'; export { e\u0301 };"#,
+            #"import { é, \u00e9 } from 'm';"#,
             "let x; export { 'x' as y };",
             "let x; export { x as 'y', x as y };",
             #"export { '\uDC00' as x } from 'm'"#,

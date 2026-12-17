@@ -549,15 +549,16 @@ extension JSParser {
     private func jumpStatement() throws -> JSStatement {
         let isBreak = isKeyword("break")
         advance()
-        var label: String?
+        var label: JSName?
         if case .identifier(let name) = current.kind, !current.newlineBefore {
-            guard let target = state.labels.last(where: { $0.name == name }) else {
+            let key = JSName(name)
+            guard let target = state.labels.last(where: { $0.name == key }) else {
                 throw JSSyntaxFailure("undefined label '\(name)'")
             }
             guard isBreak || target.isLoop else {
                 throw JSSyntaxFailure("'continue' must target an iteration statement")
             }
-            label = name
+            label = key
             advance()
         } else if isBreak {
             guard state.loopDepth + state.switchDepth > 0 else {
@@ -572,7 +573,8 @@ extension JSParser {
 
     private func labeledStatement(_ name: String, position: Position) throws -> JSStatement {
         try checkIdentifier(name, token: current)
-        guard !state.labels.contains(where: { $0.name == name }) else {
+        let key = JSName(name)
+        guard !state.labels.contains(where: { $0.name == key }) else {
             throw JSSyntaxFailure("label '\(name)' has already been declared")
         }
         advance()
@@ -584,12 +586,12 @@ extension JSParser {
             cursor += 2
         }
         let isLoop = [.keyword("for"), .keyword("while"), .keyword("do")].contains(tokens[cursor].kind)
-        state.labels.append((name, isLoop))
+        state.labels.append((key, isLoop))
         defer { state.labels.removeLast() }
         // A label keeps the position of a statement list. Anywhere else its item is a plain statement,
         // so a labelled function cannot be the body of an `if`, a loop or a `with`.
         return .labeled(
-            name,
+            key,
             try statement(position == .list || position == .labelledItem ? .labelledItem : .body)
         )
     }
@@ -605,7 +607,7 @@ extension JSParser {
             var names: [String] = []
             if consume("(") {
                 parameter = try bindingPattern { names.append($0) }
-                guard Set(names).count == names.count else {
+                guard Set(names.lazy.map(JSName.init)).count == names.count else {
                     throw JSSyntaxFailure("duplicate name in a catch parameter")
                 }
                 try expect(")")
