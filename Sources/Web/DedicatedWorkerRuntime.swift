@@ -262,6 +262,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
             Navigator.worker.install(in: context)
             URLBindings.install(in: context)
+            ScriptStreams.install(in: context)
             timers.install(in: context)
             events = WorkerEvents(object: context.globalObject, events: interfaces)
             context.setGlobal("self", value: .object(context.globalObject))
