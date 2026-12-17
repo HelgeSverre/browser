@@ -101,20 +101,6 @@ extension JSInterpreter {
         return values
     }
 
-    /// Evaluates an argument list or the elements of an array literal, expanding spread elements.
-    func evaluateList(_ expressions: [JSExpression], in scope: JSScope) throws -> [JSValue] {
-        var values: [JSValue] = []
-        values.reserveCapacity(expressions.count)
-        for expression in expressions {
-            if case .spread(let iterable) = expression {
-                values.append(contentsOf: try iterate(try evaluate(iterable, in: scope)))
-            } else {
-                values.append(try evaluate(expression, in: scope))
-            }
-        }
-        return values
-    }
-
     /// `CopyDataProperties`.
     func copyDataProperties(
         from value: JSValue,

@@ -20,6 +20,7 @@ private final class NodeListSource {
 struct CollectionInterfaces {
     let nodeList: JSObject
     let htmlCollection: JSObject
+    let optionsCollection: JSObject
 
     init(_ bridge: ScriptBridge) {
         let context = bridge.context
@@ -35,6 +36,10 @@ struct CollectionInterfaces {
         }
         htmlCollection = context.installHostInterface("HTMLCollection")
         context.installArrayLikeIterator(on: htmlCollection)
+        let options = WebInterface.webHTMLOptionsCollection
+        optionsCollection = context.installHostInterface(options.rawValue, inheriting: htmlCollection) {
+            bridge.installSelectionMembers(on: $0, kind: options)
+        }
     }
 }
 
@@ -64,6 +69,9 @@ extension ScriptBridge {
     }
 
     func installElementCollections(on object: JSObject, scope: Node) {
+        if scope.htmlInterface == .webHTMLSelectElement {
+            installCollectionIndices(on: object, nodes: { scope.options })
+        }
         object.defineHostFunction("getElementsByTagName") { [weak self, weak scope] arguments in
             guard let self, let scope else { return .null }
             guard let name = arguments.first?.description else { throw JSError.type("Missing tag name") }
@@ -147,7 +155,7 @@ extension ScriptBridge {
         return names
     }
 
-    fileprivate func collectionItem(_ arguments: [JSValue], nodes: () -> [Node]) throws -> JSValue {
+    func collectionItem(_ arguments: [JSValue], nodes: () -> [Node]) throws -> JSValue {
         guard let value = arguments.first else { throw JSError.type("Missing index") }
         let index = Int(try context.int32(value))
         let entries = nodes()
@@ -155,16 +163,16 @@ extension ScriptBridge {
         return wrap(entries[index])
     }
 
-    /// NodeLists and HTMLCollections share indexed access. The
-    /// caller supplies a frozen list or a query against the current document.
-    func makeCollection(named: Bool = true, nodes: @escaping () -> [Node]) -> JSValue {
-        func namedItem(_ key: String) -> Node? {
-            guard named, !key.isEmpty else { return nil }
-            return nodes().first { $0["id"] == key || ($0.namespace == .html && $0["name"] == key) }
-        }
+    static func namedItem(_ key: String, nodes: [Node]) -> Node? {
+        guard !key.isEmpty else { return nil }
+        return nodes.first { $0["id"] == key || ($0.namespace == .html && $0["name"] == key) }
+    }
 
-        let prototype = named ? collectionInterfaces.htmlCollection : collectionInterfaces.nodeList
-        let list = context.makeHostObject(prototype: prototype)
+    private func installCollectionIndices(
+        on list: JSObject,
+        named: Bool = false,
+        nodes: @escaping () -> [Node]
+    ) {
         list.defineLiveProperties(
             keys: {
                 let elements = nodes()
@@ -185,17 +193,26 @@ extension ScriptBridge {
                     let entries = nodes()
                     return entries.indices.contains(index) ? wrap(entries[index]) : nil
                 }
-                return namedItem(key).map(wrap)
+                return named ? Self.namedItem(key, nodes: nodes()).map(wrap) : nil
             }
         )
+    }
+
+    /// The caller supplies a frozen list or a query against the current document.
+    func makeCollection(named: Bool = true, prototype: JSObject? = nil, nodes: @escaping () -> [Node])
+        -> JSValue
+    {
+        let type = prototype ?? (named ? collectionInterfaces.htmlCollection : collectionInterfaces.nodeList)
+        let list = context.makeHostObject(prototype: type)
+        installCollectionIndices(on: list, named: named, nodes: nodes)
         if named {
             list.defineAccessor("length") { .number(Double(nodes().count)) }
             list.defineHostFunction("item") { [weak self] arguments in
                 try self?.collectionItem(arguments, nodes: nodes) ?? .null
             }
             list.defineHostFunction("namedItem") { [weak self] arguments in
-                guard let name = arguments.first?.description else { throw JSError.type("Missing name") }
-                return self?.wrap(namedItem(name)) ?? .null
+                guard let self, let name = arguments.first else { throw JSError.type("Missing name") }
+                return wrap(Self.namedItem(try context.string(name), nodes: nodes()))
             }
         } else {
             list.hostState = NodeListSource(nodes)

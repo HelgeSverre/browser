@@ -332,6 +332,13 @@ struct JavaScriptTests {
             cell
             """
         #expect(try context.evaluate(source).description == "7")
+        let nested = (0..<layers).reduce("1") { value, _ in "increment({ items: [\(value)] })" }
+        let increment = "function increment(box) { return box.items[0] + 1 }"
+        #expect(try context.evaluate(increment + nested).description == String(layers + 1))
+        let spread = (0..<36).reduce("[0]") { value, _ in "box(...\(value))" }
+        #expect(
+            try context.evaluate("function box(n) { return [n + 1] } " + spread + "[0]").description == "36"
+        )
         let arrays = String(repeating: "[", count: 513) + "1" + String(repeating: "]", count: 513)
         for source in [grouped(513), arrays] {
             #expect(throws: JSError.range("parser nesting is too deep")) { try context.checkSyntax(source) }

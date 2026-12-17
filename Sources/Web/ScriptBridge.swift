@@ -63,7 +63,7 @@ final class ScriptBridge {
             if dataAttributesChanged { clientGeometry?.invalidate() }
         }
     }
-    var clientGeometry: ClientGeometry?
+    let clientGeometry: ClientGeometry?
     let rectangles: RectangleInterfaces
     var titleChanged = false
     let windowTarget: DOMEventTarget
@@ -100,7 +100,7 @@ final class ScriptBridge {
     let location: DocumentLocation
     let history: ScriptHistory
     let focus: DocumentFocus
-    var viewportWidth: Double
+    var viewportWidth: Double { Double(clientGeometry?.viewport?.size.width ?? 0) }
     let computedStyle: (Node) -> [String: String]
     var cookies: CookieView?
     var writes: [String] = []
@@ -134,7 +134,7 @@ final class ScriptBridge {
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         timeOrigin: ContinuousClock.Instant? = nil,
         focus: DocumentFocus,
-        viewportWidth: Double,
+        clientGeometry: ClientGeometry? = nil,
         computedStyle: @escaping (Node) -> [String: String],
         workerScriptLoader: WorkerScriptLoader? = nil
     ) {
@@ -146,7 +146,7 @@ final class ScriptBridge {
         self.document = document
         self.authorSheets = authorSheets
         self.focus = focus
-        self.viewportWidth = viewportWidth
+        self.clientGeometry = clientGeometry
         self.computedStyle = computedStyle
         let location = location ?? DocumentLocation(url: url)
         self.location = location
@@ -194,6 +194,16 @@ final class ScriptBridge {
         installStyleSheets(on: host)
         window.hostState = windowTarget
         eventListeners.installHandler("load", on: window, target: windowTarget)
+        eventListeners.installHandler("resize", on: window, target: windowTarget)
+        for (name, axis) in [("innerWidth", \CGSize.width), ("innerHeight", \CGSize.height)] {
+            window.defineThrowingAccessor(
+                name,
+                getter: { [weak clientGeometry] in
+                    .number(Double(clientGeometry?.viewport?.size[keyPath: axis] ?? 0).rounded())
+                },
+                setter: { [weak context] value in context?.setGlobal(name, value: value) }
+            )
+        }
         installMediaQueries()
         installComputedStyle()
         timers.install(in: context)
@@ -356,12 +366,17 @@ final class ScriptBridge {
         }
     }
 
-    func viewportDidResize(to width: Double) -> Bool {
-        viewportWidth = width
-        let changed = mediaQueryLists.filter { $0.update(width: width) }
-        let wasDirty = needsLayout || dataAttributesChanged
-        needsLayout = false
-        dataAttributesChanged = false
+    func viewportDidResize(from previous: CGSize?) -> Bool {
+        let width = viewportWidth
+        let widthChanged = Double(previous?.width ?? 0) != width
+        let changed = widthChanged ? mediaQueryLists.filter { $0.update(width: width) } : []
+        if previous != nil {
+            do {
+                try windowTarget.dispatchEvent(DOMEvent(type: "resize"))
+            } catch {
+                reportException(error)
+            }
+        }
         for list in changed {
             let event = DOMEvent(type: "change")
             mediaEvents[ObjectIdentifier(event)] = (list.media, list.matches)
@@ -372,7 +387,7 @@ final class ScriptBridge {
                 reportException(error)
             }
         }
-        let requiresLayout = wasDirty || needsLayout || dataAttributesChanged
+        let requiresLayout = needsLayout || dataAttributesChanged
         needsLayout = false
         dataAttributesChanged = false
         return requiresLayout

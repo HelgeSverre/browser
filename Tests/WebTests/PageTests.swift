@@ -626,6 +626,44 @@ import Web
         #expect(page.title == "rgb(0, 0, 255)|rgb(255, 0, 0)/2|rgb(0, 128, 0)/green|rgb(0, 0, 255)|1")
     }
 
+    @Test(arguments: [true, false])
+    func windowResizeUsesTheCurrentCSSViewport(initialViewport: Bool) async throws {
+        let page = Page(
+            html: """
+                <style>body{margin:0;height:100vh}</style><body><script>
+                  document.title = window.innerWidth + 'x' + innerHeight;
+                  const narrow = matchMedia('(max-width: 200px)');
+                  function removed() { document.title += '!'; }
+                  window.onresize = function(event) {
+                    if (event.target === window && this === window && !event.bubbles && !event.cancelable)
+                      document.title += '/' + event.target.innerWidth + 'x' + document.body.getBoundingClientRect().height
+                        + ':' + narrow.matches;
+                    window.removeEventListener('resize', removed);
+                  };
+                  addEventListener('resize', removed);
+                  addEventListener('resize', () => document.body.dataset.height = innerHeight, {once:true});
+                </script>
+                """,
+            url: origin
+        )
+        let size = CGSize(width: 240, height: 120)
+        try await page.prepare(session: BrowserSession(), viewport: initialViewport ? .init(size: size) : nil)
+        let initial = initialViewport ? "240x120" : "0x0"
+        #expect(page.title == initial)
+        _ = page.layout(viewport: size)
+        _ = page.layout(viewport: size, scale: 2)
+        #expect(page.title == initial)
+        #expect(page.viewportDidResize(to: CGSize(width: 240, height: 90), scale: 2))
+        _ = page.layout(viewport: CGSize(width: 240, height: 90), scale: 2)
+        _ = page.layout(viewport: CGSize(width: 180, height: 80))
+        #expect(page.title == initial + "/240x90:false/180x80:true")
+        #expect(page.document.descendants.first { $0.tag == "body" }?["data-height"] == "90")
+        #expect(page.diagnostics.isEmpty)
+        page.close()
+        _ = page.layout(viewport: size)
+        #expect(page.title == initial + "/240x90:false/180x80:true")
+    }
+
     @Test func mediaQueriesReportOnlyMatchingStateTransitions() async throws {
         let page = Page(
             html: """

@@ -60,6 +60,9 @@ public final class Node: DOMEventTarget {
         get { attributeList.values }
         set { attributeList.replace(with: newValue) }
     }
+    package internal(set) var options: [Node] = []
+    var selected = false
+    var selectionDirty = false
     public var children: [Node]
     public weak var parent: Node? {
         didSet {
@@ -152,6 +155,7 @@ public final class Node: DOMEventTarget {
         self.children = []
         self.data = data
         super.init()
+        selected = namespace == .html && tag == "option" && attributes["selected"] != nil
         if namespace == .html, tag == "template" {
             let content = Node.documentFragment()
             content.documentFragmentHost = self
@@ -367,6 +371,7 @@ public final class Node: DOMEventTarget {
         let previous = index == 0 ? nil : children[index - 1]
         for child in added { child.parent = self }
         children.insert(contentsOf: added, at: index)
+        updateOptions(adding: added, removing: removed)
         queueMutation(
             DOMMutation(
                 type: .childList,
@@ -389,6 +394,7 @@ public final class Node: DOMEventTarget {
         prepareToRemove(child)
         children.remove(at: index)
         child.parent = nil
+        updateOptions(adding: [], removing: [child])
         queueMutation(
             DOMMutation(
                 type: .childList,
@@ -487,6 +493,7 @@ public final class Node: DOMEventTarget {
         let oldValue = attributes[key]
         if key == "async", oldValue == nil { forceAsync = false }
         attributeList[key] = value
+        selectionAttributeChanged(key, presenceChanged: oldValue == nil)
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )
@@ -498,6 +505,7 @@ public final class Node: DOMEventTarget {
         let key = name.asciiLowercased
         guard let oldValue = attributes[key] else { return false }
         attributeList[key] = nil
+        selectionAttributeChanged(key, presenceChanged: true)
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )

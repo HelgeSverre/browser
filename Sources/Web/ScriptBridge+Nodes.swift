@@ -73,20 +73,30 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             return .boolean(try treeNode(from: receiver)?.root(composed: true).tag == "#document")
         }
-        prototype.method("contains", length: 1) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            let ancestor = try treeNode(from: receiver)
-            guard let other = arguments.first else { throw JSError.type("Missing node") }
-            switch other {
-            case .null, .undefined: return .boolean(false)
-            default: break
+        for method in ["contains", "isSameNode", "isEqualNode"] {
+            prototype.method(method, length: 1) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
+                let node = try treeNode(from: receiver)
+                guard let other = arguments.first else { throw JSError.type("Missing node") }
+                switch other {
+                case .null, .undefined: return .boolean(false)
+                default: break
+                }
+                switch (node, try treeNode(from: other)) {
+                case (let a?, let b?):
+                    switch method {
+                    case "contains": return .boolean(a.contains(b))
+                    case "isSameNode": return .boolean(a === b)
+                    default: return .boolean(try a.isEqualNode(b, step: context.hostIterationStep))
+                    }
+                case (nil, nil):
+                    // An attribute is contained only by itself, never by its owner.
+                    return .boolean(
+                        try AttributeInterfaces.matches(receiver, other, byValue: method == "isEqualNode")
+                    )
+                default: return .boolean(false)
+                }
             }
-            if let descendant = try treeNode(from: other) {
-                return .boolean(ancestor?.contains(descendant) ?? false)
-            }
-            // An attribute is contained only by itself, never by its owner.
-            guard case .object(let a) = receiver, case .object(let b) = other else { return .boolean(false) }
-            return .boolean(a === b)
         }
         prototype.method("getRootNode", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
