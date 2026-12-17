@@ -1,7 +1,8 @@
 import Foundation
 import Networking
 import Testing
-import Web
+
+@testable import Web
 
 @Suite struct TreeTraversalTests {
     private func check(_ markup: String, _ script: String) async throws {
@@ -139,6 +140,85 @@ import Web
             check(root.firstChild === item && item.firstChild === text && !observer.takeRecords().length, "unchanged");
             """
         )
+    }
+
+    @Test func detachedHTMLDocumentsHaveTheirOwnTreeAndFactories() async throws {
+        try await check(
+            "<b id=one></b>",
+            """
+            const impl = document.implementation, create = DOMImplementation.prototype.createHTMLDocument;
+            const get = Object.getOwnPropertyDescriptor(Document.prototype, "implementation").get;
+            check(get.call(document) === impl && create === impl.createHTMLDocument &&
+              create.length === 0 && rejects("TypeError", () => get.call(root)), "implementation");
+            check(rejects("TypeError", () => create.call(Object.create(DOMImplementation.prototype))) &&
+              rejects("TypeError", () => new DOMImplementation()), "receivers");
+            const a = create.call(impl), b = a.implementation.createHTMLDocument("");
+            check(a instanceof Document && a !== b && a.implementation !== impl &&
+              a.implementation !== b.implementation && a.defaultView === null && a.location === null &&
+              a.URL === "about:blank" && b.domain === "example.org" && b.contentType === "text/html", "metadata");
+            const type = a.doctype;
+            check(a.firstChild === type && type instanceof DocumentType && type.nodeName === "html" &&
+              type.ownerDocument === a && type.nodeType === Node.DOCUMENT_TYPE_NODE && type.textContent === null &&
+              type.nextSibling === a.documentElement && a.documentElement.firstChild === a.head &&
+              a.documentElement.lastChild === a.body && a.body.ownerDocument === a, "tree");
+            check(create.call(impl, {toString() {return " more  text ";}}).title === "more text", "title conversion");
+            a.title = " one  two ";
+            check(a.title === "one two" && b.title === "" && document.title === "", "independent title");
+            const item = document.createElement.call(a, "DIV"), frag = a.createDocumentFragment();
+            item.id = "one";
+            const note = a.createComment("note"), text = a.createTextNode("data");
+            check(item.ownerDocument === a && text.ownerDocument === a && note.ownerDocument === a &&
+              a.createAttribute("key").ownerDocument === a, "factory ownership");
+            item.append(text, note);
+            frag.append(item);
+            a.body.append(frag);
+            const attr = item.getAttributeNode("id");
+            check(attr.ownerDocument === a && frag.ownerDocument === a &&
+              a.getElementById("one") === item && a.querySelector("body > div") === item &&
+              item.getRootNode() === a && item.isConnected && document.getElementById("one") === root.firstChild,
+              "scoped factories");
+            const template = a.createElement("template"), shadow = item.attachShadow({mode:"open"});
+            shadow.append(template);
+            b.body.append(item);
+            item.remove();
+            check(item.ownerDocument === b && text.ownerDocument === b && attr.ownerDocument === b &&
+              shadow.ownerDocument === b && template.ownerDocument === b &&
+              template.content.ownerDocument === b.createElement("template").content.ownerDocument &&
+              template.content.ownerDocument !== a.createElement("template").content.ownerDocument,
+              "adopted subtree");
+            const base = a.createElement("base"), link = a.createElement("a"), script = a.createElement("script");
+            base.setAttribute("href", "https://other.test/folder/");
+            a.head.append(base);
+            link.href = script.src = "a b";
+            check(link.href === "https://other.test/folder/a%20b" && script.src === link.href, "local base");
+            b.body.append(script);
+            check(script.src === "a b", "new base");
+            check(rejects("HierarchyRequestError", () => b.body.append(type)) &&
+              rejects("HierarchyRequestError", () => b.append(type)) && a.doctype === type, "doctype placement");
+            """
+        )
+    }
+
+    @Test func retainedNodeKeepsItsDetachedOwnerUntilPageTeardown() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const leaf = document.implementation.createHTMLDocument("owner").createElement("template");
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: BrowserSession())
+        let bridge = try #require(page.scripts)
+        bridge.context.collectCycles()
+        weak var owner: AnyObject?
+        try autoreleasepool {
+            owner = try bridge.wrappedNode(from: bridge.context.evaluate("leaf.ownerDocument"))
+        }
+        #expect(try bridge.context.evaluate("leaf.ownerDocument.title").description == "owner")
+        #expect(owner != nil)
+        page.close()
+        #expect(owner == nil)
     }
 
     @Test func nestedTemplateContentsShareAnInertOwnerUntilAdoption() async throws {

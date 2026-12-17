@@ -36,6 +36,35 @@ struct ResourceLoadingTests {
         #expect(layout.frames[ObjectIdentifier(image)] == nil)
     }
 
+    @Test func detachedHTMLDocumentsNeverLoadResourcesOrRunScripts() async throws {
+        let session = moduleSession()
+        let page = Page(
+            html: """
+                <title>start</title><script>
+                  customElements.define("x-item", class extends HTMLElement {
+                    constructor() { super(); document.title += "constructed"; }
+                  });
+                  const other = document.implementation.createHTMLDocument("other");
+                  const inline = other.createElement("script");
+                  inline.text = 'document.title += "ran"';
+                  other.body.append(inline, other.createElement("x-item"));
+                  for (const name of ["script", "img", "iframe", "link"]) {
+                    const node = other.createElement(name);
+                    node.setAttribute("rel", "stylesheet");
+                    node.setAttribute(name === "link" ? "href" : "src", "https://example.test/" + name);
+                    other.body.append(node);
+                  }
+                  if (other.body.querySelectorAll("script").length === 2) document.title += "!";
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(ModuleLoadingProtocol.paths.isEmpty)
+        #expect(page.title == "start!")
+    }
+
     @Test func networkErrorsReachConsoleWithoutRecording() async throws {
         let session = moduleSession()
         let url = URL(string: "https://example.test/document")!

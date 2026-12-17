@@ -41,22 +41,34 @@ public final class Node: DOMEventTarget {
     public var children: [Node]
     public weak var parent: Node? {
         didSet {
-            if let parent, parent.inTemplateDocument != inTemplateDocument {
-                inTemplateDocument = parent.inTemplateDocument
-            }
+            if let parent { ownerDocument = parent.nodeDocument }
         }
     }
     package private(set) var templateContents: Node?
-    /// Removal preserves the node document. Insertion adopts ordinary descendants
-    /// with their parent, but nested template contents remain in the inert document.
-    package var inTemplateDocument = false {
+    package var nodeDocument: Node? { tag == "#document" ? self : ownerDocument }
+
+    /// Removal preserves the node document. Insertion adopts the shadow-including
+    /// subtree and moves template contents to the new document's inert owner.
+    package weak var ownerDocument: Node? {
         didSet {
-            if oldValue != inTemplateDocument {
-                shadowRoot?.inTemplateDocument = inTemplateDocument
-                for child in children { child.inTemplateDocument = inTemplateDocument }
-            }
+            guard oldValue !== ownerDocument else { return }
+            shadowRoot?.ownerDocument = ownerDocument
+            if let templateContents { templateContents.ownerDocument = ownerDocument?.templateDocument }
+            for child in children { child.ownerDocument = ownerDocument }
         }
     }
+
+    private var isTemplateDocument = false
+    private var inertDocument: Node?
+    private var templateDocument: Node {
+        if isTemplateDocument { return self }
+        if let inertDocument { return inertDocument }
+        let owner = Node(tag: "#document")
+        owner.isTemplateDocument = true
+        inertDocument = owner
+        return owner
+    }
+
     package var mutationRegistrations: [DOMMutationRegistration] = []
     package var userActionState: UserActionState = []
     package weak var documentWindow: DOMEventTarget?
@@ -105,7 +117,6 @@ public final class Node: DOMEventTarget {
         if namespace == .html, tag == "template" {
             let content = Node.documentFragment()
             content.documentFragmentHost = self
-            content.inTemplateDocument = true
             templateContents = content
         }
     }
@@ -159,7 +170,7 @@ public final class Node: DOMEventTarget {
     package func attachShadow(_ options: ShadowRootOptions) -> Node? {
         guard namespace == .html, shadowRoot == nil, isValidShadowHostName else { return nil }
         let root = Node.documentFragment()
-        root.inTemplateDocument = inTemplateDocument
+        root.ownerDocument = ownerDocument
         root.shadowOptions = options
         root.documentFragmentHost = self
         shadowRoot = root
@@ -241,10 +252,23 @@ public final class Node: DOMEventTarget {
             throw .hierarchyRequest
         }
         if tag == "#document" {
-            let existing = replacingAll ? 0 : childElementCount
-            guard !additions.contains(where: { $0.tag == "#text" }),
-                existing + additions.count(where: \.isElement) <= 1
-            else { throw .hierarchyRequest }
+            var result = replacingAll ? [] : children
+            let index = reference.flatMap { node in result.firstIndex { $0 === node } } ?? result.endIndex
+            result.insert(contentsOf: additions, at: index)
+            var hasDoctype = false
+            var hasElement = false
+            for node in result {
+                if node.tag == "#text" { throw .hierarchyRequest }
+                if node.tag == "#doctype" {
+                    guard !hasDoctype, !hasElement else { throw .hierarchyRequest }
+                    hasDoctype = true
+                } else if node.isElement {
+                    guard !hasElement else { throw .hierarchyRequest }
+                    hasElement = true
+                }
+            }
+        } else if additions.contains(where: { $0.tag == "#doctype" }) {
+            throw .hierarchyRequest
         }
         // Inserting a node before itself still removes and reinserts it.
         let next = reference === nodes.first ? reference?.nextSibling : reference
@@ -335,6 +359,23 @@ public final class Node: DOMEventTarget {
             )
         )
         return true
+    }
+
+    /// DOM §4.5. Supplying even an empty title creates a Text node.
+    package static func htmlDocument(title: String?) -> Node {
+        let document = Node(tag: "#document")
+        let html = Node(tag: "html")
+        let head = Node(tag: "head")
+        document.append(Node(tag: "#doctype", data: "html"))
+        document.append(html)
+        html.append(head)
+        if let title {
+            let element = Node(tag: "title")
+            head.append(element)
+            element.append(Node(tag: "#text", data: title))
+        }
+        html.append(Node(tag: "body"))
+        return document
     }
 
     // DOM §1.4 uses different character sets for HTML tag and attribute names.
