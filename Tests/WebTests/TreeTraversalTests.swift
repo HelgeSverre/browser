@@ -181,6 +181,46 @@ import Testing
         )
     }
 
+    @Test func traversalGettersValidateTheirReceiversAndReadTheCurrentTree() async throws {
+        try await check(
+            "a<i id=item></i>",
+            """
+            function getter(type, key, node, invalid) {
+              const d = Object.getOwnPropertyDescriptor(type.prototype, key);
+              check(d && d.enumerable && d.configurable && d.set === undefined &&
+                !Object.getOwnPropertyDescriptor(node, key), key + " descriptor");
+              check(d.get.call(node) === node[key] &&
+                rejects("TypeError", () => d.get.call(invalid)), key + " receiver");
+              return d.get;
+            }
+            const text = root.firstChild, item = root.lastChild, attr = item.getAttributeNode("id");
+            const fake = Object.create(Node.prototype);
+            const first = getter(Node, "firstChild", root, fake);
+            const next = getter(Node, "nextSibling", text, null);
+            check(first.call(document) === document.documentElement && first.call(text) === null &&
+              first.call(root) === text && next.call(text) === item && next.call(item) === null, "links");
+            for (const key of ["parentNode", "parentElement", "lastChild", "previousSibling", "childNodes", "ownerDocument"])
+              getter(Node, key, root, fake);
+            const has = Node.prototype.hasChildNodes;
+            check(root.hasChildNodes === has && has.call(root) && !has.call(text) && !has.call(attr) &&
+              rejects("TypeError", () => has.call(fake)), "hasChildNodes");
+            check(attr.childNodes.length === 0 && attr.parentNode === null && attr.ownerDocument === document, "attribute");
+            const fragment = document.createDocumentFragment();
+            for (const key of ["children", "childElementCount", "firstElementChild", "lastElementChild"]) {
+              getter(Document, key, document, fragment);
+              getter(DocumentFragment, key, fragment, root);
+              getter(Element, key, root, document);
+            }
+            for (const key of ["previousElementSibling", "nextElementSibling"]) {
+              getter(Element, key, item, text);
+              getter(CharacterData, key, text, item);
+            }
+            fragment.append(text);
+            check(first.call(fragment) === text && first.call(root) === item && next.call(text) === null, "move");
+            """
+        )
+    }
+
     @Test func elementNavigationTracksDirectChildrenAcrossMovesAndRemovals() async throws {
         try await check(
             "start<i id=one><b></b></i>text<!--note--><svg></svg>end",

@@ -1,45 +1,99 @@
 import DOM
 import JavaScript
 
+extension Node {
+    var isCharacterData: Bool { tag == "#text" || tag == "#comment" }
+}
+
 extension ScriptBridge {
-    func installNodeTraversal(on object: JSObject, node: Node) {
-        func relation(_ name: String, _ path: KeyPath<Node, Node?>) {
-            object.defineAccessor(name) { [weak self, weak node] in
-                self?.wrap(node?[keyPath: path]) ?? .null
+    func installNodeTraversal(on prototype: JSHostInterface) {
+        let relations: [(String, KeyPath<Node, Node?>)] = [
+            ("parentNode", \Node.parent),
+            ("firstChild", \Node.children.first),
+            ("lastChild", \Node.children.last),
+            ("previousSibling", \Node.previousSibling),
+            ("nextSibling", \Node.nextSibling),
+        ]
+        for (name, path) in relations {
+            prototype.getter(name) { [weak self] receiver in
+                guard let self else { return .undefined }
+                return try wrap(treeNode(from: receiver)?[keyPath: path])
             }
         }
-
-        let childNodes = makeCollection(named: false) { [weak node] in node?.children ?? [] }
-        object.defineAccessor("childNodes", getter: { childNodes })
-        relation("firstChild", \.children.first)
-        relation("lastChild", \.children.last)
-        relation("previousSibling", \.previousSibling)
-        relation("nextSibling", \.nextSibling)
-        object.defineHostFunction("hasChildNodes") { [weak node] _ in
-            .boolean(!(node?.children.isEmpty ?? true))
+        prototype.getter("parentElement") { [weak self] receiver in
+            guard let self else { return .undefined }
+            guard let parent = try treeNode(from: receiver)?.parent, parent.isElement else { return .null }
+            return wrap(parent)
         }
+        prototype.getter("ownerDocument") { [weak self] receiver in
+            guard let self else { return .undefined }
+            if let node = try treeNode(from: receiver) { return wrap(node.ownerDocument) }
+            return try wrap(AttributeInterfaces.ownerDocument(of: receiver))
+        }
+        prototype.method("hasChildNodes", length: 0) { [weak self] receiver, _ in
+            guard let self else { return .undefined }
+            return .boolean(try treeNode(from: receiver)?.children.isEmpty == false)
+        }
+        installChildCollection(on: prototype, parentKind: nil)
+    }
 
-        if node.isParentNode {
-            let children = makeCollection { [weak node] in node?.elementChildren ?? [] }
-            object.defineAccessor("children", getter: { children })
-            relation("firstElementChild", \.firstElementChild)
-            relation("lastElementChild", \.lastElementChild)
-            object.defineAccessor("childElementCount") { [weak node] in
-                .number(Double(node?.childElementCount ?? 0))
+    func installParentTraversal(on prototype: JSHostInterface, for kind: ParentNodeKind) {
+        installChildCollection(on: prototype, parentKind: kind)
+        prototype.getter("firstElementChild") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return try wrap(wrappedParent(receiver, as: kind).firstElementChild)
+        }
+        prototype.getter("lastElementChild") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return try wrap(wrappedParent(receiver, as: kind).lastElementChild)
+        }
+        prototype.getter("childElementCount") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .number(Double(try wrappedParent(receiver, as: kind).childElementCount))
+        }
+    }
+
+    // Both collections are live and [SameObject], even when the getter is called directly.
+    private func installChildCollection(on prototype: JSHostInterface, parentKind: ParentNodeKind?) {
+        let name = parentKind == nil ? "childNodes" : "children"
+        let cache = JSHostSlot(name)
+        prototype.getter(name) { [weak self] receiver in
+            guard let self, case .object(let object) = receiver else { throw JSError.type("Expected a Node") }
+            let node: Node?
+            if let parentKind {
+                node = try wrappedParent(receiver, as: parentKind)
+            } else {
+                node = try treeNode(from: receiver)
+            }
+            if let list = cache[object] { return list }
+            let list = makeCollection(named: parentKind != nil) { [weak node] in
+                guard let node else { return [] }
+                return parentKind == nil ? node.children : node.elementChildren
+            }
+            cache[object] = list
+            return list
+        }
+    }
+
+    func installElementSiblings(on prototype: JSHostInterface, accepting valid: @escaping (Node) -> Bool) {
+        for (name, path) in [
+            ("previousElementSibling", \Node.previousElementSibling),
+            ("nextElementSibling", \Node.nextElementSibling),
+        ] {
+            prototype.getter(name) { [weak self] receiver in
+                guard let self else { return .undefined }
+                let node = try wrappedNode(from: receiver)
+                guard valid(node) else { throw JSError.type("Invalid sibling receiver") }
+                return wrap(node[keyPath: path])
             }
         }
-        let isCharacterData = node.tag == "#text" || node.tag == "#comment"
-        if node.isElement || isCharacterData {
-            relation("previousElementSibling", \.previousElementSibling)
-            relation("nextElementSibling", \.nextElementSibling)
-        }
+    }
 
-        relation("ownerDocument", \.ownerDocument)
-
+    func installNodeValues(on object: JSObject, node: Node) {
         if node.tag == "#document" || node.tag == "#doctype" {
             object.defineAccessor("textContent", getter: { .null }, setter: { _ in })
         }
-        guard isCharacterData else {
+        guard node.isCharacterData else {
             object.defineAccessor("nodeValue", getter: { .null })
             return
         }
