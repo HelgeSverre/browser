@@ -20,6 +20,7 @@ public struct FocusTarget: Sendable, Identifiable, Equatable {
     public let tabIndex: Int?
     package var scrollClip: CGRect?
     package var acceptsTextInput = false
+    package var isRangeInput = false
     package var bounds: CGRect { rects.reduce(CGRect.null) { $0.union($1) } }
 
     public init(id: ObjectIdentifier, href: String?, target: String? = nil, rects: [CGRect], tabIndex: Int?) {
@@ -192,6 +193,7 @@ struct InteractionGeometry {
             )
             focus.scrollClip = result.scrollPorts[id]?.ancestor(of: id)?.clip
             focus.acceptsTextInput = node.isTextEntryControl
+            focus.isRangeInput = node.isRangeInput
             result.programmaticFocusTargets.append(focus)
             if focus.tabIndex.map({ $0 >= 0 }) ?? node.naturallyFocusable {
                 result.focusTargets.append(focus)

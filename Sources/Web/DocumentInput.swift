@@ -101,6 +101,7 @@ package struct DocumentViewport: Sendable {
 final class DocumentInteraction {
     private let document: Node
     let focus: DocumentFocus
+    let rangeInteraction = RangeInteraction()
     private var elements: [ObjectIdentifier: Node]?
     private var hovered: [Node] = []
     private var press: (path: [Node], button: Int)?
@@ -186,6 +187,12 @@ final class DocumentInteraction {
             let pressed = keyboardPress.first
             if !down, details.code == "Space" { releaseKeyboardPress() }
             guard !result.canceled else { break }
+            if down, let focused, focused.isRangeInput, focus.focused === focused, focus.accepts(focused),
+                try rangeInteraction.handle(details, in: focused)
+            {
+                result.handledKeyboardActivation = true
+                break
+            }
             if down, let focused,
                 try focus.textEditing.handle(
                     details,
@@ -208,7 +215,8 @@ final class DocumentInteraction {
             }
             try activateFromKeyboard(details, down: down, target: focused, pressed: pressed, into: &result)
         case .pointer(let phase, let id, let focusID, let mouse):
-            let target = element(id)
+            let captured = phase == .move || phase == .up ? rangeInteraction.captured : nil
+            let target = captured ?? element(id)
             let path = target?.elementAncestors ?? []
             if !hovered.elementsEqual(path, by: { $0 === $1 }) {
                 try transition(to: path, mouse: mouse)
@@ -218,6 +226,7 @@ final class DocumentInteraction {
             case .move:
                 if let target { try send("mousemove", to: target, mouse: mouse) }
                 if mouse.buttons & 1 != 0, let focused = focus.focused {
+                    try rangeInteraction.move(to: mouse.clientX)
                     focus.textEditing.point(mouse, in: focused, dragging: true)
                 }
             case .boundary:
@@ -236,16 +245,18 @@ final class DocumentInteraction {
                     let field = element(focusID)
                     focus.focusFromPointer(field)
                     if let field, field === focus.focused {
+                        try rangeInteraction.begin(at: mouse.clientX, in: field)
                         focus.textEditing.point(mouse, in: field, dragging: false)
                     }
                     if let target, canPick(target) { result.selectPicker = openPicker(target) }
                 }
             case .up:
                 let original = press
-                releasePress()
+                releasePress(cancelRange: false)
                 if original?.button == 0 { result.changes.insert(.active) }
                 guard let target else { break }
                 try send("mouseup", to: target, mouse: mouse)
+                try rangeInteraction.commit()
                 // When down and up hit different descendants, click their
                 // nearest common inclusive ancestor, never an unrelated link.
                 if !suppressesClick, let original, original.button == mouse.button,
@@ -293,7 +304,8 @@ final class DocumentInteraction {
         return (href, link["target"])
     }
 
-    private func releasePress() {
+    private func releasePress(cancelRange: Bool = true) {
+        if cancelRange { rangeInteraction.cancel() }
         focus.textEditing.endDrag()
         if let press, press.button == 0 { set(.active, from: press.path, to: []) }
         press = nil
@@ -307,6 +319,7 @@ final class DocumentInteraction {
     }
 
     private func focusDidChange() {
+        if focus.focused !== rangeInteraction.captured { rangeInteraction.cancel() }
         if focus.focused !== selectSession?.select { selectSession = nil }
         if focus.focused !== keyboardPress.first { releaseKeyboardPress() }
     }

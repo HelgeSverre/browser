@@ -362,7 +362,7 @@ public final class LayoutEngine {
 
     private func textControlGeometry(in control: Node, scroll: Double) -> TextControlGeometry? {
         guard let client = clientBoxes(scroll: scroll)[ObjectIdentifier(control)],
-            let box = client.textControl, let frame = client.rects.first
+            let box = client.control, box.usesTextControl, let frame = client.rects.first
         else { return nil }
         return TextControlGeometry(box, bounds: box.contentBox(in: frame))
     }

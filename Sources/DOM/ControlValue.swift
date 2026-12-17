@@ -142,6 +142,19 @@ extension Node {
         }
     }
 
+    package var isRangeInput: Bool {
+        tag == "input" && namespace == .html && inputType == "range"
+    }
+
+    /// A pointer move that snaps back to the same step is not an edit.
+    package func editRange(_ proposed: Double) -> Bool {
+        let next = rangeValue(current: String(proposed)).serialized
+        guard next != controlValue else { return false }
+        valueState = ControlValue(raw: next, dirty: true)
+        formControlStateChanged()
+        return true
+    }
+
     package var rangeValue: RangeInputValue {
         rangeValue(current: valueState?.raw)
     }

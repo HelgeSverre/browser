@@ -82,6 +82,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
     private var pressedDocumentID: ObjectIdentifier?
     private var pressedViewportOrigin = CGPoint.zero
+    private var pressedRange = false
     private var retargetedPointer = false
     private var hasPage = false
     var search = PageSearch(query: "") {
@@ -531,10 +532,16 @@ final class Viewport: NSView, NSMenuItemValidation {
         if phase == .down {
             pressedDocumentID = hitDocumentID
             pressedViewportOrigin = hit?.viewportOrigin ?? .zero
+            pressedRange =
+                hit?.focusID.map { id in
+                    frame.programmaticFocusTargets.contains { $0.id == id && $0.isRangeInput }
+                } ?? false
         }
         let documentID: ObjectIdentifier?
         switch phase {
         case .up, .cancel: documentID = pressedDocumentID ?? hitDocumentID
+        case .move where pressedRange && event.type == .leftMouseDragged:
+            documentID = pressedDocumentID ?? hitDocumentID
         default: documentID = hitDocumentID
         }
         let target = documentID == hitDocumentID ? hit?.nodeID : nil
@@ -637,17 +644,20 @@ final class Viewport: NSView, NSMenuItemValidation {
         enqueue(ViewportInput(action: .key(event)))
     }
 
-    private var focusedTextControl: FocusTarget? {
+    private var focusedControl: FocusTarget? {
         guard let focusedTargetID else { return nil }
-        return frameData?.programmaticFocusTargets.first { $0.id == focusedTargetID && $0.acceptsTextInput }
+        return frameData?.programmaticFocusTargets.first { $0.id == focusedTargetID }
     }
 
     private func handlesKeyboardActivation(_ event: NSEvent) -> Bool {
         switch event.keyDetails.code {
         case "Enter", "NumpadEnter", "Space": return true
         case "ArrowUp", "ArrowDown": return focusedTargetID != nil
+        case "ArrowLeft", "ArrowRight", "Home", "End":
+            guard let focusedControl else { return false }
+            return focusedControl.isRangeInput || focusedControl.acceptsTextInput
         case "Tab": return false
-        default: return focusedTextControl != nil
+        default: return focusedControl?.acceptsTextInput == true
         }
     }
 

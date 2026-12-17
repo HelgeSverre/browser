@@ -573,7 +573,7 @@ public final class Page {
                 return !tokens.contains { $0.lowercased() == "allow-same-origin" }
             }
         let elements = document.descendants
-        if permitsScripting || elements.contains(where: \.isTextEntryControl) {
+        if permitsScripting || elements.contains(where: { $0.isTextEntryControl || $0.isRangeInput }) {
             clientGeometry = ClientGeometry(viewport: viewport) { [weak self] viewport in
                 self?.buildLayout(
                     viewport: viewport.size,
@@ -582,6 +582,7 @@ public final class Page {
                 )
             }
             interaction.focus.textEditing.geometry = clientGeometry
+            interaction.rangeInteraction.geometry = clientGeometry
         }
         frameClock = now
         self.timeOrigin = timeOrigin ?? now()
