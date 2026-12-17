@@ -12,14 +12,16 @@ The runner checks each manifest before trusting asset paths, sizes, document dig
 
 ## Tagged builds
 
-A tag always requires the exact comparisons. To supply private inputs on GitHub-hosted runners, package the reviewed captures into one local archive with the two directories at its root.
+An annotated source candidate such as `v0.1.0-rc.1` must point to a commit on main and use the version in `VERSION`. The workflow runs optimized tests, generated-file checks, self-contained visual checks and bundle verification. It skips private inputs, distribution archives, signing and publication. Increase the candidate number for another attempt.
+
+Stable tags require the exact comparisons. To supply private inputs on GitHub-hosted runners, package the reviewed captures into one local archive with the two directories at its root.
 
 ```sh
 COPYFILE_DISABLE=1 tar -czf agent/output/sites.tar.gz -C agent/output/sites homepage crescat
 shasum -a 256 agent/output/sites.tar.gz
 ```
 
-Keep the archive in approved private storage. Set the Actions secret `ACCEPTANCE_FIXTURES_URL` to a private HTTPS download URL and the Actions variable `ACCEPTANCE_FIXTURES_SHA256` to the lowercase archive digest. The runner checks the archive digest before extraction. Only visual results and the Acid report are uploaded as diagnostic artifacts. A manual dispatch runs verification, then signs and notarizes the tested executable as a trial. It uploads the ZIP and checksums as the `signed` workflow artifact and publishes nothing. With both settings absent, manual dispatch runs the self-contained checks and tags fail the site gate.
+Keep the archive in approved private storage. Set the Actions secret `ACCEPTANCE_FIXTURES_URL` to a private HTTPS download URL and the Actions variable `ACCEPTANCE_FIXTURES_SHA256` to the lowercase archive digest. The runner checks the archive digest before extraction. Only visual results and the Acid report are uploaded as diagnostic artifacts. A manual dispatch runs verification, then signs and notarizes the tested executable as a trial. It uploads the ZIP and checksums as the `signed` workflow artifact and publishes nothing. With both settings absent, manual dispatch runs the self-contained checks and stable tags fail the site gate.
 
 Push a tag matching `v` plus VERSION on main only when ready to distribute. The workflow checks ancestry, packages the tested executable and signs that artifact in a separate job. The publication job alone receives contents write access. Target Apple Silicon and bundle identifier `no.helgesverre.browser`. The signing identity is Developer ID Application for Liseth Solutions AS, team 9Z2L5FBZS3.
 

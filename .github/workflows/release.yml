@@ -15,16 +15,31 @@ jobs:
     name: Release tests and reference images
     runs-on: macos-26
     timeout-minutes: 30
+    outputs:
+      channel: ${{ steps.tag.outputs.channel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Validate tag
-        if: github.event_name == 'push'
+      - name: Validate release channel and tag
+        id: tag
         run: |
-          test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          version="v$(<VERSION)"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            channel=trial
+          else
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+            if [[ "$GITHUB_REF_NAME" == "$version" ]]; then
+              channel=stable
+            elif [[ "$GITHUB_REF_NAME" == "$version-rc."* && "${GITHUB_REF_NAME#"$version-rc."}" =~ ^[1-9][0-9]*$ ]]; then
+              channel=candidate
+            else
+              echo "Expected $version or $version-rc.N with a positive candidate number" >&2
+              exit 1
+            fi
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - name: Install the Swift toolchain named in .swift-version
         run: |
           version=$(<.swift-version)
@@ -45,6 +60,7 @@ jobs:
             --input agent/specs/public-suffix/public_suffix_list.dat \
             --output Sources/Networking/PublicSuffixRules.generated.swift --check
       - name: Prepare optional private comparison inputs
+        if: steps.tag.outputs.channel != 'candidate'
         env:
           CAPTURE_URL: ${{ secrets.ACCEPTANCE_FIXTURES_URL }}
           CAPTURE_SHA256: ${{ vars.ACCEPTANCE_FIXTURES_SHA256 }}
@@ -58,9 +74,11 @@ jobs:
           mkdir -p agent/output/sites
           tar -xzf "$archive" -C agent/output/sites
       - name: Run offline loading and visual tests
+        env:
+          CHANNEL: ${{ steps.tag.outputs.channel }}
         run: |
           swiftc Tools/Acceptance.swift -o "$RUNNER_TEMP/acceptance"
-          if [[ "$GITHUB_EVENT_NAME" == push || -d agent/output/sites ]]; then
+          if [[ "$CHANNEL" == stable || -d agent/output/sites ]]; then
             "$RUNNER_TEMP/acceptance" --sites
           else
             "$RUNNER_TEMP/acceptance"
@@ -74,12 +92,18 @@ jobs:
             agent/output/acid/
           if-no-files-found: warn
           retention-days: 14
-      - name: Package tested executable
+      - name: Verify the optimized browser bundle
         run: |
           swift build -c release --product Browser
           swift Tools/Bundle.swift release
-          ditto -c -k --keepParent dist/Browser.app dist/Browser.zip
+          codesign --verify --deep --strict dist/Browser.app
+          test "$(plutil -extract CFBundleIdentifier raw dist/Browser.app/Contents/Info.plist)" = no.helgesverre.browser
+          test "$(plutil -extract CFBundleShortVersionString raw dist/Browser.app/Contents/Info.plist)" = "$(<VERSION)"
+      - name: Archive for signing
+        if: steps.tag.outputs.channel != 'candidate'
+        run: ditto -c -k --keepParent dist/Browser.app dist/Browser.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.tag.outputs.channel != 'candidate'
         with:
           name: tested
           path: dist/Browser.zip
@@ -89,6 +113,7 @@ jobs:
   sign:
     name: Sign and notarize with Liseth Solutions
     needs: acceptance
+    if: needs.acceptance.outputs.channel == 'stable' || needs.acceptance.outputs.channel == 'trial'
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -150,8 +175,8 @@ jobs:
           fi
 
   publish:
-    if: github.event_name == 'push'
-    needs: sign
+    if: github.event_name == 'push' && needs.acceptance.outputs.channel == 'stable'
+    needs: [acceptance, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: write
