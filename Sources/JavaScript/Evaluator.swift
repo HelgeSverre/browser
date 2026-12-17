@@ -577,13 +577,17 @@ extension JSInterpreter {
         }
         var result = strings.first ?? ""
         for (index, expression) in expressions.enumerated() {
-            result += try toString(try evaluate(expression, in: scope))
-            result += strings[index + 1]
-            guard result.utf8.count <= JSInterpreter.maximumStringLength else {
-                throw JSError.range("invalid string length")
-            }
+            try appendSubstitution(evaluate(expression, in: scope), suffix: strings[index + 1], to: &result)
         }
         return .string(result)
+    }
+
+    func appendSubstitution(_ value: JSValue, suffix: String, to result: inout String) throws {
+        result += try toString(value)
+        result += suffix
+        guard result.utf8.count <= JSInterpreter.maximumStringLength else {
+            throw JSError.range("invalid string length")
+        }
     }
 
     private func evaluateTaggedTemplate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
@@ -836,7 +840,8 @@ extension JSInterpreter {
         }
     }
 
-    func deleteMember(_ base: JSValue, _ name: JSPropertyKey) throws -> Bool {
+    func deleteMember(_ base: JSValue, _ key: JSValue) throws -> Bool {
+        let name = try propertyKey(key, of: base)
         let deleted = try deleteProperty(try toObject(base), name)
         if !deleted, strict { throw JSError.type("cannot delete property '\(name)'") }
         return deleted
@@ -847,8 +852,7 @@ extension JSInterpreter {
         case .member(let object, let key):
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
-            let name = try propertyKey(keyValue, of: base)
-            return try deleteMember(base, name)
+            return try deleteMember(base, keyValue)
         case .superMember(let key):
             _ = try thisValue(in: scope)
             _ = try evaluate(key, in: scope)

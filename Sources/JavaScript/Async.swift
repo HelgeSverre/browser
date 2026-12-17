@@ -9,7 +9,7 @@ import Foundation
 final class JSAsyncExecution: JSReferenceHolder {
     private enum AssignmentReference {
         case binding(String, JSScope?)
-        case property(JSValue, JSPropertyKey)
+        case property(JSValue, JSValue)
     }
 
     /// A value that a pending continuation reads once it resumes.
@@ -91,9 +91,11 @@ final class JSAsyncExecution: JSReferenceHolder {
             case .value(let value), .completion(.normal(let value)), .completion(.breakTo(_, let value)),
                 .completion(.continueTo(_, let value)):
                 graph.visit(value)
-            case .completion(.returned(let value)), .thrown(let value, _),
-                .reference(.property(let value, _)):
+            case .completion(.returned(let value)), .thrown(let value, _):
                 graph.visit(value)
+            case .reference(.property(let base, let key)):
+                graph.visit(base)
+                graph.visit(key)
             case .reference(.binding(_, let scope)): graph.visit(scope)
             case .iterator(.values(let record)): graph.visit(record: record)
             case .iterator(.keys(let keys)): graph.visit(record: keys)
@@ -1182,19 +1184,18 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .object(let properties):
             evaluateObject(properties, completion: completion)
         case .template(let strings, let expressions):
-            evaluateArguments(expressions) { [unowned self] result in
-                completion(
-                    result.flatMap { values in
-                        Result {
-                            var output = strings.first ?? ""
-                            for (index, value) in values.enumerated() {
-                                output += try self.interpreter.toString(value) + strings[index + 1]
-                            }
-                            return .string(output)
-                        }
-                    }
-                )
-            }
+            var output = strings.first ?? ""
+            evaluateOperands(
+                expressions,
+                append: { [unowned self] index, value in
+                    try self.interpreter.appendSubstitution(
+                        value ?? .undefined,
+                        suffix: strings[index + 1],
+                        to: &output
+                    )
+                },
+                completion: { completion($0.map { .string(output) }) }
+            )
         default:
             completion(.failure(JSError.syntax("await in this expression is not yet supported")))
         }
@@ -1288,7 +1289,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         _ object: JSExpression,
         _ key: JSExpression,
         optional: Bool = false,
-        completion: @escaping (Result<(JSValue, JSPropertyKey), Error>) -> Void
+        completion: @escaping (Result<(JSValue, JSValue), Error>) -> Void
     ) {
         evaluate(object) { [unowned self] result in
             switch result {
@@ -1302,9 +1303,7 @@ final class JSAsyncExecution: JSReferenceHolder {
                 self.evaluate(key) { [unowned self] result in
                     let base = self.value(at: depth)
                     self.release(from: depth)
-                    completion(
-                        self.strictResult { (base, try self.interpreter.propertyKey(result.get(), of: base)) }
-                    )
+                    completion(result.map { (base, $0) })
                 }
             }
         }
@@ -1315,11 +1314,12 @@ final class JSAsyncExecution: JSReferenceHolder {
         completion: @escaping (Result<(JSValue, JSValue), Error>) -> Void
     ) {
         unowned let frame = self
-        func read(_ result: Result<(JSValue, JSPropertyKey), Error>) {
+        func read(_ result: Result<(JSValue, JSValue), Error>) {
             completion(
                 frame.strictResult {
                     let (receiver, key) = try result.get()
-                    return (try frame.interpreter.getValue(receiver, key), receiver)
+                    let name = try frame.interpreter.propertyKey(key, of: receiver)
+                    return (try frame.interpreter.getValue(receiver, name), receiver)
                 }
             )
         }
@@ -1363,13 +1363,19 @@ final class JSAsyncExecution: JSReferenceHolder {
         value: JSExpression,
         completion: @escaping (Result<JSValue, Error>) -> Void
     ) {
-        let existing: Result<JSValue?, Error> = Result {
+        // Compound assignments convert the key for the initial read. A simple
+        // assignment delays this conversion until after evaluating the right side.
+        var reference = reference
+        let existing: Result<JSValue?, Error> = strictResult {
             guard operation != "=" else { return nil }
             switch reference {
             case .binding(let name, let holder):
                 guard let holder else { throw JSError.reference("'\(name)' is not defined") }
                 return try interpreter.readBinding(name, in: holder)
-            case .property(let base, let key): return try interpreter.getValue(base, key)
+            case .property(let base, let key):
+                let name = try interpreter.propertyKey(key, of: base)
+                reference = .property(base, name.value)
+                return try interpreter.getValue(base, name)
             }
         }
         switch existing {
@@ -1403,7 +1409,9 @@ final class JSAsyncExecution: JSReferenceHolder {
                         switch reference {
                         case .binding(let name, let holder):
                             try self.interpreter.writeBinding(name, result, in: holder)
-                        case .property(let base, let key): try self.interpreter.put(base, key, result)
+                        case .property(let base, let key):
+                            let name = try self.interpreter.propertyKey(key, of: base)
+                            try self.interpreter.put(base, name, result)
                         }
                         return result
                     }
@@ -1438,21 +1446,43 @@ final class JSAsyncExecution: JSReferenceHolder {
         }
     }
 
-    /// Expand each spread before evaluating the next operand. Only an array
-    /// elision leaves a hole. All produced values stay visible to cycle collection.
+    /// Only an array elision leaves a hole. List elements stay visible to cycle collection.
     private func evaluateList(
         _ elements: [JSExpression?],
         completion: @escaping (Result<[JSValue?], Error>) -> Void
     ) {
-        unowned let frame = self
         let depth = held.count
+        evaluateOperands(
+            elements,
+            append: { [unowned self] _, value in
+                self.held.append(.value(value))
+            },
+            completion: { [unowned self] result in
+                let values = result.map { (depth..<self.held.count).map(self.optionalValue(at:)) }
+                self.release(from: depth)
+                completion(values)
+            }
+        )
+    }
+
+    /// Consume each substitution or spread before evaluating the next operand.
+    private func evaluateOperands(
+        _ elements: [JSExpression?],
+        append: @escaping (Int, JSValue?) throws -> Void,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        unowned let frame = self
         var index = 0
         func drive(_ resumed: Result<JSValue, Error>?) {
+            let interpreter = frame.interpreter
+            let savedStrict = interpreter.strict
+            interpreter.strict = frame.strict
+            defer { interpreter.strict = savedStrict }
             var input = resumed
             do {
                 while index < elements.count {
                     guard let element = elements[index] else {
-                        frame.held.append(.value(nil))
+                        try append(index, nil)
                         index += 1
                         continue
                     }
@@ -1467,18 +1497,14 @@ final class JSAsyncExecution: JSReferenceHolder {
                     input = nil
                     let value = try result.get()
                     if spread {
-                        let values = try frame.strictResult { try frame.interpreter.iterate(value) }.get()
-                        for item in values { frame.held.append(.value(item)) }
+                        for item in try interpreter.iterate(value) { try append(index, item) }
                     } else {
-                        frame.held.append(.value(value))
+                        try append(index, value)
                     }
                     index += 1
                 }
-                let values = (depth..<frame.held.count).map(frame.optionalValue(at:))
-                frame.release(from: depth)
-                completion(.success(values))
+                completion(.success(()))
             } catch {
-                frame.release(from: depth)
                 completion(.failure(error))
             }
         }

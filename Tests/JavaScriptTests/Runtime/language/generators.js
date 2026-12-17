@@ -112,6 +112,21 @@ describe("synchronous generators", () => {
         expect(lookup.next(4).value).toBe(11);
     });
 
+    test("coercion surrounds a destructuring assignment in expression order", () => {
+        function* run(input) {
+            const trace = [], target = {};
+            const key = { toString() { trace.push("key"); return "k"; } };
+            let x;
+            const first = { toString() { trace.push("template"); return "v"; } };
+            target[key] = `${first}${([x = yield 2] = input, trace.push("value"), x)}`;
+            return [trace, target.k];
+        }
+        expect(run([7]).next().value).toEqual([["template", "value", "key"], "v7"]);
+        const pending = run([]);
+        expect(pending.next().value).toBe(2);
+        expect(pending.next(9).value).toEqual([["template", "value", "key"], "v9"]);
+    });
+
     test("return continues through a yielding finally block", () => {
         function* protected() {
             try {
