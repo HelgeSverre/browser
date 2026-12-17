@@ -38,6 +38,8 @@ public final class Page {
     private var layeredSheet: (source: String, sheet: StyleSheet)?
     package private(set) var authorSheetParseCount = 0
     private var viewportWidth: Double = 0
+    private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double) = (0, 0, 0)
+    private var computedStyles: [ObjectIdentifier: [String: String]] = [:]
     private let scrollOffsets = ElementScrollOffsets()
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
@@ -119,10 +121,23 @@ public final class Page {
     /// viewport. Script-visible computed style reads the same cascade that
     /// layout will use for its next paint.
     private func computedStyle(for node: Node) -> [String: String] {
+        let inputs = (document.selectorRevision, authorSheets.revision, viewportWidth)
+        if computedStyleInputs != inputs {
+            computedStyles.removeAll(keepingCapacity: true)
+            computedStyleInputs = inputs
+        }
+        let id = ObjectIdentifier(node)
+        if let cached = computedStyles[id] { return cached }
         var inherited: [String: String] = [:]
         let sheet = styleSheet
         for ancestor in node.elementAncestors.reversed() {
             inherited = sheet.style(for: ancestor, inheriting: inherited)
+        }
+        // Only the connected tree guarantees that removal invalidates the
+        // identifier before another node can reuse it.
+        if node.root(composed: false) === document {
+            if computedStyles.count == 16 { computedStyles.removeAll(keepingCapacity: true) }
+            computedStyles[id] = inherited
         }
         return inherited
     }
@@ -199,6 +214,7 @@ public final class Page {
 
     /// Detach document-owned listeners and release the script realm on replacement.
     public func close() {
+        computedStyles.removeAll()
         console.close()
         promptResources = nil
         scripts?.close()
