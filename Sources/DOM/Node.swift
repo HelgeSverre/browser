@@ -63,7 +63,14 @@ public final class Node: DOMEventTarget {
         set { attributeList.replace(with: newValue) }
     }
     package internal(set) var options: [Node] = []
-    var selected = false
+    var selected = false {
+        didSet {
+            if selected != oldValue { formControlStateChanged() }
+        }
+    }
+    var checkedState = CheckedState()
+    var clickInProgress = false
+    var hasExplicitRadioOwners = false
     var selectionDirty = false
     public var children: [Node] {
         didSet { nodeDocument?.selectorRevision &+= 1 }
@@ -113,6 +120,16 @@ public final class Node: DOMEventTarget {
     package var mutationRegistrations: [DOMMutationRegistration] = []
     /// Document-wide because a change can affect ancestors and siblings as well as descendants.
     package private(set) var selectorRevision: UInt64 = 0
+    package var controlStyleDidChange: ((_ committed: Bool) -> Void)?
+
+    // Tentative activation must already be visible to synchronous style and
+    // geometry reads. Only committed changes invalidate the retained layout.
+    package func formControlStateChanged(committed: Bool = true) {
+        guard let document = nodeDocument, root(composed: true) === document else { return }
+        document.selectorRevision &+= 1
+        document.controlStyleDidChange?(committed)
+    }
+
     package var userActionState: UserActionState = [] {
         didSet {
             if userActionState != oldValue { nodeDocument?.selectorRevision &+= 1 }
@@ -166,6 +183,7 @@ public final class Node: DOMEventTarget {
         self.children = []
         self.data = data
         super.init()
+        checkedState.checked = namespace == .html && tag == "input" && attributes["checked"] != nil
         selected = namespace == .html && tag == "option" && attributes["selected"] != nil
         if namespace == .html, tag == "template" {
             let content = Node.documentFragment()
@@ -420,6 +438,7 @@ public final class Node: DOMEventTarget {
         for child in added { child.parent = self }
         children.insert(contentsOf: added, at: index)
         updateOptions(adding: added, removing: removed)
+        updateRadioGroups(adding: added, removing: removed)
         queueMutation(
             DOMMutation(
                 type: .childList,
@@ -448,6 +467,7 @@ public final class Node: DOMEventTarget {
         let next = children.indices.contains(index + 1) ? children[index + 1] : nil
         detachChild(at: index)
         updateOptions(adding: [], removing: [child])
+        updateRadioGroups(adding: [], removing: [child])
         queueMutation(
             DOMMutation(
                 type: .childList,
@@ -547,6 +567,7 @@ public final class Node: DOMEventTarget {
         if key == "async", oldValue == nil { forceAsync = false }
         attributeList[key] = value
         selectionAttributeChanged(key, presenceChanged: oldValue == nil)
+        inputAttributeChanged(key, presenceChanged: oldValue == nil)
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )
@@ -559,6 +580,7 @@ public final class Node: DOMEventTarget {
         guard let oldValue = attributes[key] else { return false }
         attributeList[key] = nil
         selectionAttributeChanged(key, presenceChanged: true)
+        inputAttributeChanged(key, presenceChanged: true)
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )

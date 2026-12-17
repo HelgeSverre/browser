@@ -33,6 +33,7 @@ public final class Page {
     private(set) lazy var windowTarget = DOMEventTarget()
     private(set) var scripts: ScriptBridge?
     private(set) var clientGeometry: ClientGeometry?
+    private var formControlsChanged = false
     private var promptResources: Resources?
     private var navigation: DocumentNavigation?
     public private(set) var diagnostics: [PageDiagnostic] = []
@@ -210,6 +211,10 @@ public final class Page {
         self.navigationContext = navigationContext
         self.inlineFrameContext = inlineFrameContext
         self.inheritedBaseURL = inheritedBaseURL
+        document.controlStyleDidChange = { [weak self] committed in
+            self?.clientGeometry?.invalidate()
+            if committed { self?.formControlsChanged = true }
+        }
         interaction.focus.isRendered = { [weak self] in self?.isRendered($0) == true }
     }
 
@@ -1017,6 +1022,7 @@ public final class Page {
         if let prompt, try consoleBridge(for: prompt.console) == nil { return nil }
         let sourceEntry = history.current
         let revision = history.revision
+        formControlsChanged = false
         var outcome = DocumentInteraction.Result()
         var focus: FocusChange?
         if let bridge = scripts {
@@ -1062,7 +1068,7 @@ public final class Page {
         scripts?.dataAttributesChanged = false
         defer { location.scrollToFragment = nil }
         return TaskUpdate(
-            needsLayout: arrival != nil || scripts?.needsLayout == true || outcome.selectionChanged,
+            needsLayout: arrival != nil || scripts?.needsLayout == true || formControlsChanged,
             dataAttributesChanged: dataAttributesChanged,
             userActions: outcome.changes,
             focus: focus,

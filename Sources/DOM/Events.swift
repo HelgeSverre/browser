@@ -81,6 +81,7 @@ public final class DOMEvent {
     package fileprivate(set) var path: [DOMEventTarget] = []
     fileprivate var dispatchObjects: [AnyObject] = []
     package var mouse: MouseEventDetails?
+    package var input: InputEventDetails?
     package var keyboard: KeyboardEventDetails?
     package var relatedTarget: DOMEventTarget?
 
@@ -178,6 +179,18 @@ public class DOMEventTarget {
         -> Bool
     {
         guard !event.dispatching else { throw .alreadyDispatching }
+        let activation: Node.InputActivation?
+        if event.type == "click", event.mouse != nil, let input = self as? Node {
+            activation = Node.InputActivation(input)
+        } else {
+            activation = nil
+        }
+        dispatchListeners(event, targetOverride: targetOverride)
+        try activation?.finish(canceled: event.defaultPrevented)
+        return !event.defaultPrevented
+    }
+
+    private func dispatchListeners(_ event: DOMEvent, targetOverride: DOMEventTarget?) {
         event.dispatching = true
         event.target = targetOverride ?? self
         defer {
@@ -203,7 +216,6 @@ public class DOMEventTarget {
             if event.propagationStopped || (node !== self && !event.bubbles) { break }
             node.invoke(event, phase: node === self ? .atTarget : .bubbling, capture: false)
         }
-        return !event.defaultPrevented
     }
 
     private func invoke(_ event: DOMEvent, phase: DOMEventPhase, capture: Bool) {

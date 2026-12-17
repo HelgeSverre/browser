@@ -75,6 +75,7 @@ struct NodeInterfaces {
         }
         document = context.installHostInterface("Document", inheriting: node) { [attributes] interface in
             bridge.installDocumentPrototype(interface)
+            bridge.installFormEventHandlers(on: interface, document: true)
             attributes.install(onDocument: interface, in: bridge)
         }
         let characterData = context.installHostInterface("CharacterData", inheriting: node)
@@ -96,8 +97,10 @@ struct NodeInterfaces {
                 return try bridge.customElements.construct(target)
             },
             configure: {
+                bridge.installFormEventHandlers(on: $0)
                 bridge.installDataset(on: $0, namespace: .html)
                 bridge.installDimensions(.offset, on: $0)
+                bridge.installClick(on: $0)
             }
         )
         svg = context.installHostInterface("SVGElement", inheriting: element) {
@@ -123,6 +126,7 @@ struct NodeInterfaces {
             elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
                 switch kind {
                 case .webHTMLAnchorElement: bridge.installAnchorPrototype(interface)
+                case .webHTMLInputElement: bridge.installInputPrototype(interface)
                 case .webHTMLMetaElement: bridge.installMetaPrototype(interface)
                 case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
                     bridge.installSelectionMembers(on: interface, kind: kind)

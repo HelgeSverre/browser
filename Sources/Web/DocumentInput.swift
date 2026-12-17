@@ -120,7 +120,6 @@ final class DocumentInteraction {
         var canceled = false
         var handledKeyboardActivation = false
         var selectPicker: SelectPicker?
-        var selectionChanged = false
     }
 
     private func element(_ id: ObjectIdentifier?) -> Node? {
@@ -165,7 +164,7 @@ final class DocumentInteraction {
             guard let session = selectSession, session.picker.id == id else { break }
             selectSession = nil
             guard canPick(session.select) else { break }
-            result.selectionChanged = try session.commit(index)
+            try session.commit(index)
         case .focus(let id):
             releaseKeyboardPress()
             if let id {

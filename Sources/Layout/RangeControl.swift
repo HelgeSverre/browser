@@ -52,15 +52,19 @@ extension Box {
 
     var nativeControlSize: CGSize? {
         if usesNativeRange { return RangeControl.defaultSize }
-        return radioDiameter.map { CGSize(width: $0, height: $0) }
+        return nativeCheckable == nil ? nil : CGSize(width: 13, height: 13)
     }
 
-    func paintRange(in bounds: CGRect, commands: inout [DrawCommand]) {
+    var controlAccent: Color {
         let specified = self["accent-color"]
         let accent =
             specified.lowercased() == "currentcolor" ? color : parseColor(specified) ?? Color(0, 0.46, 1, 1)
         // Accents on native widgets are opaque. Composite authored alpha over the canvas.
         let opaque = accent * accent.w + Color(repeating: 1 - accent.w)
+        return Color(opaque.x, opaque.y, opaque.z, 1)
+    }
+
+    func paintRange(in bounds: CGRect, commands: inout [DrawCommand]) {
         RangeControl(
             value: RangeInputValue(
                 minimum: node["min"],
@@ -70,7 +74,7 @@ extension Box {
             ),
             rightToLeft: self["direction"].lowercased() == "rtl",
             disabled: node.isDisabledFormControl,
-            accent: Color(opaque.x, opaque.y, opaque.z, 1)
+            accent: controlAccent
         )
         .paint(in: bounds, commands: &commands)
     }

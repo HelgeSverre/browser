@@ -44,17 +44,13 @@ struct SelectSession {
         options = select.options
     }
 
-    func commit(_ index: Int?) throws -> Bool {
+    func commit(_ index: Int?) throws {
         guard let index, options.indices.contains(index), select.options.indices.contains(index),
             select.options[index] === options[index], select.selectedIndex == picker.selectedIndex,
             !picker.options[index].disabled, SelectPicker.Option(options[index]) == picker.options[index]
-        else { return false }
+        else { return }
         select.selectedIndex = index
-        guard index != picker.selectedIndex else { return false }
-        let input = DOMEvent(type: "input", bubbles: true)
-        input.composed = true
-        try select.dispatchEvent(input)
-        try select.dispatchEvent(DOMEvent(type: "change", bubbles: true))
-        return true
+        guard index != picker.selectedIndex else { return }
+        try select.dispatchInputAndChange()
     }
 }
