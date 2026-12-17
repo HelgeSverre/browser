@@ -44,7 +44,7 @@ struct ImageSamplingTests {
 
     @Test func reuseRequiresMatchingSizeAndRespectsMemoryBudget() throws {
         let source = try rgbaImage(width: 4, height: 4, pixels: Array(repeating: 255, count: 64))
-        let cache = ImageResourceCache<Int>(byteLimit: 80)
+        let cache = ImageResourceCache<Int>(byteLimit: 16)
         var creations = 0
         func sample(_ side: Int) -> Int {
             cache.resource(for: source, size: CGSize(width: side, height: side)) { sampled in
@@ -56,11 +56,54 @@ struct ImageSamplingTests {
         #expect(creations == 3)
     }
 
+    @Test func cachedCropsShareTheirBudgetWithoutKeepingTheSourceAlive() throws {
+        let cache = ImageResourceCache<Int>(byteLimit: 8)
+        weak var released: CGImage?
+        do {
+            let source = try rgbaImage(width: 4, height: 2, pixels: Array(repeating: 255, count: 32))
+            released = source
+            var creations = 0
+            func sample(_ x: Int) -> Int {
+                let region = CGRect(x: x, y: 0, width: 2, height: 2)
+                return cache.resource(for: source, preparation: .reduce(width: 1, height: 1, crop: region)) {
+                    _ in
+                    creations += 1
+                    return creations
+                }
+            }
+            #expect([0, 2, 0, 2].map(sample) == [1, 2, 1, 2])
+        }
+        #expect(released == nil)
+    }
+
     @Test func mipDecodeBudgetIncludesScratchAndIntermediates() {
         let sourceByteCount = 512 * 512 * 4
         #expect(!BitmapMip.fitsDecodeBudget(width: 512, height: 512, bytes: sourceByteCount))
         #expect(BitmapMip.fitsDecodeBudget(width: 512, height: 512, bytes: sourceByteCount * 2))
         #expect(!BitmapMip.fitsDecodeBudget(width: 512, height: .max, bytes: .max))
+    }
+
+    @Test func exhaustingTheCropBudgetPreservesTheOrdinaryMip() throws {
+        let source = try rgbaImage(width: 12, height: 8, pixels: Array(repeating: 255, count: 384))
+        var remaining = 6 * 4 * 4
+        func decode() throws -> DecodedImage {
+            try #require(
+                BitmapMip.image(
+                    from: source,
+                    maximumSide: 3,
+                    byteBudget: 1024,
+                    encodedBytes: 0,
+                    cropBytes: &remaining
+                )
+            )
+        }
+        let first = try decode()
+        let second = try decode()
+        #expect(first.cropSource?.width == 6)
+        #expect(second.cropSource == nil)
+        #expect(first.naturalSize == second.naturalSize)
+        #expect(first.bitmap.width == 3 && second.bitmap.width == 3)
+        #expect(rgbaBytes(first.bitmap) == rgbaBytes(second.bitmap))
     }
 
     @Test func rejectsUnboundedDestination() throws {
