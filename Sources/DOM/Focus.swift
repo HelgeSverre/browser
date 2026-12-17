@@ -14,11 +14,19 @@ package struct UserActionState: OptionSet, Sendable {
 extension Node {
     /// Inclusive element ancestors in target-to-root order.
     package var elementAncestors: [Node] {
+        elementAncestors(composed: false)
+    }
+
+    package var styleAncestors: [Node] {
+        elementAncestors(composed: true)
+    }
+
+    private func elementAncestors(composed: Bool) -> [Node] {
         var path: [Node] = []
         var current: Node? = self
         while let node = current {
             if !node.tag.hasPrefix("#") { path.append(node) }
-            current = node.parent
+            current = node.parent ?? (composed && node.shadowOptions != nil ? node.documentFragmentHost : nil)
         }
         return path
     }

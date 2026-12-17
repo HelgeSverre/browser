@@ -802,7 +802,7 @@ final class Engine {
                 box.children.append(generated)
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
             }
-            for child in node.children
+            for child in (node.shadowRoot ?? node).children
             where !["#comment", "head", "meta", "link", "style", "script", "template", "title", "base"]
                 .contains(child.tag) && child["hidden"] == nil
             {

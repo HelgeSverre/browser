@@ -49,6 +49,7 @@ public final class Page {
     private var parsedAuthorSheets: [ObjectIdentifier: (css: String, sheet: ParsedAuthorStyleSheet)] = [:]
     private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
     private var layeredSheet: (source: String, sheet: StyleSheet)?
+    private var shadowSheets: [[String]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
     private var viewportWidth: Double = 0
     private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double) = (0, 0, 0)
@@ -65,14 +66,36 @@ public final class Page {
 
     private var styleSheet: StyleSheet {
         let snapshot = authorSheets.current
+        let main = documentStyleSheet(snapshot)
+        // Shadow roots sharing the same ordered sources can share the parsed
+        // cascade. Selector matching still happens against each actual tree.
+        var active: [[String]: StyleSheet] = [:]
+        var scopes: [ObjectIdentifier: StyleSheet] = [:]
+        for (id, shadow) in snapshot.shadows {
+            let sources = shadow.inputs.map(\.css)
+            let sheet =
+                active[sources] ?? shadowSheets[sources]?.resized(to: viewportWidth)
+                ?? LayoutEngine.styleSheet(
+                    authorSources: sources,
+                    scriptingEnabled: scriptingEnabled,
+                    viewportWidth: viewportWidth
+                )
+            active[sources] = sheet
+            scopes[id] = sheet
+        }
+        shadowSheets = active
+        return scopes.isEmpty ? main : main.withShadowSheets(scopes)
+    }
+
+    private func documentStyleSheet(_ snapshot: DocumentStyleSheets.Snapshot) -> StyleSheet {
         let inputs = snapshot.inputs.map { SheetCacheKey(identifier: $0.identifier, css: $0.css) }
         var active = Set<ObjectIdentifier>()
-        let parsed = zip(snapshot.inputs, snapshot.sheets).map { input, source -> ParsedAuthorStyleSheet in
+        let parsed = snapshot.inputs.map { input -> ParsedAuthorStyleSheet in
             active.insert(input.identifier)
             if let cached = parsedAuthorSheets[input.identifier], cached.css == input.css {
                 return cached.sheet
             }
-            let hasSourceMap = input.css == source.source && !source.rebased
+            let source = input.source
             var warnings = 0
             let sheet = StyleSheet.parseAuthorSheet(input.css, viewportWidth: viewportWidth) {
                 [console, url] name, line, column in
@@ -80,7 +103,7 @@ public final class Page {
                 var position: PageConsole.Position?
                 guard warnings < 32 else { return }
                 warnings += 1
-                if hasSourceMap {
+                if let source, input.css == source.source, !source.rebased {
                     if let href = source.href {
                         position = .init(address: href.absoluteString, line: line, column: column)
                     } else if let start = source.node.sourceStart {
@@ -143,7 +166,7 @@ public final class Page {
         if let cached = computedStyles[id] { return cached }
         var inherited: [String: String] = [:]
         let sheet = styleSheet
-        for ancestor in node.elementAncestors.reversed() {
+        for ancestor in node.styleAncestors.reversed() {
             inherited = sheet.style(for: ancestor, inheriting: inherited)
         }
         // Only the connected tree guarantees that removal invalidates the
@@ -225,7 +248,7 @@ public final class Page {
     private func isRendered(_ node: Node) -> Bool {
         var style: [String: String] = [:]
         let sheet = styleSheet
-        for element in node.elementAncestors.reversed() {
+        for element in node.styleAncestors.reversed() {
             style = sheet.style(for: element, inheriting: style)
             if style["display"] == "none" { return false }
         }
@@ -1619,7 +1642,7 @@ public final class Page {
 
     /// External styles resolve relative references against the sheet's final response URL.
     /// Inline declarations keep their original spelling in the DOM.
-    private static func rebaseStyleSheet(_ css: String, at base: URL) throws -> String {
+    static func rebaseStyleSheet(_ css: String, at base: URL) throws -> String {
         var result = ""
         var cursor = css.startIndex
         for reference in cssResourceURLs(in: css) {
