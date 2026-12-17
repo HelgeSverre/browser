@@ -1,5 +1,6 @@
 import CSS
 import DOM
+import Foundation
 import JavaScript
 
 struct RuleInterfaces {
@@ -39,6 +40,7 @@ private final class RuleBinding {
 /// Sheets and style rules both own a live list. A child edit updates each
 /// containing rule before the sheet reserializes the author cascade.
 private final class RuleListBinding {
+    var replacing = false
     weak var object: JSObject?
     let parent: RuleBinding?
     let depth: Int
@@ -62,10 +64,25 @@ private final class RuleListBinding {
     }
 }
 
+private final class SheetBinding {
+    let constructed: DocumentStyleSheets.Constructed?
+    let list: RuleListBinding?
+
+    init(constructed: DocumentStyleSheets.Constructed? = nil, list: RuleListBinding? = nil) {
+        self.constructed = constructed
+        self.list = list
+    }
+
+    static func from(_ value: JSValue) throws -> SheetBinding {
+        guard case .object(let object) = value, let binding = object.hostState as? SheetBinding else {
+            throw JSError.type("Expected a CSSStyleSheet")
+        }
+        return binding
+    }
+}
+
 extension ScriptBridge {
-    /// The document collection is live and contains every associated inline or
-    /// linked sheet whose load completed successfully.
-    func installStyleSheets(on documentObject: JSObject) {
+    func installStyleSheets() -> JSObject {
         let css = JSObject()
         css.defineHostFunction("supports") { arguments in
             guard let first = arguments.first else { throw JSError.type("Missing CSS condition") }
@@ -74,21 +91,169 @@ extension ScriptBridge {
         }
         window["CSS"] = .object(css)
 
-        let list = makeRuleList(
-            count: { [weak self] in self?.authorSheets.current.sheets.count ?? 0 },
-            item: { [weak self] index in
-                guard let self else { return .null }
-                return styleSheet(for: authorSheets.current.sheets[index].node)
+        let base = context.installHostInterface("StyleSheet")
+        let sheet = context.installHostInterface("CSSStyleSheet", length: 0, inheriting: base) {
+            [weak self] object, arguments in
+            try self?.constructStyleSheet(object, options: arguments.first ?? .undefined)
+        }
+        sheet.method("replaceSync", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let (list, source) = try replacement(receiver, arguments)
+            replaceRules(list, with: source)
+            return .undefined
+        }
+        sheet.method("replace", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let promise = try context.makePromise()
+            do {
+                let (list, source) = try replacement(receiver, arguments)
+                try context.enqueueMicrotask { [weak self] in
+                    guard let self else { return }
+                    replaceRules(list, with: source)
+                    list.replacing = false
+                    try context.resolve(promise, with: receiver)
+                }
+                list.replacing = true
+            } catch {
+                try context.reject(promise, because: error)
+            }
+            return promise.value
+        }
+        return sheet.prototype
+    }
+
+    private func constructStyleSheet(_ object: JSObject, options: JSValue) throws {
+        let sheet = DocumentStyleSheets.Constructed()
+        var base = baseURL(for: document)
+        switch options {
+        case .null, .undefined: break
+        case .object:
+            switch try context.property("baseURL", of: options) {
+            case .null, .undefined: break
+            case let value:
+                guard let url = try URLRecord.parse(context.string(value), base: base) else {
+                    throw JSHostException("NotAllowedError", "Invalid stylesheet base URL")
+                }
+                base = url
+            }
+            sheet.disabled = try context.property("disabled", of: options).isTruthy
+            let media = try context.property("media", of: options)
+            if case .undefined = media {} else { sheet.media = try context.string(media) }
+        default: throw JSError.type("Expected CSSStyleSheetInit")
+        }
+        let url = base.flatMap { URL(string: $0.href) }
+        let list = installRules([], on: object) { [weak self] rules in
+            let css = rules.map(\.cssText).joined(separator: "\n")
+            if let url {
+                sheet.text = (try? Page.rebaseStyleSheet(css, at: url)) ?? ""
+            } else {
+                sheet.text = css
+            }
+            self?.needsLayout = true
+        }
+        object.hostState = SheetBinding(constructed: sheet, list: list)
+        for name in ["ownerNode", "ownerRule", "parentStyleSheet", "href", "title"] {
+            object.defineAccessor(name) { .null }
+        }
+        object.defineAccessor("type") { .string("text/css") }
+        object.defineAccessor(
+            "disabled",
+            getter: { .boolean(sheet.disabled) },
+            setter: { [weak self] value in
+                sheet.disabled = value.isTruthy
+                self?.needsLayout = true
             }
         )
-        documentObject.defineAccessor("styleSheets", getter: { list })
+    }
+
+    private func replacement(_ receiver: JSValue, _ arguments: [JSValue]) throws -> (RuleListBinding, String)
+    {
+        let binding = try SheetBinding.from(receiver)
+        guard let value = arguments.first else { throw JSError.type("Missing stylesheet text") }
+        let source = try context.string(value)
+        guard let list = binding.list, !list.replacing else {
+            throw JSHostException("NotAllowedError", "Only idle constructed sheets may be replaced")
+        }
+        return (list, source)
+    }
+
+    private func replaceRules(_ list: RuleListBinding, with source: String) {
+        for entry in list.rules { entry.binding.list = nil }
+        list.rules = StyleSheet.cssRules(in: source, viewportWidth: viewportWidth).map {
+            makeRule($0, in: list)
+        }
+        list.changed()
+    }
+
+    func installStyleSheetLists(on prototype: JSHostInterface, shadow: Bool) {
+        let associated = JSHostSlot("styleSheets")
+        let adopted = JSHostSlot("adoptedStyleSheets")
+        func root(_ receiver: JSValue) throws -> (JSObject, Node) {
+            guard case .object(let object) = receiver, let node = object.hostState as? Node,
+                shadow ? node.shadowOptions != nil : node.tag == "#document"
+            else {
+                throw JSError.type("Expected a document or shadow root")
+            }
+            return (object, node)
+        }
+        prototype.getter("styleSheets") { [weak self] receiver in
+            guard let self else { return .undefined }
+            let (object, node) = try root(receiver)
+            if let list = associated[object] { return list }
+            let list = makeRuleList(
+                count: { [weak self] in self?.authorSheets.snapshot(for: node).sheets.count ?? 0 },
+                item: { [weak self] index in
+                    guard let self else { return .null }
+                    return styleSheet(for: authorSheets.snapshot(for: node).sheets[index].node)
+                }
+            )
+            associated[object] = list
+            return list
+        }
+        let get: (JSValue) throws -> JSValue = { [weak self] receiver in
+            guard let self else { return .undefined }
+            let (object, node) = try root(receiver)
+            if let list = adopted[object] { return list }
+            let list = try context.makeObservableArray(
+                set: { [weak self] index, value in
+                    guard let self else { return }
+                    guard let sheet = try SheetBinding.from(value).constructed, node.nodeDocument === document
+                    else {
+                        throw JSHostException(
+                            "NotAllowedError",
+                            "Expected a sheet constructed in this document"
+                        )
+                    }
+                    authorSheets.adopt(sheet, at: index, in: node)
+                    needsLayout = true
+                },
+                truncate: { [weak self] count in
+                    self?.authorSheets.truncate(to: count, in: node)
+                    self?.needsLayout = true
+                }
+            )
+            adopted[object] = list
+            return list
+        }
+        prototype.accessor(
+            "adoptedStyleSheets",
+            get: get,
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let list = try get(receiver)
+                guard case .object = value else { throw JSError.type("Expected a sequence of sheets") }
+                let values = try context.iterate(value)
+                for value in values { _ = try SheetBinding.from(value) }
+                try context.replaceObservableArray(list, with: values)
+            }
+        )
     }
 
     func installStyleSheet(on object: JSObject, node: Node) {
         object.defineAccessor(
             "sheet",
             getter: { [weak self, weak node] in
-                guard let self, let node, authorSheets.current.sheet(for: node) != nil else {
+                guard let self, let node else {
                     return .null
                 }
                 return styleSheet(for: node)
@@ -98,7 +263,10 @@ extension ScriptBridge {
 
     private func styleSheet(for node: Node) -> JSValue {
         let identifier = ObjectIdentifier(node)
-        guard let sheet = authorSheets.current.sheet(for: node) else { return .null }
+        let root = node.root(composed: false)
+        guard root.tag == "#document" || root.shadowOptions != nil,
+            let sheet = authorSheets.snapshot(for: root).sheet(for: node)
+        else { return .null }
         let source = sheet.source
         let href = sheet.href?.absoluteString
         if let cached = styleSheetObjects[identifier], cached.source == source, cached.href == href,
@@ -107,14 +275,15 @@ extension ScriptBridge {
             return .object(cached.object)
         }
 
-        let object = JSObject()
+        let object = context.makeHostObject(prototype: sheetPrototype)
+        object.hostState = SheetBinding()
         styleSheetObjects[identifier] = (source, href, sheet.originClean, object)
         if sheet.originClean {
             let rules = StyleSheet.cssRules(in: source, viewportWidth: viewportWidth)
             installRules(rules, on: object) {
                 [weak self, weak node, weak object] rules in
                 guard let self, let node, let object, styleSheetObjects[identifier]?.object === object,
-                    authorSheets.current.sheet(for: node)?.source == source
+                    authorSheets.snapshot(for: node.root(composed: false)).sheet(for: node)?.source == source
                 else { return }
                 let text = rules.map(\.cssText).joined(separator: "\n")
                 authorSheets.replaceRules(in: node, source: source, with: text)
@@ -140,12 +309,13 @@ extension ScriptBridge {
         return .object(object)
     }
 
+    @discardableResult
     private func installRules(
         _ rules: [CSSRule],
         on object: JSObject,
         parent: RuleBinding? = nil,
         apply: @escaping ([CSSRule]) -> Void
-    ) {
+    ) -> RuleListBinding {
         let collection = RuleListBinding(object: object, parent: parent, apply: apply)
         collection.rules = rules.map { makeRule($0, in: collection) }
         let list = makeRuleList(
@@ -154,6 +324,9 @@ extension ScriptBridge {
         )
         object.defineHostFunction("insertRule") { [weak self] arguments in
             guard let self, let first = arguments.first else { throw JSError.type("Missing rule") }
+            guard !collection.replacing else {
+                throw JSHostException("NotAllowedError", "Replacement pending")
+            }
             let index = try arguments.dropFirst().first.map { Int(try context.int32($0)) } ?? 0
             guard (0...collection.rules.count).contains(index) else {
                 throw JSHostException("IndexSizeError", "Rule index exceeds the stylesheet length")
@@ -173,6 +346,9 @@ extension ScriptBridge {
         }
         object.defineHostFunction("deleteRule") { [weak self] arguments in
             guard let self, let value = arguments.first else { throw JSError.type("Missing index") }
+            guard !collection.replacing else {
+                throw JSHostException("NotAllowedError", "Replacement pending")
+            }
             let index = Int(try context.int32(value))
             guard collection.rules.indices.contains(index) else {
                 throw JSHostException("IndexSizeError", "Rule index is outside the stylesheet")
@@ -183,6 +359,7 @@ extension ScriptBridge {
         }
         object.defineAccessor("cssRules", getter: { list })
         if parent == nil { object.defineAccessor("rules", getter: { list }) }
+        return collection
     }
 
     private func makeRule(_ rule: CSSRule, in list: RuleListBinding) -> (RuleBinding, JSObject) {

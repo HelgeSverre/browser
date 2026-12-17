@@ -11,12 +11,21 @@ public struct StyleSheet: Sendable {
     package private(set) var userActions: UserActionState = []
     private var generatedElements = Set<String>()
     private var viewportWidth: Double
+    private var shadowSheets: [ObjectIdentifier: StyleSheet] = [:]
+
+    package func withShadowSheets(_ sheets: [ObjectIdentifier: StyleSheet]) -> StyleSheet {
+        var result = self
+        result.shadowSheets = sheets
+        for sheet in sheets.values { result.userActions.formUnion(sheet.userActions) }
+        return result
+    }
 
     /// Media queries remain attached to the parsed rules and are evaluated when
     /// computing style, so changing the viewport never reparses the stylesheet.
     public func resized(to width: Double) -> StyleSheet {
         var updated = self
         updated.viewportWidth = width
+        updated.shadowSheets = shadowSheets.mapValues { $0.resized(to: width) }
         updated.registeredProperties = Self.activeRegistrations(updated.registrationRules, at: width)
         return updated
     }
@@ -25,6 +34,7 @@ public struct StyleSheet: Sendable {
     /// hidden elements. Between boundaries reflow can reuse the cascaded styles.
     public func mediaChanges(at width: Double) -> Bool {
         guard width != viewportWidth else { return false }
+        if shadowSheets.values.contains(where: { $0.mediaChanges(at: width) }) { return true }
         if registeredProperties != Self.activeRegistrations(registrationRules, at: width) { return true }
         return rulesByKey.values.contains { rules in
             rules.contains { rule in
@@ -290,6 +300,7 @@ public struct StyleSheet: Sendable {
     /// Selector matches depend on the DOM. Keep them separate from media
     /// conditions, which change as the same document is resized.
     public struct MatchedRules: Sendable {
+        fileprivate var scope: ObjectIdentifier?
         fileprivate let rules: [SelectorRule]
         fileprivate let inline: [Declaration]
         fileprivate let presentation: [Declaration]
@@ -300,6 +311,14 @@ public struct StyleSheet: Sendable {
     /// to this element. Generated boxes are layout artifacts, so selectors
     /// continue to match the originating DOM node.
     public func match(_ node: Node, pseudoElement: String? = nil) -> MatchedRules {
+        if !shadowSheets.isEmpty {
+            let scope = ObjectIdentifier(node.root(composed: false))
+            if let sheet = shadowSheets[scope] {
+                var matched = sheet.match(node, pseudoElement: pseudoElement)
+                matched.scope = scope
+                return matched
+            }
+        }
         if let pseudoElement, node.tag.hasPrefix("#") || !generatedElements.contains(pseudoElement) {
             return MatchedRules(rules: [], inline: [], presentation: [])
         }
@@ -465,6 +484,9 @@ public struct StyleSheet: Sendable {
     }
 
     public func style(for matched: MatchedRules, inheriting parent: [String: String]) -> [String: String] {
+        if let scope = matched.scope, let sheet = shadowSheets[scope] {
+            return sheet.style(for: matched, inheriting: parent)
+        }
         var candidates = cascadeCandidates(for: matched)
         if let resets = candidates.removeValue(forKey: "all") {
             applyAll(resets, to: &candidates, inheriting: parent)
