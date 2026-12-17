@@ -42,6 +42,40 @@ final class TextEditing {
         dragAnchor = nil
     }
 
+    /// Commands originate at the focused editor. Copy and cut return plain
+    /// text to the native caller only for the lifetime of this one action.
+    func perform(
+        _ command: DocumentInput.EditingCommand,
+        in field: Node,
+        focused: () -> Bool
+    ) throws -> String? {
+        guard focused(), field.isTextEntryControl else { return nil }
+        preferredX = nil
+        switch command {
+        case .selectAll:
+            field.setTextSelection(start: 0, end: Int.max, userInitiated: true)
+            return nil
+        case .clipboard(let action):
+            guard field.allows(action) else { return nil }
+            let result = try field.dispatchClipboardEvent(action)
+            guard result.allowed else { return result.text }
+            guard focused(), field.allows(action), let range = field.textSelection?.range else { return nil }
+            switch action {
+            case .paste(let text):
+                let insertion = field.normalizedLineBreaks(in: text)
+                guard !insertion.isEmpty else { return nil }
+                try apply(.paste(insertion), to: field, focused: focused)
+                return nil
+            case .copy, .cut:
+                guard !range.isEmpty else { return nil }
+                let value = field.controlValue as NSString
+                let text = value.substring(with: NSRange(location: range.lowerBound, length: range.count))
+                if case .cut = action { try apply(.cut, to: field, focused: focused) }
+                return text
+            }
+        }
+    }
+
     func handle(
         _ key: KeyboardEventDetails,
         in field: Node,
@@ -55,7 +89,7 @@ final class TextEditing {
         }
         preferredX = nil
         if modifiers.metaKey && key.key.lowercased() == "a" && !modifiers.ctrlKey && !modifiers.altKey {
-            field.setTextSelection(start: 0, end: field.controlValue.utf16.count, userInitiated: true)
+            _ = try perform(.selectAll, in: field, focused: focused)
             return true
         }
         guard !modifiers.ctrlKey, !modifiers.metaKey else { return false }
@@ -83,12 +117,16 @@ final class TextEditing {
 
     private enum Edit {
         case insert(String)
+        case paste(String)
+        case cut
         case lineBreak
         case delete(backward: Bool)
 
         var event: InputEventDetails {
             switch self {
             case .insert(let text): InputEventDetails(data: text, inputType: "insertText")
+            case .paste(let text): InputEventDetails(data: text, inputType: "insertFromPaste")
+            case .cut: InputEventDetails(data: nil, inputType: "deleteByCut")
             case .lineBreak: InputEventDetails(data: nil, inputType: "insertLineBreak")
             case .delete(let backward):
                 InputEventDetails(
@@ -109,8 +147,11 @@ final class TextEditing {
         else { return }
         let value = field.controlValue
         var range = selection.range
-        let replacement: String
+        var replacement: String
         switch edit {
+        case .cut:
+            guard !range.isEmpty else { return }
+            replacement = ""
         case .delete(let backward):
             replacement = ""
             if range.isEmpty {
@@ -120,20 +161,28 @@ final class TextEditing {
                 range = min(offset, other)..<max(offset, other)
             }
         case .lineBreak: replacement = "\n"
-        case .insert(let text): replacement = text
+        case .insert(let text), .paste(let text): replacement = text
         }
 
         if !replacement.isEmpty, let attribute = field["maxlength"],
-            let limit = Int(attribute), limit >= 0,
-            value.utf16.count - range.count + replacement.utf16.count > limit
+            let limit = Int(attribute), limit >= 0
         {
-            return
+            let available = limit - (value.utf16.count - range.count)
+            if replacement.utf16.count > available {
+                guard case .paste = edit, available > 0 else { return }
+                var prefix = replacement.utf16.prefix(available)
+                if let last = prefix.last, (0xD800...0xDBFF).contains(last) { prefix = prefix.dropLast() }
+                guard !prefix.isEmpty else { return }
+                replacement = String(decoding: prefix, as: UTF16.self)
+            }
         }
         field.replaceControlText(replacement, in: range)
         revealCaret(in: field)
         guard !value.utf8.elementsEqual(field.controlValue.utf8) else { return }
         if uncommittedValue == nil { uncommittedValue = value }
-        try field.dispatchInput(details)
+        let applied =
+            details.data == nil ? details : InputEventDetails(data: replacement, inputType: details.inputType)
+        try field.dispatchInput(applied)
     }
 
     private enum Movement {
@@ -219,6 +268,17 @@ final class TextEditing {
         guard index >= 0, index < text.length else { return offset }
         let cluster = text.rangeOfComposedCharacterSequence(at: index)
         return backward ? cluster.location : NSMaxRange(cluster)
+    }
+}
+
+extension Node {
+    fileprivate func allows(_ action: ClipboardAction) -> Bool {
+        guard isTextEntryControl, !isDisabledFormControl else { return false }
+        switch action {
+        case .copy: return !isPasswordField
+        case .cut: return self["readonly"] == nil && !isPasswordField
+        case .paste: return self["readonly"] == nil
+        }
     }
 }
 

@@ -155,7 +155,7 @@ final class TextControlGeometry {
         // to the shaper or the display list.
         var offsets: [Int] = []
         var display = value
-        if node.tag == "input", node.inputType == "password" {
+        if node.isPasswordField {
             offsets = [0]
             for cluster in value { offsets.append(offsets[offsets.count - 1] + cluster.utf16.count) }
             display = String(repeating: "•", count: offsets.count - 1)

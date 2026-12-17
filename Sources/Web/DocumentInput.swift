@@ -21,6 +21,11 @@ package struct DocumentInput: Sendable {
         case move, boundary, down, up, cancel
     }
 
+    package enum EditingCommand: Sendable {
+        case selectAll
+        case clipboard(ClipboardAction)
+    }
+
     package enum Action: Sendable {
         case pointer(
             PointerPhase,
@@ -30,6 +35,7 @@ package struct DocumentInput: Sendable {
         )
         case focus(ObjectIdentifier?)
         case select(UUID, index: Int?)
+        case edit(EditingCommand, target: ObjectIdentifier)
         case key(KeyboardEventDetails, down: Bool)
     }
 
@@ -120,6 +126,7 @@ final class DocumentInteraction {
         var canceled = false
         var handledKeyboardActivation = false
         var selectPicker: SelectPicker?
+        var clipboardText: String?
     }
 
     private func element(_ id: ObjectIdentifier?) -> Node? {
@@ -160,6 +167,11 @@ final class DocumentInteraction {
     ) throws -> Result {
         var result = Result()
         switch action {
+        case .edit(let command, let id):
+            guard let field = focus.focused, ObjectIdentifier(field) == id else { break }
+            result.clipboardText = try focus.textEditing.perform(command, in: field) {
+                self.focus.focused === field && self.focus.accepts(field)
+            }
         case .select(let id, let index):
             guard let session = selectSession, session.picker.id == id else { break }
             selectSession = nil

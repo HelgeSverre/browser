@@ -800,6 +800,7 @@ public final class Page {
         package let canceled: Bool
         package let handledKeyboardActivation: Bool
         package let selectPicker: SelectPicker?
+        package let clipboardText: String?
         package let title: String?
         package let navigation: DocumentNavigation?
         package let link: DocumentLink?
@@ -1096,6 +1097,7 @@ public final class Page {
             canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,
             selectPicker: outcome.selectPicker,
+            clipboardText: outcome.clipboardText,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
             link: outcome.link.map { DocumentLink(href: $0.href, target: $0.target, base: linkBaseURL) },
@@ -1127,6 +1129,7 @@ public final class Page {
             canceled: update.canceled,
             handledKeyboardActivation: update.handledKeyboardActivation,
             selectPicker: update.selectPicker,
+            clipboardText: update.clipboardText,
             title: nil,
             navigation: nil,
             link: update.link
