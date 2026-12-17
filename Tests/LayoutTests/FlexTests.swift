@@ -212,20 +212,21 @@ struct FlexTests {
     @Test(
         "Percentage height limits use a definite flex item height after measuring its content",
         arguments: [
-            ("120px", "auto", "100%", 120, 120),
-            ("80px", "auto", "75%", 80, 60),
-            ("auto", "auto", "50%", 180, 180),
-            ("auto", "100px", "50%", 100, 50),
-            ("0px", "auto", "100%", 0, 0),
-            ("120px", "0px", "100%", 0, 0),
+            ("120px", "auto", "100%", "overflow:auto", [120, 120, 120]),
+            ("80px", "auto", "75%", "min-height:0", [80, 60, 60]),
+            ("80px", "auto", "75%", "min-height:auto", [80, 60, 180]),
+            ("auto", "auto", "50%", "overflow:auto", [180, 180, 180]),
+            ("auto", "100px", "50%", "overflow:auto", [100, 50, 50]),
+            ("0px", "auto", "100%", "overflow:auto", [0, 0, 0]),
+            ("120px", "0px", "100%", "overflow:auto", [0, 0, 0]),
         ]
     )
     func columnPercentageLimit(
         height: String,
         basis: String,
         limit: String,
-        itemHeight: CGFloat,
-        clipHeight: CGFloat
+        childStyle: String,
+        expected: [CGFloat]
     ) {
         let document = HTMLParser.parse(
             "<main><section><article><div><aside></aside></div></article></section></main>"
@@ -237,14 +238,14 @@ struct FlexTests {
                 main { height:\(height) }
                 section { flex-basis:\(basis); min-height:0 }
                 article { max-height:\(limit); overflow:hidden }
-                div { flex:1; overflow:auto }
+                div { flex:1; \(childStyle) }
                 aside { height:180px }
                 """,
             viewport: CGSize(width: 320, height: 240)
         )
         let heights = document.descendants.filter { ["section", "article", "div", "aside"].contains($0.tag) }
             .map { frame(of: $0, in: result).height }
-        #expect(heights == [itemHeight, clipHeight, clipHeight, 180])
+        #expect(heights == expected + [180])
     }
 
     @Test("nested auto-height columns preserve wrapped text and later flow")

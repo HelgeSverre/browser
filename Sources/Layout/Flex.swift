@@ -88,6 +88,15 @@ extension Engine {
                 let limits = item.heightLimits(in: height)
                 items[index].minimum = limits.lowerBound
                 items[index].maximum = limits.upperBound
+                // A measured content basis also supplies the automatic minimum
+                // for a non-scrollable item (Flexbox §4.5).
+                if !base.definite, item["min-height"].isEmpty || item["min-height"] == "auto",
+                    !["overflow", "overflow-x", "overflow-y"].contains(where: {
+                        ["auto", "scroll", "hidden"].contains(item[$0])
+                    })
+                {
+                    items[index].minimum = min(base.size, limits.upperBound)
+                }
             } else {
                 items[index].minimum = item.value("min-width", width) ?? 0
                 items[index].maximum = item.value("max-width", width) ?? .greatestFiniteMagnitude
@@ -103,15 +112,13 @@ extension Engine {
         var lines = makeFlexLines(items, availableMain: availableMain, gap: gap, shouldWrap: shouldWrap)
         // An auto-height column can run out of space at its max-height.
         // Flex within that limit without turning it into a percentage basis.
-        var usedMain = availableMain
-        if !mainIsDefinite {
-            let natural = lines[0].occupiedMain(gap: gap, using: \.outerHypothetical)
-            usedMain = max(heightLimits.lowerBound, min(natural, heightLimits.upperBound))
-        }
+        let naturalMain =
+            mainIsDefinite ? availableMain : lines[0].occupiedMain(gap: gap, using: \.outerHypothetical)
+        let usedMain =
+            mainIsDefinite
+            ? availableMain : max(heightLimits.lowerBound, min(naturalMain, heightLimits.upperBound))
         for lineIndex in lines.indices {
-            if mainIsDefinite
-                || usedMain != lines[lineIndex].occupiedMain(gap: gap, using: \.outerHypothetical)
-            {
+            if mainIsDefinite || usedMain != naturalMain {
                 resolveFlexibleLengths(&lines[lineIndex], availableMain: usedMain, gap: gap)
             } else {
                 for itemIndex in lines[lineIndex].items.indices {
@@ -158,7 +165,7 @@ extension Engine {
             isColumn: isColumn
         )
 
-        return isColumn ? max(0, height ?? usedMain) : usedCross
+        return isColumn ? usedMain : usedCross
     }
     static func distributeContent(
         _ rawAlignment: String,
@@ -286,9 +293,9 @@ extension Engine {
         ) {
             return (max(0, explicit), true)
         }
-        // `intrinsic` returns the border-box width. This is a useful and stable
-        // approximation for automatic bases until independent intrinsic sizing
-        // becomes available for the block axis.
+        // Measure the content without supplying a percentage height basis.
+        // The post-flexing main size is definite only if the container is
+        // definite or we resolved a definite basis above (Flexbox §9.8).
         if isColumn {
             layout(box, width: max(0, cross))
             return (max(0, Double(box.frame.height)), false)
