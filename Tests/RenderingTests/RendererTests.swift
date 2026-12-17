@@ -892,6 +892,45 @@ final class RendererTests: XCTestCase {
         }
     }
 
+    func testOpaqueTextColorsUseTheGlyphMaskOverColoredBackgrounds() throws {
+        let font = CTFontCreateWithName("Verdana" as CFString, 17, nil)
+        let size = CGSize(width: 48, height: 24)
+        let renderer = MTLCreateSystemDefaultDevice() == nil ? nil : try MetalRenderer()
+        func text(_ ink: Color) -> DrawCommand {
+            .text("Fig", font, ink, origin: CGPoint(x: 3.25, y: 17.5), spacing: .init())
+        }
+        let clip = DrawCommand.clip(CGRect(x: 5, y: 3, width: 19, height: 16), radius: 0)
+        for scale in [1.0, 2.0] {
+            let mask = DisplayList(size: size, commands: [clip, text(Color(repeating: 1)), .restore])
+            let coverage = rgbaBytes(try SoftwareRenderer.render(mask, scale: scale))
+            XCTAssertTrue(coverage.contains { $0 > 0 && $0 < 255 })
+            let pairs: [(SIMD4<UInt8>, SIMD4<UInt8>)] = [
+                ([175, 211, 73, 255], [21, 38, 55, 255]),
+                ([27, 55, 98, 255], [254, 223, 82, 255]),
+            ]
+            for (ink, background) in pairs {
+                let fill = DrawCommand.fill(
+                    CGRect(origin: .zero, size: size),
+                    Color(background) / 255,
+                    radius: 0
+                )
+                let list = DisplayList(size: size, commands: [fill, clip, text(Color(ink) / 255), .restore])
+                // Independently truncate the two contributions of an 8-bit coverage mask.
+                let expected = coverage.indices.map { i -> UInt8 in
+                    let channel = i % 4
+                    let alpha = Int(coverage[i - channel + 3])
+                    let source = Int(ink[channel]) * (alpha + 1) / 256
+                    let backdrop = Int(background[channel]) * (256 - alpha) / 256
+                    return UInt8(source + backdrop)
+                }
+                XCTAssertTrue(try rgbaBytes(SoftwareRenderer.render(list, scale: scale)) == expected)
+                if let renderer {
+                    XCTAssertTrue(try rgbaBytes(renderer.render(list, scale: scale)) == expected)
+                }
+            }
+        }
+    }
+
     func testImageRowOrderIsPreservedInSoftwareAndMetal() throws {
         try requireMetal()
         let source = try rgbaImage(
@@ -1166,7 +1205,13 @@ final class RendererTests: XCTestCase {
         )
         let software = try SoftwareRenderer.render(list)
         XCTAssertEqual(pixel(software, x: 0, y: 0), [58, 170, 117, 255])
-        XCTAssertEqual(rgbaBytes(try MetalRenderer().render(list)), rgbaBytes(software))
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let preferred = MetalRenderer.Backdrop.preferred(on: device)
+        // Also exercise compositing without attachment reads on hosts that support them.
+        for mode in preferred == .copy ? [.copy] : [preferred, .copy] {
+            let renderer = try MetalRenderer(device: device, format: .rgba8Unorm, backdrop: mode)
+            XCTAssertEqual(rgbaBytes(try renderer.render(list)), rgbaBytes(software))
+        }
     }
 
     private func requireMetal() throws {
