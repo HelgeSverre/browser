@@ -68,6 +68,10 @@ final class DocumentScriptLoader {
         inbox.removeAll { $0.id == id }
     }
 
+    func visitPendingNodes(_ visit: (Node) -> Void) {
+        elements.values.forEach(visit)
+    }
+
     var delaysLoad: Bool { !elements.isEmpty }
     var hasPending: Bool { delaysLoad || !dynamicImports.isEmpty }
 

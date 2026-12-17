@@ -61,6 +61,10 @@ final class DocumentAudio {
     var makeOutput: OutputFactory = SystemAudioOutput.init
     var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
 
+    func visitActiveNodes(_ visit: (Node) -> Void) {
+        for track in tracks.values { visit(track.element.node) }
+    }
+
     func observe(_ changed: @escaping @Sendable (Bool, Bool) -> Void) {
         observer = changed
         changed(playing, muted)

@@ -10,7 +10,7 @@ extension ScriptBridge {
             }
             let document = try wrappedParent(receiver, as: .document)
             if let forms = cache[object] { return forms }
-            let forms = makeCollection {
+            let forms = makeCollection(owner: object) {
                 document.descendants.filter { $0.namespace == .html && $0.tag == "form" }
             }
             cache[object] = forms
@@ -54,9 +54,9 @@ extension ScriptBridge {
             if let elements = cache[object] { return elements }
             let elements: JSValue
             if kind == .webHTMLFormElement {
-                elements = makeCollection(.formControls) { element.formControls }
+                elements = makeCollection(.formControls, owner: object) { element.formControls }
             } else {
-                elements = makeCollection { element.descendants.filter(\.isListedControl) }
+                elements = makeCollection(owner: object) { element.descendants.filter(\.isListedControl) }
             }
             cache[object] = elements
             return elements

@@ -31,6 +31,14 @@ final class ScriptEventListeners {
         ScriptEventListeners(context: context, invoke: invoke)
     }
 
+    func visitActiveNodes(_ visit: (Node) -> Void) {
+        for group in registrations.values {
+            for registration in group.values {
+                if let node = registration.target as? Node { visit(node) }
+            }
+        }
+    }
+
     func observes(_ type: String) -> Bool {
         registrations[type] != nil
     }

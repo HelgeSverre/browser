@@ -111,6 +111,7 @@ extension ScriptBridge {
 
     private func traversalObject(prototype: JSObject, root: Node, filter: ScriptTraversalFilter) -> JSObject {
         let object = context.makeHostObject(prototype: prototype)
+        JSHostSlot("root")[object] = wrap(root)
         object.defineAccessor("root", getter: { [weak self] in self?.wrap(root) ?? .null })
         object.defineAccessor("whatToShow", getter: { .number(Double(filter.mask)) })
         object.defineAccessor("filter", getter: { filter.value })

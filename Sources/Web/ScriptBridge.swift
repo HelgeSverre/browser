@@ -84,7 +84,6 @@ final class ScriptBridge {
     lazy var resizeObservers = ResizeObservers(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
     private(set) var nodes: [ObjectIdentifier: Node] = [:]
-    var datasets: [ObjectIdentifier: JSObject] = [:]
     let datasetPrototype: JSObject
     lazy var collectionInterfaces = CollectionInterfaces(self)
     var attributeInterfaces: AttributeInterfaces { nodeInterfaces.attributes }
@@ -163,6 +162,7 @@ final class ScriptBridge {
         document.textSelectionDidChange = { [weak self] control, explicit in
             self?.queueSelectionEvents(on: control, explicit: explicit)
         }
+        context.hostObjectCache = self
         objects[ObjectIdentifier(windowTarget)] = window
         window["document"] = bind(document, to: host, origin: HTTPOrigin(location.url))
         _ = customElements
@@ -410,7 +410,6 @@ final class ScriptBridge {
         context.invalidate()
         objects.removeAll()
         nodes.removeAll()
-        datasets.removeAll()
         styleSheetObjects.removeAll()
     }
 
@@ -599,5 +598,91 @@ final class ScriptBridge {
             }
         }
         return .object(object)
+    }
+}
+
+extension JSReferenceGraph {
+    /// Either wrapper can expose the other, so they share a lifetime.
+    mutating func visitCached(_ object: JSObject, alongside owner: JSObject) {
+        visitCached(object)
+        link(object, to: owner)
+        link(owner, to: object)
+    }
+}
+
+extension ScriptBridge: JSHostObjectCache {
+    func cachedWrapper(for node: Node) -> JSObject? {
+        objects[ObjectIdentifier(node)]
+    }
+
+    func visitCachedObjects(_ graph: inout JSReferenceGraph) {
+        // A reference to any part of a detached tree makes the others
+        // accessible through traversal, including shadow and template contents.
+        var representatives: [ObjectIdentifier: JSObject] = [:]
+        var roots: [ObjectIdentifier: Node] = [:]
+        func treeRoot(of node: Node) -> Node {
+            var root = node
+            var path: [ObjectIdentifier] = []
+            while let parent = root.parent ?? root.documentFragmentHost {
+                let id = ObjectIdentifier(root)
+                if let known = roots[id] {
+                    root = known
+                    break
+                }
+                path.append(id)
+                root = parent
+            }
+            for id in path { roots[id] = root }
+            return root
+        }
+        for node in nodes.values {
+            let root = treeRoot(of: node)
+            guard root !== document, let object = cachedWrapper(for: node) else { continue }
+            let id = ObjectIdentifier(root)
+            if let representative = representatives[id] {
+                graph.visitCached(object, alongside: representative)
+            } else {
+                graph.visitCached(object)
+                representatives[id] = object
+            }
+            attributeInterfaces.visitCachedObjects(for: node, alongside: object, in: &graph)
+            canvases.visitCachedContext(for: node, alongside: object, in: &graph)
+            // A detached leaf can still expose its windowless owner document.
+            if let owner = node.ownerDocument, owner !== document, owner !== root,
+                let wrapper = cachedWrapper(for: owner)
+            {
+                graph.link(object, to: wrapper)
+            }
+        }
+
+        // Native queues can expose a node again before any script holds its
+        // wrapper. Keep the tree live until the operation or registration ends.
+        guard !representatives.isEmpty else { return }
+        func retainTree(_ node: Node) {
+            if let object = representatives[ObjectIdentifier(treeRoot(of: node))] {
+                graph.link(window, to: object)
+            }
+        }
+        if let currentScript { retainTree(currentScript) }
+        pendingScrolls.forEach(retainTree)
+        for event in selectionEvents { retainTree(event.target) }
+        mutationObservers.visitPendingNodes(retainTree)
+        intersectionObservers.visitActiveNodes(retainTree)
+        resizeObservers.visitActiveNodes(retainTree)
+        eventListeners.visitActiveNodes(retainTree)
+        audio.visitActiveNodes(retainTree)
+        scriptLoader.visitPendingNodes(retainTree)
+        imageRequests.visitPendingNodes(retainTree)
+    }
+
+    func removeCachedObject(_ object: JSObject) {
+        guard let node = nodes.removeValue(forKey: ObjectIdentifier(object)) else { return }
+        let id = ObjectIdentifier(node)
+        objects[id] = nil
+        attributeInterfaces.forget(node)
+        canvases.forget(node)
+        customElements.forget(node)
+        imageRequests.forget(node)
+        styleSheetObjects[id] = nil
     }
 }

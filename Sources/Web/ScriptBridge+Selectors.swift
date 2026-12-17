@@ -15,9 +15,17 @@ enum CollectionKind {
     }
 }
 
-final class CollectionSource {
+final class CollectionSource: JSReferenceHolder {
     let kind: CollectionKind
     let nodes: () -> [Node]
+    weak var snapshotBridge: ScriptBridge?
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        guard let snapshotBridge else { return }
+        for node in nodes() {
+            if let wrapper = snapshotBridge.cachedWrapper(for: node) { graph.link(self, to: wrapper) }
+        }
+    }
 
     init(_ kind: CollectionKind, _ nodes: @escaping () -> [Node]) {
         self.kind = kind
@@ -154,7 +162,7 @@ extension ScriptBridge {
             guard let self, let scope else { return .null }
             guard let name = arguments.first?.description else { throw JSError.type("Missing tag name") }
             let htmlName = name.asciiLowercased
-            return makeCollection {
+            return makeCollection(owner: cachedWrapper(for: scope)) {
                 scope.descendants.filter {
                     $0.isElement
                         && (name == "*" || $0.qualifiedName == ($0.namespace == .html ? htmlName : name))
@@ -165,7 +173,7 @@ extension ScriptBridge {
             guard let self, let scope else { return .null }
             guard let source = arguments.first?.description else { throw JSError.type("Missing class names") }
             let requested = classTokens(source)
-            return makeCollection {
+            return makeCollection(owner: cachedWrapper(for: scope)) {
                 guard !requested.isEmpty else { return [] }
                 return scope.descendants.filter { node in
                     guard node.namespace == .html else { return false }
@@ -301,7 +309,12 @@ extension ScriptBridge {
     }
 
     /// The caller supplies a frozen list or a query against the current document.
-    func makeCollection(_ kind: CollectionKind = .html, nodes: @escaping () -> [Node]) -> JSValue {
+    func makeCollection(
+        _ kind: CollectionKind = .html,
+        owner: JSObject? = nil,
+        snapshot: Bool = false,
+        nodes: @escaping () -> [Node]
+    ) -> JSValue {
         let type: JSObject
         var select: Node?
         switch kind {
@@ -315,13 +328,16 @@ extension ScriptBridge {
         }
         let list = context.makeHostObject(prototype: type)
         installCollectionIndices(on: list, kind: kind, select: select, nodes: nodes)
-        list.hostState = CollectionSource(kind, nodes)
+        let source = CollectionSource(kind, nodes)
+        if snapshot { source.snapshotBridge = self }
+        if let owner { JSHostSlot("owner")[list] = .object(owner) }
+        list.hostState = source
         return .object(list)
     }
 
     /// Mutation records and selector results expose static NodeLists, unlike the live collections
     /// above that recompute their contents for each access.
     func makeStaticNodeList(_ nodes: [Node]) -> JSValue {
-        makeCollection(.nodeList) { nodes }
+        makeCollection(.nodeList, snapshot: true) { nodes }
     }
 }

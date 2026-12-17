@@ -28,7 +28,7 @@ import Testing
             try bridge.evaluate(
                 """
                 new MutationObserver(function(records, observer) {
-                  document.title = this === observer ? records[0].addedNodes[0].textContent : "wrong receiver";
+                  document.title = this === observer ? records[1].removedNodes[0].label : "wrong receiver";
                   track(observer);
                   observer.disconnect();
                 }).observe(document.body, { childList: true });
@@ -36,7 +36,15 @@ import Testing
             )
         }
         bridge.context.collectCycles()
-        try autoreleasepool { try bridge.evaluate("document.body.append('first')") }
+        try autoreleasepool {
+            try bridge.evaluate(
+                """
+                document.body.append("value");
+                document.body.lastChild.label = "first";
+                document.body.lastChild.remove();
+                """
+            )
+        }
         bridge.context.collectCycles()
         autoreleasepool { bridge.checkpoint() }
         bridge.context.collectCycles()
