@@ -321,8 +321,6 @@ language/expressions/greater-than/S11.8.2_A4.12_T1.js	sloppy	assertion
 language/expressions/greater-than/S11.8.2_A4.12_T1.js	strict	assertion
 language/expressions/less-than/S11.8.1_A4.12_T1.js	sloppy	assertion
 language/expressions/less-than/S11.8.1_A4.12_T1.js	strict	assertion
-language/expressions/object/cpn-obj-lit-computed-property-name-from-yield-expression.js	sloppy	exception: SyntaxError
-language/expressions/object/cpn-obj-lit-computed-property-name-from-yield-expression.js	strict	exception: SyntaxError
 language/expressions/object/fn-name-class.js	sloppy	assertion
 language/expressions/object/fn-name-class.js	strict	assertion
 language/expressions/optional-chaining/iteration-statement-for-await-of.js	sloppy	unsupported-syntax

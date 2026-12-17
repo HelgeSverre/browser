@@ -1152,6 +1152,8 @@ final class JSAsyncExecution: JSReferenceHolder {
             }
         case .array(let elements):
             evaluateArray(elements, completion: completion)
+        case .object(let properties):
+            evaluateObject(properties, completion: completion)
         case .template(let strings, let expressions):
             evaluateArguments(expressions) { [unowned self] result in
                 completion(
@@ -1477,6 +1479,65 @@ final class JSAsyncExecution: JSReferenceHolder {
             complete()
         }
         drive()
+    }
+
+    /// Install each property before evaluating the next one. The frame holds the partial object
+    /// across both key and value suspensions, including any methods that refer back to it.
+    private func evaluateObject(
+        _ properties: [JSPropertyNode],
+        completion: @escaping (Result<JSValue, Error>) -> Void
+    ) {
+        unowned let frame = self
+        let depth = keep(.value(.object(interpreter.makeObject())))
+        var index = 0
+        var key: JSPropertyKey?
+
+        func drive(_ resumed: Result<JSValue, Error>?) {
+            let interpreter = frame.interpreter
+            let savedStrict = interpreter.strict
+            interpreter.strict = frame.strict
+            defer { interpreter.strict = savedStrict }
+            guard case .object(let object) = frame.value(at: depth) else {
+                preconditionFailure("expected the object being initialized")
+            }
+            var result = resumed
+            do {
+                while index < properties.count {
+                    let property = properties[index]
+                    let operand: JSExpression
+                    switch property.key {
+                    case .fixed(let name):
+                        key = .string(name)
+                        operand = property.value
+                    case .computed(let expression):
+                        operand = key == nil ? expression : property.value
+                    }
+                    guard
+                        let evaluated = result
+                            ?? immediate(
+                                { frame.evaluate(operand, completion: $0) },
+                                afterSuspension: drive
+                            )
+                    else { return }
+                    result = nil
+                    let value = try evaluated.get()
+                    if let key {
+                        try interpreter.define(property, on: object, key: key, value: value)
+                    } else {
+                        key = try interpreter.toPropertyKey(value)
+                        continue
+                    }
+                    key = nil
+                    index += 1
+                }
+                frame.release(from: depth)
+                completion(.success(.object(object)))
+            } catch {
+                frame.release(from: depth)
+                completion(.failure(error))
+            }
+        }
+        drive(nil)
     }
 
     private func awaitValue(_ value: JSValue, completion: @escaping (Result<JSValue, Error>) -> Void) {
