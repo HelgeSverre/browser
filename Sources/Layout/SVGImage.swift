@@ -11,7 +11,7 @@ enum SVGImage {
     private static let maximumPixels = 16_777_216
 
     static func intrinsicSize(_ node: Node) -> CGSize {
-        let viewBox = ViewBox(node["viewbox"])
+        let viewBox = ViewBox(node["viewBox"])
         let width = svgNumber(node["width"]) ?? viewBox?.width ?? 300
         let height = svgNumber(node["height"]) ?? viewBox?.height ?? 150
         guard width.isFinite, height.isFinite, width > 0, height > 0 else {
@@ -55,12 +55,12 @@ enum SVGImage {
         context.scaleBy(x: 1, y: -1)
         let viewport = CGSize(width: Double(width), height: Double(height))
         let viewBox =
-            ViewBox(node["viewbox"]) ?? ViewBox(x: 0, y: 0, width: viewport.width, height: viewport.height)
+            ViewBox(node["viewBox"]) ?? ViewBox(x: 0, y: 0, width: viewport.width, height: viewport.height)
         guard viewBox.width > 0, viewBox.height > 0 else { return nil }
         applyViewport(
             viewBox,
             to: viewport,
-            preserveAspectRatio: node["preserveaspectratio"],
+            preserveAspectRatio: node["preserveAspectRatio"],
             context: context
         )
         var root = PaintStyle(currentColor: currentColor).applying(rootStyle ?? sheet.style(for: node))

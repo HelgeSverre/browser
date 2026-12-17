@@ -1102,7 +1102,9 @@ final class Builder {
     }
 
     private func makeElement(_ tag: String, attributes: AttributeList) -> Node {
-        makeNode(tag: tag, namespace: namespaceForStartTag(tag), attributes: attributes)
+        let namespace = namespaceForStartTag(tag)
+        let adjusted = namespace == .html ? attributes : attributes.adjustingForeignAttributes(in: namespace)
+        return makeNode(tag: tag, namespace: namespace, attributes: adjusted)
     }
 
     private func namespaceForStartTag(_ tag: String) -> NodeNamespace {
@@ -1187,5 +1189,60 @@ final class Builder {
             append(row, to: current)
             stack.append(row)
         }
+    }
+}
+
+// HTML §13.2.6. Restore the case lost during HTML tokenization only for
+// the SVG attribute names in the adjustment table.
+private let svgAttributeNames = Dictionary(
+    uniqueKeysWithValues: [
+        "attributeName", "attributeType", "baseFrequency", "baseProfile", "calcMode", "clipPathUnits",
+        "diffuseConstant", "edgeMode", "filterUnits", "glyphRef", "gradientTransform", "gradientUnits",
+        "kernelMatrix", "kernelUnitLength", "keyPoints", "keySplines", "keyTimes", "lengthAdjust",
+        "limitingConeAngle", "markerHeight", "markerUnits", "markerWidth", "maskContentUnits", "maskUnits",
+        "numOctaves", "pathLength", "patternContentUnits", "patternTransform", "patternUnits", "pointsAtX",
+        "pointsAtY", "pointsAtZ", "preserveAlpha", "preserveAspectRatio", "primitiveUnits", "refX", "refY",
+        "repeatCount", "repeatDur", "requiredExtensions", "requiredFeatures", "specularConstant",
+        "specularExponent", "spreadMethod", "startOffset", "stdDeviation", "stitchTiles", "surfaceScale",
+        "systemLanguage", "tableValues", "targetX", "targetY", "textLength", "viewBox", "viewTarget",
+        "xChannelSelector", "yChannelSelector", "zoomAndPan",
+    ].map { ($0.asciiLowercased, $0) }
+)
+
+extension AttributeList {
+    /// HTML §13.2.6. Only specific foreign attributes acquire namespaces.
+    fileprivate func adjustingForeignAttributes(in namespace: NodeNamespace) -> Self {
+        var result = Self()
+        for entry in entries {
+            let name = entry.name.localName
+            let adjusted: QualifiedName
+            switch name {
+            case "xlink:actuate", "xlink:arcrole", "xlink:href", "xlink:role", "xlink:show", "xlink:title",
+                "xlink:type":
+                adjusted = QualifiedName(
+                    String(name.dropFirst(6)),
+                    namespace: QualifiedName.xlink,
+                    prefix: "xlink"
+                )
+            case "xml:lang", "xml:space":
+                adjusted = QualifiedName(
+                    String(name.dropFirst(4)),
+                    namespace: QualifiedName.xml,
+                    prefix: "xml"
+                )
+            case "xmlns": adjusted = QualifiedName(name, namespace: QualifiedName.xmlns)
+            case "xmlns:xlink":
+                adjusted = QualifiedName("xlink", namespace: QualifiedName.xmlns, prefix: "xmlns")
+            case "definitionurl" where namespace == .mathML: adjusted = QualifiedName("definitionURL")
+            default:
+                if namespace == .svg, let spelling = svgAttributeNames[name] {
+                    adjusted = QualifiedName(spelling)
+                } else {
+                    adjusted = entry.name
+                }
+            }
+            result[adjusted] = entry.value
+        }
+        return result
     }
 }

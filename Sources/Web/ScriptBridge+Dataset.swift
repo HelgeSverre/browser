@@ -11,10 +11,14 @@ extension ScriptBridge {
             if let existing = datasets[id] { return .object(existing) }
             let dataset = context.makeHostObject(prototype: datasetPrototype)
             dataset.defineNamedProperties(
-                keys: { node.attributeList.names.compactMap(datasetKey) },
+                keys: {
+                    node.attributeList.entries.compactMap {
+                        $0.name.namespace == nil ? datasetKey($0.name.localName) : nil
+                    }
+                },
                 value: { key in
                     guard let name = dataAttribute(key) else { return nil }
-                    return node.attributes[name].map(JSValue.string)
+                    return node.attributeList[name].map(JSValue.string)
                 },
                 set: { [weak self] key, value in
                     guard let self else { return }

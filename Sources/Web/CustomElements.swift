@@ -228,7 +228,7 @@ final class CustomElements {
             let element = try bridge.wrappedElement(from: value)
             guard element.tag == node.tag, element.namespace == .html,
                 element.ownerDocument === bridge.document,
-                element.parent == nil, element.children.isEmpty, element.attributes.isEmpty
+                element.parent == nil, element.children.isEmpty, element.attributeList.entries.isEmpty
             else {
                 throw JSHostException("NotSupportedError", "Invalid custom element constructor result")
             }
@@ -286,14 +286,15 @@ final class CustomElements {
             bridge.reportException(error)
             return
         }
-        for name in attributes.names where definition.observed.contains(name) {
-            if let value = attributes[name] {
-                invoke(
-                    "attributeChangedCallback",
-                    on: node,
-                    arguments: [.string(name), .null, .string(value), .null]
-                )
-            }
+        for entry in attributes.entries where definition.observed.contains(entry.name.localName) {
+            invoke(
+                "attributeChangedCallback",
+                on: node,
+                arguments: [
+                    .string(entry.name.localName), .null, .string(entry.value),
+                    entry.name.namespace.map(JSValue.string) ?? .null,
+                ]
+            )
         }
         if connected { invoke("connectedCallback", on: node) }
     }
