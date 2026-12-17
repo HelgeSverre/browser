@@ -431,6 +431,8 @@ extension ViewportTests {
         #expect(star.isOn)
         #expect(star.accessibilityValue() as? Int == 1)
         #expect(star.accessibilityLabel() == "Edit Bookmark")
+        // The tooltip names what a press does now, with the key.
+        #expect(star.accessibilityHelp() == "Edit Bookmark, ⌘D")
 
         await load("/control", in: tab)
         #expect(star.isEnabled && !star.isOn)

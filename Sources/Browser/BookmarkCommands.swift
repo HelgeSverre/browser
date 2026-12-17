@@ -214,6 +214,8 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         star.isEnabled = url != nil
         star.isOn = isBookmarked
         star.label = isBookmarked ? "Edit Bookmark" : "Bookmark This Page"
+        // The tooltip names what a press does now.
+        star.help = star.label
     }
 
     func bookmarkPage() {
