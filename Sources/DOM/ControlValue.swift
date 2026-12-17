@@ -146,8 +146,10 @@ extension Node {
         } else if type == "range", ["min", "max", "step", "value"].contains(key) {
             let initial = valueState?.raw ?? defaultControlValue
             valueState = ControlValue(raw: sanitized(initial, for: type), dirty: valueState?.dirty == true)
-        } else if type == "email", key == "multiple", let state = valueState {
-            valueState = ControlValue(raw: sanitized(state.raw, for: type), dirty: state.dirty)
+        } else if type == "email", key == "multiple" {
+            if let state = valueState {
+                valueState = ControlValue(raw: sanitized(state.raw, for: type), dirty: state.dirty)
+            }
             clampTextSelection()
         }
     }
