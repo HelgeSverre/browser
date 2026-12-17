@@ -519,6 +519,21 @@ struct InlineTests {
         #expect(lines("pretty") == [["aaaaa", "bbbbb"], ["cc", "dddddd"], ["eeeeee", "fff"]])
     }
 
+    @Test(arguments: [135, 144])
+    func prettyWrappingRedistributesWordsAcrossFourTrailingLines(width: Int) {
+        let prose = "yarrow lupine ivy orchid lilac aster sage"
+        func lines(_ wrapping: String) -> [[String]] {
+            let runs = render(prose, style: "font:16px Menlo; text-wrap:\(wrapping)", width: width).runs
+            return Dictionary(grouping: runs, by: \.origin.y).sorted { $0.key < $1.key }
+                .map { $0.value.map(\.text).filter { $0 != " " } }
+        }
+
+        #expect(lines("wrap") == [["yarrow", "lupine"], ["ivy", "orchid"], ["lilac", "aster"], ["sage"]])
+        #expect(
+            lines("pretty") == [["yarrow"], ["lupine", "ivy"], ["orchid", "lilac"], ["aster", "sage"]]
+        )
+    }
+
     @Test func scrollbarPreferenceResizesOnlyNativeSelects() throws {
         let document = HTMLParser.parse("<select></select><select style='appearance:none'></select>")
         let viewport = CGSize(width: 200, height: 80)
