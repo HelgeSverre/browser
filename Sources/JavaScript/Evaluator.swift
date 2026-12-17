@@ -552,25 +552,28 @@ extension JSInterpreter {
             return try evaluateControlExpression(expression, in: scope)
         case .function, .await, .yield, .yieldStar, .unary:
             return try evaluateFunctionExpression(expression, in: scope)
-        case .dynamicImport(let specifier, let options):
-            return try dynamicImport(
-                try evaluate(specifier, in: scope),
-                options: try options.map { try evaluate($0, in: scope) },
-                in: scope
-            )
+        case .assignment, .update, .destructure:
+            return try evaluateAssignmentExpression(expression, in: scope)
+        case .member, .optionalMember, .optionalChain:
+            return try evaluateMemberExpression(expression, in: scope)
+        case .optionalCall, .call, .new, .dynamicImport:
+            return try evaluateCallExpression(expression, in: scope)
+        case .spread: throw JSError.syntax("unexpected spread element")
+        }
+    }
+
+    private func evaluateAssignmentExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue
+    {
+        switch expression {
         case .assignment(let target, let operation, let value):
             return try evaluateAssignment(target, operation, value, in: scope)
         case .update(let target, let delta, let prefix):
             return try evaluateUpdate(target, delta: delta, prefix: prefix, in: scope)
-        case .member, .optionalMember, .optionalChain:
-            return try evaluateMemberExpression(expression, in: scope)
-        case .optionalCall, .call, .new:
-            return try evaluateCallExpression(expression, in: scope)
-        case .spread: throw JSError.syntax("unexpected spread element")
         case .destructure(let pattern, let source):
             let value = try evaluate(source, in: scope)
             try bind(pattern, to: value, mode: .assign, in: scope)
             return value
+        default: preconditionFailure("expression classification changed")
         }
     }
 
@@ -714,6 +717,12 @@ extension JSInterpreter {
 
     private func evaluateCallExpression(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
         switch expression {
+        case .dynamicImport(let specifier, let options):
+            return try dynamicImport(
+                try evaluate(specifier, in: scope),
+                options: try options.map { try evaluate($0, in: scope) },
+                in: scope
+            )
         case .optionalCall(let callee, let arguments, let position):
             return try at(position) {
                 let (function, receiver) = try evaluateCallee(callee, in: scope)
