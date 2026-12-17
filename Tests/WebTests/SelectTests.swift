@@ -16,6 +16,28 @@ import Web
         return page.title
     }
 
+    @Test func formResetRestoresEveryOptionBeforeChoosingTheSingleWinner() async throws {
+        let result = try await run(
+            """
+            <form><select><option selected>A<option selected>B</select>
+            <select multiple><option selected>A<option selected>B</select>
+            <select><option disabled>A<option>B</select></form>
+            """,
+            script: """
+                const [single, many, fallback] = document.querySelectorAll("select");
+                single.selectedIndex = 0;
+                many.selectedIndex = 1;
+                fallback.selectedIndex = -1;
+                document.querySelector("form").reset();
+                const log = [single.value, many.selectedOptions.length, fallback.value];
+                many.options[1].defaultSelected = false;
+                log.push(many.selectedOptions.length);
+                document.title = log.join();
+                """
+        )
+        #expect(result == "B,2,B,1")
+    }
+
     @Test func pickerCommitsLiveSelectionBeforeBubblingEvents() async throws {
         let page = Page(
             html: """

@@ -70,6 +70,7 @@ public final class Node: DOMEventTarget {
     }
     var checkedState = CheckedState()
     var clickInProgress = false
+    var resetInProgress = false
     var hasExplicitRadioOwners = false
     var selectionDirty = false
     var valueState: ControlValue?

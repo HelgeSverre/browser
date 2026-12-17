@@ -18,12 +18,18 @@ extension Node {
 
     package var inputChecked: Bool {
         get { checkedState.checked }
-        set {
-            checkedState.dirty = true
-            let changed = checkedState.checked != newValue
-            checkedState.checked = newValue
-            if uncheckRadioPeers() != nil || changed { formControlStateChanged() }
-        }
+        set { setCheckedness(newValue, dirty: true) }
+    }
+
+    func resetCheckedness() {
+        setCheckedness(self["checked"] != nil, dirty: false)
+    }
+
+    private func setCheckedness(_ checked: Bool, dirty: Bool) {
+        checkedState.dirty = dirty
+        let changed = inputChecked != checked
+        checkedState.checked = checked
+        if uncheckRadioPeers() != nil || changed { formControlStateChanged() }
     }
 
     package var inputIndeterminate: Bool {

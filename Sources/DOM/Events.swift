@@ -179,18 +179,23 @@ public class DOMEventTarget {
         -> Bool
     {
         guard !event.dispatching else { throw .alreadyDispatching }
-        let activation: Node.InputActivation?
-        if event.type == "click", event.mouse != nil, let input = self as? Node {
-            activation = Node.InputActivation(input)
-        } else {
-            activation = nil
+        // Listeners may change the tree during either traversal.
+        var path: [DOMEventTarget] = [self]
+        while let ancestor = path.last?.eventParent(for: event) { path.append(ancestor) }
+        var activation: Node.InputActivation?
+        var button: Node?
+        if event.type == "click", event.mouse != nil, let target = self as? Node {
+            activation = Node.InputActivation(target)
+            button = Node.activationButton(on: path, bubbles: event.bubbles)
         }
-        dispatchListeners(event, targetOverride: targetOverride)
+        dispatchListeners(event, path: path, targetOverride: targetOverride)
         try activation?.finish(canceled: event.defaultPrevented)
+        if !event.defaultPrevented { try button?.activateResetButton() }
         return !event.defaultPrevented
     }
 
-    private func dispatchListeners(_ event: DOMEvent, targetOverride: DOMEventTarget?) {
+    private func dispatchListeners(_ event: DOMEvent, path: [DOMEventTarget], targetOverride: DOMEventTarget?)
+    {
         event.dispatching = true
         event.target = targetOverride ?? self
         defer {
@@ -203,9 +208,6 @@ public class DOMEventTarget {
             event.dispatching = false
         }
 
-        // Listeners may change the tree during either traversal.
-        var path: [DOMEventTarget] = [self]
-        while let ancestor = path.last?.eventParent(for: event) { path.append(ancestor) }
         event.path = path
 
         for node in path.reversed() {
