@@ -453,6 +453,14 @@ extension ViewportTests {
             window.toggleBookmarksBar(show)
             #expect(settings.value.bookmarksPosition == position)
         }
+        // Hiding and showing the panel this way keeps where it returns to when it closes.
+        settings.update { $0.bookmarksPosition = .bottom }
+        settings.update { $0.bookmarksPosition = .side }
+        window.toggleBookmarksBar(show)
+        window.toggleBookmarksBar(show)
+        #expect(settings.value.bookmarksPosition == .side)
+        window.toggleBookmarksPanel(nil)
+        #expect(settings.value.bookmarksPosition == .bottom)
         settings.update { $0.bookmarksPosition = .top }
 
         // A window opened while the panel shows has no earlier position, so it returns to the top.
