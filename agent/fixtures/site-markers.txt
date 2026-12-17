@@ -7,6 +7,11 @@ jt4000
 sema-lang
 sema.run
 splash.computer
+vg.no
+vgc.no
+schibsted
+_teaser_dpqi1_
+_bundle_6wie6_
 acidtests.org
 acid1
 acid2
