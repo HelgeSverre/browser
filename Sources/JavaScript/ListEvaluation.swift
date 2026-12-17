@@ -35,7 +35,7 @@ extension JSInterpreter {
         }
 
         enum Slot {
-            case element, elements, properties
+            case element, elements
             case property(JSPropertyNode, JSPropertyKey)
             case argument, arguments
         }
@@ -137,7 +137,6 @@ extension JSInterpreter {
             guard frame.index < properties.count else { return nil }
             let property = properties[frame.index]
             frame.index += 1
-            if property.kind == .spread { return (property.value, .properties) }
             let key: JSPropertyKey
             switch property.key {
             case .fixed(let name): key = .string(name)
@@ -160,15 +159,13 @@ extension JSInterpreter {
             for item in try iterate(value) {
                 array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(item)))
             }
-        case (.object(let object, _), .properties):
-            try copyDataProperties(from: value, to: object)
         case (.object(let object, _), .property(let property, let key)):
-            define(property, on: object, key: key, value: value)
+            try define(property, on: object, key: key, value: value)
         default: preconditionFailure("invalid slot for list")
         }
     }
 
-    private func define(_ property: JSPropertyNode, on object: JSObject, key: JSPropertyKey, value: JSValue) {
+    func define(_ property: JSPropertyNode, on object: JSObject, key: JSPropertyKey, value: JSValue) throws {
         if case .function(let node) = property.value, node.isMethod, case .object(let function) = value {
             function.homeObject = object
         }
@@ -194,7 +191,7 @@ extension JSInterpreter {
             case .null: object.prototype = nil
             default: break
             }
-        case .spread: preconditionFailure("spread properties have no key")
+        case .spread: try copyDataProperties(from: value, to: object)
         case .getter, .setter:
             guard case .object(let function) = value else { return }
             var getter: JSObject?

@@ -60,6 +60,43 @@ describe("async functions", () => {
         });
     });
 
+    test("object literals convert awaited keys before values and install properties in order", () => {
+        const trace = [];
+        const key = { toString() { trace.push("key"); return "count"; } };
+        const base = { offset: 2 };
+        async function make() {
+            return {
+                __proto__: base,
+                get total() { return super.offset + this.count; },
+                [await key]: await (trace.push("value"), 3),
+                ...await { get extra() { trace.push("spread"); return 4; } },
+                [await "sum"]() { return this.total + this.extra; }
+            };
+        }
+        return make().then(object => {
+            expect(trace).toEqual(["key", "value", "spread"]);
+            expect(Object.keys(object)).toEqual(["total", "count", "extra", "sum"]);
+            expect(object.sum.name).toBe("sum");
+            expect(object.sum()).toBe(9);
+        });
+    });
+
+    test("a failed object key or rejected value skips subsequent initializers", () => {
+        const trace = [];
+        const badKey = { toString() { throw "bad key"; } };
+        function reject() { trace.push("value"); return Promise.reject("bad value"); }
+        async function make(key) {
+            return {
+                [await key]: await reject(),
+                later: trace.push("later")
+            };
+        }
+        return Promise.all([make(badKey).catch(e => e), make("x").catch(e => e)]).then(reasons => {
+            expect(reasons).toEqual(["bad key", "bad value"]);
+            expect(trace).toEqual(["value"]);
+        });
+    });
+
     test("awaited declarations bind patterns in order in the enclosing scopes", () => {
         async function read(source) {
             var total = 1;

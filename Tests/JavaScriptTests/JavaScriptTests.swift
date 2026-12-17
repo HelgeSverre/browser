@@ -955,6 +955,7 @@ struct JavaScriptTests {
             "local.call(local, await never)",
             "local?.call(local, await never)",
             "[local, await never]",
+            "({ local, [await never]: 1 })",
             "`${local}${await never}`",
             "local[await never]",
             "local?.[await never]",
@@ -1019,7 +1020,10 @@ struct JavaScriptTests {
                         }
                     }
                 }
-                try { return { label: 'returned' } } finally { log.push((await gates.shift()).label) }
+                try { return { label: 'returned' } } finally {
+                    const pair = { first: { label: 'last' }, second: await gates.shift() };
+                    log.push(pair.first.label + pair.second.label);
+                }
             })().then(value => log.push(value.label));
             """
         )
@@ -1030,7 +1034,7 @@ struct JavaScriptTests {
         }
         #expect(
             try context.evaluate("log.join('|')").description
-                == "local,first,held gate 0|0 gate 1|local,second,held gate 2|0 gate 3| gate 4|returned"
+                == "local,first,held gate 0|0 gate 1|local,second,held gate 2|0 gate 3|last gate 4|returned"
         )
     }
 
