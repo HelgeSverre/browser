@@ -12,17 +12,17 @@ struct DeveloperPanelLayout: Equatable {
     typealias Dock = Settings.DeveloperPanelDock
 
     static let defaultHeight: CGFloat = 400
-    static let defaultWidth: CGFloat = 480
+    private static let defaultWidth: CGFloat = 480
     /// The least the panel may be set to.
     static let minimumHeight: CGFloat = 140
-    static let minimumWidth: CGFloat = 320
+    private static let minimumWidth: CGFloat = 320
     /// What the page keeps while the panel is dragged larger.
     static let minimumPage = CGSize(width: 240, height: 120)
 
     var page: CGRect
     var panel: CGRect?
 
-    static func defaultSize(_ dock: Dock) -> CGFloat { dock == .bottom ? defaultHeight : defaultWidth }
+    private static func defaultSize(_ dock: Dock) -> CGFloat { dock == .bottom ? defaultHeight : defaultWidth }
     static func minimumSize(_ dock: Dock) -> CGFloat { dock == .bottom ? minimumHeight : minimumWidth }
 
     /// The panel's height or width for the one the profile stores: its default for a value that is

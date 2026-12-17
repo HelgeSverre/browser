@@ -476,19 +476,7 @@ struct ControlTests {
         #expect(list.scrollOffset == 20)
 
         // A row cut off at the edge is highlighted and pressed where it shows, and does not move.
-        let moved = try #require(
-            NSEvent.mouseEvent(
-                with: .mouseMoved,
-                location: NSPoint(x: 20, y: 3),
-                modifierFlags: [],
-                timestamp: 0,
-                windowNumber: 0,
-                context: nil,
-                eventNumber: 0,
-                clickCount: 0,
-                pressure: 0
-            )
-        )
+        let moved = try mouse(.mouseMoved, at: NSPoint(x: 20, y: 3))
         list.mouseMoved(with: moved)
         #expect(list.highlightedID == AnyHashable(11))
         #expect(list.scrollOffset == 20)

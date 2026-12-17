@@ -73,7 +73,7 @@ enum NetworkDetail {
     }
 
     /// A media type without its parameters, in lower case.
-    static func essence(of mediaType: String?) -> String? {
+    private static func essence(of mediaType: String?) -> String? {
         mediaType?.split(separator: ";").first.map {
             $0.trimmingCharacters(in: .whitespaces).lowercased()
         }
@@ -85,7 +85,7 @@ enum NetworkDetail {
     }
 
     /// Whether a body of this type is text. A body of no stated type is text when it reads as text.
-    static func isText(_ mediaType: String?, _ data: Data) -> Bool {
+    private static func isText(_ mediaType: String?, _ data: Data) -> Bool {
         guard let type = essence(of: mediaType), !type.isEmpty else {
             return !data.contains(0) && String(data: data, encoding: .utf8) != nil
         }

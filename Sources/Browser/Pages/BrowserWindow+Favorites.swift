@@ -32,7 +32,7 @@ extension BrowserWindow {
         return profile.favorites.value.pinned.first { $0.url == url }
     }
 
-    var canPinPage: Bool { pinnableURL != nil && pinnedFavorite == nil }
+    private var canPinPage: Bool { pinnableURL != nil && pinnedFavorite == nil }
 
     /// Add the selected tab's page after the other favorites, under the page's title.
     @objc func pinToFavorites(_ sender: Any?) {

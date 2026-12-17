@@ -55,7 +55,7 @@ extension Frame {
 }
 
 extension NSEvent {
-    var webModifiers: DOMEventModifiers {
+    private var webModifiers: DOMEventModifiers {
         var result = DOMEventModifiers()
         result.metaKey = modifierFlags.contains(.command)
         result.ctrlKey = modifierFlags.contains(.control)

@@ -1,44 +1,20 @@
 import AppKit
-import Networking
 import Profile
-import Synchronization
 import Testing
 import Workspace
 
 @testable import Browser
 
-/// Notes every request a browser makes and answers none, so the page protocol after it still does.
-final class RequestLog: URLProtocol, @unchecked Sendable {
-    private static let paths = Mutex<Set<String>>([])
-    static var requested: Set<String> { paths.withLock { $0 } }
-    static func clear() { paths.withLock { $0 = [] } }
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        if let path = request.url?.path { paths.withLock { _ = $0.insert(path) } }
-        return false
-    }
-}
-
 /// The saved session, each case a launch that ends as the user ends it and a second launch on the
 /// same profile directory. They share the viewport suite, so every AppKit test runs in one series.
 extension ViewportTests {
-    private func profileDirectory() -> URL {
-        FileManager.default.temporaryDirectory.appending(
-            path: "session-" + UUID().uuidString,
-            directoryHint: .isDirectory
-        )
-    }
-
     /// A browser on the profile in `directory`, or in memory, that has not opened a window yet.
     private func browser(in directory: URL?, scheduler: ManualWriteScheduler? = nil) -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [RequestLog.self, TabPages.self]
         let profile =
             directory.map {
                 UserProfile(location: .directory($0), scheduler: scheduler ?? ManualWriteScheduler())
             } ?? UserProfile()
-        let browser = Browser(session: BrowserSession(configuration: configuration), profile: profile)
+        let browser = makeBrowser(profile: profile, serving: [RequestLog.self, TabPages.self])
         browser.onProfileProblem = { _, _ in }
         return browser
     }
@@ -70,20 +46,6 @@ extension ViewportTests {
             await Task.yield()
         }
         Issue.record("The ended launch still holds its profile.")
-    }
-
-    private func settle(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    private func load(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settle(tab)
     }
 
     private func sessionFile(in directory: URL) -> URL {
@@ -134,7 +96,7 @@ extension ViewportTests {
     // MARK: - Which windows are saved
 
     @Test func aWindowClosedWhileAnotherStaysOpenIsNotRestored() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         var kept: [TabID] = []
         try autoreleasepool {
@@ -157,7 +119,7 @@ extension ViewportTests {
     }
 
     @Test func theLastWindowClosedByItsCloseButtonIsRestored() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         var kept: [TabID] = []
         let scheduler = ManualWriteScheduler()
@@ -182,7 +144,7 @@ extension ViewportTests {
     }
 
     @Test func quittingWithTwoWindowsOpenRestoresBoth() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         var kept: [[TabID]] = []
         autoreleasepool {
@@ -203,7 +165,7 @@ extension ViewportTests {
     }
 
     @Test func aTabMovedBetweenWindowsOrIntoOneOfItsOwnIsSavedWhereItNowIs() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         let first = launch(in: directory)
         defer { quit(first) }
@@ -239,7 +201,7 @@ extension ViewportTests {
     }
 
     @Test func closingTheLastTabLeavesASessionThatOpensOneStartTab() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             let first = launch(in: directory)
@@ -267,7 +229,7 @@ extension ViewportTests {
     // MARK: - What a window keeps
 
     @Test func tabsPinsGroupsSelectionTitlesAndInternalPagesComeBackAsTheyWere() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         var strip = TabStrip()
         var titles: [String] = []
@@ -340,7 +302,7 @@ extension ViewportTests {
     }
 
     @Test func onlyTheSelectedTabLoadsAtRestoreAndAnotherLoadsWhenSelected() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             let first = launch(in: directory)
@@ -397,7 +359,7 @@ extension ViewportTests {
     }
 
     @Test func aTabThatIsLoadingIsSavedWithItsLastCommittedAddressAndTitle() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         let browser = launch(in: directory)
         defer { quit(browser) }
@@ -420,7 +382,7 @@ extension ViewportTests {
     }
 
     @Test func anAddressGivenAtLaunchOpensInANewTabOfTheRestoredWindow() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             // Without a saved session the address loads in the window's only tab.
@@ -459,7 +421,7 @@ extension ViewportTests {
     }
 
     @Test func aSecondInstanceOnTheSameProfileRestoresNothingAndSavesNothing() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         let first = launch(in: directory)
         defer { quit(first) }
@@ -484,7 +446,7 @@ extension ViewportTests {
     // MARK: - Files that were changed or damaged
 
     @Test func aHandEditedSessionWithABrokenStripRestoresRepaired() async throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         var ids: [String] = []
         var group = ""
@@ -550,7 +512,7 @@ extension ViewportTests {
 
     @Test(arguments: ["{ not a session", #"{"version":1,"value":[{"strip":{"tabs":7}}]}"#])
     func aSessionFileThatCannotBeReadOpensOneFreshWindow(contents: String) throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         autoreleasepool {
             let first = launch(in: directory)
@@ -576,7 +538,7 @@ extension ViewportTests {
     }
 
     @Test func aSessionSavedByANewerBuildIsLeftAloneAndOneFreshWindowOpens() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         autoreleasepool {
             let first = launch(in: directory)
@@ -599,7 +561,7 @@ extension ViewportTests {
     // MARK: - Frames
 
     @Test func aWindowComesBackWhereItWasAndASavedFrameOffEveryScreenIsMovedOntoOne() throws {
-        let directory = profileDirectory()
+        let directory = profileDirectory("session")
         defer { try? FileManager.default.removeItem(at: directory) }
         let screens = NSScreen.screens.map(\.visibleFrame)
         let area = screens.first ?? NSRect(x: 0, y: 0, width: 1440, height: 900)

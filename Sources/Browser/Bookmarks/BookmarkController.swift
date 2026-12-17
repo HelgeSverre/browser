@@ -250,11 +250,10 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         // Without an item or a row to open from, the panel opens under the address field.
         let anchor = anchor.flatMap { $0.view.window == nil ? nil : $0 } ?? (window.address.star, nil)
         let isStar = anchor.view === window.address.star
-        let isAboveBar = bar.edge == .bottom && anchor.view.isDescendant(of: bar)
         editor.show(
             relativeTo: anchor.view,
             rect: anchor.rect,
-            edge: isAboveBar ? .above : .below,
+            edge: anchor.view.isDescendant(of: bar) ? bar.popoverEdge : .below,
             alignment: isStar ? .end : .start
         )
     }

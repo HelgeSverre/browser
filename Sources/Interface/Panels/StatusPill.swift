@@ -1,17 +1,5 @@
 import AppKit
 
-extension Elevation {
-    /// The shadow of a pill laid over content, lower and tighter than a popover's.
-    public static func status(_ theme: Theme) -> Shadow {
-        Shadow(
-            color: theme.scheme == .dark ? RGBA(0x000000, alpha: 0.35) : RGBA(0x14161C, alpha: 0.12),
-            offset: 4,
-            blur: 12,
-            ring: theme.palette.outline
-        )
-    }
-}
-
 public struct StatusPillAppearance: Hashable, Sendable {
     public let fill: RGBA
     /// The ink of each run, in order: the quiet prefix, the primary text and the quieter tail.

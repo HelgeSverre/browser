@@ -7,19 +7,19 @@ import Workspace
 /// measures are the design's; y grows downwards from the top of the page.
 enum StartPageLayout {
     /// The widest the column gets, its side padding included.
-    static let maximumColumnWidth: CGFloat = 608
-    static let sidePadding = Space.x24
+    private static let maximumColumnWidth: CGFloat = 608
+    private static let sidePadding = Space.x24
     static let top: CGFloat = 150
     /// Space between the column's parts.
     static let gap: CGFloat = 32
-    static let searchHeight: CGFloat = 48
+    private static let searchHeight: CGFloat = 48
     static let favoriteColumns = 8
-    static let favoriteGap = Space.x8
+    private static let favoriteGap = Space.x8
     static let chipGap = Space.x8
     /// The page never lays out shorter than this; a shorter window scrolls.
     static let minimumHeight: CGFloat = 560
-    static let customizeRight = Space.x20
-    static let customizeBottom = Space.x16
+    private static let customizeRight = Space.x20
+    private static let customizeBottom = Space.x16
     /// The narrowest page that shows the corner grids: below it the top-right grid comes within
     /// `motifClearance` of the search field.
     static let minimumMotifWidth: CGFloat = 1080

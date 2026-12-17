@@ -7,8 +7,8 @@ final class NetworkTimingContent: ThemedView, HeightForWidth {
     static let paddingX = Space.x14
     static let paddingY = Space.x12
     static let gap = Space.x6
-    static let headingBottom = Space.x4
-    static let noteTop = Space.x8
+    private static let headingBottom = Space.x4
+    private static let noteTop = Space.x8
 
     let started = Label(style: .label)
     let total = Label(style: .label)

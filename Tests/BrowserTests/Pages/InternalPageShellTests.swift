@@ -5,29 +5,10 @@ import Testing
 
 /// Internal pages in a window, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func settle(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    private func load(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settle(tab)
-    }
-
-    private func identifier(_ element: NSObject) -> String {
-        (element as? NSAccessibilityProtocol)?.accessibilityIdentifier() ?? ""
-    }
-
     /// The page region of the window, as automation finds it.
     private func pageRegion(of window: BrowserWindow) throws -> NSObject {
         let root = try #require(window.window?.contentView)
-        let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
-        return try #require(regions.first { identifier($0) == "page-container" })
+        return try #require(regions(in: root).first { identifier($0) == "page-container" })
     }
 
     @Test func aNewTabShowsTheStartPageAndThePageRegionListsOnlyWhatIsVisible() async throws {
@@ -174,9 +155,7 @@ extension ViewportTests {
         var rejections = 0
         window.onRejectedInput = { rejections += 1 }
         func type(_ text: String) throws {
-            window.openLocation(nil)
-            let editor = try #require(window.window?.firstResponder as? NSTextView)
-            editor.insertText(text, replacementRange: editor.selectedRange())
+            try typeAddress(text, in: window)
             window.address.onCommit()
         }
 

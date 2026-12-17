@@ -5,10 +5,6 @@ import Testing
 
 @MainActor
 struct CursorTests {
-    private final class KeyWindow: NSWindow {
-        override var isKeyWindow: Bool { true }
-    }
-
     @Test func autoCursorFollowsTheTopmostSelectableText() async throws {
         _ = NSApplication.shared
         let window = KeyWindow(

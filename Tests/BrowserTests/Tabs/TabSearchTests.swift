@@ -34,23 +34,6 @@ struct TabSearchFilterTests {
 
 /// The panel that lists a window's tabs, driven by its button, its command and the keyboard.
 extension ViewportTests {
-    private func key(_ characters: String, code: Int, in window: NSWindow) throws -> NSEvent {
-        try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: [],
-                timestamp: 0,
-                windowNumber: window.windowNumber,
-                context: nil,
-                characters: characters,
-                charactersIgnoringModifiers: characters,
-                isARepeat: false,
-                keyCode: UInt16(code)
-            )
-        )
-    }
-
     private func loaded(_ path: String, in tab: BrowserTab) async {
         tab.addressText = "https://example.test\(path)"
         tab.go()
@@ -95,7 +78,7 @@ extension ViewportTests {
         #expect(surface.maxX == anchor.maxX && surface.maxY <= anchor.minY)
         #expect(surface.width == TabSearch.width)
         // The field has the keyboard.
-        #expect(((panel.window.firstResponder as? NSText)?.delegate as? NSView) === search.field.editor)
+        #expect(editedField(in: panel.window) === search.field.editor)
 
         // Every tab is listed in strip order with its host and its group; the selected one is highlighted.
         #expect(search.list.rows.map(\.title) == ["First", "Ready", "New Tab"])
@@ -106,7 +89,7 @@ extension ViewportTests {
         // The arrows move through the rows and round the ends, and select nothing by themselves.
         func arrow(_ code: Int) throws {
             let character = code == kVK_UpArrow ? "\u{F700}" : "\u{F701}"
-            panel.window.sendEvent(try key(character, code: code, in: panel.window))
+            panel.window.sendEvent(try keyEvent(character, code: code, in: panel.window))
         }
         try arrow(kVK_UpArrow)
         #expect(search.list.highlightedID == AnyHashable(tabs[1].id))
@@ -121,7 +104,7 @@ extension ViewportTests {
         // Typing narrows the list to the titles and addresses that hold the text.
         func type(_ text: String) throws {
             for character in text {
-                panel.window.sendEvent(try key(String(character), code: kVK_ANSI_X, in: panel.window))
+                panel.window.sendEvent(try keyEvent(String(character), code: kVK_ANSI_X, in: panel.window))
             }
         }
         let tall = surface.height
@@ -141,7 +124,7 @@ extension ViewportTests {
         #expect(window.strip.selected == tabs[2].id)
 
         // Return shows the highlighted tab and closes the panel.
-        panel.window.sendEvent(try key("\r", code: kVK_Return, in: panel.window))
+        panel.window.sendEvent(try keyEvent("\r", code: kVK_Return, in: panel.window))
         #expect(!panel.isShown)
         #expect(window.strip.selected == tabs[1].id)
         #expect(!window.content(of: tabs[1]).isHidden && window.content(of: tabs[2]).isHidden)
@@ -153,7 +136,7 @@ extension ViewportTests {
         try type("zzz")
         #expect(search.list.rows.map(\.title) == ["No tabs match"])
         #expect(search.list.rows.map(\.isEnabled) == [false] && search.list.highlightedID == nil)
-        panel.window.sendEvent(try key("\r", code: kVK_Return, in: panel.window))
+        panel.window.sendEvent(try keyEvent("\r", code: kVK_Return, in: panel.window))
         #expect(panel.isShown && window.strip.selected == tabs[1].id)
         // The command closes an open panel.
         window.searchTabs(nil)
@@ -165,9 +148,6 @@ extension ViewportTests {
         defer { for tab in browser.tabs { tab.close() } }
         let (window, tabs) = try await windowToSearch(in: browser)
         let host = try #require(window.window)
-        func editedField(in window: NSWindow?) -> NSView? {
-            (window?.firstResponder as? NSText)?.delegate as? NSView
-        }
         let field = try #require(editedField(in: host))
         #expect(field === window.address.keyView)
 
@@ -176,9 +156,9 @@ extension ViewportTests {
         let panel = window.tabSearch.panel
         #expect(panel.isShown)
         #expect(editedField(in: panel.window) === window.tabSearch.field.editor)
-        panel.window.sendEvent(try key("f", code: kVK_ANSI_F, in: panel.window))
+        panel.window.sendEvent(try keyEvent("f", code: kVK_ANSI_F, in: panel.window))
         #expect(window.tabSearch.list.rows.map(\.title) == ["First"])
-        panel.window.sendEvent(try key("\u{1B}", code: kVK_Escape, in: panel.window))
+        panel.window.sendEvent(try escapeKeyDown(in: panel.window))
         #expect(!panel.isShown)
         #expect(window.strip.selected == tabs[2].id)
         #expect(editedField(in: host) === field)

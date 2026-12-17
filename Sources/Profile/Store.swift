@@ -16,17 +16,6 @@ public enum StoreFailure: Sendable, Equatable {
     case locked
 }
 
-/// Keeps an observer registered. The handler stops when this is cancelled or released.
-@MainActor public final class Observation {
-    private(set) var isCancelled = false
-
-    init() {}
-
-    public func cancel() {
-        isCancelled = true
-    }
-}
-
 /// One value of the profile, kept in memory and, for a profile on disk, saved to its own file.
 ///
 /// Changes are written through the profile's ``WriteScheduler``: each change replaces the pending write, so
@@ -138,10 +127,3 @@ public enum StoreFailure: Sendable, Equatable {
         }
     }
 }
-
-/// Lets a profile flush stores of any value type.
-@MainActor protocol FlushableStore: AnyObject {
-    func flush()
-}
-
-extension Store: FlushableStore {}

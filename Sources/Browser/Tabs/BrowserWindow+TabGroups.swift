@@ -17,7 +17,7 @@ extension BrowserWindow {
         )
     ]
 
-    static let newGroupName = "New Group"
+    private static let newGroupName = "New Group"
 
     func configureTabGroups() {
         tabStrip.onToggleGroup = { [weak self] id in self?.toggleGroup(id) }
@@ -73,7 +73,7 @@ extension BrowserWindow {
     }
 
     /// Takes a tab out of its group and puts it right after the group.
-    func removeTabFromGroup(_ id: TabID) {
+    private func removeTabFromGroup(_ id: TabID) {
         guard let group = strip.tabs.first(where: { $0.id == id })?.group,
             let last = strip.tabs.lastIndex(where: { $0.group == group })
         else { return }
@@ -101,7 +101,7 @@ extension BrowserWindow {
 
     /// Closes every tab of a group. The selected tab goes last, so no other tab of the group is
     /// shown on the way.
-    func closeGroup(_ id: GroupID) {
+    private func closeGroup(_ id: GroupID) {
         let members = strip.tabs.filter { $0.group == id }.map(\.id)
         for member in members.filter({ $0 != strip.selected }) + members.filter({ $0 == strip.selected }) {
             if let tab = tabs[member] { close(tab) }

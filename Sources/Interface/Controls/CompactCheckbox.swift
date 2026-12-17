@@ -25,9 +25,7 @@ public enum CompactCheckboxStyle {
         }
         let glow = interaction.contains(.focused) ? palette.glow : nil
         let active = !interaction.isDisjoint(with: [.hovered, .pressed])
-        let shift =
-            interaction.contains(.pressed)
-            ? ButtonStyle.pressShift : interaction.contains(.hovered) ? ButtonStyle.hoverShift : 0
+        let shift = ButtonStyle.shift(interaction)
         if state.isOn {
             return MarkAppearance(
                 fill: palette.accent.mixed(with: palette.text, amount: shift),

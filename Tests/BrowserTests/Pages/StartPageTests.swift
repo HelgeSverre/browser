@@ -1,6 +1,5 @@
 import AppKit
 import Interface
-import Networking
 import Profile
 import Testing
 import Workspace
@@ -217,27 +216,6 @@ struct StartPageLayoutTests {
 
 /// The start page in a window, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func settleTab(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    private func open(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settleTab(tab)
-    }
-
-    private func makeBrowser(profile: UserProfile) -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TabPages.self]
-        return Browser(session: BrowserSession(configuration: configuration), profile: profile)
-    }
-
     /// The start page a tab shows, laid out.
     private func startPage(of tab: BrowserTab) throws -> StartPage {
         let window = try #require(tab.host as? BrowserWindow)
@@ -245,8 +223,6 @@ extension ViewportTests {
         page.layoutSubtreeIfNeeded()
         return page
     }
-
-    private func identifiers(_ elements: [NSObject]) -> [String] { elements.map { seen($0).identifier } }
 
     private func part(_ identifier: String, of page: StartPage) throws -> NSObject {
         try #require(children(of: page).first { seen($0).identifier == identifier }, "no \(identifier)")
@@ -300,10 +276,7 @@ extension ViewportTests {
     }
 
     @Test func pinningThePageAddsATileThatEveryStartPageAndARelaunchShow() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(
-            path: "favorites-" + UUID().uuidString,
-            directoryHint: .isDirectory
-        )
+        let directory = profileDirectory("favorites")
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
             let first = makeBrowser(profile: UserProfile(location: .directory(directory)))
@@ -314,7 +287,7 @@ extension ViewportTests {
             let unpin = #selector(BrowserWindow.unpinFromFavorites(_:))
             // The pages the shell draws are not pinned.
             #expect(!MenuCommands.isEnabled(pin, in: window) && !MenuCommands.isEnabled(unpin, in: window))
-            await open("/start", in: tab)
+            await load("/start", in: tab)
             #expect(MenuCommands.isEnabled(pin, in: window) && !MenuCommands.isEnabled(unpin, in: window))
             window.pinToFavorites(nil)
             #expect(first.profile.favorites.value.pinned.map(\.title) == ["First"])
@@ -366,7 +339,7 @@ extension ViewportTests {
         #expect(page.tiles.map(\.hue) == [BookmarkLook.hue(for: address), .purple])
 
         press(try #require(children(of: row).first))
-        await settleTab(tab)
+        await settle(tab)
         #expect(tab.current == address)
         #expect(tab.title == "First")
         #expect(window.selectedTab === tab && first.current == InternalPage.start.url)
@@ -518,7 +491,7 @@ extension ViewportTests {
         // Favorites and group chips take their places in the order they are read; the empty state
         // goes with its button.
         let second = window.openTab(beside: start)
-        await open("/start", in: second)
+        await load("/start", in: second)
         window.pinToFavorites(nil)
         let third = window.openTab(beside: second, selected: false)
         try #require(window.groupTabs([second.id, third.id], name: "Reading", color: .green) != nil)

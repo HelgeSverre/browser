@@ -36,21 +36,7 @@ extension ViewportTests {
         #expect(viewport.bounds.height == original.height - bar.frame.height)
         #expect(bar.field.editor.currentEditor() === host.firstResponder)
         func press(_ key: String, _ code: Int, modifiers: NSEvent.ModifierFlags = []) async throws {
-            let event = try #require(
-                NSEvent.keyEvent(
-                    with: .keyDown,
-                    location: .zero,
-                    modifierFlags: modifiers,
-                    timestamp: 0,
-                    windowNumber: host.windowNumber,
-                    context: nil,
-                    characters: key,
-                    charactersIgnoringModifiers: key,
-                    isARepeat: false,
-                    keyCode: UInt16(code)
-                )
-            )
-            host.sendEvent(event)
+            host.sendEvent(try keyEvent(key, code: code, modifiers: modifiers, in: host))
             await viewport.drawing?.value
             bar.layoutSubtreeIfNeeded()
         }

@@ -1,5 +1,4 @@
 import AppKit
-import Networking
 import Testing
 import Workspace
 
@@ -8,20 +7,6 @@ import Workspace
 /// Tabs dragged between windows and out of them, driven as the pointer drives them. Each test says
 /// where its windows and its screen are, so the host's screens play no part.
 extension ViewportTests {
-    private func settle(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    private func load(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settle(tab)
-    }
-
     /// Two windows side by side with a gap between them, the first with `counts.0` tabs and the
     /// second with `counts.1`, on one screen that holds both. The first tab of each is selected.
     private func twoWindows(
@@ -57,7 +42,7 @@ extension ViewportTests {
         let there = try #require(browser.tabTransfer.frame(target))
         let held = target.tabStrip.convert(point, to: nil)
         let inSource = CGPoint(x: held.x + there.minX - here.minX, y: held.y + there.minY - here.minY)
-        return try press(type, in: source.tabStrip, at: source.tabStrip.convert(inSource, from: nil))
+        return try mouseEvent(type, in: source.tabStrip, at: source.tabStrip.convert(inSource, from: nil))
     }
 
     /// Presses the middle of a tab, starts a drag with a short move along the strip and then hands
@@ -73,18 +58,15 @@ extension ViewportTests {
         let frame = try #require(strip.frame(of: tab.id))
         let start = CGPoint(x: frame.midX, y: frame.midY)
         strip.nextPointerEvent = handing(
-            [try press(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y))] + later,
+            [try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y))] + later,
             observe: observe
         )
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: start))
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: start))
         #expect(!strip.isDragging)
     }
 
     @Test func aTabDroppedOnAnotherWindowsStripMovesThereWithItsPageAndLoadsNothingAgain() async throws {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [RequestLog.self, TabPages.self]
-        let browser = Browser(session: BrowserSession(configuration: configuration))
+        let browser = makeBrowser(serving: [RequestLog.self, TabPages.self])
         defer { for tab in browser.tabs { tab.close() } }
         let (source, target, tabs, others) = try twoWindows((2, 2), in: browser)
         let tab = tabs[0]
@@ -160,8 +142,8 @@ extension ViewportTests {
             tab,
             in: source,
             then: [
-                try press(.leftMouseDragged, in: strip, at: below),
-                try press(.leftMouseUp, in: strip, at: below),
+                try mouseEvent(.leftMouseDragged, in: strip, at: below),
+                try mouseEvent(.leftMouseUp, in: strip, at: below),
             ]
         ) { handed in
             guard handed == 2 else { return }
@@ -205,7 +187,7 @@ extension ViewportTests {
             in: source,
             then: [
                 try event(.leftMouseDragged, from: source, over: target, at: over, in: browser),
-                try press(.leftMouseUp, in: source.tabStrip, at: back),
+                try mouseEvent(.leftMouseUp, in: source.tabStrip, at: back),
             ]
         )
         #expect(source.strip.tabs.map(\.id) == [tabs[1].id, tabs[0].id])
@@ -324,8 +306,8 @@ extension ViewportTests {
             tab,
             in: source,
             then: [
-                try press(.leftMouseDragged, in: strip, at: below),
-                try press(.leftMouseUp, in: strip, at: below),
+                try mouseEvent(.leftMouseDragged, in: strip, at: below),
+                try mouseEvent(.leftMouseUp, in: strip, at: below),
             ]
         ) { handed in
             guard handed == 2 else { return }

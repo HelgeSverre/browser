@@ -18,13 +18,7 @@ struct PanelTests {
     }
 
     private func host(_ scheme: Scheme = .light, accent: Hue = .blue) -> Host {
-        let window = NSWindow(
-            contentRect: NSRect(x: 200, y: 300, width: 400, height: 300),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: true
-        )
-        window.isReleasedWhenClosed = false
+        let window = testWindow()
         // The window keeps the other scheme, so the root's own appearance is what a panel must copy.
         window.appearance = (scheme == .dark ? Scheme.light : .dark).appearance
         let root = ThemeRoot(accent: accent, frame: NSRect(x: 0, y: 0, width: 400, height: 300))
@@ -37,23 +31,6 @@ struct PanelTests {
         root.addSubview(address)
         root.addSubview(anchor)
         return Host(window: window, root: root, address: address, anchor: anchor)
-    }
-
-    private func key(_ characters: String, code: UInt16, in window: NSWindow) throws -> NSEvent {
-        try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: [],
-                timestamp: 0,
-                windowNumber: window.windowNumber,
-                context: nil,
-                characters: characters,
-                charactersIgnoringModifiers: characters,
-                isARepeat: false,
-                keyCode: code
-            )
-        )
     }
 
     /// The field being edited in a window, when its first responder is a field editor.

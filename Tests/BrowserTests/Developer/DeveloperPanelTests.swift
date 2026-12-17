@@ -115,12 +115,6 @@ final class FakeConsole: Sendable {
     }
 }
 
-/// Lets the main actor run what is waiting for it until `condition` holds. It never sleeps.
-@MainActor
-func eventually(_ condition: () -> Bool) async {
-    for _ in 0..<5000 where !condition() { await Task.yield() }
-}
-
 @Suite("Developer panel layout")
 struct DeveloperPanelLayoutTests {
     typealias Layout = DeveloperPanelLayout
@@ -587,10 +581,6 @@ extension ViewportTests {
         try #require(window.developer.chrome)
     }
 
-    private func walk(_ element: NSObject) -> [NSObject] {
-        children(of: element).flatMap { [$0] + walk($0) }
-    }
-
     @Test(
         arguments: [Settings.BookmarksPosition.top, .side, .bottom, .hidden],
         [Settings.DeveloperPanelDock.bottom, .side]
@@ -644,8 +634,7 @@ extension ViewportTests {
         #expect(window.developer.shownSize == size)
         // Assistive technology meets the panel right after the page.
         let root = try #require(window.window?.contentView)
-        let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
-            .map { seen($0).identifier }
+        let regions = identifiers(regions(in: root))
         let page = try #require(regions.firstIndex(of: "page-container"))
         #expect(regions[page...].prefix(2) == ["page-container", "developer-panel"])
 
@@ -829,20 +818,7 @@ extension ViewportTests {
         #expect(window.developer.errors == 1)
 
         // ⌘K clears while the keyboard is in the panel, and only then.
-        let key = try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: .command,
-                timestamp: 0,
-                windowNumber: window.window?.windowNumber ?? 0,
-                context: nil,
-                characters: "k",
-                charactersIgnoringModifiers: "k",
-                isARepeat: false,
-                keyCode: UInt16(kVK_ANSI_K)
-            )
-        )
+        let key = try keyEvent("k", code: kVK_ANSI_K, modifiers: .command, in: window.window)
         #expect(window.window?.makeFirstResponder(nil) == true)
         #expect(!panel.performKeyEquivalent(with: key))
         #expect(console.cleared == 0)
@@ -1067,7 +1043,7 @@ extension ViewportTests {
         )
         #expect(rows.allSatisfy { children(of: $0).isEmpty })
         // Everything in the panel has a role, a label and an identifier of its own.
-        let all = [panel as NSObject] + walk(panel)
+        let all = [panel as NSObject] + descendants(of: panel)
         for element in all.map(seen) {
             #expect(element.role != nil && element.role != .unknown, "\(element)")
             #expect(!element.label.isEmpty && !element.identifier.isEmpty, "\(element)")

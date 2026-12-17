@@ -46,12 +46,12 @@ final class BookmarkFolderMenu {
     }
 
     static let width: CGFloat = 248
-    static let openAllRow = "open-all"
+    private static let openAllRow = "open-all"
     private static let emptyRow = "empty"
     /// Space between the bar and a list under it, and between a list and the one opened from it.
     static let gap = Space.x2
     /// A list over a bar at the bottom keeps the kit's larger distance.
-    static let gapAbove = Space.x6
+    private static let gapAbove = Space.x6
 
     var onOpen: (URL, _ inNewTab: Bool) -> Void = { _, _ in }
     /// Called after the first list opens, changes or closes.

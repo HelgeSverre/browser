@@ -79,12 +79,6 @@ enum BookmarkImport {
             }
         }
 
-        /// Splits on scalars because a CR LF pair is a single `Character`.
-        private func title(of node: Node) -> String {
-            node.textContent.unicodeScalars
-                .split { " \t\n\r\u{c}".unicodeScalars.contains($0) }
-                .map(String.init)
-                .joined(separator: " ")
-        }
+        private func title(of node: Node) -> String { node.textContent.asciiWhitespaceCollapsed }
     }
 }

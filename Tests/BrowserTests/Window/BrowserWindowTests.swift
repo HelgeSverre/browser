@@ -38,8 +38,8 @@ extension ViewportTests {
         strip.layoutSubtreeIfNeeded()
         let center = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
         #expect(strip.hitTest(button.convert(center, to: strip.superview)) === button)
-        button.mouseDown(with: try press(.leftMouseDown, in: button, at: center))
-        button.mouseUp(with: try press(.leftMouseUp, in: button, at: center))
+        button.mouseDown(with: try mouseEvent(.leftMouseDown, in: button, at: center))
+        button.mouseUp(with: try mouseEvent(.leftMouseUp, in: button, at: center))
         try await wait(for: .silent)
         #expect(window.selectedTab === front)
         #expect(item.accessibilityChildren()?.isEmpty == true)
@@ -89,20 +89,6 @@ extension ViewportTests {
         }
         #expect(row.leading == .image(image))
         suggestions.close()
-    }
-
-    private func settle(_ tab: BrowserTab) async {
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.loading?.value
-        await tab.viewport.pageTasks?.value
-        await tab.viewport.drawing?.value
-    }
-
-    private func load(_ path: String, in tab: BrowserTab) async {
-        tab.addressText = "https://example.test\(path)"
-        tab.go()
-        await settle(tab)
     }
 
     /// A window whose selected tab has a focused button on its page.
@@ -196,20 +182,7 @@ extension ViewportTests {
         #expect(first.viewport.focusedTargetID == control)
         #expect(first.title == "Control")
         for type in [NSEvent.EventType.keyDown, .keyUp] {
-            let event = try #require(
-                NSEvent.keyEvent(
-                    with: type,
-                    location: .zero,
-                    modifierFlags: [],
-                    timestamp: 0,
-                    windowNumber: window.window?.windowNumber ?? 0,
-                    context: nil,
-                    characters: " ",
-                    charactersIgnoringModifiers: " ",
-                    isARepeat: false,
-                    keyCode: UInt16(kVK_Space)
-                )
-            )
+            let event = try keyEvent(" ", code: kVK_Space, type: type, in: window.window)
             if type == .keyDown {
                 first.viewport.keyDown(with: event)
             } else {
@@ -467,38 +440,7 @@ extension ViewportTests {
     }
 }
 
-/// What automation sees of one element.
-struct Seen: Equatable, CustomStringConvertible {
-    var identifier: String
-    var role: NSAccessibility.Role?
-    var label: String
-
-    var description: String { "\(identifier) \(role?.rawValue ?? "-") \"\(label)\"" }
-}
-
 extension ViewportTests {
-    /// The elements assistive technology meets directly below `element`, in its order. The system
-    /// serves the children an element lists as they are: a view listed there is met even when it is
-    /// not an accessibility element, as a part without a role or a name.
-    func children(of element: NSObject) -> [NSObject] {
-        let all = (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []
-        return all.compactMap { $0 as? NSObject }
-    }
-
-    /// Every element below `element`, depth first, as automation walks the tree.
-    func descendants(of element: NSObject) -> [NSObject] {
-        children(of: element).flatMap { [$0] + descendants(of: $0) }
-    }
-
-    func seen(_ element: NSObject) -> Seen {
-        let item = element as? NSAccessibilityProtocol
-        return Seen(
-            identifier: item?.accessibilityIdentifier() ?? "",
-            role: item?.accessibilityRole(),
-            label: item?.accessibilityLabel() ?? ""
-        )
-    }
-
     @Test func theAccessibilityTreeNamesEveryShellControlInReadingOrder() async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
@@ -511,7 +453,7 @@ extension ViewportTests {
         second.addressText = "draft"
 
         let root = try #require(window.window?.contentView)
-        let regions = NSAccessibility.unignoredChildren(from: [root]).compactMap { $0 as? NSObject }
+        let regions = regions(in: root)
         #expect(
             regions.map { seen($0).identifier } == [
                 "tab-strip", "toolbar", "bookmarks-bar", "page-container",
@@ -571,8 +513,7 @@ extension ViewportTests {
         // right click on that tab offers.
         defer { KitMenu.dismiss() }
         #expect(tabItems[1].accessibilityPerformShowMenu())
-        for _ in 0..<10 where KitMenu.shown == nil { await Task.yield() }
-        let menu = try #require(KitMenu.shown)
+        let menu = try await openedMenu()
         #expect(menu.automationIdentifier == "tab-menu")
         let titles = menu.elements.compactMap { element -> String? in
             guard case .item(let item) = element else { return nil }
@@ -589,27 +530,6 @@ extension ViewportTests {
 }
 
 extension ViewportTests {
-    func press(
-        _ type: NSEvent.EventType,
-        in view: NSView,
-        at point: CGPoint,
-        modifiers: NSEvent.ModifierFlags = []
-    ) throws -> NSEvent {
-        try #require(
-            NSEvent.mouseEvent(
-                with: type,
-                location: view.convert(point, to: nil),
-                modifierFlags: modifiers,
-                timestamp: 0,
-                windowNumber: view.window?.windowNumber ?? 0,
-                context: nil,
-                eventNumber: 1,
-                clickCount: 1,
-                pressure: 1
-            )
-        )
-    }
-
     @Test func aPressSelectsATabAndAPressOnItsCloseMarkClosesItOnRelease() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
@@ -626,16 +546,18 @@ extension ViewportTests {
         // handed to it here.
         var pending: [NSEvent] = []
         strip.nextPointerEvent = { pending.isEmpty ? nil : pending.removeFirst() }
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: CGPoint(x: frame.midX, y: frame.midY)))
+        strip.mouseDown(
+            with: try mouseEvent(.leftMouseDown, in: strip, at: CGPoint(x: frame.midX, y: frame.midY))
+        )
         #expect(window.strip.selected == first.id)
 
         // The close mark sits at the trailing end of the selected tab.
         let mark = CGPoint(x: frame.maxX - 15, y: frame.midY)
         pending = [
-            try press(.leftMouseDragged, in: strip, at: mark),
-            try press(.leftMouseUp, in: strip, at: mark),
+            try mouseEvent(.leftMouseDragged, in: strip, at: mark),
+            try mouseEvent(.leftMouseUp, in: strip, at: mark),
         ]
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: mark))
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: mark))
         #expect(pending.isEmpty)
         #expect(browser.tabs == [second])
         #expect(strip.tabIDs == [second.id])
@@ -644,8 +566,8 @@ extension ViewportTests {
         let other = try #require(strip.frame(of: second.id))
         let away = CGPoint(x: other.midX, y: other.midY)
         let remaining = CGPoint(x: other.maxX - 15, y: other.midY)
-        pending = [try press(.leftMouseUp, in: strip, at: away)]
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: remaining))
+        pending = [try mouseEvent(.leftMouseUp, in: strip, at: away)]
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: remaining))
         #expect(browser.tabs == [second])
     }
 

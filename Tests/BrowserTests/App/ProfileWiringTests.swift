@@ -1,6 +1,5 @@
 import AppKit
 import Interface
-import Networking
 import Profile
 import Testing
 
@@ -58,24 +57,6 @@ struct ProfileLocationTests {
 
 /// The profile in a running browser, in the same series as the other AppKit cases.
 extension ViewportTests {
-    private func temporaryDirectory() -> URL {
-        FileManager.default.temporaryDirectory.appending(
-            path: "profile-" + UUID().uuidString,
-            directoryHint: .isDirectory
-        )
-    }
-
-    private func makeBrowser(profile: UserProfile, appearance: Settings.ColorMode? = nil) -> Browser {
-        _ = NSApplication.shared
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TabPages.self]
-        return Browser(
-            session: BrowserSession(configuration: configuration),
-            profile: profile,
-            appearance: appearance
-        )
-    }
-
     @Test func aBrowserKeepsItsProfileInMemoryUnlessGivenADirectory() {
         _ = NSApplication.shared
         #expect(Browser().profile.location == .memory)
@@ -110,7 +91,7 @@ extension ViewportTests {
 
     @Test(arguments: Ending.allCases)
     func settingsSurviveARelaunchWithTheSameProfileDirectory(after ending: Ending) throws {
-        let directory = temporaryDirectory()
+        let directory = profileDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         autoreleasepool { changeSettings(in: directory, ending: ending) }
 
@@ -130,7 +111,7 @@ extension ViewportTests {
 
     @Test(arguments: [true, false])
     func aProfileThatCannotSaveIsReportedOnceOnTheFirstWindow(lockHeld: Bool) throws {
-        let directory = temporaryDirectory()
+        let directory = profileDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let holder = lockHeld ? UserProfile(location: .directory(directory)) : nil
         if let holder {
@@ -167,7 +148,7 @@ extension ViewportTests {
 
     @Test(arguments: [false, true])
     func aDelayedSaveFailureReachesTheOpenWindowOnce(afterRecovery: Bool) async throws {
-        let directory = temporaryDirectory()
+        let directory = profileDirectory()
         let manager = FileManager.default
         defer { try? manager.removeItem(at: directory) }
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -16,13 +16,13 @@ final class ConsoleToolView: NSView {
     static let emptyTitle = "No messages"
     static let emptyMessage =
         "Output from the page, uncaught errors and engine diagnostics show up here."
-    static let emptyPromptHint = " Type an expression below to run it in the page."
-    static let noConsoleTitle = "No console on this page"
-    static let noConsoleMessage =
+    private static let emptyPromptHint = " Type an expression below to run it in the page."
+    private static let noConsoleTitle = "No console on this page"
+    private static let noConsoleMessage =
         "The start page and settings run no scripts. Open a web page to see its console."
-    static let noConsolePrompt = "Open a web page to run JavaScript"
+    private static let noConsolePrompt = "Open a web page to run JavaScript"
     static let noMatchTitle = "No messages match the filter"
-    static let cannotEvaluate = "Running JavaScript here is not available yet"
+    private static let cannotEvaluate = "Running JavaScript here is not available yet"
 
     let model: ConsoleModel
     let filter = CompactField(.filter, placeholder: "Filter", label: "Filter messages")

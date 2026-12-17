@@ -25,33 +25,6 @@ extension ViewportTests {
         try #require(window.strip.groups.first { $0.id == id })
     }
 
-    private func typed(
-        _ characters: String,
-        code: Int,
-        in window: NSWindow,
-        modifiers: NSEvent.ModifierFlags = []
-    ) throws -> NSEvent {
-        try #require(
-            NSEvent.keyEvent(
-                with: .keyDown,
-                location: .zero,
-                modifierFlags: modifiers,
-                timestamp: 0,
-                windowNumber: window.windowNumber,
-                context: nil,
-                characters: characters,
-                charactersIgnoringModifiers: characters,
-                isARepeat: false,
-                keyCode: UInt16(code)
-            )
-        )
-    }
-
-    /// The field a window is editing, when its first responder is a field editor.
-    private func editedField(in window: NSWindow?) -> NSView? {
-        (window?.firstResponder as? NSText)?.delegate as? NSView
-    }
-
     @Test func tabThroughTheToolbarToReachNewTabGroupAndEscapeBackToTheButton() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
@@ -78,30 +51,30 @@ extension ViewportTests {
         let field = try #require(host.firstResponder as? NSTextView)
         field.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
         try #require(host.firstResponder === bar.reload)
-        host.sendEvent(try typed("\t", code: kVK_Tab, in: host))
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, in: host))
         #expect(editedField(in: host) === bar.address.keyView)
         let editor = try #require(host.firstResponder as? NSTextView)
         editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
         #expect(host.firstResponder === bar.downloads)
-        host.sendEvent(try typed("\t", code: kVK_Tab, in: host))
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, in: host))
         #expect(host.firstResponder === bar.bookmarksPanel)
-        host.sendEvent(try typed("\t", code: kVK_Tab, in: host))
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, in: host))
         try #require(host.firstResponder === bar.more)
-        host.sendEvent(try typed(" ", code: kVK_Space, in: host))
+        host.sendEvent(try keyEvent(" ", code: kVK_Space, in: host))
         let popup = try #require(KitMenu.shown)
         let list = try #require(popup.levels.first?.view)
-        let down = try typed("\u{F701}", code: kVK_DownArrow, in: host)
+        let down = try keyEvent("\u{F701}", code: kVK_DownArrow, in: host)
         for _ in list.elements {
             if list.highlightedItem?.title == "New Tab Group" { break }
             #expect(popup.keyDown(with: down))
         }
         #expect(list.highlightedItem?.title == "New Tab Group")
-        #expect(popup.keyDown(with: try typed("\u{1B}", code: kVK_Escape, in: host)))
+        #expect(popup.keyDown(with: try escapeKeyDown(in: host)))
         #expect(!popup.isShown && host.firstResponder === bar.more)
-        host.sendEvent(try typed("\t", code: kVK_Tab, in: host, modifiers: .shift))
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, modifiers: .shift, in: host))
         #expect(host.firstResponder === bar.bookmarksPanel)
-        host.sendEvent(try typed("\t", code: kVK_Tab, in: host))
-        host.sendEvent(try typed("\t", code: kVK_Tab, in: host))
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, in: host))
+        host.sendEvent(try keyEvent("\t", code: kVK_Tab, in: host))
         #expect(host.firstResponder === page.search)
     }
 
@@ -168,7 +141,7 @@ extension ViewportTests {
         case "Rename…":
             let editor = try #require(window.groupEditor)
             editor.field.text = "Notes"
-            editor.panel.window.sendEvent(try typed("\r", code: kVK_Return, in: editor.panel.window))
+            editor.panel.window.sendEvent(try keyEvent("\r", code: kVK_Return, in: editor.panel.window))
             #expect(try group(reading, in: window).name == "Notes")
         case "Colour": #expect(try group(reading, in: window).color == .green)
         case "Collapse Group":
@@ -286,9 +259,9 @@ extension ViewportTests {
         let frame = try #require(strip.arrangement.groups.first?.chip)
         let point = CGPoint(x: frame.midX, y: frame.midY)
         #expect(strip.hitTest(strip.convert(point, to: strip.superview)) === strip)
-        var pending = [try press(.leftMouseUp, in: strip, at: point)]
+        var pending = [try mouseEvent(.leftMouseUp, in: strip, at: point)]
         strip.nextPointerEvent = { pending.isEmpty ? nil : pending.removeFirst() }
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: point))
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: point))
         #expect(pending.isEmpty)
         #expect(try group(reading, in: window).isCollapsed)
         #expect(window.strip.selected == tabs[2].id)
@@ -303,8 +276,8 @@ extension ViewportTests {
 
         // A release away from the chip changes nothing.
         let away = CGPoint(x: frame.midX, y: frame.maxY + 40)
-        pending = [try press(.leftMouseUp, in: strip, at: away)]
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: point))
+        pending = [try mouseEvent(.leftMouseUp, in: strip, at: away)]
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: point))
         #expect(try group(reading, in: window).isCollapsed)
 
         // Selecting a hidden tab opens its group again, and so does a second press.
@@ -320,8 +293,8 @@ extension ViewportTests {
         // With every tab in the group there is nothing else to show, so the press does nothing.
         window.addTab(tabs[2].id, to: reading)
         let before = window.strip
-        pending = [try press(.leftMouseUp, in: strip, at: point)]
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: point))
+        pending = [try mouseEvent(.leftMouseUp, in: strip, at: point)]
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: point))
         #expect(pending.isEmpty)
         #expect(!window.toggleGroup(reading))
         #expect(window.strip == before)
@@ -419,7 +392,7 @@ extension ViewportTests {
         var pending: [NSEvent] = []
         strip.nextPointerEvent = { pending.isEmpty ? nil : pending.removeFirst() }
         window.select(tabs[2])
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: CGPoint(x: 8, y: first.midY)))
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: CGPoint(x: 8, y: first.midY)))
         #expect(window.strip.selected == tabs[0].id)
         #expect(try !group(reading, in: window).isCollapsed)
 
@@ -439,8 +412,8 @@ extension ViewportTests {
         let folded = try #require(strip.arrangement.groups.first?.chip)
         #expect(folded.minX == 0 && folded.width == chip.intrinsicContentSize.width && chip.frame == folded)
         let point = CGPoint(x: folded.midX, y: folded.midY)
-        pending = [try press(.leftMouseUp, in: strip, at: point)]
-        strip.mouseDown(with: try press(.leftMouseDown, in: strip, at: point))
+        pending = [try mouseEvent(.leftMouseUp, in: strip, at: point)]
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: point))
         #expect(try !group(reading, in: window).isCollapsed)
         #expect(chip.isHidden)
 
@@ -475,11 +448,11 @@ extension ViewportTests {
         (panel.window.firstResponder as? NSText)?.selectAll(nil)
         for (character, code) in [("W", kVK_ANSI_W), ("o", kVK_ANSI_O), ("r", kVK_ANSI_R), ("k", kVK_ANSI_K)]
         {
-            panel.window.sendEvent(try typed(character, code: code, in: panel.window))
+            panel.window.sendEvent(try keyEvent(character, code: code, in: panel.window))
         }
         #expect(editor.field.text == "Work")
         #expect(try group(reading, in: window).name == "Reading")
-        panel.window.sendEvent(try typed("\r", code: kVK_Return, in: panel.window))
+        panel.window.sendEvent(try keyEvent("\r", code: kVK_Return, in: panel.window))
         #expect(try group(reading, in: window).name == "Work")
         #expect(chip.title == "Work")
         #expect(!panel.isShown && window.groupEditor == nil)
@@ -492,9 +465,9 @@ extension ViewportTests {
         editor.swatches.choose(.pink)
         #expect(try group(reading, in: window).color == .pink)
         #expect(chip.hue == .pink && editor.panel.isShown)
-        editor.panel.window.sendEvent(try typed("x", code: kVK_ANSI_X, in: editor.panel.window))
+        editor.panel.window.sendEvent(try keyEvent("x", code: kVK_ANSI_X, in: editor.panel.window))
         #expect(editor.field.text != "Work")
-        editor.panel.window.sendEvent(try typed("\u{1B}", code: kVK_Escape, in: editor.panel.window))
+        editor.panel.window.sendEvent(try escapeKeyDown(in: editor.panel.window))
         #expect(!editor.panel.isShown && window.groupEditor == nil)
         #expect(try group(reading, in: window) == TabGroup(id: reading, name: "Work", color: .pink))
         #expect(editedField(in: host) === field)
@@ -518,7 +491,6 @@ extension ViewportTests {
         let reading = try #require(window.groupTabs([second.id, third.id], name: "Reading", color: .green))
         let strip = window.tabStrip
 
-        func identifiers(_ elements: [NSObject]) -> [String] { elements.map { seen($0).identifier } }
         #expect(identifiers(children(of: strip)) == ["tab-1", "tab-group-1", "new-tab", "tab-search"])
         let element = children(of: strip)[1]
         let item = try #require(element as? NSAccessibilityProtocol)

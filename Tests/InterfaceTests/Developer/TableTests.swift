@@ -225,11 +225,6 @@ struct TableComponentTests {
         return table
     }
 
-    private func children(_ element: NSObject) -> [NSObject] {
-        let all = (element as? NSAccessibilityProtocol)?.accessibilityChildren() ?? []
-        return NSAccessibility.unignoredChildren(from: all).compactMap { $0 as? NSObject }
-    }
-
     private func read(_ element: NSObject) -> [String?] {
         let item = element as? NSAccessibilityProtocol
         return [
@@ -319,7 +314,7 @@ struct TableComponentTests {
         table.selectedID = 2
         #expect(table.accessibilityRole() == .table && table.accessibilityLabel() == "Items")
         #expect(table.accessibilityRowCount() == 2 && table.accessibilityColumnCount() == 4)
-        let parts = children(table)
+        let parts = children(of: table)
         #expect(
             parts.map(read) == [
                 ["items.header", "AXGroup", "Columns", nil], ["row.1", "AXRow", "item 1, 200, 1 kB", nil],
@@ -327,7 +322,7 @@ struct TableComponentTests {
             ]
         )
         #expect(
-            children(parts[0]).map(read) == [
+            children(of: parts[0]).map(read) == [
                 ["items.column.0", "AXStaticText", "Name", "Name"],
                 ["items.column.1", "AXStaticText", "Status", "Status"],
                 ["items.column.2", "AXStaticText", "Size", "Size"],
@@ -336,7 +331,7 @@ struct TableComponentTests {
         )
         // A cell is named by its column and holds its text; the bars are decoration.
         #expect(
-            children(parts[1]).map(read) == [
+            children(of: parts[1]).map(read) == [
                 ["row.1.0", "AXCell", "Name", "item 1 · host"], ["row.1.1", "AXCell", "Status", "200"],
                 ["row.1.2", "AXCell", "Size", "1 kB"],
             ]
@@ -352,7 +347,7 @@ struct TableComponentTests {
         #expect(table.accessibilityHelp() == nil)
         table.emptyTitle = "Nothing matches"
         table.rows = []
-        #expect(table.accessibilityHelp() == "Nothing matches" && children(table).count == 1)
+        #expect(table.accessibilityHelp() == "Nothing matches" && children(of: table).count == 1)
     }
 
     @Test func aValueWrapsByWholeLinesAndEachItemReadsItsKeyAndValue() throws {
@@ -379,18 +374,18 @@ struct TableComponentTests {
         // A narrower list needs more lines.
         #expect(list.height(forWidth: 300) > list.height(forWidth: 400))
         #expect(
-            children(list).map(read) == [
+            children(of: list).map(read) == [
                 ["details.0", "AXGroup", "First", nil], ["details.1", "AXGroup", "Second", nil],
             ]
         )
         #expect(
-            children(children(list)[0]).map(read) == [
+            children(of: children(of: list)[0]).map(read) == [
                 ["details.0.0", "AXStaticText", "short", "value"],
                 ["details.0.1", "AXStaticText", "long", long],
             ]
         )
         list.groups = []
-        #expect(children(list).isEmpty && list.height(forWidth: 400) == 20)
+        #expect(children(of: list).isEmpty && list.height(forWidth: 400) == 20)
     }
 
     @Test func codeLinesAreNumberedWrapUnderThemselvesAndReadAsOneText() throws {
@@ -410,7 +405,7 @@ struct TableComponentTests {
         #expect(code.height(forWidth: 300) == last.maxY + 8)
         #expect(code.accessibilityRole() == .staticText && code.accessibilityLabel() == "Body")
         #expect(code.accessibilityValue() as? String == "{\n  \"a\": 1\n" + long)
-        #expect(children(code).isEmpty)
+        #expect(children(of: code).isEmpty)
         code.lines = [CodeLine("one")]
         #expect(code.height(forWidth: 300) == 16 + 18 && code.frame(ofLine: 1) == nil)
     }
@@ -436,7 +431,7 @@ struct TableComponentTests {
         #expect(bars.frames(ofPhase: 2)?.bar == NSRect(x: 244, y: 52, width: 100, height: 10))
         #expect(bars.accessibilityRole() == .list)
         #expect(
-            children(bars).map(read) == [
+            children(of: bars).map(read) == [
                 ["phases.0", "AXStaticText", "Waiting", "10 ms"],
                 ["phases.1", "AXStaticText", "Connect", "reused"],
                 ["phases.2", "AXStaticText", "Download", "10 ms"],
@@ -525,28 +520,22 @@ struct TableComponentTests {
         for view in [table, bars, box] as [NSView] { root.addSubview(view) }
         let bitmap = try #require(Offscreen.bitmap(of: root))
         let palette = root.theme.palette
-        func expectClose(_ x: CGFloat, _ y: CGFloat, _ expected: RGBA, _ what: String) throws {
-            let measured = try #require(bitmap.rgba(x: Int(x), y: Int(y)))
-            let delta = max(
-                abs(measured.red8 - expected.red8),
-                abs(measured.green8 - expected.green8),
-                abs(measured.blue8 - expected.blue8)
-            )
-            #expect(delta <= 1, "\(what): measured \(measured), expected \(expected)")
+        func expectPixel(_ x: CGFloat, _ y: CGFloat, _ expected: RGBA, _ what: String) throws {
+            expectClose(try #require(bitmap.rgba(x: Int(x), y: Int(y))), expected, what)
         }
         func look(_ id: Int) throws -> TableRowAppearance {
             DataTableStyle.resolve(try #require(table.state(ofRow: id)), root.theme)
         }
         // Four points in from the leading edge of a row, inside its padding.
-        try expectClose(4, 36, palette.page, "plain row")
-        try expectClose(4, 59, try look(2).fill.composited(over: palette.page), "selected row")
-        try expectClose(4, 12, palette.page, "column names")
-        try expectClose(200, 24, palette.rule, "rule under the column names")
+        try expectPixel(4, 36, palette.page, "plain row")
+        try expectPixel(4, 59, try look(2).fill.composited(over: palette.page), "selected row")
+        try expectPixel(4, 12, palette.page, "column names")
+        try expectPixel(200, 24, palette.rule, "rule under the column names")
         // The middle of each solid bar, and of the wait before it.
         for (id, what) in [(1, "accent"), (3, "error"), (4, "warning")] {
             let frames = try #require(table.timelineFrames(ofCell: 3, inRow: id))
-            try expectClose(frames.load.midX, frames.load.midY, try look(id).load, "\(what) bar")
-            try expectClose(
+            try expectPixel(frames.load.midX, frames.load.midY, try look(id).load, "\(what) bar")
+            try expectPixel(
                 frames.wait.midX,
                 frames.wait.midY,
                 try look(id).wait.composited(over: palette.page),
@@ -554,15 +543,15 @@ struct TableComponentTests {
             )
         }
         // The phase rows start 128 points down: the track, the wait on it and the download.
-        try expectClose(144 + 150, 128 + 9, palette.rule, "track")
-        try expectClose(
+        try expectPixel(144 + 150, 128 + 9, palette.rule, "track")
+        try expectPixel(
             144 + 50,
             128 + 9,
             palette.accent.withAlpha(DataTableStyle.waitAlpha).composited(over: palette.rule),
             "wait bar"
         )
-        try expectClose(144 + 150, 128 + 24 + 9, palette.accent, "download bar")
+        try expectPixel(144 + 150, 128 + 24 + 9, palette.accent, "download bar")
         // Inside the corner of the checked box, clear of its mark.
-        try expectClose(8, 176 + 7, palette.accent, "checked box")
+        try expectPixel(8, 176 + 7, palette.accent, "checked box")
     }
 }

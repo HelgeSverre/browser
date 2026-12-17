@@ -15,11 +15,11 @@ final class NetworkToolView: ThemedView {
     /// How wide the list is beside the pane, and the least the pane needs. In a tool too narrow
     /// for both, as in a panel docked at the side, the pane takes the list's place.
     static let listWidth: CGFloat = 280
-    static let minimumDetailWidth: CGFloat = 320
-    static let emptyGap = Space.x6
-    static let emptyActionGap = Space.x14
-    static let emptyWidth: CGFloat = 340
-    static let emptyPadding = Space.x24
+    private static let minimumDetailWidth: CGFloat = 320
+    private static let emptyGap = Space.x6
+    private static let emptyActionGap = Space.x14
+    private static let emptyWidth: CGFloat = 340
+    private static let emptyPadding = Space.x24
 
     static let emptyTitle = "No requests recorded"
     static let emptyMessage =

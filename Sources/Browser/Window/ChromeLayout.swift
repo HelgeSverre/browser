@@ -11,8 +11,8 @@ struct ChromeLayout: Equatable {
     static let bottomBarHeight: CGFloat = 34
     static let panelWidth: CGFloat = 236
     /// The narrowest and widest the bookmarks panel may be set.
-    static let panelWidthRange: ClosedRange<CGFloat> = 180...480
-    static let separatorHeight: CGFloat = 1
+    private static let panelWidthRange: ClosedRange<CGFloat> = 180...480
+    private static let separatorHeight: CGFloat = 1
     /// Space after the strip, and before it when the window has no traffic lights.
     static let edgeInset: CGFloat = 10
 

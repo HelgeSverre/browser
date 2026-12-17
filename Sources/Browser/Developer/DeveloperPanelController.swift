@@ -139,7 +139,7 @@ final class DeveloperPanelController {
     }
 
     /// Store the size the panel is shown at, which is the size asked for fitted to the window.
-    func keepSize() {
+    private func keepSize() {
         let size = Double(shownSize)
         guard isOpen, size > 0 else { return }
         let dock = dock

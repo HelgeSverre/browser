@@ -28,7 +28,7 @@ final class BookmarksPanel: NSView {
     /// Waits before a closed folder that a piece is held on opens. Tests supply their own.
     var scheduler: any DelayScheduler = RunLoopScheduler()
     /// How long a piece is held on a closed folder before the folder opens.
-    static let expandDelay: TimeInterval = 0.6
+    private static let expandDelay: TimeInterval = 0.6
 
     let heading = Label("Bookmarks", style: .labelStrong, tone: .tertiary)
     let addFolder = IconButton(.plus, label: "New Folder", size: .small)

@@ -14,7 +14,7 @@ enum SettingsPageStyle {
     static let stackedGap = Space.x16
     /// The content stands beside the navigation while it has at least this much room, and under it
     /// otherwise.
-    static let contentMinWidth: CGFloat = 560
+    private static let contentMinWidth: CGFloat = 560
     static let contentMaxWidth: CGFloat = 720
     /// Space between the page title and the first section, and between sections.
     static let sectionGap: CGFloat = 28
