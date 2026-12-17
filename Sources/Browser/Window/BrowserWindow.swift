@@ -421,11 +421,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         // A navigation or an internal page takes away the page under a hovered link's address.
         if change == .load || change == .history || change == .page { linkStatus.hide() }
         switch change {
-        case .title: window?.title = tab.title
+        case .title, .load:
+            window?.title = tab.title
+            if change == .load { refreshControls() }
         case .address:
             address.text = tab.addressText
         case .focus: applyFocus(of: tab)
-        case .history, .load: refreshControls()
+        case .history: refreshControls()
         case .console: developer.follow(tab)
         case .page, .network: developer.followNetwork(of: tab)
         case .audio, .icon: break

@@ -363,20 +363,30 @@ extension ViewportTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let browser = launch(in: directory)
         defer { quit(browser) }
-        let tab = try #require(browser.windows.first?.selectedTab)
+        let window = try #require(browser.windows.first)
+        let tab = try #require(window.selectedTab)
+        _ = window.openTab(selected: false)
         await load("/start", in: tab)
+        defer { TabPages.finishRead() }
         tab.addressText = "https://example.test/slow"
         tab.go()
-        while !TabPages.readPending { await Task.yield() }
+        try await waitFor { TabPages.readPending }
         #expect(tab.title == "Loading…")
-        browser.profile.flush()
-        var page = try #require(try savedWindows(in: directory).first?.pages.first)
+        func savedPage() throws -> SavedTab {
+            browser.profile.flush()
+            let pages = try savedWindows(in: directory).flatMap(\.pages)
+            return try #require(pages.first { $0.id == tab.id })
+        }
+        var page = try savedPage()
+        #expect(page.url?.path == "/start" && page.title == "First")
+        window.moveTabToNewBrowserWindow(nil)
+        try #require(tab.host !== window)
+        page = try savedPage()
         #expect(page.url?.path == "/start" && page.title == "First")
 
         TabPages.finishRead()
         await settle(tab)
-        browser.profile.flush()
-        page = try #require(try savedWindows(in: directory).first?.pages.first)
+        page = try savedPage()
         #expect(page.url?.path == "/slow" && page.title == tab.title)
         #expect(tab.load == .idle && tab.title != "Loading…")
     }
