@@ -300,35 +300,47 @@ public struct StyleSheet: Sendable {
     /// Selector matches depend on the DOM. Keep them separate from media
     /// conditions, which change as the same document is resized.
     public struct MatchedRules: Sendable {
-        fileprivate var scope: ObjectIdentifier?
+        fileprivate let scope: ObjectIdentifier?
         fileprivate let rules: [SelectorRule]
+        fileprivate var hostRules: [SelectorRule] = []
         fileprivate let inline: [Declaration]
         fileprivate let presentation: [Declaration]
-        package var isEmpty: Bool { rules.isEmpty && inline.isEmpty && presentation.isEmpty }
+        package var isEmpty: Bool {
+            rules.isEmpty && hostRules.isEmpty && inline.isEmpty && presentation.isEmpty
+        }
     }
 
     /// Matches ordinary element rules or the generated pseudo-element attached
     /// to this element. Generated boxes are layout artifacts, so selectors
     /// continue to match the originating DOM node.
     public func match(_ node: Node, pseudoElement: String? = nil) -> MatchedRules {
-        if !shadowSheets.isEmpty {
-            let scope = ObjectIdentifier(node.root(composed: false))
-            if let sheet = shadowSheets[scope] {
-                var matched = sheet.match(node, pseudoElement: pseudoElement)
-                matched.scope = scope
-                return matched
-            }
-        }
-        if let pseudoElement, node.tag.hasPrefix("#") || !generatedElements.contains(pseudoElement) {
-            return MatchedRules(rules: [], inline: [], presentation: [])
-        }
-        return MatchedRules(
-            rules: matchingRules(for: node).filter {
-                $0.selector.pseudoElement == pseudoElement && $0.selector.matchesOriginating(node)
-            },
+        let root = shadowSheets.isEmpty ? nil : node.root(composed: false)
+        let scope = root.map(ObjectIdentifier.init)
+        let local = scope.flatMap { shadowSheets[$0] }
+        var result = MatchedRules(
+            scope: local == nil ? nil : scope,
+            rules: (local ?? self).matchedRules(
+                for: node,
+                pseudoElement: pseudoElement,
+                host: local == nil ? nil : root?.documentFragmentHost
+            ),
             inline: pseudoElement == nil ? node["style"].map(CSSParser.declarations) ?? [] : [],
             presentation: node.namespace == .svg && pseudoElement == nil ? svgPresentation(node) : []
         )
+        // A nested component is both an element in its parent's tree and
+        // the host in its own. Each tree contributes rules independently.
+        if let shadow = node.shadowRoot, let inner = shadowSheets[ObjectIdentifier(shadow)] {
+            result.hostRules = inner.matchedRules(for: node, pseudoElement: pseudoElement, host: node)
+        }
+        return result
+    }
+
+    private func matchedRules(for node: Node, pseudoElement: String?, host: Node?) -> [SelectorRule] {
+        if let pseudoElement, !node.isElement || !generatedElements.contains(pseudoElement) { return [] }
+        return matchingRules(for: node).filter {
+            $0.selector.pseudoElement == pseudoElement
+                && $0.selector.matchesOriginating(node, shadowHost: host)
+        }
     }
 
     /// Resolve highlight colors for a DOM element after its ordinary style.
@@ -373,23 +385,27 @@ public struct StyleSheet: Sendable {
             ]
         }
         var sourceOrder = 0
-        for rule in matched.rules where rule.mediaMatches(viewportWidth) {
-            let specificity = rule.selector.specificity
-            for declaration in rule.declarations where includes(declaration) {
-                sourceOrder += 1
-                candidates[declaration.name, default: []].append(
-                    Candidate(
-                        declaration: declaration,
-                        layer: rule.layer,
-                        inline: false,
-                        origin: rule.origin,
-                        specificity: specificity,
-                        order: sourceOrder
+        func appendRules(_ rules: [SelectorRule], fromHost: Bool) {
+            for rule in rules where rule.mediaMatches(viewportWidth) {
+                let specificity = rule.selector.specificity
+                for declaration in rule.declarations where includes(declaration) {
+                    sourceOrder += 1
+                    candidates[declaration.name, default: []].append(
+                        Candidate(
+                            declaration: declaration,
+                            layer: rule.layer,
+                            inline: false,
+                            origin: rule.origin,
+                            specificity: specificity,
+                            order: sourceOrder,
+                            fromHost: fromHost
+                        )
                     )
-                )
+                }
             }
         }
-
+        appendRules(matched.rules, fromHost: false)
+        appendRules(matched.hostRules, fromHost: true)
         for declaration in matched.inline where includes(declaration) {
             sourceOrder += 1
             candidates[declaration.name, default: []].append(
@@ -569,16 +585,25 @@ public struct StyleSheet: Sendable {
     /// can cheaply reject unrelated interaction updates without recascading.
     package func userActionMatcher(in document: Node) -> UserActionMatcher {
         guard !userActions.isEmpty else { return UserActionMatcher([]) }
-        return UserActionMatcher(
-            document.descendants.filter { !$0.tag.hasPrefix("#") }.flatMap { element in
-                matchingRules(for: element).compactMap { rule in
-                    guard !rule.selector.userActions.isEmpty, rule.mediaMatches(viewportWidth) else {
-                        return nil
-                    }
-                    return UserActionMatcher.Candidate(node: element, selector: rule.selector)
+        var candidates: [UserActionMatcher.Candidate] = []
+        var roots = [(document, self)]
+        while let (root, sheet) = roots.popLast() {
+            let host = root.documentFragmentHost
+            func collect(_ element: Node) {
+                for rule in sheet.matchingRules(for: element)
+                where !rule.selector.userActions.isEmpty && rule.mediaMatches(viewportWidth) {
+                    candidates.append(.init(node: element, selector: rule.selector, host: host))
                 }
             }
-        )
+            if let host { collect(host) }
+            for element in root.descendants where element.isElement {
+                collect(element)
+                if let shadow = element.shadowRoot, let inner = shadowSheets[ObjectIdentifier(shadow)] {
+                    roots.append((shadow, inner))
+                }
+            }
+        }
+        return UserActionMatcher(candidates)
     }
 
     private static func index(
@@ -636,14 +661,16 @@ package struct UserActionMatcher {
     fileprivate struct Candidate {
         let node: Node
         let selector: Selector
+        let host: Node?
         let actions: UserActionState
         var matches: Bool
 
-        init(node: Node, selector: Selector) {
+        init(node: Node, selector: Selector, host: Node?) {
             self.node = node
             self.selector = selector
+            self.host = host
             actions = selector.userActions
-            matches = selector.matchesOriginating(node)
+            matches = selector.matchesOriginating(node, shadowHost: host)
         }
     }
 
@@ -660,7 +687,8 @@ package struct UserActionMatcher {
         guard !actions.isDisjoint(with: changes) else { return [] }
         var changed: [Node] = []
         for index in candidates.indices where !candidates[index].actions.isDisjoint(with: changes) {
-            let matches = candidates[index].selector.matchesOriginating(candidates[index].node)
+            let candidate = candidates[index]
+            let matches = candidate.selector.matchesOriginating(candidate.node, shadowHost: candidate.host)
             if matches != candidates[index].matches { changed.append(candidates[index].node) }
             candidates[index].matches = matches
         }
@@ -821,6 +849,7 @@ private struct Candidate {
     let origin: Origin
     let specificity: Int
     let order: Int
+    var fromHost = false
 
     static func winner(_ candidates: [Candidate]) -> Candidate? {
         var remaining = candidates
@@ -832,6 +861,9 @@ private struct Candidate {
                 // Skip this layer and the cascade levels between its important
                 // and normal declarations.
                 remaining.removeAll {
+                    // The outer context falls between the inner context's
+                    // normal and important layers, never the reverse.
+                    if $0.origin == winner.origin, $0.fromHost != winner.fromHost { return winner.fromHost }
                     if winner.inline { return $0.inline }
                     return $0.important || ($0.origin == winner.origin && $0.layer >= winner.layer)
                 }
@@ -848,6 +880,9 @@ private struct Candidate {
             return important
                 ? origin.rawValue > other.origin.rawValue : origin.rawValue < other.origin.rawValue
         }
+        // CSS Cascade §6.1. Encapsulation context precedes inline style,
+        // layers and specificity. Inner declarations win only when important.
+        if fromHost != other.fromHost { return important ? !fromHost : fromHost }
         if inline != other.inline { return !inline && other.inline }
         // Important declarations reverse layer precedence. Unlayered normal declarations come last.
         if layer != other.layer { return important ? layer > other.layer : layer < other.layer }
