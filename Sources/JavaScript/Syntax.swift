@@ -133,7 +133,7 @@ final class JSBlockNode {
 
 struct JSPropertyNode {
     enum Key {
-        case fixed(String)
+        case fixed(JSString)
         case computed(JSExpression)
     }
 
@@ -243,7 +243,7 @@ indirect enum JSExpression {
     case superCall([JSExpression])
     case newTarget
     /// A regular expression literal: its pattern and the program compiled from it.
-    case regExp(String, JSRegExpProgram)
+    case regExp(JSString, JSRegExpProgram)
     /// `object.#name`.
     case privateMember(JSExpression, String)
     case optionalPrivateMember(JSExpression, String)

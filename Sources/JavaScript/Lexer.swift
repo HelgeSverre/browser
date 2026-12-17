@@ -345,42 +345,10 @@ final class JSLexer {
 
     private enum EscapeKind { case standard, legacyOctal }
 
-    /// Accumulate ordinary text as scalars. An escaped surrogate switches the
-    /// buffer to code units, so pairing also works across line continuations.
-    private struct LiteralBuffer {
-        private var scalars = String.UnicodeScalarView()
-        private var units: [UInt16]?
-
-        mutating func append(_ scalar: Unicode.Scalar) {
-            if units == nil {
-                scalars.append(scalar)
-            } else {
-                units?.append(contentsOf: scalar.utf16)
-            }
-        }
-
-        mutating func appendEscape(_ value: UInt32) {
-            if let scalar = Unicode.Scalar(value) {
-                append(scalar)
-            } else {
-                if units == nil {
-                    units = Array(String(scalars).utf16)
-                    scalars = String.UnicodeScalarView()
-                }
-                units?.append(UInt16(value))
-            }
-        }
-
-        var string: JSString {
-            if let units { return JSString(utf16: units) }
-            return JSString(String(scalars))
-        }
-    }
-
     private func readString() throws -> JSToken {
         let quote = scalars[index]
         index += 1
-        var value = LiteralBuffer()
+        var value = JSString.Builder()
         var legacyOctal = false
         var escaped = false
         while true {
@@ -400,7 +368,7 @@ final class JSLexer {
     }
 
     /// Decodes the escape sequence after a backslash.
-    private func appendEscape(to value: inout LiteralBuffer, inTemplate: Bool) throws -> EscapeKind {
+    private func appendEscape(to value: inout JSString.Builder, inTemplate: Bool) throws -> EscapeKind {
         guard index < scalars.count else { throw JSSyntaxFailure("unterminated escape sequence") }
         let escaped = scalars[index]
         index += 1
@@ -478,7 +446,7 @@ final class JSLexer {
     static func templateSegment(_ raw: String, tagged: Bool) throws -> (cooked: JSString?, raw: String) {
         guard raw.utf8.contains(0x5C) || raw.utf8.contains(0x0D) else { return (JSString(raw), raw) }
         let lexer = JSLexer(source: raw, maximumTokens: 0)
-        var cooked = LiteralBuffer()
+        var cooked = JSString.Builder()
         var valid = true
         var literal = String.UnicodeScalarView()
         while lexer.index < lexer.scalars.count {

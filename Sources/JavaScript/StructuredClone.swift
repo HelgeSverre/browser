@@ -30,7 +30,7 @@ package enum JSStructuredCloneNode: Sendable, Equatable {
     case array(length: Int, properties: [JSStructuredCloneProperty])
     case object(properties: [JSStructuredCloneProperty])
     case date(Double)
-    case regExp(source: String, flags: String)
+    case regExp(source: JSString, flags: String)
     case arrayBuffer([UInt8])
     case view(ViewKind, buffer: Int, byteOffset: Int, byteLength: Int)
 }
@@ -274,7 +274,7 @@ final class JSStructuredCloneSerializer {
         case .regExp:
             guard let state = object.regExp else { throw JSStructuredCloneError.unsupportedValue }
             let flags = state.program.flags.text
-            try charge(bytes: state.source.utf8.count)
+            try charge(bytes: state.source.byteCount)
             try charge(bytes: flags.utf8.count)
             return try register(
                 Record(source: object, intrinsic: .regExp(source: state.source, flags: flags))

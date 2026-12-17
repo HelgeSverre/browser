@@ -566,7 +566,7 @@ public final class JSContext {
             // can enter here on a different thread from the previous script.
             try interpreter.withActivation {
                 do {
-                    let value = try interpreter.parseJSON(text)
+                    let value = try interpreter.parseJSON(JSString(text))
                     _ = try interpreter.invoke(capability.resolve, this: .undefined, [value])
                 } catch {
                     guard let reason = interpreter.catchValue(for: error) else { throw error }

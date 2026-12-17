@@ -33,6 +33,10 @@ test("string positions count UTF-16 code units even inside a surrogate pair", ()
     expect(String.fromCharCode(0xD83D)).toBe(high);
     expect(text.slice(2, 3)).toBe(low);
     expect(high + low).toBe("😀");
+    expect("😀".split("")).toEqual([high, low]);
+    expect([high, low].join("")).toBe("😀");
+    expect([...("😀" + low)]).toEqual(["😀", low]);
+    expect({ "\uD83D": 1, "\uFFFD": 2 }[new String(high)]).toBe(1);
     expect(high.concat(low).codePointAt(0)).toBe(0x1F600);
     expect(low === "\uFFFD").toBe(false);
     expect(high === low).toBe(false);

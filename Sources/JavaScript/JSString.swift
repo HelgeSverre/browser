@@ -41,6 +41,18 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         }
     }
 
+    /// Iterating a string by code point combines pairs and retains lone surrogates.
+    var codePoints: [UInt32] {
+        if case .unicode(let text) = storage { return text.unicodeScalars.map(\.value) }
+        var points: [UInt32] = []
+        forEachRun { text in
+            points.append(contentsOf: text.unicodeScalars.lazy.map(\.value))
+        } unpaired: { unit in
+            points.append(UInt32(unit))
+        }
+        return points
+    }
+
     var length: Int {
         switch storage {
         case .unicode(let text): text.utf16.count
@@ -112,6 +124,55 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
             i += 1
         }
         if start < i { try unicode(String(decoding: units[start..<i], as: UTF16.self)) }
+    }
+
+    /// Keep appending scalars until an unpaired surrogate requires raw units.
+    /// The complete sequence can pair surrogates across append boundaries.
+    struct Builder {
+        private var scalars = String.UnicodeScalarView()
+        private var units: [UInt16]?
+
+        mutating func append(_ scalar: Unicode.Scalar) {
+            if units == nil {
+                scalars.append(scalar)
+            } else {
+                units?.append(contentsOf: scalar.utf16)
+            }
+        }
+
+        mutating func appendEscape(_ value: UInt32) {
+            if let scalar = Unicode.Scalar(value) {
+                append(scalar)
+            } else {
+                useCodeUnits()
+                units?.append(UInt16(value))
+            }
+        }
+
+        mutating func append(contentsOf string: JSString) {
+            if units == nil, case .unicode(let text) = string.storage {
+                scalars.append(contentsOf: text.unicodeScalars)
+            } else {
+                useCodeUnits()
+                units?.append(contentsOf: string.utf16)
+            }
+        }
+
+        private mutating func useCodeUnits() {
+            guard units == nil else { return }
+            units = Array(String(scalars).utf16)
+            scalars = String.UnicodeScalarView()
+        }
+
+        var byteCount: Int {
+            if let units { return units.count * MemoryLayout<UInt16>.stride }
+            return String(scalars).utf8.count
+        }
+
+        var string: JSString {
+            if let units { return JSString(utf16: units) }
+            return JSString(String(scalars))
+        }
     }
 
     static func + (left: Self, right: Self) -> Self {

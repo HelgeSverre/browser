@@ -847,8 +847,8 @@ final class JSInterpreter {
         case .object:
             let primitive = try toPrimitive(value, hint: .string)
             if case .symbol(let symbol) = primitive { return .symbol(symbol) }
-            return .string(try toString(primitive))
-        default: return .string(try toString(value))
+            return .string(try toJSString(primitive))
+        default: return .string(try toJSString(value))
         }
     }
 

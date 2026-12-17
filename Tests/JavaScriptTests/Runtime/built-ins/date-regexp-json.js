@@ -66,6 +66,9 @@ describe("regular expressions", () => {
         expect(/(?<=\$)\d+(?!\d)/.exec("cost $42")[0]).toBe("42");
         expect(/(.)\1/.exec("hello")[0]).toBe("ll");
         expect(sticky.test("foo")).toBe(true);
+        expect(/(.)/.exec("𝄞")[1]).toBe("\uD834");
+        expect("𝄞".replace(new RegExp("\uD834"), "")).toBe("\uDD1E");
+        expect(new RegExp("\uDD1E", "u").test("\uFFFD")).toBe(false);
         expect(sticky.lastIndex).toBe(2);
         expect(/\u{1F600}/u.test("\u{1F600}")).toBe(true);
         expect(/[\q{ab}c]/v.exec("xab")[0]).toBe("ab");
@@ -133,6 +136,10 @@ describe("templates, Reflect, and JSON", () => {
         const record = { a: [1, "x", null, undefined], b: { toJSON() { return 2; } } };
         expect(JSON.stringify(record)).toBe('{"a":[1,"x",null,null],"b":2}');
         expect(parsed).toEqual([2, 4, 6]);
+        const lone = "\uD800";
+        expect(JSON.parse('"' + lone + '"')).toBe(lone);
+        expect(JSON.stringify({[lone]: lone})).toBe('{"\\ud800":"\\ud800"}');
+        expect(JSON.stringify([0], null, "         𝄞")).toBe("[\n         \uD8340\n]");
         const cycle = {};
         cycle.self = cycle;
         expect(() => JSON.stringify(cycle)).toThrow(TypeError);

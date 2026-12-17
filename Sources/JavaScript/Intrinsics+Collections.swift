@@ -262,24 +262,26 @@ extension JSInterpreter {
         method(arrayPrototype, "join", 1) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
-            var separator = ","
+            var separator: JSString = ","
             if case .undefined = arguments.at(0) {
             } else {
-                separator = try interpreter.toString(arguments.at(0))
+                separator = try interpreter.toJSString(arguments.at(0))
             }
-            var result = ""
+            var result = JSString.Builder()
             var index = 0.0
             while index < length {
                 try interpreter.step()
-                if index > 0 { result += separator }
+                if index > 0 { result.append(contentsOf: separator) }
                 let element = try interpreter.get(object, interpreter.arrayKey(index))
-                if !JSInterpreter.isNullish(element) { result += try interpreter.toString(element) }
-                guard result.utf8.count <= JSInterpreter.maximumStringLength else {
+                if !JSInterpreter.isNullish(element) {
+                    result.append(contentsOf: try interpreter.toJSString(element))
+                }
+                guard result.byteCount <= JSInterpreter.maximumStringLength else {
                     throw JSError.range("invalid string length")
                 }
                 index += 1
             }
-            return .string(result)
+            return .string(result.string)
         }
         method(arrayPrototype, "toString", 0) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
