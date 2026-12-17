@@ -199,11 +199,56 @@ import Testing
         )
     }
 
-    @Test func retainedNodeKeepsItsDetachedOwnerUntilPageTeardown() async throws {
+    @Test func parsingHTMLUsesTheCurrentDocumentURLWithoutItsBrowsingContext() async throws {
+        try await check(
+            "<base href='https://other.test/outer/'>",
+            """
+            const parser = new DOMParser(), parse = DOMParser.prototype.parseFromString;
+            check(parse.length === 2 && parser.parseFromString === parse && rejects("TypeError", () => DOMParser()),
+              "interface");
+            let order = "";
+            const markup = {toString() {order += "s"; return "<p>text";}};
+            const type = {toString() {order += "t"; return "text/html; charset=UTF-8";}};
+            check(rejects("TypeError", () => parse.call(Object.create(DOMParser.prototype), markup, type)) &&
+              rejects("TypeError", () => parser.parseFromString(markup)) && !order, "receiver and arity");
+            check(rejects("TypeError", () => parser.parseFromString(markup, type)) && order === "st" &&
+              rejects("TypeError", () => parser.parseFromString("", "TEXT/HTML")), "enum conversion");
+            for (const xml of ["application/xml", "text/xml", "application/xhtml+xml", "image/svg+xml"]) {
+              check(rejects("NotSupportedError", () => parse.call(parser, "<a/>", xml)), "unsupported XML");
+            }
+            history.pushState(null, "", "https://example.org/dir/start#part");
+            const a = parser.parseFromString(
+              "<!--start--><!DOCTYPE HTML SYSTEM 'about:legacy-compat'><base href='local/'><a id=x href='next'>A &amp; B",
+              "text/html");
+            const link = a.getElementById("x");
+            check(a.URL === document.URL && a.documentURI === a.URL && a.domain === "example.org" &&
+              a.defaultView === null && a.readyState === "complete" && a.baseURI === "https://example.org/dir/local/" &&
+              link.href === a.baseURI + "next" && link.textContent === "A & B", "document URL and base");
+            check(a.firstChild.data === "start" && a.firstChild.nextSibling === a.doctype &&
+              a.doctype.name === "html" && a.doctype.systemId === "about:legacy-compat" &&
+              a.doctype.ownerDocument === a && link.ownerDocument === a, "ownership");
+            const attr = link.getAttributeNode("href");
+            check(attr.baseURI === a.baseURI && link.baseURI === a.baseURI, "node base");
+            history.pushState(null, "", "https://example.org/second");
+            const b = parser.parseFromString(markup, "text/html");
+            check(a.URL !== b.URL && b.URL === document.URL && b.baseURI === b.URL &&
+              !b.doctype && b.body.firstChild.textContent === "text", "independent snapshots");
+            b.body.append(link);
+            check(!a.getElementById("x") && b.querySelector("a") === link &&
+              link.ownerDocument === b && attr.baseURI === b.URL && link.href === "https://example.org/next", "adoption");
+            """
+        )
+    }
+
+    @Test(arguments: [
+        "document.implementation.createHTMLDocument(\"owner\")",
+        "new DOMParser().parseFromString('<title>owner</title>', 'text/html')",
+    ])
+    func retainedNodeKeepsItsDetachedOwnerUntilPageTeardown(source: String) async throws {
         let page = Page(
             html: """
                 <script>
-                  const leaf = document.implementation.createHTMLDocument("owner").createElement("template");
+                  const leaf = \(source).createElement("template");
                 </script>
                 """,
             url: URL(string: "https://example.test/")!
