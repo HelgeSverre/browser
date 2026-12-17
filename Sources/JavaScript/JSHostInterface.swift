@@ -14,12 +14,27 @@ package final class JSHostInterface {
     package func method(
         _ name: String,
         length: Int,
+        unscopable: Bool = false,
         _ body: @escaping (JSValue, [JSValue]) throws -> JSValue
     ) {
         let method = interpreter.makeBuiltin(name, length) { interpreter, receiver, arguments, _ in
             try interpreter.callHost({ try body(receiver, $0) }, arguments: arguments)
         }
         prototype[name] = .object(method)
+        if unscopable {
+            let key = JSPropertyKey.symbol(interpreter.symbols.unscopables)
+            let names: JSObject
+            if case .data(.object(let existing)) = prototype.ownProperty(key)?.slot {
+                names = existing
+            } else {
+                names = interpreter.makeObject(prototype: nil)
+                prototype.defineOwn(
+                    key,
+                    JSProperty(slot: .data(.object(names)), writable: false, enumerable: false)
+                )
+            }
+            names[name] = .boolean(true)
+        }
     }
 
     package func getter(_ name: String, _ body: @escaping (JSValue) throws -> JSValue) {

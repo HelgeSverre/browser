@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import Networking
 
 extension Node {
     var isStyleSheetOwner: Bool {
@@ -27,7 +28,27 @@ final class DocumentStyleSheets {
         let css: String
     }
 
+    struct Link: Sendable, Equatable {
+        let href: String
+        let credentials: ScriptCredentials?
+        let referrerPolicy: ReferrerPolicy?
+        let integrity: String
+
+        init?(_ node: Node) {
+            guard DocumentStyleSheets.isStyleSheet(node), let href = node["href"],
+                href.unicodeScalars.contains(where: { !" \t\n\u{c}\r".unicodeScalars.contains($0) })
+            else { return nil }
+            self.href = href
+            credentials = node["crossorigin"].map {
+                $0.asciiLowercased == "use-credentials" ? .include : .sameOrigin
+            }
+            referrerPolicy = ReferrerPolicy(rawValue: node["referrerpolicy"]?.asciiLowercased ?? "")
+            integrity = node["integrity"] ?? ""
+        }
+    }
+
     struct Snapshot {
+        var links: [(Node, Link)] = []
         var text = ""
         var sheets: [Sheet] = []
         var inputs: [Input] = []
@@ -39,6 +60,7 @@ final class DocumentStyleSheets {
     }
 
     private let document: Node
+    private var requested: [ObjectIdentifier: Link] = [:]
     private var pending: Set<ObjectIdentifier> = []
     private var linked: [ObjectIdentifier: Sheet] = [:]
     private var edits: [ObjectIdentifier: (source: String, text: String)] = [:]
@@ -50,6 +72,10 @@ final class DocumentStyleSheets {
     }
 
     func begin(_ elements: [Node]) {
+        requested.removeAll()
+        for node in elements where node.tag == "link" {
+            requested[ObjectIdentifier(node)] = Link(node)
+        }
         linked.removeAll()
         edits.removeAll()
         pending = Set(elements.lazy.filter(\.isStyleSheetOwner).map(ObjectIdentifier.init))
@@ -57,9 +83,33 @@ final class DocumentStyleSheets {
     }
 
     func activate(_ node: Node, externalSheet: Sheet? = nil) {
-        if let externalSheet { linked[ObjectIdentifier(node)] = externalSheet }
+        linked[ObjectIdentifier(node)] = externalSheet
         pending.remove(ObjectIdentifier(node))
         invalidate()
+    }
+
+    /// Observe the final connected set at the end of each script turn. Changes
+    /// to presentation alone (media or tree order) reuse the existing response.
+    func reconcileLinks(cancel: (ObjectIdentifier) -> Void, request: (Node, Link) -> Void) {
+        let links = current.links
+        guard !links.isEmpty || !requested.isEmpty else { return }
+        var previous = requested
+        requested.removeAll(keepingCapacity: true)
+        func forget(_ id: ObjectIdentifier) {
+            linked[id] = nil
+            edits[id] = nil
+            cancel(id)
+        }
+        for (node, link) in links {
+            let id = ObjectIdentifier(node)
+            requested[id] = link
+            if let old = previous.removeValue(forKey: id) {
+                if old == link { continue }
+                forget(id)
+            }
+            request(node, link)
+        }
+        for id in previous.keys { forget(id) }
     }
 
     /// CSSOM edits affect the sheet, never the style element's child text.
@@ -78,9 +128,15 @@ final class DocumentStyleSheets {
         cached = nil
     }
 
-    static func isStyleSheet(_ link: Node) -> Bool {
+    func hasCurrentRequest(for node: Node) -> Bool {
+        guard node.root(composed: false) === document, let link = Link(node) else { return false }
+        return requested[ObjectIdentifier(node)] == link
+    }
+
+    private static func isStyleSheet(_ link: Node) -> Bool {
         guard link.namespace == .html, link.tag == "link", link["disabled"] == nil, let rel = link["rel"]
         else { return false }
+        if let type = link["type"], !type.isEmpty, type.asciiLowercased != "text/css" { return false }
         let tokens = rel.lowercased().split { " \t\n\r\u{c}".contains($0) }
         return tokens.contains("stylesheet") && !tokens.contains("alternate")
     }
@@ -91,6 +147,11 @@ final class DocumentStyleSheets {
         let xhtml = document.children.first { $0.tag == "html" }?["xmlns"] == "http://www.w3.org/1999/xhtml"
         for node in document.descendants where node.isStyleSheetOwner {
             let id = ObjectIdentifier(node)
+            if node.tag == "link" {
+                guard let link = Link(node) else { continue }
+                result.links.append((node, link))
+                guard requested[id] == link else { continue }
+            }
             guard !pending.contains(id) else { continue }
             let sheet: Sheet
             if node.tag == "style" {
@@ -98,7 +159,7 @@ final class DocumentStyleSheets {
                 guard type.isEmpty || type == "text/css" else { continue }
                 sheet = Sheet(node: node, source: node.textContent, href: nil, originClean: true)
             } else {
-                guard Self.isStyleSheet(node), let external = linked[id] else { continue }
+                guard let external = linked[id] else { continue }
                 sheet = external
             }
             result.sheets.append(sheet)

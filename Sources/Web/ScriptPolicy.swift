@@ -14,6 +14,7 @@ struct ScriptPolicy: Sendable {
     private var attributeLists: [CSPSourceList] = []
     private var mediaLists: [CSPSourceList] = []
     private var connectionLists: [CSPSourceList] = []
+    private var styleLists: [CSPSourceList] = []
     private var imageLists: [CSPSourceList] = []
     private var workerLists: [CSPSourceList] = []
     private(set) var frameSources: [CSPSourceList] = []
@@ -74,22 +75,30 @@ struct ScriptPolicy: Sendable {
         if let connections = directives["connect-src"] ?? directives["default-src"] {
             connectionLists.append(CSPSourceList(tokens: connections))
         }
+        if let styles = directives["style-src-elem"] ?? directives["style-src"] ?? directives["default-src"] {
+            styleLists.append(CSPSourceList(tokens: styles))
+        }
         if let images = directives["img-src"] ?? directives["default-src"] {
             imageLists.append(CSPSourceList(tokens: images))
         }
     }
 
-    var iconRequestPolicy: ResourceRequestPolicy {
+    var iconRequestPolicy: ResourceRequestPolicy { resourcePolicy(imageLists, cors: false) }
+
+    func styleSheetPolicy(cors: Bool) -> ResourceRequestPolicy { resourcePolicy(styleLists, cors: cors) }
+
+    private func resourcePolicy(_ lists: [CSPSourceList], cors: Bool) -> ResourceRequestPolicy {
         ResourceRequestPolicy(
             checkRequest: { url in
                 guard url.user == nil, url.password == nil,
                     url.scheme?.lowercased() == "data" || (url.isFileURL && documentURL.isFileURL)
                         || (url.isWebAddress
-                            && (embedderPolicy != "credentialless" || matchesCSPOrigin(url, documentURL)))
+                            && (cors || embedderPolicy != "credentialless"
+                                || matchesCSPOrigin(url, documentURL)))
                 else { return false }
-                return imageLists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
+                return lists.allSatisfy { $0.allowsExternal(url, documentURL: documentURL) }
             },
-            checkResponse: { matchesCSPOrigin($0.url, documentURL) || allowsEmbedding($0) }
+            checkResponse: { cors || matchesCSPOrigin($0.url, documentURL) || allowsEmbedding($0) }
         )
     }
 

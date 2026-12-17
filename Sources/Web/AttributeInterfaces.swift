@@ -28,7 +28,7 @@ private final class AttributeView {
         for key in ["name", "localName", "nodeName"] {
             interface.getter(key) { .string(try from($0).name) }
         }
-        for key in ["prefix", "namespaceURI", "parentNode"] {
+        for key in ["prefix", "namespaceURI"] {
             interface.getter(key) {
                 _ = try from($0)
                 return .null
@@ -44,11 +44,6 @@ private final class AttributeView {
         }
         interface.getter("ownerElement") { [weak bridge] receiver in
             try bridge?.wrap(from(receiver).owner) ?? .null
-        }
-        interface.getter("ownerDocument") { [weak bridge] receiver in
-            let attribute = try from(receiver)
-            guard let bridge else { return .null }
-            return bridge.wrap(attribute.document)
         }
         for key in ["value", "nodeValue", "textContent"] {
             interface.accessor(
