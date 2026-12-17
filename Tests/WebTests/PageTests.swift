@@ -2132,6 +2132,91 @@ import Web
         #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 6, height: 4))
     }
 
+    @Test func detachedImageFactorySharesTheElementPrototypeAndLoadsBeforeWindow() async throws {
+        let source = try pngURL(imageContext(width: 8, height: 6))
+        let page = Page(
+            html: """
+                <title></title><body><script>
+                  const image = new window.Image(11.8, 7);
+                  if (Image.prototype === HTMLImageElement.prototype &&
+                      image.constructor === HTMLImageElement && image instanceof Image &&
+                      image.ownerDocument === document && image.parentNode === null &&
+                      image.width === 11 && image.getAttribute("height") === "7" &&
+                      image.complete && image.currentSrc === "" && image.naturalWidth === 0)
+                    document.title = "ready";
+                  image.onload = () => {
+                    if (image.complete && image.currentSrc === image.src &&
+                        image.naturalWidth === 8 && image.naturalHeight === 6)
+                      document.title += " loaded";
+                    document.body.append(image);
+                  };
+                  image.src = "\(source)";
+                  if (!image.complete) document.title += " pending";
+                  window.onload = () => { document.title += " window" };
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await drainImports(on: page, session: session)
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ready pending loaded window")
+    }
+
+    @Test(arguments: [false, true])
+    func detachedImagesReportDecodeAndPolicyFailures(blocked: Bool) async throws {
+        let source = blocked ? try pngURL(imageContext(width: 4, height: 3)) : "data:image/png,broken"
+        let page = Page(
+            html: """
+                <title></title><script>
+                  const image = document.createElement("img");
+                  image.onerror = () => {
+                    if (image.complete && image.currentSrc === image.src && !image.naturalHeight)
+                      document.title += "error";
+                  };
+                  image.onload = () => { document.title += "load" };
+                  image.setAttribute("src", "\(source)");
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, policyHeaders: blocked ? ["img-src 'none'"] : [])
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "error")
+    }
+
+    @Test func reassigningTheSameImageSourceReusesTheBitmapAndQueuesAnotherLoad() async throws {
+        let source = try pngURL(imageContext(width: 5, height: 3))
+        let network = NetworkLog()
+        network.isRecording = true
+        let page = Page(
+            html: """
+                <title></title><img src="\(source)"><script>
+                  const image = document.querySelector("img");
+                  image.onload = () => {
+                    document.title += image.naturalWidth;
+                    if (document.title === "5") {
+                      image.remove();
+                      image.src = image.src;
+                    } else {
+                      image.removeAttribute("src");
+                      if (image.complete && !image.currentSrc && !image.naturalWidth)
+                        document.title += " cleared";
+                    }
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        let session = BrowserSession()
+        try await page.prepare(session: session, networkLog: network)
+        try await drainImports(on: page, session: session)
+        #expect(page.title == "55 cleared")
+        #expect(network.snapshot.filter { $0.kind == .image }.count == 1)
+    }
+
     @Test(arguments: [false, true])
     func insertedImagesUseTheCurrentSourceAndShareTheFetch(replaceBeforeDelivery: Bool) async throws {
         let small = try pngURL(imageContext(width: 4, height: 2))
@@ -2148,11 +2233,18 @@ import Web
                     const first = document.createElement("img");
                     first.src = "\(small)";
                     first.srcset = "\(large) 2x";
-                    first.onload = () => { document.title += 'A'; \(change) };
-                    const second = document.createElement("img");
+                    first.onload = () => {
+                      if (first.currentSrc === "\(large)" && first.naturalWidth === 6)
+                        document.title += 'A';
+                      \(change)
+                    };
+                    const second = new Image();
                     second.setAttribute("src", "\(small)");
-                    second.onload = () => { document.title += 'B' };
-                    document.body.append(first, second);
+                    second.onload = () => {
+                      document.title += 'B';
+                      document.body.append(second);
+                    };
+                    document.body.append(first);
                     second.src = "\(large)";
                   };
                 </script>
