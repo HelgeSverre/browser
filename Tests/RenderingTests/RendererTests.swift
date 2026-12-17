@@ -424,23 +424,34 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 8, y: 16), [255, 255, 255, 255])
     }
 
-    func testRadioButtonCheckedStateAndAuthorAppearance() throws {
+    func testLiveCheckableStateAndAuthorAppearance() throws {
         let document = HTMLParser.parse(
-            "<input type=radio><input type=radio checked><input type=radio checked style='appearance:none'>"
+            """
+            <input type=radio checked><input type=radio><input type=radio checked style='appearance:none'>\
+            <input type=checkbox><input type=checkbox>
+            """
         )
+        let inputs = document.descendants.filter { $0.tag == "input" }
+        inputs[0].inputChecked = false
+        inputs[1].inputChecked = true
+        inputs[3].inputChecked = true
+        inputs[4].inputIndeterminate = true
         let list = LayoutEngine.render(
             document,
             css: """
                 body { margin:0; background:lime }
                 input { margin:0; width:20px; height:20px; vertical-align:top; accent-color:red }
                 """,
-            viewport: CGSize(width: 60, height: 20)
+            viewport: CGSize(width: 100, height: 20)
         ).displayList
         let image = try SoftwareRenderer.render(list)
         XCTAssertEqual(pixel(image, x: 0, y: 0), [0, 255, 0, 255])
         XCTAssertEqual(pixel(image, x: 10, y: 10), [255, 255, 255, 255])
         XCTAssertEqual(pixel(image, x: 30, y: 10), [255, 0, 0, 255])
         XCTAssertEqual(pixel(image, x: 50, y: 10), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(image, x: 70, y: 3), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 90, y: 3), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: 90, y: 10), [255, 255, 255, 255])
     }
 
     func testInsetClipsPositionedDescendantsAndRestoresTheSibling() throws {

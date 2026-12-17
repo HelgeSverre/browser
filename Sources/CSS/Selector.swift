@@ -469,12 +469,19 @@ private enum Condition: Sendable {
                 return node.parent?.children.allSatisfy { $0 === node || !$0.isElement } ?? true
             case "only-of-type":
                 return node.parent?.children.allSatisfy { $0 === node || !$0.hasSameType(as: node) } ?? true
-            case "checked": return node["checked"] != nil || (node.tag == "option" && node["selected"] != nil)
+            case "checked":
+                if node.tag == "option", node.namespace == .html { return node.optionSelected }
+                return node.checkableType != nil && node.inputChecked
+            case "indeterminate": return node.matchesIndeterminate
             case "disabled", "enabled":
-                return ["button", "input", "select", "textarea", "option", "optgroup", "fieldset"].contains(
-                    node.tag
-                )
-                    && (node["disabled"] != nil) == (name == "disabled")
+                guard node.namespace == .html else { return false }
+                switch node.tag {
+                case "button", "input", "select", "textarea":
+                    return node.isDisabledFormControl == (name == "disabled")
+                case "option", "optgroup", "fieldset":
+                    return (node["disabled"] != nil) == (name == "disabled")
+                default: return false
+                }
             default: return false
             }
         case .never: return false
