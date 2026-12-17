@@ -86,6 +86,9 @@ struct JavaScriptTests {
         let limited = JSContext(limits: .init(maximumSteps: 100, maximumCallDepth: 8))
         let limit = JSError.budgetExceeded("maximumSteps reached")
         #expect(throws: limit) {
+            try limited.evaluate("try { 3n ** 10338n } catch {}")
+        }
+        #expect(throws: limit) {
             try limited.evaluate("async function early() { while (true) {} } early()")
         }
         try limited.evaluate(
@@ -135,6 +138,7 @@ struct JavaScriptTests {
         let context = JSContext()
         #expect(try context.evaluate("1e308 + 1e308").description == "Infinity")
         #expect(try context.evaluate("9223372036854775808").description == "9223372036854776000")
+        #expect(try context.evaluate("9223372036854775808n").inspectedDescription == "9223372036854775808n")
         #expect(
             try context.evaluate("let a = []; a[1000000000] = a; a[1000000000] === a").description
                 == "true"
