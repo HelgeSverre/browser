@@ -16,11 +16,11 @@ extension ScriptBridge {
         documentObject.defineHostFunction("createElement") { [weak self] arguments in
             guard let self else { return .undefined }
             guard let value = arguments.first else { throw JSError.type("Missing element name") }
-            guard let node = Node.htmlElement(named: value.description) else {
+            guard let node = Node.htmlElement(named: try context.string(value)) else {
                 throw JSHostException("InvalidCharacterError", "Invalid element name")
             }
             node.inTemplateDocument = document.inTemplateDocument
-            return try wrapNewNode(node)
+            return try customElements.create(node)
         }
         documentObject.defineHostFunction("createTextNode") { [weak self] arguments in
             guard let self else { return .undefined }
@@ -42,14 +42,20 @@ extension ScriptBridge {
         object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
+            let reactions = customElements.removalReactions(child)
             guard node.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
             needsLayout = true
+            reactions?()
             return wrap(child)
         }
         guard node.tag != "#document", !node.isDocumentFragment else { return }
         object.defineHostFunction("remove") { [weak self, weak node] _ in
             guard let self, let node else { return .undefined }
-            if let parent = node.parent, parent.remove(node) { needsLayout = true }
+            let reactions = customElements.removalReactions(node)
+            if let parent = node.parent, parent.remove(node) {
+                needsLayout = true
+                reactions?()
+            }
             return .undefined
         }
         guard node.isElement else { return }
@@ -77,6 +83,14 @@ extension ScriptBridge {
                 try insertChildren([child], into: parent, before: reference)
                 return wrap(child)
             }
+        }
+        prototype.getter("nodeName") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .string(try nodeName(of: wrappedNode(from: receiver)))
+        }
+        prototype.getter("nodeType") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .number(Double(try wrappedNode(from: receiver).nodeType))
         }
         prototype.getter("isConnected") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -141,6 +155,7 @@ extension ScriptBridge {
         let changed =
             (replacingAll && !parent.children.isEmpty)
             || children.contains { !$0.isDocumentFragment || !$0.children.isEmpty }
+        let reactions = customElements.insertionReactions(children, into: parent, replacingAll: replacingAll)
         do {
             try parent.insertChildren(children, before: reference, replacingAll: replacingAll)
         } catch {
@@ -151,6 +166,7 @@ extension ScriptBridge {
             }
         }
         if changed { needsLayout = true }
+        reactions?()
     }
 
     func installElementPrototype(on prototype: JSHostInterface) {
@@ -160,6 +176,14 @@ extension ScriptBridge {
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }
             return .string(nodeName(of: try wrappedElement(from: receiver)))
+        }
+        prototype.getter("namespaceURI") { [weak self] receiver in
+            guard let self else { return .undefined }
+            switch try wrappedElement(from: receiver).namespace {
+            case .html: return .string("http://www.w3.org/1999/xhtml")
+            case .svg: return .string("http://www.w3.org/2000/svg")
+            case .mathML: return .string("http://www.w3.org/1998/Math/MathML")
+            }
         }
         prototype.getter("localName") { [weak self] receiver in
             guard let self else { return .undefined }

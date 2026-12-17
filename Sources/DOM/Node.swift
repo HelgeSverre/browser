@@ -170,6 +170,12 @@ public final class Node: DOMEventTarget {
         case "article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6",
             "header", "main", "nav", "p", "section", "span":
             return true
+        default: return Self.isValidCustomElementName(tag)
+        }
+    }
+
+    package static func isValidCustomElementName(_ tag: String) -> Bool {
+        switch tag {
         case "annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri",
             "font-face-format", "font-face-name", "missing-glyph":
             return false

@@ -73,6 +73,7 @@ final class ScriptBridge {
     let datasetPrototype: JSObject
     lazy var collectionInterfaces = CollectionInterfaces(self)
     var attributeInterfaces: AttributeInterfaces { nodeInterfaces.attributes }
+    lazy var customElements = CustomElements(self)
     private lazy var nodeInterfaces = NodeInterfaces(self)
     lazy var canvases = CanvasBindings(self)
     let ruleInterfaces: RuleInterfaces
@@ -138,6 +139,7 @@ final class ScriptBridge {
         nodes[ObjectIdentifier(host)] = document
         objects[ObjectIdentifier(windowTarget)] = window
         window["document"] = .object(host)
+        _ = customElements
         DOMException.install(in: context)
         Navigator.window.install(in: context)
         URLBindings.install(in: context)

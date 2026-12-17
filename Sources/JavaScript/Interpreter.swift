@@ -318,6 +318,9 @@ final class JSInterpreter {
 
     /// The JavaScript value a `catch` clause receives for a native failure, or nil if it is not catchable.
     func catchValue(for error: Error) -> JSValue? {
+        if let exception = error as? JSHostException, let makeHostException {
+            return .object(makeHostException(self, exception))
+        }
         if let thrown = error as? JSThrow { return thrown.value }
         if let failure = error as? JSSyntaxFailure {
             return .object(makeError("SyntaxError", failure.message))
