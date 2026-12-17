@@ -140,6 +140,7 @@ public final class JSObject: CustomStringConvertible {
         case error
         case boolean
         case number
+        case bigInt
         case string
         case arguments
         case symbol

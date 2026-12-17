@@ -195,6 +195,7 @@ extension JSInterpreter {
         installString()
         installGlobals()
         installNumberAndBoolean()
+        installBigInt()
         installMath()
         installSymbol()
         installIteration()
@@ -679,7 +680,7 @@ extension JSInterpreter {
         case .regExp: return "[object RegExp]"
         case .arrayBuffer: return "[object ArrayBuffer]"
         case .dataView: return "[object DataView]"
-        case .function, .ordinary, .symbol, .promise, .typedArray: return "[object Object]"
+        case .function, .ordinary, .symbol, .bigInt, .promise, .typedArray: return "[object Object]"
         }
     }
 
@@ -891,6 +892,15 @@ extension JSInterpreter {
         throw JSError.type("\(operation) requires a number")
     }
 
+    func stringRadix(_ value: JSValue) throws -> Int {
+        if case .undefined = value { return 10 }
+        let radix = try toIntegerOrInfinity(value)
+        guard radix >= 2, radix <= 36 else {
+            throw JSError.range("toString() radix must be between 2 and 36")
+        }
+        return Int(radix)
+    }
+
     private func installNumberAndBoolean() {
         let numberPrototype = numberPrototype
         let number = constructor("Number", 1, prototype: numberPrototype) {
@@ -898,7 +908,13 @@ extension JSInterpreter {
             _,
             arguments,
             newTarget in
-            let value = arguments.isEmpty ? 0 : try interpreter.toNumber(arguments[0])
+            let primitive = try interpreter.toPrimitive(arguments.first ?? .number(0), hint: .number)
+            let value: Double
+            if case .bigInt(let integer) = primitive {
+                value = integer.number
+            } else {
+                value = try interpreter.toNumber(primitive)
+            }
             guard let newTarget else { return .number(value) }
             let prototype = try interpreter.prototype(forNew: newTarget, default: numberPrototype)
             return .object(interpreter.makeWrapper(.number(value), prototype: prototype, kind: .number))
@@ -938,15 +954,8 @@ extension JSInterpreter {
         }
         method(numberPrototype, "toString", 1) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toString")
-            var radix = 10.0
-            if case .undefined = arguments.at(0) {
-            } else {
-                radix = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            }
-            guard radix >= 2, radix <= 36 else {
-                throw JSError.range("toString() radix must be between 2 and 36")
-            }
-            return .string(JSNumber.string(from: value, radix: Int(radix)))
+            let radix = try interpreter.stringRadix(arguments.at(0))
+            return .string(JSNumber.string(from: value, radix: radix))
         }
         method(numberPrototype, "toLocaleString", 0) { interpreter, this, _, _ in
             .string(

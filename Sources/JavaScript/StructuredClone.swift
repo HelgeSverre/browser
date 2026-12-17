@@ -16,6 +16,7 @@ package enum JSStructuredCloneValue: Sendable, Equatable {
     case null
     case boolean(Bool)
     case number(Double)
+    case bigInt(JSBigInt)
     case string(String)
     case reference(Int)
 }
@@ -239,6 +240,9 @@ final class JSStructuredCloneSerializer {
         case .number(let number):
             try charge(bytes: 8)
             return .number(number)
+        case .bigInt(let value):
+            try charge(bytes: 1 + value.wordCount * MemoryLayout<UInt64>.size)
+            return .bigInt(value)
         case .string(let string):
             try charge(bytes: string.utf8.count)
             return .string(string)
@@ -461,6 +465,7 @@ struct JSStructuredCloneReconstructor {
         case .null: return .null
         case .boolean(let boolean): return .boolean(boolean)
         case .number(let number): return .number(number)
+        case .bigInt(let integer): return .bigInt(integer)
         case .string(let string): return .string(string)
         case .reference(let index):
             guard objects.indices.contains(index) else { throw JSStructuredCloneError.invalidGraph }
