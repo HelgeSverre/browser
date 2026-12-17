@@ -233,6 +233,85 @@ struct ScriptStreamsTests {
         )
     }
 
+    @Test(arguments: [
+        "new ReadableStream({ start(c) { track(c); c.error(c); } })",
+        """
+        const source = new ReadableStream({ start(c) { track(c); } });
+        source.getReader().read().then(() => source);
+        """,
+        """
+        const sink = new WritableStream({
+          start(c) { track(c); return this.gate = new Promise(() => {}); },
+          write() {}
+        });
+        const writer = sink.getWriter();
+        writer.write(1).then(() => sink);
+        writer.ready.then(() => writer);
+        """,
+        """
+        let controller;
+        const pair = new TransformStream({
+          start(c) { track(c); controller = c; c.gate = new Promise(() => {}); },
+          cancel(reason) { return reason.gate; }
+        });
+        pair.readable.cancel(controller).then(() => pair);
+        """,
+        """
+        const pair = new TransformStream({ start(c) { track(c); c.error(c); } });
+        pair.readable.getReader();
+        pair.writable.getWriter();
+        """,
+    ])
+    func cyclePassReleasesDiscardedStreams(_ body: String) throws {
+        struct Probe { weak var controller: JSObject? }
+        var probes: [Probe] = []
+        let context = JSContext()
+        defer { context.invalidate() }
+        ScriptStreams.install(in: context)
+        context.setHostFunction("track") { arguments in
+            if case .object(let controller) = arguments.first { probes.append(Probe(controller: controller)) }
+            return .undefined
+        }
+        try context.evaluate("for (let i = 0; i < 32; ++i) { (() => { \(body) })(); }")
+        #expect(probes.count == 32)
+        let checkpoint = try context.performMicrotaskCheckpoint()
+        #expect(checkpoint.uncaughtErrors.isEmpty)
+        #expect(checkpoint.pendingJobs == 0)
+        context.collectCycles()
+        #expect(probes.compactMap(\.controller).count == 0)
+    }
+
+    @Test func cyclePassPreservesLiveStreamOperations() throws {
+        let context = JSContext()
+        defer { context.invalidate() }
+        ScriptStreams.install(in: context)
+        try context.evaluate(
+            """
+            let resume, controller, result, same;
+            const failed = new ReadableStream({ start(c) { controller = c; c.error(c); } });
+            (() => {
+              const source = new ReadableStream({
+                start() { return new Promise(resolve => { resume = resolve; }); },
+                pull(c) { c.enqueue(7); c.close(); }
+              });
+              source.getReader().read().then(r => { if (source.locked) result = r.value; });
+            })();
+            """
+        )
+        try context.performMicrotaskCheckpoint()
+        context.collectCycles()
+        try context.evaluate(
+            """
+            failed.getReader().read().catch(reason => { same = reason === controller; });
+            resume();
+            """
+        )
+        context.collectCycles()
+        let checkpoint = try context.performMicrotaskCheckpoint()
+        #expect(checkpoint.uncaughtErrors.isEmpty)
+        #expect(try context.evaluate("same && result === 7").description == "true")
+    }
+
     @Test func pendingOperationsAndCallbackCyclesReleaseWithTheirRealm() throws {
         weak var realm: JSContext?
         weak var owner: JSObject?
@@ -262,6 +341,7 @@ struct ScriptStreamsTests {
                 """
             )
             #expect(owner != nil)
+            context.invalidate()
             context.invalidate()
         }
         #expect(realm == nil)
