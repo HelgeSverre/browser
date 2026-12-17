@@ -11,8 +11,8 @@ struct HTMLParserTests {
         )
 
         #expect(document.tag == "#document")
-        #expect(document.children.count == 1)
-        let html = try #require(document.children.first)
+        #expect(document.children.map(\.tag) == ["#doctype", "html"])
+        let html = try #require(document.firstElementChild)
         #expect(html.tag == "html")
         #expect(html["LANG"] == "EN")
         #expect(html.children.map(\.tag) == ["head", "body"])
@@ -27,7 +27,7 @@ struct HTMLParserTests {
         let document = HTMLParser.parse(
             "<!doctype html>\n<html>\t<title>x</title> y<body id=a><body id=b lang=en>"
         )
-        let html = try #require(document.children.first)
+        let html = try #require(document.firstElementChild)
         #expect(html.children.map(\.tag) == ["head", "body"])
         let head = try #require(html.children.first)
         #expect(head.children.first?.tag == "title")
@@ -37,6 +37,55 @@ struct HTMLParserTests {
         #expect(body.attributes == ["id": "a", "lang": "en"])
         let text = HTMLParser.parse(" \n&nbsp;z")
         #expect(text.descendants.first { $0.tag == "body" }?.textContent == "\u{a0}z")
+    }
+
+    @Test func onlyTheInitialDoctypeDeterminesTheDocumentMode() throws {
+        let document = HTMLParser.parse(
+            " <!--before--><!DoCtYpE HTML PUBLIC 'sample' 'system'><!doctype other>"
+        )
+        let type = try #require(document.children.first { $0.tag == "#doctype" })
+        #expect(document.children.map(\.tag) == ["#comment", "#doctype", "html"])
+        #expect(type.data == "html")
+        #expect(type.doctypeIdentifiers?.publicID == "sample")
+        #expect(type.doctypeIdentifiers?.systemID == "system")
+        #expect(document.remove(type))
+        #expect(!document.quirksMode)
+        let late = HTMLParser.parse("<p>text<!doctype html>")
+        #expect(late.quirksMode)
+        #expect(!late.descendants.contains { $0.tag == "#doctype" })
+        #expect(HTMLParser.parse("<!doctype other>").quirksMode)
+        #expect(HTMLParser.parse("<!doctype html SYSTEM>").quirksMode)
+    }
+
+    @Test func inertParsingChargesImplicitAndTemplateNodesAcrossCalls() {
+        var remaining = 10
+        #expect(HTMLParser.parseInert("<template><p></template>", remainingNodes: &remaining) != nil)
+        #expect(HTMLParser.parseInert("", remainingNodes: &remaining) == nil)
+        let context = Node(tag: "div")
+        #expect(
+            HTMLParser.parseInert("<i/>text", fragmentContext: context, remainingNodes: &remaining)?
+                .firstElementChild?.textContent == "text"
+        )
+        #expect(
+            HTMLParser.parseInert("<template>", fragmentContext: context, remainingNodes: &remaining) == nil
+        )
+    }
+
+    @Test("template parsing cannot close surrounding elements or start a body")
+    func templateInsertionScope() throws {
+        let document = HTMLParser.parse(
+            """
+            <head><template><div>inert</div><body id=bad></template><title>next</title></head>
+            <body id=ok><p><template></p><div>inside</div></template>after</p>
+            """
+        )
+        let head = try #require(document.descendants.first { $0.tag == "head" })
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        #expect(head.elementChildren.map(\.tag) == ["template", "title"])
+        #expect(head.textContent == "next")
+        #expect(body["id"] == "ok")
+        #expect(body.firstElementChild?.textContent == "after")
+        #expect(document.descendants.allSatisfy { $0.tag != "div" })
     }
 
     @Test("decodes named and numeric character references")
@@ -128,6 +177,11 @@ struct HTMLParserTests {
 
         #expect(greatestDepth <= 128)
         #expect(document.descendants.count == 3_003)
+        let deep = HTMLParser.parse(
+            String(repeating: "<div>", count: 150)
+                + "<template><template></template><script>hidden</script></template>visible"
+        )
+        #expect(deep.textContent == "visible")
     }
 
     @Test("noscript parsing follows the scripting flag")

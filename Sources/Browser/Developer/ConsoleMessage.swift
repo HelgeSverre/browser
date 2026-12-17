@@ -136,13 +136,16 @@ struct ConsoleMessage: Identifiable, Equatable, Sendable {
             let named = [errorClass, message].compactMap { $0 }.joined(separator: ": ")
             return origin == .exception ? "Uncaught \(named)" : named
         }
+        if origin == .exception { return "Uncaught \(message ?? text)" }
         return text
     }
 
-    /// Whether another message is this one again: the same level, origin, text, category and place.
+    /// Only fold rows whose displayed details match, including the full stack.
     /// What the prompt ran is never folded together.
     func repeats(_ other: ConsoleMessage) -> Bool {
         !isFromPrompt && level == other.level && origin == other.origin && text == other.text
-            && category == other.category && position == other.position
+            && category == other.category && position == other.position && frames == other.frames
+            && errorClass == other.errorClass && message == other.message && network == other.network
+            && preview == other.preview
     }
 }

@@ -33,6 +33,7 @@ struct NetworkRequest: Identifiable, Equatable, Sendable {
         var mediaType: String?
         /// Whether `data` is only the start of what came back.
         var truncated = false
+        var charset: String?
     }
 
     /// When the newest document reached each point, since it began to load.

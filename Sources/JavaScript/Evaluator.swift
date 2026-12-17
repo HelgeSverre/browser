@@ -81,31 +81,55 @@ extension JSInterpreter {
         labels: [String]
     ) throws -> JSCompletion {
         try step()
-        guard statementDepth < JSInterpreter.maximumStatementDepth else {
+        guard depth.statements < JSInterpreter.maximumStatementDepth else {
             throw JSError.range("statement nesting is too deep")
         }
-        statementDepth += 1
-        defer { statementDepth -= 1 }
+        depth.statements += 1
+        defer { depth.statements -= 1 }
 
         switch statement {
         case .located: preconditionFailure("location already handled")
         case .empty, .debugger, .function: break
-        case .moduleDefault(let expression):
-            scope.bindings["*default*"] = JSScope.Binding(value: try evaluate(expression, in: scope))
-        case .classDeclaration(let node):
-            guard let name = node.name else { break }
-            scope.bindings[name] = JSScope.Binding(value: try evaluateClass(node, in: scope), lexical: true)
+        case .moduleDefault, .classDeclaration, .variable: try executeDeclaration(statement, in: scope)
         case .expression(let expression): return .normal(try evaluate(expression, in: scope))
         case .block(let block): return try executeBlock(block, in: scope)
-        case .variable(let kind, let declarators):
-            try declare(kind, declarators, in: scope)
         case .return(let expression):
-            return .returned(try expression.map { try evaluate($0, in: scope) } ?? .undefined)
+            guard let expression else { return .returned(.undefined) }
+            return .returned(try evaluate(expression, in: scope))
         case .throw(let expression): throw JSThrow(value: try evaluate(expression, in: scope))
-        case .if, .while, .doWhile, .for, .forIn, .break, .continue, .try, .switch, .labeled, .with:
+        case .if: return try executeIf(statement, in: scope)
+        case .while, .doWhile, .for, .forIn, .break, .continue, .try, .switch, .labeled, .with:
             return try executeControlFlow(statement, in: scope, labels: labels)
         }
         return .normal(nil)
+    }
+
+    private func executeDeclaration(_ statement: JSStatement, in scope: JSScope) throws {
+        switch statement {
+        case .moduleDefault(let expression):
+            scope.bindings["*default*"] = JSScope.Binding(value: try evaluate(expression, in: scope))
+        case .classDeclaration(let node):
+            guard let name = node.name else { return }
+            scope.bindings[name] = JSScope.Binding(value: try evaluateClass(node, in: scope), lexical: true)
+        case .variable(let kind, let declarators):
+            try declare(kind, declarators, in: scope)
+        default: preconditionFailure("statement classification changed")
+        }
+    }
+
+    /// Keep the larger loop and switch dispatch frame off the stack while executing a branch.
+    private func executeIf(_ statement: JSStatement, in scope: JSScope) throws -> JSCompletion {
+        // An `else if` chain runs as a loop so that its length does not consume statement depth.
+        var current = statement
+        while case .if(let condition, let consequent, let alternative) = current {
+            if JSInterpreter.toBoolean(try evaluate(condition, in: scope)) {
+                return completionValue(try execute(consequent, in: scope))
+            }
+            guard let alternative else { return .normal(.undefined) }
+            current = alternative
+            if case .if = current { try step() }
+        }
+        return completionValue(try execute(current, in: scope))
     }
 
     private func executeControlFlow(
@@ -114,18 +138,6 @@ extension JSInterpreter {
         labels: [String]
     ) throws -> JSCompletion {
         switch statement {
-        case .if:
-            // An `else if` chain runs as a loop so that its length does not consume statement depth.
-            var current = statement
-            while case .if(let condition, let consequent, let alternative) = current {
-                if JSInterpreter.toBoolean(try evaluate(condition, in: scope)) {
-                    return completionValue(try execute(consequent, in: scope))
-                }
-                guard let alternative else { return .normal(.undefined) }
-                current = alternative
-                if case .if = current { try step() }
-            }
-            return completionValue(try execute(current, in: scope))
         case .while(let condition, let body):
             var value: JSValue = .undefined
             while JSInterpreter.toBoolean(try evaluate(condition, in: scope)) {
@@ -198,7 +210,11 @@ extension JSInterpreter {
     }
 
     private func executeBlock(_ block: JSBlockNode, in scope: JSScope) throws -> JSCompletion {
-        guard !block.declarations.isEmpty else { return try executeList(block.statements, in: scope) }
+        try executeList(block.statements, in: blockScope(block, parent: scope))
+    }
+
+    private func blockScope(_ block: JSBlockNode, parent scope: JSScope) throws -> JSScope {
+        guard !block.declarations.isEmpty else { return scope }
         let inner = makeScope(parent: scope)
         instantiate(block.declarations, in: inner)
         for node in block.declarations.functions where node.hoistsToVarScope {
@@ -211,7 +227,7 @@ extension JSInterpreter {
                 variables.declare(name, value)
             }
         }
-        return try executeList(block.statements, in: inner)
+        return inner
     }
 
     private func declare(_ kind: JSVariableKind, _ declarators: [JSVariableDeclarator], in scope: JSScope)
@@ -424,19 +440,18 @@ extension JSInterpreter {
 
     func evaluate(_ expression: JSExpression, in scope: JSScope) throws -> JSValue {
         try step()
-        guard expressionDepth < JSInterpreter.maximumExpressionDepth else {
+        guard depth.expressions < JSInterpreter.maximumExpressionDepth else {
             throw JSError.range("expression nesting is too deep")
         }
-        expressionDepth += 1
-        defer { expressionDepth -= 1 }
+        depth.expressions += 1
+        defer { depth.expressions -= 1 }
 
         switch expression {
         case .literal, .identifier, .this, .class, .superMember, .superCall, .newTarget, .importMeta, .regExp:
             return try evaluateTerminal(expression, in: scope)
         case .privateMember, .optionalPrivateMember, .privateIn:
             return try evaluatePrivate(expression, in: scope)
-        case .array(let elements): return try evaluateArray(elements, in: scope)
-        case .object(let properties): return try evaluateObject(properties, in: scope)
+        case .array, .object: return try evaluateListExpression(expression, in: scope)
         case .template: return try evaluateTemplate(expression, in: scope)
         case .taggedTemplate: return try evaluateTaggedTemplate(expression, in: scope)
         case .conditional, .binary, .sequence:
@@ -612,15 +627,7 @@ extension JSInterpreter {
             return try at(position) {
                 let (function, receiver) = try evaluateCallee(callee, in: scope)
                 let values = try evaluateList(arguments, in: scope)
-                if case .identifier("eval") = callee, case .object(let object) = function,
-                    object === evalFunction
-                {
-                    return try performEval(values.at(0), callerScope: scope)
-                }
-                guard JSInterpreter.isCallable(function) else {
-                    throw JSError.type("\(JSInterpreter.describe(callee)) is not a function")
-                }
-                return try call(function, this: receiver, values)
+                return try invoke(callee, function: function, this: receiver, arguments: values, in: scope)
             }
         case .new(let callee, let arguments):
             let constructor = try evaluate(callee, in: scope)
@@ -631,6 +638,22 @@ extension JSInterpreter {
             return try construct(object, values)
         default: preconditionFailure("expression classification changed")
         }
+    }
+
+    func invoke(
+        _ callee: JSExpression,
+        function: JSValue,
+        this receiver: JSValue,
+        arguments values: [JSValue],
+        in scope: JSScope
+    ) throws -> JSValue {
+        if case .identifier("eval") = callee, case .object(let object) = function, object === evalFunction {
+            return try performEval(values.at(0), callerScope: scope)
+        }
+        guard JSInterpreter.isCallable(function) else {
+            throw JSError.type("\(JSInterpreter.describe(callee)) is not a function")
+        }
+        return try call(function, this: receiver, values)
     }
 
     /// `GetTemplateObject`: the frozen strings array of a tagged template, created once per site.
@@ -679,7 +702,7 @@ extension JSInterpreter {
     }
 
     /// Evaluates the callee of a call and the `this` value its reference provides.
-    private func evaluateCallee(_ callee: JSExpression, in scope: JSScope) throws -> (JSValue, JSValue) {
+    func evaluateCallee(_ callee: JSExpression, in scope: JSScope) throws -> (JSValue, JSValue) {
         switch callee {
         case .member(let object, let key):
             try step()
@@ -721,87 +744,6 @@ extension JSInterpreter {
         }
     }
 
-    private func evaluateArray(_ elements: [JSExpression?], in scope: JSScope) throws -> JSValue {
-        let array = makeArray()
-        var index = 0
-        for element in elements {
-            guard let element else {
-                index += 1
-                continue
-            }
-            if case .spread(let iterable) = element {
-                for value in try iterate(try evaluate(iterable, in: scope)) {
-                    array.defineOwn(String(index), JSProperty(slot: .data(value)))
-                    index += 1
-                }
-            } else {
-                array.defineOwn(String(index), JSProperty(slot: .data(try evaluate(element, in: scope))))
-                index += 1
-            }
-        }
-        array.arrayLength = index
-        return .object(array)
-    }
-
-    private func evaluateObject(_ properties: [JSPropertyNode], in scope: JSScope) throws -> JSValue {
-        let object = makeObject()
-        for property in properties {
-            if property.kind == .spread {
-                try copyDataProperties(from: try evaluate(property.value, in: scope), to: object)
-                continue
-            }
-            let key: JSPropertyKey
-            var isComputed = false
-            switch property.key {
-            case .fixed(let name): key = .string(name)
-            case .computed(let expression):
-                key = try toPropertyKey(try evaluate(expression, in: scope))
-                isComputed = true
-            }
-            let value = try evaluate(property.value, in: scope)
-            if case .function(let node) = property.value, node.isMethod, case .object(let function) = value {
-                function.homeObject = object
-            }
-            if isComputed, case .object(let function) = value, case .user(let node, _) = function.callable,
-                node.name == nil, case .function = property.value
-            {
-                // `SetFunctionName` for a key that is only known when the literal is evaluated.
-                let prefix = property.kind == .getter ? "get " : property.kind == .setter ? "set " : ""
-                function.defineOwn(
-                    "name",
-                    JSProperty(
-                        slot: .data(.string(prefix + key.functionName)),
-                        writable: false,
-                        enumerable: false
-                    )
-                )
-            }
-            switch property.kind {
-            case .value: object.defineOwn(key, JSProperty(slot: .data(value)))
-            case .prototype:
-                switch value {
-                case .object(let prototype): object.prototype = prototype
-                case .null: object.prototype = nil
-                default: break
-                }
-            case .spread: break
-            case .getter, .setter:
-                guard case .object(let function) = value else { continue }
-                var getter: JSObject?
-                var setter: JSObject?
-                if case .accessor(let existingGetter, let existingSetter) = object.ownProperty(key)?.slot {
-                    (getter, setter) = (existingGetter, existingSetter)
-                }
-                if property.kind == .getter { getter = function } else { setter = function }
-                object.defineOwn(
-                    key,
-                    JSProperty(slot: .accessor(getter: getter, setter: setter), writable: false)
-                )
-            }
-        }
-        return .object(object)
-    }
-
     private func evaluateUnary(_ operation: String, _ operand: JSExpression, in scope: JSScope) throws
         -> JSValue
     {
@@ -817,9 +759,14 @@ extension JSInterpreter {
         let value = try evaluate(operand, in: scope)
         switch operation {
         case "!": return .boolean(!JSInterpreter.toBoolean(value))
-        case "-": return .number(-(try toNumber(value)))
         case "+": return .number(try toNumber(value))
-        case "~": return .number(Double(~(try toInt32(value))))
+        case "-", "~":
+            let numeric = try toNumeric(value)
+            if case .bigInt(let integer) = numeric {
+                return .bigInt(operation == "-" ? -integer : try (-integer).adding(-.one))
+            }
+            if operation == "-" { return .number(-(try toNumber(numeric))) }
+            return .number(Double(~(try toInt32(numeric))))
         case "void": return .undefined
         default: throw JSError.syntax("unsupported unary operator '\(operation)'")
         }
@@ -941,33 +888,36 @@ extension JSInterpreter {
         prefix: Bool,
         in scope: JSScope
     ) throws -> JSValue {
+        func update(_ value: JSValue, store: (JSValue) throws -> Void) throws -> JSValue {
+            let old = try toNumeric(value)
+            let new: JSValue
+            if case .bigInt(let integer) = old {
+                new = .bigInt(try integer.adding(delta > 0 ? .one : -.one))
+            } else {
+                new = .number(try toNumber(old) + delta)
+            }
+            try store(new)
+            return prefix ? new : old
+        }
         switch target {
         case .identifier(let name):
             guard let holder = try lookup(name, in: scope) else {
                 throw JSError.reference("'\(name)' is not defined")
             }
-            let existing = try toNumber(try readBinding(name, in: holder))
-            try writeBinding(name, .number(existing + delta), in: holder)
-            return .number(prefix ? existing + delta : existing)
+            return try update(readBinding(name, in: holder)) { try writeBinding(name, $0, in: holder) }
         case .member(let object, let key):
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
             let name = try propertyKey(keyValue, of: base)
-            let existing = try toNumber(try getValue(base, name))
-            try put(base, name, .number(existing + delta))
-            return .number(prefix ? existing + delta : existing)
+            return try update(getValue(base, name)) { try put(base, name, $0) }
         case .privateMember(let object, let name):
             let base = try evaluate(object, in: scope)
             let key = try privateName(name, in: scope)
-            let existing = try toNumber(try privateGet(base, key))
-            try privateSet(base, key, .number(existing + delta))
-            return .number(prefix ? existing + delta : existing)
+            return try update(privateGet(base, key)) { try privateSet(base, key, $0) }
         case .superMember(let key):
             let reference = try superReference(key, in: scope)
             let name = try toPropertyKey(reference.key)
-            let existing = try toNumber(try getSuper(reference, name))
-            try putSuper(reference, name, .number(existing + delta))
-            return .number(prefix ? existing + delta : existing)
+            return try update(getSuper(reference, name)) { try putSuper(reference, name, $0) }
         default:
             _ = try evaluate(target, in: scope)
             throw JSError.reference("invalid assignment target")

@@ -9,6 +9,7 @@ struct MenuCommand {
         case edit = "Edit"
         case view = "View"
         case go = "Go"
+        case history = "History"
         case bookmarks = "Bookmarks"
         case tab = "Tab"
         case window = "Window"

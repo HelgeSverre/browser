@@ -10,6 +10,8 @@ struct InternalPageTests {
         (.settings(.tabs), "about:settings/tabs"),
         (.settings(.bookmarks), "about:settings/bookmarks"),
         (.settings(.search), "about:settings/search"),
+        (.settings(.history), "about:settings/history"),
+        (.settings(.downloads), "about:settings/downloads"),
     ])
     func eachPageHasOneAddressThatReadsBackAsThePage(page: InternalPage, address: String) throws {
         #expect(page.url.absoluteString == address)
@@ -52,7 +54,7 @@ struct InternalPageTests {
         }
         #expect(
             InternalPage.SettingsSection.allCases.map(\.title) == [
-                "Appearance", "Tabs", "Bookmarks", "Search",
+                "Appearance", "Tabs", "Bookmarks", "Search", "History", "Downloads",
             ]
         )
     }

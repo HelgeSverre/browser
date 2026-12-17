@@ -9,6 +9,7 @@ public enum JSValue: CustomStringConvertible {
     case null
     case boolean(Bool)
     case number(Double)
+    case bigInt(JSBigInt)
     case string(String)
     case object(JSObject)
     case symbol(JSSymbol)
@@ -21,6 +22,7 @@ public enum JSValue: CustomStringConvertible {
         case .null: return "null"
         case .boolean(let value): return value ? "true" : "false"
         case .number(let value): return JSNumber.string(from: value)
+        case .bigInt(let value): return value.description
         case .string(let value): return value
         case .object(let object): return object.description
         case .symbol(let symbol): return symbol.description
@@ -54,6 +56,9 @@ public struct JSExecutionLimits: Sendable, Equatable {
     public var maximumQueuedJobs: Int
     /// The largest number of language jobs one host checkpoint may execute.
     public var maximumJobsPerCheckpoint: Int
+
+    /// Array and proxy walks keep an independent ceiling even on larger script stacks.
+    var maximumTraversalDepth: Int { min(maximumCallDepth, 256) }
 
     public init(
         maximumSourceLength: Int = 1_000_000,
@@ -128,11 +133,44 @@ public struct JSJobCheckpoint: Sendable, Equatable {
 /// It may only be settled through the context that created it. The handle is
 /// deliberately non-Sendable because it contains JavaScript values.
 package struct JSHostPromise {
-    fileprivate let context: JSContext
+    // The promise's realm identifies its owner without retaining the context
+    // through a capability stored on one of the realm's host objects.
     fileprivate let capability: JSPromiseCapability
 
     /// The realm-owned Promise value returned to JavaScript.
     package var value: JSValue { .object(capability.promise) }
+}
+
+extension JSReferenceGraph {
+    package mutating func visit(_ promise: JSHostPromise?) {
+        visit(record: promise?.capability)
+    }
+}
+
+/// Keep a thrown script value outside the potentially shared Swift error box.
+/// Each stored copy then contributes exactly one reference to the graph.
+package enum JSStoredError {
+    case thrown(JSValue)
+    case native(any Error)
+
+    package init(_ error: any Error) {
+        if let thrown = error as? JSThrow {
+            self = .thrown(thrown.value)
+        } else {
+            self = .native(error)
+        }
+    }
+
+    package var error: any Error {
+        switch self {
+        case .thrown(let value): JSThrow(value: value)
+        case .native(let error): error
+        }
+    }
+
+    package func visitReferences(_ graph: inout JSReferenceGraph) {
+        if case .thrown(let value) = self { graph.visit(value) }
+    }
 }
 
 /// A small, independent ECMAScript interpreter.
@@ -417,9 +455,59 @@ public final class JSContext {
     }
 
     /// Creates a native Promise that a host operation may settle later.
-    package func makePromise() throws -> JSHostPromise {
+    package func makePromise(handled: Bool = false) throws -> JSHostPromise {
         try perform {
-            JSHostPromise(context: self, capability: interpreter.newPromiseCapability())
+            let capability = interpreter.newPromiseCapability()
+            capability.promise.promise?.isHandled = handled
+            return JSHostPromise(capability: capability)
+        }
+    }
+
+    /// Preserve an arbitrary script reason for later use with reject(_:because:).
+    package func rejectionReason(_ value: JSValue) throws -> any Error {
+        try requireLive()
+        if case .object(let object) = value, object.realm !== interpreter.realm {
+            throw JSError.type("rejection reason belongs to a different context")
+        }
+        return JSThrow(value: value)
+    }
+
+    /// Adopt a value or thenable using this realm's intrinsics. The reaction runs as a Promise job.
+    /// Forward failures with `reject(_:because:)` to retain the original JavaScript rejection value.
+    /// Errors thrown by the reaction itself are reported at the microtask checkpoint.
+    /// Hold script state in `captures` and refer to it weakly from the closure so the cycle
+    /// pass can see the full chain from either handler, including after it becomes a queued job.
+    package func observePromise(
+        _ value: JSValue,
+        retaining captures: (any JSReferenceHolder)? = nil,
+        _ reaction: @escaping (Result<JSValue, any Error>) throws -> Void
+    ) throws {
+        try perform {
+            if case .object(let object) = value, let realm = object.realm, realm !== interpreter.realm {
+                throw JSError.type("promise input belongs to a different context")
+            }
+            if let owner = captures as? JSObject, owner.realm !== interpreter.realm {
+                throw JSError.type("promise observer belongs to a different context")
+            }
+            try interpreter.withActivation {
+                let promise = try interpreter.promiseResolve(interpreter.realm.adopt(value))
+                let fulfilled = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
+                    try reaction(.success(arguments.at(0)))
+                    return .undefined
+                }
+                let rejected = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
+                    try reaction(.failure(JSThrow(value: arguments.at(0))))
+                    return .undefined
+                }
+                fulfilled.captures = captures
+                rejected.captures = captures
+                try interpreter.performPromiseThen(
+                    promise,
+                    onFulfilled: .object(fulfilled),
+                    onRejected: .object(rejected),
+                    capability: nil
+                )
+            }
         }
     }
 
@@ -437,11 +525,21 @@ public final class JSContext {
         try reject(promise, because: JSError.type(message))
     }
 
+    /// Forward the original script reason to host callbacks in the same realm.
+    package func rejectionValue(for error: any Error) throws -> JSValue {
+        try requireLive()
+        guard let reason = interpreter.catchValue(for: error) else { throw error }
+        if case .object(let object) = reason, object.realm !== interpreter.realm {
+            throw JSError.type("rejection reason belongs to a different context")
+        }
+        return reason
+    }
+
     /// Preserve script exceptions raised by conversions or property access.
     package func reject(_ promise: JSHostPromise, because error: any Error) throws {
         try perform {
             let capability = try requireHostPromise(promise)
-            guard let reason = interpreter.catchValue(for: error) else { throw error }
+            let reason = try rejectionValue(for: error)
             _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
         }
     }
@@ -451,12 +549,16 @@ public final class JSContext {
     package func resolve(_ promise: JSHostPromise, json text: String) throws {
         try perform {
             let capability = try requireHostPromise(promise)
-            do {
-                let value = try interpreter.parseJSON(text)
-                _ = try interpreter.invoke(capability.resolve, this: .undefined, [value])
-            } catch {
-                guard let reason = interpreter.catchValue(for: error) else { throw error }
-                _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
+            // The parser charges steps before invoking the resolver. The host
+            // can enter here on a different thread from the previous script.
+            try interpreter.withActivation {
+                do {
+                    let value = try interpreter.parseJSON(text)
+                    _ = try interpreter.invoke(capability.resolve, this: .undefined, [value])
+                } catch {
+                    guard let reason = interpreter.catchValue(for: error) else { throw error }
+                    _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
+                }
             }
         }
     }
@@ -584,7 +686,7 @@ public final class JSContext {
     }
 
     private func requireHostPromise(_ promise: JSHostPromise) throws -> JSPromiseCapability {
-        guard promise.context === self, promise.capability.promise.realm === interpreter.realm else {
+        guard promise.capability.promise.realm === interpreter.realm else {
             throw JSError.type("host promise belongs to a different context")
         }
         return promise.capability

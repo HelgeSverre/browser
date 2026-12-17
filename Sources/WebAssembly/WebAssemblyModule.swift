@@ -127,65 +127,16 @@ public struct WebAssemblyModule: Sendable, Equatable {
     let limits: WebAssemblyDecodingLimits
 
     public init(bytes: [UInt8], limits: WebAssemblyDecodingLimits = .default) throws {
-        guard limits.maximumModuleSize >= 0, limits.maximumSectionCount >= 0,
-            limits.maximumSectionSize >= 0, limits.maximumVectorLength >= 0,
-            limits.maximumNameByteLength >= 0
-        else { throw WebAssemblyBinaryError.invalidLimits }
-        guard bytes.count <= limits.maximumModuleSize else {
-            throw WebAssemblyBinaryError.moduleSizeExceedsLimit(
-                actual: bytes.count,
-                limit: limits.maximumModuleSize
-            )
-        }
-        guard bytes.count >= 8 else { throw WebAssemblyBinaryError.truncatedPreamble }
-        guard Array(bytes[0..<4]) == [0x00, 0x61, 0x73, 0x6d] else {
-            throw WebAssemblyBinaryError.invalidMagic
-        }
-        let version = Array(bytes[4..<8])
-        guard version == [0x01, 0x00, 0x00, 0x00] else {
-            throw WebAssemblyBinaryError.unsupportedVersion(version)
-        }
+        var framing = ModuleFraming(limits: limits)
+        try framing.checkSize(bytes.count)
+        while try framing.readSection(in: bytes, final: true) != nil {}
+        self.init(bytes: bytes, framing: framing)
+    }
 
-        var reader = BinaryReader(bytes: bytes, range: 8..<bytes.count)
-        var sections: [WebAssemblySection] = []
-        var previousStandardSection: WebAssemblySectionID?
-        while !reader.isAtEnd {
-            guard sections.count < limits.maximumSectionCount else {
-                throw WebAssemblyBinaryError.sectionCountExceedsLimit(limit: limits.maximumSectionCount)
-            }
-            let idByte = try reader.readByte(or: .truncatedUnsignedLEB32)
-            guard let id = WebAssemblySectionID(rawValue: idByte) else {
-                throw WebAssemblyBinaryError.unknownSectionID(idByte)
-            }
-            let payloadSize = Int(try reader.readUnsignedLEB32(or: .truncatedUnsignedLEB32))
-            guard payloadSize <= limits.maximumSectionSize else {
-                throw WebAssemblyBinaryError.sectionSizeExceedsLimit(
-                    actual: payloadSize,
-                    limit: limits.maximumSectionSize
-                )
-            }
-            guard payloadSize <= reader.remaining else {
-                throw WebAssemblyBinaryError.truncatedSectionPayload(
-                    expected: payloadSize,
-                    remaining: reader.remaining
-                )
-            }
-            if let previous = previousStandardSection, let order = id.order,
-                let previousOrder = previous.order
-            {
-                if order == previousOrder { throw WebAssemblyBinaryError.duplicateSection(id) }
-                guard order > previousOrder else {
-                    throw WebAssemblyBinaryError.outOfOrderSection(id, after: previous)
-                }
-            }
-            if id.order != nil { previousStandardSection = id }
-            let payloadRange = reader.offset..<(reader.offset + payloadSize)
-            sections.append(WebAssemblySection(id: id, payloadRange: payloadRange))
-            reader.offset = payloadRange.upperBound
-        }
+    init(bytes: [UInt8], framing: ModuleFraming) {
         self.bytes = bytes
-        self.limits = limits
-        self.sections = sections
+        self.limits = framing.limits
+        self.sections = framing.sections
     }
 
     package func customSections(named name: String) -> [[UInt8]] {
@@ -200,46 +151,162 @@ public struct WebAssemblyModule: Sendable, Equatable {
     }
 
     public func decodeDeclarations() throws -> WebAssemblyDeclarations {
-        var functionTypes: [WebAssemblyFunctionType] = []
-        var imports: [WebAssemblyImport] = []
-        var definedFunctionTypeIndices: [UInt32] = []
-        var exports: [WebAssemblyExport] = []
+        var decoder = DeclarationDecoder()
         for section in sections {
             var reader = BinaryReader(bytes: bytes, range: section.payloadRange)
-            switch section.id {
-            case .type:
-                functionTypes = try reader.readVector(limits: limits) {
-                    try $0.readFunctionType(limits: limits)
-                }
-            case .importSection:
-                imports = try reader.readVector(limits: limits) { try $0.readImport(limits: limits) }
-            case .function:
-                definedFunctionTypeIndices = try reader.readVector(limits: limits) {
-                    try $0.readUnsignedLEB32(or: .truncatedSectionContents)
-                }
-            case .export:
-                exports = try reader.readVector(limits: limits) { try $0.readExport(limits: limits) }
-            default: continue
+            try decoder.read(section.id, from: &reader, limits: limits)
+        }
+        return decoder.finish()
+    }
+}
+
+/// A header can announce a payload beyond the available bytes. Only advance
+/// to the next header once that payload is complete.
+struct ModuleFraming: Sendable {
+    let limits: WebAssemblyDecodingLimits
+    private(set) var sections: [WebAssemblySection] = []
+    private var previousStandardSection: WebAssemblySectionID?
+    private var offset = 0
+
+    init(limits: WebAssemblyDecodingLimits) { self.limits = limits }
+
+    func checkSize(_ byteCount: Int) throws {
+        guard limits.maximumModuleSize >= 0, limits.maximumSectionCount >= 0,
+            limits.maximumSectionSize >= 0, limits.maximumVectorLength >= 0,
+            limits.maximumNameByteLength >= 0
+        else { throw WebAssemblyBinaryError.invalidLimits }
+        guard byteCount <= limits.maximumModuleSize else {
+            throw WebAssemblyBinaryError.moduleSizeExceedsLimit(
+                actual: byteCount,
+                limit: limits.maximumModuleSize
+            )
+        }
+    }
+
+    mutating func readSection(in bytes: [UInt8], final: Bool) throws -> WebAssemblySection? {
+        if offset == 0 {
+            if bytes.count < 8, !final { return nil }
+            guard bytes.count >= 8 else { throw WebAssemblyBinaryError.truncatedPreamble }
+            guard Array(bytes[0..<4]) == [0x00, 0x61, 0x73, 0x6d] else {
+                throw WebAssemblyBinaryError.invalidMagic
             }
-            guard reader.isAtEnd else {
-                throw WebAssemblyBinaryError.sectionPayloadHasTrailingBytes(section.id)
+            let version = Array(bytes[4..<8])
+            guard version == [0x01, 0x00, 0x00, 0x00] else {
+                throw WebAssemblyBinaryError.unsupportedVersion(version)
+            }
+
+            offset = 8
+        }
+        guard offset <= bytes.count else {
+            if final, let range = sections.last?.payloadRange {
+                throw WebAssemblyBinaryError.truncatedSectionPayload(
+                    expected: range.count,
+                    remaining: bytes.count - range.lowerBound
+                )
+            }
+            return nil
+        }
+        if offset == bytes.count { return nil }
+        var reader = BinaryReader(bytes: bytes, range: offset..<bytes.count)
+        guard sections.count < limits.maximumSectionCount else {
+            throw WebAssemblyBinaryError.sectionCountExceedsLimit(limit: limits.maximumSectionCount)
+        }
+        let idByte = try reader.readByte(or: .truncatedUnsignedLEB32)
+        guard let id = WebAssemblySectionID(rawValue: idByte) else {
+            throw WebAssemblyBinaryError.unknownSectionID(idByte)
+        }
+        let payloadSize: Int
+        do {
+            payloadSize = Int(try reader.readUnsignedLEB32(or: .truncatedUnsignedLEB32))
+        } catch WebAssemblyBinaryError.truncatedUnsignedLEB32 where !final {
+            return nil
+        }
+        guard payloadSize <= limits.maximumSectionSize else {
+            throw WebAssemblyBinaryError.sectionSizeExceedsLimit(
+                actual: payloadSize,
+                limit: limits.maximumSectionSize
+            )
+        }
+        if final, payloadSize > reader.remaining {
+            throw WebAssemblyBinaryError.truncatedSectionPayload(
+                expected: payloadSize,
+                remaining: reader.remaining
+            )
+        }
+        if let previous = previousStandardSection, let order = id.order,
+            let previousOrder = previous.order
+        {
+            if order == previousOrder { throw WebAssemblyBinaryError.duplicateSection(id) }
+            guard order > previousOrder else {
+                throw WebAssemblyBinaryError.outOfOrderSection(id, after: previous)
             }
         }
-        try Self.validateTypeIndices(
-            functionTypes: functionTypes,
-            imports: imports,
-            definedFunctionTypeIndices: definedFunctionTypeIndices
-        )
-        try Self.validateExportNames(exports)
+        if id.order != nil { previousStandardSection = id }
+        let payloadRange = reader.offset..<(reader.offset + payloadSize)
+        let section = WebAssemblySection(id: id, payloadRange: payloadRange)
+        sections.append(section)
+        offset = payloadRange.upperBound
+        return section
+    }
+}
+
+struct DeclarationDecoder: Sendable {
+    private var functionTypes: [WebAssemblyFunctionType] = []
+    private(set) var imports: [WebAssemblyImport] = []
+    private(set) var definedFunctionTypeIndices: [UInt32] = []
+    private var exports: [WebAssemblyExport] = []
+
+    mutating func read(
+        _ id: WebAssemblySectionID,
+        from reader: inout BinaryReader,
+        limits: WebAssemblyDecodingLimits
+    ) throws {
+        switch id {
+        case .type:
+            functionTypes = try reader.readVector(limits: limits) {
+                try $0.readFunctionType(limits: limits)
+            }
+        case .importSection:
+            imports = try reader.readVector(limits: limits) { try $0.readImport(limits: limits) }
+        case .function:
+            definedFunctionTypeIndices = try reader.readVector(limits: limits) {
+                try $0.readUnsignedLEB32(or: .truncatedSectionContents)
+            }
+        case .export:
+            exports = try reader.readVector(limits: limits) { try $0.readExport(limits: limits) }
+        default: return
+        }
+        guard reader.isAtEnd else {
+            throw WebAssemblyBinaryError.sectionPayloadHasTrailingBytes(id)
+        }
+        // Type declarations always precede their uses.
+        switch id {
+        case .importSection:
+            for item in imports {
+                switch item.descriptor {
+                case .function(let index), .tag(let index): try validateType(index)
+                default: break
+                }
+            }
+        case .function:
+            for index in definedFunctionTypeIndices { try validateType(index) }
+        case .export: try Self.validateExportNames(exports)
+        default: break
+        }
+    }
+
+    private func validateType(_ index: UInt32) throws {
+        guard index < functionTypes.count else { throw WebAssemblyBinaryError.invalidTypeIndex(index) }
+    }
+
+    func finish() -> WebAssemblyDeclarations {
         return WebAssemblyDeclarations(
             functionTypes: functionTypes,
             imports: imports,
             definedFunctionTypeIndices: definedFunctionTypeIndices,
             exports: exports,
             indexSpaces: WebAssemblyIndexSpaces(
-                importedFunctionCount: imports.count {
-                    if case .function = $0.descriptor { true } else { false }
-                },
+                importedFunctionCount: imports.functionCount,
                 definedFunctionCount: definedFunctionTypeIndices.count,
                 importedTableCount: imports.count { if case .table = $0.descriptor { true } else { false } },
                 importedMemoryCount: imports.count {
@@ -251,23 +318,6 @@ public struct WebAssemblyModule: Sendable, Equatable {
                 importedTagCount: imports.count { if case .tag = $0.descriptor { true } else { false } }
             )
         )
-    }
-
-    private static func validateTypeIndices(
-        functionTypes: [WebAssemblyFunctionType],
-        imports: [WebAssemblyImport],
-        definedFunctionTypeIndices: [UInt32]
-    ) throws {
-        func validate(_ index: UInt32) throws {
-            guard index < functionTypes.count else { throw WebAssemblyBinaryError.invalidTypeIndex(index) }
-        }
-        for declaration in imports {
-            switch declaration.descriptor {
-            case .function(let index), .tag(let index): try validate(index)
-            default: break
-            }
-        }
-        for index in definedFunctionTypeIndices { try validate(index) }
     }
 
     private static func validateExportNames(_ exports: [WebAssemblyExport]) throws {

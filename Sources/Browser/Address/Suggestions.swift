@@ -1,7 +1,8 @@
 import Foundation
+import Profile
 import Workspace
 
-/// Ranks address field suggestions from open tabs and bookmarks. There is no history source.
+/// Ranks address field suggestions from open tabs, bookmarks and recent visits.
 enum Suggestions {
     struct BookmarkCandidate: Equatable, Sendable {
         var title: String
@@ -21,7 +22,7 @@ enum Suggestions {
     /// - A candidate matches when its title, or the host, port and path of its URL, contains the text,
     ///   ignoring case and a typed `http://` or `https://`. The query and fragment are not matched.
     /// - Matches whose address starts with the text, with or without `www.`, come before other matches.
-    ///   Among equal matches open tabs come before bookmarks, and each keeps its input order.
+    ///   For equal matches, tabs come before bookmarks, then history, newest first.
     /// - Each page appears once. A bookmark is dropped when the typed address or an open tab already shows
     ///   its URL; the first of several tabs on one page is kept.
     static func rank(
@@ -29,6 +30,7 @@ enum Suggestions {
         destination: AddressInput.Destination,
         openTabs: [TabCandidate],
         bookmarks: [BookmarkCandidate],
+        history: [BrowsingHistory.Visit] = [],
         limit: Int = 8
     ) -> [Suggestion] {
         guard limit > 0 else { return [] }
@@ -54,12 +56,12 @@ enum Suggestions {
             )
         }
 
-        // Tabs are listed before bookmarks, so ordering by match and then position puts a tab first among
-        // equal matches and keeps the input order within each source.
+        // Source order breaks ties between matches, including repeated visits to a page.
         let query = Query(trimmed)
         let candidates =
             openTabs.map { Candidate(title: $0.title, url: $0.url, kind: .openTab, target: .tab($0.id)) }
             + bookmarks.map { Candidate(title: $0.title, url: $0.url, kind: .bookmark, target: .url($0.url)) }
+            + history.map { Candidate(title: $0.title, url: $0.url, kind: .history, target: .url($0.url)) }
         let ranked = candidates.enumerated().compactMap { position, candidate in
             query.match(title: candidate.title, url: candidate.url).map {
                 (match: $0, position: position, candidate: candidate)

@@ -6,6 +6,31 @@ import Layout
 import Testing
 
 @Suite struct ResizeTests {
+    @Test func pageZoomReflowsViewportUnitsAndMediaQueries() throws {
+        let document = HTMLParser.parse("<div></div>")
+        let block = try #require(document.descendants.first { $0.tag == "div" })
+        let size = CGSize(width: 320, height: 160)
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                div { width:50vw; height:25vh }
+                @media (max-width:200px) { div { width:72px } }
+                """,
+            viewport: size,
+            images: [:],
+            fonts: [:]
+        )
+        for (percent, expected) in [
+            (200, CGSize(width: 72, height: 20)), (80, CGSize(width: 200, height: 50)),
+        ] {
+            let zoom = PageZoom(percent: percent)
+            engine.resize(to: zoom.cssSize(for: size), scale: zoom.factor)
+            let result = engine.paint(scroll: 0)
+            #expect(result.frames[ObjectIdentifier(block)]?.size == expected)
+        }
+    }
+
     @Test(arguments: [0.0, 18, 140])
     func autoWidthAbsoluteTextUsesShrinkToFitAndAnchorsTheChosenInset(width: Double) throws {
         let document = HTMLParser.parse(

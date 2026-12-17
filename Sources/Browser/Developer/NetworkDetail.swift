@@ -1,5 +1,6 @@
 import Foundation
 import Interface
+import Web
 
 /// What the pane beside the list says about one request. Every function is pure.
 enum NetworkDetail {
@@ -130,12 +131,14 @@ enum NetworkDetail {
             return response
         }
         let mediaType = body.mediaType ?? request.mediaType
-        guard isText(mediaType, body.data) else {
+        let bytes = body.data.prefix(largestBody)
+        guard isText(mediaType, bytes) else {
             let size = NetworkFormat.bytes(max(request.decodedSize, body.data.count))
             response.note = "\(kind), \(size). Binary data is not shown."
             return response
         }
-        let text = String(decoding: body.data.prefix(largestBody), as: UTF8.self)
+        if bytes.count < body.data.count { response.truncated = true }
+        let text = WebTextEncoding.decode(bytes, charset: body.charset)
         response.raw = lines(of: text)
         if isJSON(mediaType) { response.formatted = NetworkJSON.lines(text) }
         return response

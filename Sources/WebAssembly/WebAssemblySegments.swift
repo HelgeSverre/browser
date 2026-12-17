@@ -54,6 +54,65 @@ public struct WebAssemblySegments: Sendable, Equatable {
 
 extension WebAssemblyModule {
     public func decodeSegments(using declarations: WebAssemblyDeclarations) throws -> WebAssemblySegments {
+        var decoder = SegmentDecoder()
+        for section in sections {
+            var reader = BinaryReader(bytes: bytes, range: section.payloadRange)
+            try decoder.read(
+                section.id,
+                from: &reader,
+                limits: limits,
+                imports: declarations.imports,
+                definedFunctionCount: declarations.definedFunctionTypeIndices.count
+            )
+        }
+        try decoder.validatePrefix(using: declarations)
+        return try decoder.finish(using: declarations)
+    }
+}
+
+struct SegmentDecoder: Sendable {
+    var tables: [WebAssemblyTableType] = []
+    var memories: [WebAssemblyMemoryType] = []
+    var globals: [WebAssemblyGlobal] = []
+    var start: UInt32?
+    var elements: [WebAssemblyElementSegment] = []
+    var data: [WebAssemblyDataSegment] = []
+    var dataCount: UInt32?
+
+    mutating func read(
+        _ id: WebAssemblySectionID,
+        from reader: inout BinaryReader,
+        limits: WebAssemblyDecodingLimits,
+        imports: [WebAssemblyImport],
+        definedFunctionCount: Int
+    ) throws {
+        switch id {
+        case .table:
+            tables = try reader.readVector(limits: limits) { try $0.readTableType() }
+        case .memory:
+            memories = try reader.readVector(limits: limits) { try $0.readMemoryType() }
+        case .global:
+            let importedGlobals = imports.globalTypes
+            let functionCount = definedFunctionCount + imports.functionCount
+            globals = try reader.readVector(limits: limits) {
+                try $0.readGlobal(importedGlobals: importedGlobals, functionCount: functionCount)
+            }
+        case .start:
+            start = try reader.readUnsignedLEB32(or: .truncatedSectionContents)
+        case .element:
+            elements = try reader.readVector(limits: limits) { try $0.readElement(limits: limits) }
+        case .dataCount:
+            dataCount = try reader.readUnsignedLEB32(or: .truncatedSectionContents)
+        case .data:
+            data = try reader.readVector(limits: limits) { try $0.readData(limits: limits) }
+        default: return
+        }
+        guard reader.isAtEnd else {
+            throw WebAssemblyBinaryError.sectionPayloadHasTrailingBytes(id)
+        }
+    }
+
+    func validatePrefix(using declarations: WebAssemblyDeclarations) throws {
         let importedTables = declarations.importedTables
         let importedMemories = declarations.imports.compactMap { descriptor -> WebAssemblyMemoryType? in
             if case .memory(let memory) = descriptor.descriptor { return memory }
@@ -63,40 +122,6 @@ extension WebAssemblyModule {
         let functionCount =
             declarations.indexSpaces.importedFunctionCount
             + declarations.indexSpaces.definedFunctionCount
-
-        var tables: [WebAssemblyTableType] = []
-        var memories: [WebAssemblyMemoryType] = []
-        var globals: [WebAssemblyGlobal] = []
-        var start: UInt32?
-        var elements: [WebAssemblyElementSegment] = []
-        var data: [WebAssemblyDataSegment] = []
-        var dataCount: UInt32?
-
-        for section in sections {
-            var reader = BinaryReader(bytes: bytes, range: section.payloadRange)
-            switch section.id {
-            case .table:
-                tables = try reader.readVector(limits: limits) { try $0.readTableType() }
-            case .memory:
-                memories = try reader.readVector(limits: limits) { try $0.readMemoryType() }
-            case .global:
-                globals = try reader.readVector(limits: limits) {
-                    try $0.readGlobal(importedGlobals: importedGlobals, functionCount: functionCount)
-                }
-            case .start:
-                start = try reader.readUnsignedLEB32(or: .truncatedSectionContents)
-            case .element:
-                elements = try reader.readVector(limits: limits) { try $0.readElement(limits: limits) }
-            case .dataCount:
-                dataCount = try reader.readUnsignedLEB32(or: .truncatedSectionContents)
-            case .data:
-                data = try reader.readVector(limits: limits) { try $0.readData(limits: limits) }
-            default: continue
-            }
-            guard reader.isAtEnd else {
-                throw WebAssemblyBinaryError.sectionPayloadHasTrailingBytes(section.id)
-            }
-        }
 
         let allTables = importedTables + tables
         try Self.validateLimits(allTables.map(\.limits))
@@ -132,20 +157,6 @@ extension WebAssemblyModule {
                 )
             }
         }
-        for segment in data {
-            if case .active(let index, let offset) = segment.mode {
-                guard index < memoryCount else { throw WebAssemblyBinaryError.invalidMemoryIndex(index) }
-                try Self.validateConstantExpression(
-                    offset,
-                    expected: .i32,
-                    importedGlobals: importedGlobals,
-                    functionCount: functionCount
-                )
-            }
-        }
-        if let dataCount, dataCount != data.count {
-            throw WebAssemblyBinaryError.dataCountMismatch(expected: dataCount, actual: data.count)
-        }
         if let start {
             let types = declarations.functionTypeIndices
             guard start < types.count else { throw WebAssemblyBinaryError.invalidStartFunctionIndex(start) }
@@ -162,6 +173,27 @@ extension WebAssemblyModule {
             globalCount: importedGlobals.count + globals.count,
             tagCount: declarations.indexSpaces.importedTagCount
         )
+    }
+
+    func finish(using declarations: WebAssemblyDeclarations) throws -> WebAssemblySegments {
+        let importedGlobals = declarations.importedGlobals
+        let functionCount =
+            declarations.indexSpaces.importedFunctionCount + declarations.indexSpaces.definedFunctionCount
+        let memoryCount = declarations.indexSpaces.importedMemoryCount + memories.count
+        for segment in data {
+            if case .active(let index, let offset) = segment.mode {
+                guard index < memoryCount else { throw WebAssemblyBinaryError.invalidMemoryIndex(index) }
+                try Self.validateConstantExpression(
+                    offset,
+                    expected: .i32,
+                    importedGlobals: importedGlobals,
+                    functionCount: functionCount
+                )
+            }
+        }
+        if let dataCount, dataCount != data.count {
+            throw WebAssemblyBinaryError.dataCountMismatch(expected: dataCount, actual: data.count)
+        }
 
         return WebAssemblySegments(
             tables: tables,
@@ -254,7 +286,7 @@ extension BinaryReader {
     ) throws -> WebAssemblyGlobal {
         let type = try readGlobalType()
         let initializer = try readConstantExpression()
-        try WebAssemblyModule.validateConstantExpression(
+        try SegmentDecoder.validateConstantExpression(
             initializer,
             expected: type.value,
             importedGlobals: importedGlobals,

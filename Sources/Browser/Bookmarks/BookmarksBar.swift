@@ -61,9 +61,12 @@ final class BookmarksBar: NSView {
         didSet { if dropTarget != oldValue { needsLayout = true } }
     }
 
-    init(bookmarks store: Store<BookmarkTree>) {
+    private let icons: PageIcons
+
+    init(bookmarks store: Store<BookmarkTree>, icons: PageIcons = PageIcons()) {
         self.store = store
-        folders = BookmarkFolderMenu(bookmarks: store)
+        self.icons = icons
+        folders = BookmarkFolderMenu(bookmarks: store, icons: icons)
         super.init(frame: .zero)
         rule.isHidden = true
         for view in [rule, empty, overflow, other] { addSubview(view) }
@@ -108,13 +111,22 @@ final class BookmarksBar: NSView {
 
     // MARK: Content
 
+    func refreshIcons() {
+        for (bookmark, view) in items {
+            view.button.leading = BookmarkLook.leading(
+                of: bookmark,
+                image: bookmark.url.flatMap { icons[$0] }
+            )
+        }
+    }
+
     private func reload() {
         // A list shows what its folder held when it opened.
         folders.close()
         for item in items { item.view.removeFromSuperview() }
         let tree = store.value
         items = tree.children(of: tree.bar).map { bookmark in
-            let view = BookmarkBarItem(bookmark)
+            let view = BookmarkBarItem(bookmark, image: bookmark.url.flatMap { icons[$0] })
             view.onPress = { [weak self, weak view] in
                 guard let self, let view else { return }
                 press(bookmark, view)

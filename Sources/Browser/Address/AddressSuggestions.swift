@@ -14,10 +14,12 @@ final class AddressSuggestions {
     struct Sources {
         var openTabs: [Suggestions.TabCandidate] = []
         var bookmarks: [Suggestions.BookmarkCandidate] = []
+        var history: [BrowsingHistory.Visit] = []
         var searchTemplate: String?
     }
 
     var sources: () -> Sources = { Sources() }
+    var icons: PageIcons?
     /// A row was chosen with Return or the pointer. The panel has closed by then.
     var onActivate: (Suggestion) -> Void = { _ in }
     /// The panel opened or closed, or the highlight moved.
@@ -75,7 +77,8 @@ final class AddressSuggestions {
             text,
             destination: AddressInput.resolve(text, searchTemplate: sources.searchTemplate),
             openTabs: sources.openTabs,
-            bookmarks: sources.bookmarks
+            bookmarks: sources.bookmarks,
+            history: sources.history
         )
         guard !ranked.isEmpty else { return close() }
         list.highlightedID = nil
@@ -86,7 +89,7 @@ final class AddressSuggestions {
                 ListRow(
                     id: index,
                     title: suggestion.title,
-                    leading: .icon(suggestion.kind.icon),
+                    leading: leading(for: suggestion),
                     detail: suggestion.detail,
                     trailing: suggestion.kind.label,
                     identifier: "suggestion-\(index + 1)"
@@ -100,6 +103,17 @@ final class AddressSuggestions {
         let wasOpen = isOpen
         panel.show(relativeTo: anchor, gap: Space.x8, width: anchor.bounds.width)
         if isOpen != wasOpen { onChange() }
+    }
+
+    private func leading(for suggestion: Suggestion) -> Leading {
+        if suggestion.kind == .search { return .icon(.search) }
+        let url: URL? =
+            switch suggestion.target {
+            case .url(let url): url
+            case .tab(let id): tabAddresses[id]
+            }
+        if let url, let image = icons?[url] { return .image(image) }
+        return .letter(suggestion.title, url.map(BookmarkLook.hue) ?? TabStripView.hue(for: suggestion.title))
     }
 
     func close() {
@@ -138,20 +152,12 @@ final class AddressSuggestions {
 }
 
 extension Suggestion.Kind {
-    fileprivate var icon: Icon {
-        switch self {
-        case .openTab: .tabs
-        case .bookmark: .bookmark
-        case .typedAddress: .forward
-        case .search: .search
-        }
-    }
-
     /// The kind as read by assistive technology.
     fileprivate var name: String {
         switch self {
         case .openTab: "Open tab"
         case .bookmark: "Bookmark"
+        case .history: "History"
         case .typedAddress: "Address"
         case .search: "Search"
         }

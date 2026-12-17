@@ -180,13 +180,14 @@ extension Node {
     package var nodeType: UInt32 {
         switch tag {
         case "#document": 9
+        case "#doctype": 10
+        case "#document-fragment": 11
         case "#text": 3
         case "#comment": 8
         default: 1
         }
     }
 
-    package var isElement: Bool { !tag.hasPrefix("#") }
     package var elementChildren: [Node] { children.filter(\.isElement) }
     package var firstElementChild: Node? { children.first(where: \.isElement) }
     package var lastElementChild: Node? { children.last(where: \.isElement) }
@@ -226,13 +227,62 @@ extension Node {
         return node
     }
 
-    fileprivate func contains(_ node: Node) -> Bool {
+    /// DOM §4.4. Inclusive ancestry follows ordinary parents and stops at the tree root.
+    package func contains(_ node: Node) -> Bool {
         var current: Node? = node
         while let candidate = current {
             if candidate === self { return true }
             current = candidate.parent
         }
         return false
+    }
+
+    /// DOM §4.4. Compare ordinary descendants in sibling order. Keep only the
+    /// next child index per ancestor, even when a node has many children.
+    package func isEqualNode(_ other: Node, step: () throws -> Void = {}) rethrows -> Bool {
+        var pending = [(self, other, 0)]
+        while let (a, b, index) = pending.popLast() {
+            if index == 0 {
+                if a === b { continue }
+                try step()
+                guard a.children.count == b.children.count, try a.hasEqualProperties(to: b, step: step)
+                else { return false }
+            }
+            guard index < a.children.count else { continue }
+            if index + 1 < a.children.count { pending.append((a, b, index + 1)) }
+            pending.append((a.children[index], b.children[index], 0))
+        }
+        return true
+    }
+
+    private func hasEqualProperties(to other: Node, step: () throws -> Void) rethrows -> Bool {
+        // DOM strings compare by code unit, without Swift's Unicode normalization.
+        func same(_ lhs: String, _ rhs: String) -> Bool { lhs.utf8.elementsEqual(rhs.utf8) }
+        guard same(tag, other.tag) else { return false }
+        switch tag {
+        case "#doctype":
+            return same(data, other.data)
+                && same(doctypeIdentifiers?.publicID ?? "", other.doctypeIdentifiers?.publicID ?? "")
+                && same(doctypeIdentifiers?.systemID ?? "", other.doctypeIdentifiers?.systemID ?? "")
+        case "#text", "#comment":
+            return same(data, other.data)
+        case "#document-fragment":
+            return (shadowOptions == nil) == (other.shadowOptions == nil)
+        case "#document":
+            return true
+        default:
+            guard same(namespace.uri ?? "", other.namespace.uri ?? ""),
+                same(prefix ?? "", other.prefix ?? ""),
+                attributes.count == other.attributes.count
+            else { return false }
+            for (name, value) in attributes {
+                try step()
+                guard let index = other.attributes.index(forKey: name) else { return false }
+                let match = other.attributes[index]
+                guard same(name, match.key), same(value, match.value) else { return false }
+            }
+            return true
+        }
     }
 
     // Only iterators rooted strictly above the removed subtree can be affected.

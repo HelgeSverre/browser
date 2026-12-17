@@ -16,12 +16,18 @@ enum Test262Outcome: Equatable, Sendable {
 }
 
 /// Runs Test262 test files against the interpreter by the rules of Test262's INTERPRETING.md.
-struct Test262Runner {
+/// One corpus worker owns each runner and its prepared includes.
+final class Test262Runner {
+    private enum HarnessInclude {
+        case source(String)
+        case program(JSProgramNode)
+    }
+
     /// Features from Test262's `features.txt` that the engine implements. A test that names any other
     /// feature is skipped and reported, never counted as a pass.
     static let supportedFeatures: Set<String> = [
         "let", "const", "arrow-function", "template", "optional-chaining", "coalesce-expression",
-        "logical-assignment-operators", "exponentiation", "numeric-separator-literal",
+        "logical-assignment-operators", "exponentiation", "numeric-separator-literal", "BigInt",
         "optional-catch-binding", "globalThis", "computed-property-names", "json-superset",
         "string-trimming", "Object.is", "Array.prototype.includes", "String.prototype.includes",
         "String.prototype.endsWith", "String.prototype.trimStart", "String.prototype.trimEnd",
@@ -58,6 +64,7 @@ struct Test262Runner {
     let harnessDirectory: URL
     /// The root containing the pinned `test` tree. Module requests never escape this directory.
     let testDirectory: URL?
+    private var harnessIncludes: [String: HarnessInclude] = [:]
 
     init(harnessDirectory: URL, testDirectory: URL? = nil) {
         self.harnessDirectory = harnessDirectory
@@ -70,6 +77,20 @@ struct Test262Runner {
         if metadata.flags.contains("onlyStrict") { return [.strict] }
         if metadata.flags.contains("noStrict") || metadata.flags.contains("raw") { return [.sloppy] }
         return Test262Mode.allCases
+    }
+
+    private func harnessProgram(named name: String, in interpreter: JSInterpreter) throws -> JSProgramNode? {
+        switch harnessIncludes[name] {
+        case .source(let source): return try interpreter.parse(source)
+        case .program(let program): return program
+        case nil: break
+        }
+        let file = harnessDirectory.appending(path: name)
+        guard let source = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        let program = try interpreter.parse(source)
+        // Tagged templates store a realm object on their syntax node. Reparse any source with a backtick.
+        harnessIncludes[name] = source.utf8.contains(0x60) ? .source(source) : .program(program)
+        return program
     }
 
     func run(
@@ -96,14 +117,11 @@ struct Test262Runner {
 
         if !metadata.flags.contains("raw") {
             for name in ["assert.js", "sta.js"] + metadata.includes {
-                guard
-                    let include = try? String(
-                        contentsOf: harnessDirectory.appending(path: name),
-                        encoding: .utf8
-                    )
-                else { return .skip("include: \(name)") }
                 do {
-                    _ = try interpreter.run(try interpreter.parse(include))
+                    guard let program = try harnessProgram(named: name, in: interpreter) else {
+                        return .skip("include: \(name)")
+                    }
+                    _ = try interpreter.run(program)
                 } catch {
                     return .fail(
                         category: "harness",

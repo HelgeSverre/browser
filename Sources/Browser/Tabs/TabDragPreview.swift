@@ -45,6 +45,9 @@ final class TabDragPreview {
         item.title = source.title
         item.leading = source.leading
         item.isLoading = source.isLoading
+        item.progress = source.progress
+        item.isAudible = source.isAudible
+        item.isMuted = source.isMuted
         item.isPinned = source.isPinned
         self.frame = frame
         panel.setFrame(frame, display: false)

@@ -4,8 +4,138 @@ import Networking
 import Testing
 import Web
 
+// Precomputed independently for the exact bytes of document.title='authorized'.
+private let scriptSHA256 = "sha256-jMDGHIqnYPbQVUCBoN9NGXuHpWg7nfkbGhgISMO26bw="
+private let scriptSHA384 = "sha384-KgG0B7EFbhzrsMMepWsDlZeO8GrB+JTmQz9iodBEKW3IxSCSoMjqea8RKxK5MY1Z"
+private let scriptSHA512 =
+    "sha512-/8GNvhJ4kkfKXZwjrRgV8gEs976064lu1dfAOwszkK+cS+B2En4ShkRptjhHweZd8/tOi6mHV8oDz5cpJAbazQ=="
+
 @Suite("Page navigation session")
 struct NavigationSessionTests {
+    @Test func historyStateIsClonedAndTraversalRunsInOrder() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  document.title = [history instanceof History, history.length, history.state === null].join('/');
+                  const initial = { n: 1 };
+                  initial.self = initial;
+                  history.replaceState(initial, '', 'folder/first');
+                  initial.n = 9;
+                  document.title += '/' + (history.state.self === history.state) + '/' + history.state.n;
+                  history.state.n = 8;
+                  onpopstate = e => {
+                    if (e instanceof PopStateEvent && e.target === window) {
+                      document.title += '/' + (e.state === history.state) + ':' + e.state.n + location.pathname;
+                    }
+                  };
+                  history.pushState({ n: 2 }, '', 'second');
+                  history.pushState({ n: 3 }, '');
+                  history.back();
+                  history.go(-1);
+                  history.forward();
+                  document.title += '/' + history.length + ':' + history.state.n + ':' + document.URL;
+                </script>
+                """,
+            url: URL(string: "https://origin.example.test/start")!
+        )
+        try await page.prepare(session: session)
+        #expect(page.diagnostics.isEmpty)
+        let first = "true/1/true/true/1/3:3:https://origin.example.test/folder/second"
+        #expect(page.title == first)
+        for _ in 0..<3 { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == first + "/true:2/folder/second/true:1/folder/first/true:2/folder/second")
+        #expect(page.url.path == "/folder/second")
+    }
+
+    @Test func failedHistoryUpdatesLeaveTheActiveEntryAlone() async throws {
+        let url = URL(string: "https://origin.example.test/start#old")!
+        let page = Page(
+            html: """
+                <script>
+                  history.replaceState(4, '', '');
+                  let results = [];
+                  for (const bad of ['//other.test/', 'http://origin.example.test/', '//u@origin.example.test/',
+                                     '//origin.example.test:81/', 'https://[']) {
+                    try { history.pushState(5, '', bad); } catch (e) { results.push(e.name); }
+                  }
+                  try { history.replaceState(() => 1, '', '/other'); } catch (e) { results.push(e.name); }
+                  try { history.pushState(new ArrayBuffer(300000), ''); } catch (e) { results.push(e.name); }
+                  try { history.pushState(new Array(9000).fill(0), ''); } catch (e) { results.push(e.name); }
+                  try { history.pushState(6); } catch (e) { results.push(e.name); }
+                  const thrown = {};
+                  try { history.pushState({ get a() { throw thrown; } }, ''); }
+                  catch (e) { results.push(e === thrown); }
+                  document.title = results.concat(history.length, history.state, location.hash).join('/');
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        let failures = String(repeating: "SecurityError/", count: 5)
+        #expect(
+            page.title == failures + String(repeating: "DataCloneError/", count: 3)
+                + "TypeError/true/1/4/#old"
+        )
+        #expect(page.url == url)
+    }
+
+    @Test func historyBranchesAfterTraversalAndEvictsTheOldestAddedState() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  history.replaceState('start', '');
+                  for (let i = 1; i <= 70; i++) history.pushState(i, '', '?' + i);
+                  document.title = '' + history.length;
+                  onpopstate = e => {
+                    document.title += '/' + e.state;
+                    if (e.state === 'start') {
+                      history.pushState('end', '', '/end');
+                      history.forward();
+                      history.go();
+                    }
+                  };
+                  history.go(5);
+                  history.go(2 - history.length);
+                  history.back();
+                </script>
+                """,
+            url: URL(string: "https://origin.example.test/start")!
+        )
+        try await page.prepare(session: session)
+        for _ in 0..<4 { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "64/8/start")
+        #expect(page.url.path == "/end")
+        #expect(page.history.next == nil)
+        #expect(page.history.previous?.url.path == "/start")
+        #expect(try await page.runDueTask(session: session)?.navigation == .reload)
+    }
+
+    @Test func sameDocumentURLsRebaseSubresourcesAndKeepFragmentTraversal() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let page = Page(
+            html: """
+                <script>history.pushState(7, '', '/chapter#one')</script>
+                <script src="allowed.js"></script>
+                <script>
+                  onhashchange = e => { document.title += '/' + e.newURL.split('#')[1]; };
+                  onpopstate = e => { document.title += '/' + e.state; };
+                  location.hash = 'two';
+                  history.back();
+                </script>
+                """,
+            url: URL(string: "https://origin.example.test/old/start")!
+        )
+        try await page.prepare(session: session)
+        #expect(page.title == "external")
+        #expect(page.url.fragment == "two")
+        for _ in 0..<2 { _ = try await page.runDueTask(session: session) }
+        #expect(page.title == "external/two/7/one")
+        #expect(page.url.fragment == "one")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test(arguments: ["href", "assign", "replace", "window", "document"])
     func scriptsResolveRelativeAddresses(_ action: String) async throws {
         let session = BrowserSession(configuration: configuration())
@@ -97,11 +227,57 @@ struct NavigationSessionTests {
     }
 
     @Test(arguments: [
+        ("", "//assets.example.test/cors.js", "-", true),
+        ("crossorigin", "//assets.example.test/cors.js?wildcard", "https://origin.example.test", false),
+        ("crossorigin=invalid", "//assets.example.test/cors.js", "https://origin.example.test", false),
+        ("crossorigin=anonymous", "/cors.js", "-", true),
+        ("crossorigin=anonymous", "/redirect-script", "https://origin.example.test", false),
+        ("crossorigin=Use-Credentials", "//assets.example.test/cors.js", "https://origin.example.test", true),
+    ])
+    func classicScriptCredentialsFollowTheCORSSetting(
+        _ attributes: String,
+        _ path: String,
+        _ origin: String,
+        _ credentials: Bool
+    ) async throws {
+        let session = BrowserSession(configuration: configuration())
+        let url = URL(string: "https://origin.example.test/")!
+        await session.setDocumentCookie("sent=1; Domain=example.test; Path=/", for: url)
+        let page = Page(html: "<script src='\(path)' \(attributes)></script>", url: url)
+        try await page.prepare(session: session)
+        #expect(page.title == origin + (credentials ? "|sent=1" : "|-"))
+        #expect(page.diagnostics.isEmpty)
+        let cookies = await session.documentCookie(for: url)
+        #expect(cookies.contains("received=1") == credentials)
+    }
+
+    @Test(arguments: [
         ("assets.example.test/site.js", "", "require-corp", true),
         ("assets.example.test/allowed.js", "", "require-corp", false),
         ("assets.other.test/site.js", "", "", false),
+        ("assets.other.test/site.js?cors", "", "credentialless", false),
+        ("assets.other.test/site.js?cors", "crossorigin", "credentialless", true),
+        ("assets.other.test/site.js?cors", "crossorigin", "require-corp", true),
         ("assets.example.test/restricted-hop", "", "", false),
         ("assets.example.test/allowed.js", "crossorigin", "", false),
+        ("assets.example.test/cors.js?wildcard", "crossorigin=use-credentials", "", false),
+        ("assets.example.test/cors.js?missing", "crossorigin=use-credentials", "", false),
+        ("assets.example.test/cors.js", "crossorigin integrity='\(scriptSHA256)'", "", false),
+        ("origin.example.test/redirect-script", "crossorigin integrity=sha256-invalid", "", false),
+        ("assets.example.test/site.js?cors", "crossorigin integrity='\(scriptSHA256)'", "", true),
+        ("assets.example.test/site.js?cors", "crossorigin integrity=unknown-value", "", true),
+        ("assets.example.test/site.js?cors", "integrity='\(scriptSHA256)'", "", false),
+        ("assets.example.test/site.js?cors", "integrity=unknown-value", "", false),
+        ("assets.example.test/site.js", "crossorigin integrity='\(scriptSHA256)'", "", false),
+        ("origin.example.test/raw.js", "integrity='\(scriptSHA256)'", "", false),
+        (
+            "origin.example.test/empty.js", "integrity='sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='",
+            "", false
+        ),
+        ("origin.example.test/script-hop", "crossorigin integrity='\(scriptSHA384)'", "", true),
+        ("origin.example.test/script-hop", "integrity='\(scriptSHA384)'", "", false),
+        ("assets.example.test/cors.js?nosniff", "crossorigin", "", false),
+        ("assets.example.test/redirect-script", "crossorigin", "", false),
         ("origin.example.test/raw.js", "", "", false),
     ])
     func scriptResponsesRespectResourceAndTypeRestrictions(
@@ -118,6 +294,67 @@ struct NavigationSessionTests {
         )
         #expect(page.title == (allowed ? "authorized" : "initial"))
         #expect(page.diagnostics == (allowed ? [] : [.scriptPolicyRejected]))
+    }
+
+    @Test(arguments: [
+        ("unknown-value", true),
+        ("?option SHA256-invalid", true),
+        ("sha256", false),
+        ("sha256-invalid", false),
+        ("sha256-CEEY0LB6MSqds2teWrPdcJ860Mfkd86aqLsXn+J+Nv8=", false),
+        ("unknown-value \(scriptSHA256)?option", true),
+        ("\(scriptSHA256) sha384-invalid", false),
+        ("sha384-invalid\t\(scriptSHA384)\nsha256-invalid", true),
+        ("\(scriptSHA384) sha512-invalid\r\n\(scriptSHA512)", true),
+        ("sha512-invalid \(scriptSHA384)", false),
+    ])
+    func integrityChecksOnlyTheStrongestSupportedHashes(_ metadata: String, _ allowed: Bool) async throws {
+        let page = Page(
+            html: "<title>initial</title><script src='/site.js' integrity='\(metadata)'></script>",
+            url: URL(string: "https://origin.example.test/")!
+        )
+        try await page.prepare(session: BrowserSession(configuration: configuration()))
+        #expect(page.title == (allowed ? "authorized" : "initial"))
+        #expect(page.diagnostics == (allowed ? [] : [.scriptPolicyRejected]))
+    }
+
+    @Test func integrityUsesResponseBytesBeforeDecodingScriptText() async throws {
+        let page = Page(
+            html: """
+                <script integrity="sha256-dP99kK0fqGGj5zlTCixTgdkeDkKJcl44hq0paV4EkDI="
+                        src="data:text/javascript,document.title%3D%27bytes%27%20%2F%2F%FF"></script>
+                """,
+            url: URL(string: "https://origin.example.test/")!
+        )
+        try await page.prepare(session: BrowserSession(configuration: configuration()))
+        #expect(page.title == "bytes")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func moduleIntegrityAppliesToTheEntryBeforeLoadingItsGraph(_ matches: Bool) async throws {
+        let digest = matches ? "sha256-nibyczagf9QTy01i18ndSJgK2a4R2JLe5Q3LDOO6fbw=" : scriptSHA256
+        let page = Page(
+            html: "<title>initial</title><script type=module src='/graph.js' integrity='\(digest)'></script>",
+            url: URL(string: "https://origin.example.test/")!
+        )
+        try await page.prepare(session: BrowserSession(configuration: configuration()))
+        #expect(page.title == (matches ? "external!" : "initial"))
+        #expect(page.diagnostics == (matches ? [] : [.scriptPolicyRejected]))
+    }
+
+    @Test func classicScriptsSkipHTTPErrorBodiesAndContinueWithLocalData() async throws {
+        let page = Page(
+            html: """
+                <title>initial</title>
+                <script crossorigin src="//assets.example.test/cors.js?denied"></script>
+                <script crossorigin src="data:text/javascript,document.title%2B%3D%27!%27"></script>
+                """,
+            url: URL(string: "https://origin.example.test/")!
+        )
+        try await page.prepare(session: BrowserSession(configuration: configuration()))
+        #expect(page.title == "initial!")
+        #expect(page.diagnostics == [.resourceLoadFailure])
     }
 
     @Test func moduleEntriesAreDeferredAndUseTheirOwnSourceURL() async throws {
@@ -337,6 +574,8 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
             let html = """
                 <title>initial</title><script src="/allowed.js"></script>
                 <script>document.title = 'inline'</script><script src="/moved.js"></script>
+                <script crossorigin=use-credentials src="/moved.js"></script>
+                <script crossorigin integrity="\(scriptSHA256)" src="https://assets.example.test/site.js?cors"></script>
                 """
             result = response(
                 url,
@@ -357,6 +596,34 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
                         .utf8
                 )
             )
+        case ("origin.example.test", "/empty.js"):
+            result = response(url, 204, ["Content-Type": "text/javascript"])
+        case ("origin.example.test", "/script-hop"):
+            result = response(url, 302, ["Location": "https://assets.example.test/site.js?cors"])
+        case ("origin.example.test", "/graph.js"):
+            result = response(
+                url,
+                200,
+                ["Content-Type": "text/javascript"],
+                Data("import './allowed.js'; document.title += '!';".utf8)
+            )
+        case (_, "/redirect-script"):
+            result = response(url, 302, ["Location": "https://assets.example.test/cors.js"])
+        case (_, "/cors.js"):
+            let origin = request.value(forHTTPHeaderField: "Origin") ?? "-"
+            let cookie = request.value(forHTTPHeaderField: "Cookie") ?? "-"
+            var headers = [
+                "Access-Control-Allow-Origin": url.query == "wildcard" ? "*" : "https://origin.example.test",
+                "Set-Cookie": "received=1; Domain=example.test; Path=/",
+                "Content-Type": "text/javascript",
+            ]
+            if url.query != "missing" { headers["Access-Control-Allow-Credentials"] = "true" }
+            if url.query == "nosniff" {
+                headers["Content-Type"] = "text/plain"
+                headers["X-Content-Type-Options"] = "nosniff"
+            }
+            let status = url.query == "denied" ? 403 : 200
+            result = response(url, status, headers, Data("document.title='\(origin)|\(cookie)'".utf8))
         case ("assets.example.test", "/restricted-hop"):
             result = response(
                 url,
@@ -367,6 +634,7 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
         case (_, "/site.js"), ("assets.example.test", "/allowed.js"), ("origin.example.test", "/raw.js"):
             var headers = ["Content-Type": "text/javascript"]
             if url.path == "/site.js" { headers["Cross-Origin-Resource-Policy"] = "same-site" }
+            if url.query == "cors" { headers["Access-Control-Allow-Origin"] = "*" }
             if url.path == "/raw.js" {
                 headers = ["Content-Type": "text/plain", "X-Content-Type-Options": "NoSniff"]
             }

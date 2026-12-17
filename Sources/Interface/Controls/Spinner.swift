@@ -26,6 +26,18 @@ public final class Spinner: KitView {
         didSet { updateAnimation() }
     }
 
+    /// Nil or zero keeps the indeterminate spinner until the first milestone.
+    public var progress: Double? {
+        didSet {
+            guard progress != oldValue else { return }
+            needsLayout = true
+            updateAnimation()
+            setAccessibilityValue(progress)
+            setAccessibilityMinValue(0)
+            setAccessibilityMaxValue(1)
+        }
+    }
+
     private let track = CAShapeLayer()
     private let arc = CAShapeLayer()
 
@@ -68,16 +80,17 @@ public final class Spinner: KitView {
             ),
             transform: nil
         )
-        // The top quarter, in a layer whose y axis points up.
-        let quarter = CGMutablePath()
-        quarter.addArc(
+        let path = CGMutablePath()
+        let fraction = progress ?? 0
+        let start: CGFloat = fraction > 0 ? .pi / 2 : 3 * .pi / 4
+        path.addArc(
             center: center,
             radius: radius,
-            startAngle: .pi / 4,
-            endAngle: 3 * .pi / 4,
-            clockwise: false
+            startAngle: start,
+            endAngle: start - 2 * .pi * (fraction > 0 ? fraction : 0.25),
+            clockwise: true
         )
-        arc.path = quarter
+        arc.path = path
         CATransaction.commit()
     }
 
@@ -89,7 +102,7 @@ public final class Spinner: KitView {
     private func updateAnimation() {
         let key = "turn"
         let turns =
-            isAnimating && window != nil
+            isAnimating && window != nil && (progress ?? 0) == 0
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         guard turns else {
             arc.removeAnimation(forKey: key)

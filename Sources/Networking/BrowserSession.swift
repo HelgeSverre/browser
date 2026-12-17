@@ -14,9 +14,18 @@ public enum NavigationSource: Sendable, Equatable {
     case initiatedBy(URL)
     case userReload(NavigationContext)
     case scriptReload
+
+    fileprivate var cachePolicy: URLRequest.CachePolicy {
+        switch self {
+        case .direct, .initiatedBy: .useProtocolCachePolicy
+        case .userReload, .scriptReload: .reloadRevalidatingCacheData
+        }
+    }
 }
 
 public struct Response: Sendable {
+    /// For a streamed attachment the body is delivered here and data remains empty.
+    public fileprivate(set) var download: Download?
     public let data: Data
     public let url: URL
     public let status: Int
@@ -139,6 +148,7 @@ public actor BrowserSession {
     private static let maximumResponseBytes = 20 * 1_024 * 1_024
     private let session: URLSession
     private var cookieStore = CookieStore()
+    package nonisolated let localStorage = LocalStorage()
 
     public init() {
         self.init(configuration: .ephemeral)
@@ -180,14 +190,16 @@ public actor BrowserSession {
             requestPolicy: requestPolicy,
             referrer: referrer.map { RequestReferrer($0, policy: referrerPolicy) },
             inspector: inspector
-        )
+        ).response
     }
 
     /// Loads a top-level document with the request context established by its source.
+    /// A download folder opts in to handing off attachments after the headers pass policy.
     public func navigate(
         to url: URL,
         source: NavigationSource = .direct,
         requestPolicy: ResourceRequestPolicy? = nil,
+        downloadFolder: URL? = nil,
         inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
         let provenance: (site: URL?, context: CookieContext) =
@@ -202,9 +214,11 @@ public actor BrowserSession {
             secureContext: nil,
             initialContext: provenance.context,
             kind: .navigation,
+            cachePolicy: source.cachePolicy,
             requestPolicy: requestPolicy,
+            downloadFolder: downloadFolder,
             inspector: inspector
-        )
+        ).response
     }
 
     /// Loads a GET for a document. This has CORS response checks at every hop
@@ -238,12 +252,77 @@ public actor BrowserSession {
         method: FetchMethod = .get,
         inspector: NetworkLog.Source? = nil
     ) async throws -> Response {
+        try await scriptRequest(
+            url,
+            from: owner,
+            credentials: credentials,
+            referrer: referrer,
+            requestPolicy: requestPolicy,
+            opaqueImport: opaqueImport,
+            method: method,
+            inspector: inspector,
+            streamLimit: nil
+        ).response
+    }
+
+    /// A final, CORS-filtered head followed by one cancellable body.
+    /// Response policies on this path inspect metadata before bytes arrive.
+    package func fetchScriptStream(
+        _ url: URL,
+        from owner: URL,
+        credentials: ScriptCredentials = .sameOrigin,
+        referrer: RequestReferrer? = nil,
+        requestPolicy: ResourceRequestPolicy? = nil,
+        method: FetchMethod = .get,
+        headers: AuthorRequestHeaders = .init(),
+        inspector: NetworkLog.Source? = nil,
+        maxBytes: Int = .max
+    ) async throws -> ResponseStream {
+        let transfer = try await scriptRequest(
+            url,
+            from: owner,
+            credentials: credentials,
+            referrer: referrer,
+            requestPolicy: requestPolicy,
+            opaqueImport: false,
+            method: method,
+            headers: headers,
+            inspector: inspector,
+            streamLimit: max(0, min(maxBytes, Self.maximumResponseBytes))
+        )
+        return ResponseStream(
+            head: transfer.response,
+            task: transfer.task,
+            collector: transfer.collector,
+            session: self
+        )
+    }
+
+    private struct Transfer {
+        let response: Response
+        let task: URLSessionDataTask
+        let collector: ResponseCollector
+    }
+
+    private func scriptRequest(
+        _ url: URL,
+        from owner: URL,
+        credentials: ScriptCredentials,
+        referrer: RequestReferrer?,
+        requestPolicy: ResourceRequestPolicy?,
+        opaqueImport: Bool,
+        method: FetchMethod,
+        headers: AuthorRequestHeaders = .init(),
+        inspector: NetworkLog.Source?,
+        streamLimit: Int?
+    ) async throws -> Transfer {
         let script: ScriptRequest
         do {
             script = try ScriptRequest(
                 documentURL: owner,
                 credentials: opaqueImport ? .sameOrigin : credentials,
-                method: opaqueImport ? .get : method
+                method: opaqueImport ? .get : method,
+                headers: opaqueImport ? .init() : headers
             )
         } catch {
             inspector?.begin(url, method: method.name).fail(error)
@@ -259,6 +338,7 @@ public actor BrowserSession {
             script: script,
             referrer: referrer,
             opaqueImport: opaqueImport,
+            streamLimit: streamLimit,
             inspector: inspector
         )
     }
@@ -269,12 +349,15 @@ public actor BrowserSession {
         secureContext: URL?,
         initialContext: CookieContext,
         kind: RequestKind,
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
         requestPolicy: ResourceRequestPolicy?,
         script: ScriptRequest? = nil,
         referrer: RequestReferrer? = nil,
         opaqueImport: Bool = false,
+        downloadFolder: URL? = nil,
+        streamLimit: Int? = nil,
         inspector: NetworkLog.Source?
-    ) async throws -> Response {
+    ) async throws -> Transfer {
         let cookieSite = site.flatMap(schemefulSite)
         let requiresHTTPS = kind == .subresource && secureContext?.scheme?.lowercased() == "https"
         var current = url
@@ -300,7 +383,7 @@ public actor BrowserSession {
                 }
                 guard requestPolicy?.allows(current) ?? true else { throw BrowserSessionError.policyRejected }
                 let sendsCredentials = script?.sendsCredentials ?? true
-                var request = URLRequest(url: current)
+                var request = URLRequest(url: current, cachePolicy: cachePolicy)
                 request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
                 request.httpShouldHandleCookies = false
                 if !opaqueImport { script?.apply(to: &request) }
@@ -313,14 +396,26 @@ public actor BrowserSession {
                     request.setValue(header, forHTTPHeaderField: "Cookie")
                 }
                 hop?.prepare(&request)
-                let collector = ResponseCollector(limit: Self.maximumResponseBytes, hop: hop)
-                let (data, http) = try await collector.load(session.dataTask(with: request))
+                let collector = ResponseCollector(
+                    limit: streamLimit ?? Self.maximumResponseBytes,
+                    downloadFolder: downloadFolder,
+                    hop: hop,
+                    streaming: streamLimit != nil
+                )
+                let task = session.dataTask(with: request)
+                let result = try await collector.load(task)
+                let http = result.response
+                let awaitingDecision = streamLimit != nil || result.pending != nil
+                var handedOff = false
+                defer {
+                    if awaitingDecision && !handedOff { collector.cancel(task) }
+                }
                 try Task.checkCancellation()
-                var fields = responseHeaders(http)
+                var fields = try responseHeaders(http, streaming: streamLimit != nil)
                 let cookies = fields.removeValue(forKey: "set-cookie") ?? []
                 fields.removeValue(forKey: "set-cookie2")
                 var response = Response(
-                    data: data,
+                    data: result.data,
                     url: current,
                     status: http.statusCode,
                     mimeType: nil,
@@ -339,8 +434,17 @@ public actor BrowserSession {
                 guard let redirected = redirectURL(from: http, relativeTo: current) else {
                     response.redirected = redirects > 0
                     response.crossedOrigin = crossedOrigin
-                    hop?.finish(received ?? response)
-                    return response
+                    if awaitingDecision {
+                        // Hand off only after policy and cookie processing. The collector
+                        // owns the inspector hop until the body finishes or is cancelled.
+                        try Task.checkCancellation()
+                        try collector.accept(received ?? response, writer: result.pending?.writer)
+                        handedOff = true
+                        response.download = result.pending?.download
+                    } else {
+                        hop?.finish(received ?? response)
+                    }
+                    return Transfer(response: response, task: task, collector: collector)
                 }
                 redirects += 1
                 script?.redirect(status: response.status)
@@ -764,10 +868,15 @@ private func parseHTTPDate(_ text: String) -> Date? {
     return nil
 }
 
-private func responseHeaders(_ response: HTTPURLResponse) -> [String: [String]] {
-    response.allHeaderFields.reduce(into: [:]) { headers, field in
+private func responseHeaders(_ response: HTTPURLResponse, streaming: Bool) throws -> [String: [String]] {
+    var remaining = streaming ? 128 * 1024 : Int.max
+    return try response.allHeaderFields.reduce(into: [:]) { headers, field in
         let name = String(describing: field.key).lowercased()
         let values = field.value as? [String] ?? [String(describing: field.value)]
+        for value in values {
+            remaining -= name.utf8.count + value.utf8.count + 4
+            guard remaining >= 0 else { throw BrowserSessionError.responseTooLarge }
+        }
         headers[name, default: []].append(contentsOf: values)
     }
 }

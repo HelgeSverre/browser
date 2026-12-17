@@ -26,8 +26,9 @@ enum BookmarkLook {
         event?.modifierFlags.contains(.command) == true
     }
 
-    static func leading(of bookmark: Bookmark) -> Leading {
+    static func leading(of bookmark: Bookmark, image: NSImage? = nil) -> Leading {
         guard let url = bookmark.url else { return .icon(.folder) }
+        if let image { return .image(image) }
         return .letter(title(of: bookmark), hue(for: url))
     }
 

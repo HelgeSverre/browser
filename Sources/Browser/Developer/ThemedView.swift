@@ -1,5 +1,6 @@
 import AppKit
 import Interface
+import Workspace
 
 /// A layer-backed shell view that sets its colours in `refresh()` and again when the theme changes.
 @MainActor

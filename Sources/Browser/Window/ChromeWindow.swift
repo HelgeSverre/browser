@@ -8,12 +8,23 @@ final class ChromeWindow: NSWindow {
     /// Receives right clicks and control-clicks inside its bounds, and with them presses of the other
     /// buttons and scrolling. The toolbar view over the title bar swallows right clicks before any
     /// content view is asked, so none of these is left to it.
-    weak var rightClickTarget: NSView?
+    weak var tabStripEventTarget: NSView?
     private var windowedStripHeight: CGFloat = 0
 
+    /// Field editor commands collapse Return and Shift-Return into the same selector.
+    /// Keep the modifiers of the event being dispatched, including direct window dispatch.
+    private(set) var keyModifiers: NSEvent.ModifierFlags = []
+
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown {
+            let saved = keyModifiers
+            keyModifiers = event.modifierFlags
+            defer { keyModifiers = saved }
+            super.sendEvent(event)
+            return
+        }
         if [.rightMouseDown, .otherMouseDown, .scrollWheel].contains(event.type) || event.isControlClick,
-            let target = rightClickTarget,
+            let target = tabStripEventTarget,
             !target.isHiddenOrHasHiddenAncestor,
             target.bounds.contains(target.convert(event.locationInWindow, from: nil))
         {

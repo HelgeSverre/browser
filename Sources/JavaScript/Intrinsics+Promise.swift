@@ -84,9 +84,9 @@ final class JSPromiseReaction {
 
     let kind: Kind
     let handler: JSValue?
-    let capability: JSPromiseCapability
+    let capability: JSPromiseCapability?
 
-    init(kind: Kind, handler: JSValue?, capability: JSPromiseCapability) {
+    init(kind: Kind, handler: JSValue?, capability: JSPromiseCapability?) {
         self.kind = kind
         self.handler = handler
         self.capability = capability
@@ -324,11 +324,27 @@ extension JSInterpreter {
 
     func performPromiseThen(_ promise: JSObject, onFulfilled: JSValue, onRejected: JSValue) throws -> JSObject
     {
+        let capability = newPromiseCapability()
+        try performPromiseThen(
+            promise,
+            onFulfilled: onFulfilled,
+            onRejected: onRejected,
+            capability: capability
+        )
+        return capability.promise
+    }
+
+    /// Internal observers can omit the result capability. Handler failures then reach the checkpoint.
+    func performPromiseThen(
+        _ promise: JSObject,
+        onFulfilled: JSValue,
+        onRejected: JSValue,
+        capability: JSPromiseCapability?
+    ) throws {
         let slots = try requirePromise(.object(promise), "Promise.prototype.then").slots
         if slots.state == .pending, slots.fulfillReactions.count >= limits.maximumQueuedJobs {
             throw JSError.budgetExceeded("maximumQueuedJobs reached")
         }
-        let capability = newPromiseCapability()
         let fulfillReaction = JSPromiseReaction(
             kind: .fulfill,
             handler: JSInterpreter.isCallable(onFulfilled) ? onFulfilled : nil,
@@ -350,22 +366,24 @@ extension JSInterpreter {
             if !slots.isHandled { promiseRejectionTracker?(.handled(promise)) }
         }
         slots.isHandled = true
-        return capability.promise
     }
 
     private func runPromiseReaction(_ reaction: JSPromiseReaction, argument: JSValue) throws {
+        let target = reaction.capability?.promise
         guard let handler = reaction.handler else {
+            guard let target else { return }
             switch reaction.kind {
-            case .fulfill: try resolvePromise(reaction.capability.promise, with: argument)
-            case .reject: try rejectPromise(reaction.capability.promise, reason: argument)
+            case .fulfill: try resolvePromise(target, with: argument)
+            case .reject: try rejectPromise(target, reason: argument)
             }
             return
         }
         do {
-            try resolvePromise(reaction.capability.promise, with: call(handler, this: .undefined, [argument]))
+            let value = try call(handler, this: .undefined, [argument])
+            if let target { try resolvePromise(target, with: value) }
         } catch {
-            guard let reason = catchValue(for: error) else { throw error }
-            try rejectPromise(reaction.capability.promise, reason: reason)
+            guard let target, let reason = catchValue(for: error) else { throw error }
+            try rejectPromise(target, reason: reason)
         }
     }
 

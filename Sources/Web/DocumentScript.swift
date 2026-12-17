@@ -4,20 +4,98 @@ import JavaScript
 import Networking
 
 enum ScriptKind: Sendable {
-    case classic(sameOriginOnly: Bool)
+    /// supports() matches keywords exactly. Markup also accepts classic MIME types.
+    enum Language: String {
+        case classic, module
+
+        init?(typeAttribute: String?) {
+            let type = typeAttribute?.asciiLowercased ?? ""
+            let space = CharacterSet(charactersIn: " \t\n\u{c}\r")
+            if type == "module" {
+                self = .module
+            } else if type.isEmpty
+                || ScriptPolicy.javaScriptTypes.contains(type.trimmingCharacters(in: space))
+            {
+                self = .classic
+            } else {
+                return nil
+            }
+        }
+    }
+
+    enum ClassicMode: Sendable {
+        case noCORS
+        case cors(ScriptCredentials)
+        case sameOriginOnly
+    }
+
+    case classic(ClassicMode)
     case module(ScriptCredentials)
+
+    func corsCredentials(for url: URL) -> ScriptCredentials? {
+        guard url.isWebAddress else { return nil }
+        return switch self {
+        case .classic(.cors(let credentials)), .module(let credentials): credentials
+        case .classic(.noCORS), .classic(.sameOriginOnly): nil
+        }
+    }
 }
 
 extension Node {
+    /// Child text content excludes text nested in descendant elements.
+    var scriptText: String {
+        children.lazy.filter { $0.tag == "#text" }.map(\.data).joined()
+    }
+
+    private var scriptLanguage: ScriptKind.Language? {
+        let language = self["language"] ?? ""
+        return ScriptKind.Language(
+            typeAttribute: self["type"] ?? (language.isEmpty ? "" : "text/" + language)
+        )
+    }
+
+    /// Preparation consumes even a disabled or nomodule script. Empty elements
+    /// and data blocks can still become scripts after a subsequent mutation.
+    func prepareScript(in document: Node, parser: Bool) -> DocumentScript? {
+        guard htmlInterface == .webHTMLScriptElement,
+            parser
+                ? (scriptState == .parserInserted || scriptState == .parserStarted)
+                : scriptState == .unprepared
+        else { return nil }
+        // HTML preparation releases parser ownership before the empty-source
+        // and type checks. A later mutation can retry those scripts as async.
+        scriptState = .unprepared
+        if parser && self["async"] == nil { forceAsync = true }
+        guard self["src"] != nil || !scriptText.isEmpty, scriptLanguage != nil else { return nil }
+        let root = root(composed: true)
+        guard root.tag == "#document" else { return nil }
+        // Parser scripts stay parser-owned across moves. A fresh Page.prepare
+        // can replay them in a new realm without replaying dynamic scripts.
+        if parser { forceAsync = false }
+        scriptState = parser ? .parserStarted : .started
+        guard root === document, nodeDocument === document else { return nil }
+        return DocumentScript(self)
+    }
+
     var scriptKind: ScriptKind? {
-        let type = self["type"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        if type == "module" {
-            return .module(self["crossorigin"]?.lowercased() == "use-credentials" ? .include : .sameOrigin)
+        guard let type = scriptLanguage else { return nil }
+        // An empty or invalid setting is anonymous. Only a missing attribute
+        // selects no-CORS for a classic script.
+        let credentials: ScriptCredentials? = self["crossorigin"].map {
+            $0.asciiLowercased == "use-credentials" ? .include : .sameOrigin
         }
-        guard self["nomodule"] == nil, type.isEmpty || ScriptPolicy.javaScriptTypes.contains(type) else {
-            return nil
+        if type == .module { return .module(credentials ?? .sameOrigin) }
+        guard self["nomodule"] == nil else { return nil }
+        if let target = self["for"], let event = self["event"] {
+            let space = CharacterSet(charactersIn: " \t\n\u{c}\r")
+            guard target.trimmingCharacters(in: space).asciiLowercased == "window",
+                ["onload", "onload()"].contains(event.trimmingCharacters(in: space).asciiLowercased)
+            else { return nil }
         }
-        return .classic(sameOriginOnly: self["crossorigin"] != nil || self["integrity"] != nil)
+        if let credentials { return .classic(.cors(credentials)) }
+        // An opaque response cannot satisfy a nonempty integrity declaration.
+        if self["integrity"]?.isEmpty == false { return .classic(.sameOriginOnly) }
+        return .classic(.noCORS)
     }
 }
 
@@ -32,20 +110,21 @@ struct DocumentScript {
     let source: Source
     let sourceStart: (line: Int, column: Int)?
     let deferred: Bool
-    let requiresIntegrityCheck: Bool
+    let integrity: String
+    let referrerPolicy: ReferrerPolicy?
 
     init?(_ node: Node) {
         guard let kind = node.scriptKind else { return nil }
         self.kind = kind
+        integrity = node["integrity"] ?? ""
+        referrerPolicy = ReferrerPolicy(rawValue: node["referrerpolicy"]?.asciiLowercased ?? "")
         sourceStart = node["src"] == nil ? node.sourceStart : nil
-        source = node["src"].map(Source.external) ?? .inline(node.textContent)
+        source = node["src"].map(Source.external) ?? .inline(node.scriptText)
         switch kind {
         case .classic:
             deferred = node["src"] != nil && node["defer"] != nil && node["async"] == nil
-            requiresIntegrityCheck = false
         case .module:
             deferred = node["async"] == nil
-            requiresIntegrityCheck = node["integrity"]?.isEmpty == false
         }
     }
 }

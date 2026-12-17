@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import Synchronization
 import Testing
 
 @testable import JavaScript
@@ -86,6 +87,9 @@ struct JavaScriptTests {
         let limited = JSContext(limits: .init(maximumSteps: 100, maximumCallDepth: 8))
         let limit = JSError.budgetExceeded("maximumSteps reached")
         #expect(throws: limit) {
+            try limited.evaluate("try { 3n ** 10338n } catch {}")
+        }
+        #expect(throws: limit) {
             try limited.evaluate("async function early() { while (true) {} } early()")
         }
         try limited.evaluate(
@@ -113,7 +117,7 @@ struct JavaScriptTests {
         #expect(try limited.performMicrotaskCheckpoint().uncaughtErrors == [limit])
         #expect(try limited.evaluate("caught").description == "false")
         #expect(throws: JSError.self) { try limited.evaluate("while (true) { }") }
-        #expect(throws: JSError.self) {
+        #expect(throws: JSError.range("maximumCallDepth reached")) {
             try limited.evaluate("function recurse() { return recurse(); } recurse()")
         }
 
@@ -135,6 +139,7 @@ struct JavaScriptTests {
         let context = JSContext()
         #expect(try context.evaluate("1e308 + 1e308").description == "Infinity")
         #expect(try context.evaluate("9223372036854775808").description == "9223372036854776000")
+        #expect(try context.evaluate("9223372036854775808n").inspectedDescription == "9223372036854775808n")
         #expect(
             try context.evaluate("let a = []; a[1000000000] = a; a[1000000000] === a").description
                 == "true"
@@ -318,42 +323,112 @@ struct JavaScriptTests {
         #expect(try context.evaluate(grouped(32)).description == "1")
         let calls = String(repeating: "id((", count: 22) + "7" + String(repeating: "))", count: 22)
         #expect(try context.evaluate("function id(value) { return value } " + calls).description == "7")
-        #expect(throws: JSError.self) { try context.evaluate(grouped(513)) }
+        let layers = 12
+        let cells =
+            String(repeating: "[{next: () => ", count: layers) + "7" + String(repeating: "}]", count: layers)
+        let source = """
+            let cell = \(cells);
+            for (let i = 0; i < \(layers); i++) cell = cell[0].next();
+            cell
+            """
+        #expect(try context.evaluate(source).description == "7")
+        let nested = (0..<layers).reduce("1") { value, _ in "increment({ items: [\(value)] })" }
+        let increment = "function increment(box) { return box.items[0] + 1 }"
+        #expect(try context.evaluate(increment + nested).description == String(layers + 1))
+        let spread = (0..<36).reduce("[0]") { value, _ in "box(...\(value))" }
+        #expect(
+            try context.evaluate("function box(n) { return [n + 1] } " + spread + "[0]").description == "36"
+        )
+        let arrays = String(repeating: "[", count: 513) + "1" + String(repeating: "]", count: 513)
+        for source in [grouped(513), arrays] {
+            #expect(throws: JSError.range("parser nesting is too deep")) { try context.checkSyntax(source) }
+        }
         let operators = String(repeating: "!", count: 256)
         #expect(throws: JSError.self) { try context.evaluate("false && " + operators + "1") }
     }
 
     @Test("nested calls and expressions fit on a small worker stack")
     func nestedEvaluationOnSmallStack() throws {
-        let functions =
-            (0..<12).map { index in
-                let next = index + 1
-                return "function f\(index)(value) { return f\(next)(value); }"
-            }.joined(separator: " ") + " function f12(value) { return value; }"
         let nested = String(repeating: "id(", count: 18) + "1" + String(repeating: ")", count: 18)
-        let source = functions + " function id(value) { return value; } f0(\(nested));"
-        let result = ThreadEvaluation()
+        let source = """
+            function id(value) { return value; }
+            function add(n, value) { return n ? value + add(n - 1, value) : 0; }
+            function total(values) {
+                if (values.length) {
+                    return values.reduce((sum, value) => {
+                        if (Array.isArray(value)) { return sum + total(value); }
+                        return sum + value;
+                    }, 0);
+                }
+                return 0;
+            }
+            let values = [1];
+            for (let i = 0; i < 9; ++i) values = [values, 1];
+            let error;
+            try { add(1000, 1); } catch (e) { error = e.name; }
+            [error, add(16, \(nested)), total(values)].join();
+            """
+        #expect(try evaluate(source, stackSize: 512 * 1024) == "RangeError,16,10")
+    }
+
+    @Test("calls and constructors have independent statement nesting")
+    func statementDepthPerInvocation() throws {
+        // Leave enough native stack to exercise syntax depth even in a debug build.
+        let source = """
+            function descend(n) {
+                if (n > 0) {
+                    if (new.target) {
+                        return new descend(n - 1);
+                    } else {
+                        return descend(n - 1);
+                    }
+                }
+                if (!new.target) throw 7;
+                this.value = 42;
+            }
+            let caught;
+            try { descend(28); } catch (value) { caught = value; }
+            [caught, new descend(28).value].join();
+            """
+        #expect(try evaluate(source, stackSize: 2 * 1024 * 1024) == "7,42")
+    }
+
+    private func evaluate(_ source: String, stackSize: Int) throws -> String {
+        let result = Mutex<Result<String, Error>?>(nil)
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
             defer { done.signal() }
-            result.set(Result { try JSContext().evaluate(source).description })
+            let context = JSContext()
+            context.enableSourceTracking()
+            let evaluation = Result { try context.evaluate(source, sourceName: "nested.js").description }
+            result.withLock { $0 = evaluation }
         }
-        thread.stackSize = 512 * 1024
+        thread.stackSize = stackSize
         thread.start()
-        #expect(done.wait(timeout: .now() + 5) == .success)
-        #expect(try result.value() == "1")
+        try #require(done.wait(timeout: .now() + 5) == .success)
+        return try result.withLock { try #require($0).get() }
     }
 
     @Test("hostile source is bounded before it can exhaust the process")
     func hostileSourceLimits() throws {
-        let smallSourceBudget = JSContext(limits: .init(maximumSourceLength: 32))
-        #expect(throws: JSError.self) {
-            try smallSourceBudget.evaluate("'" + String(repeating: "x", count: 64) + "'")
+        let smallSourceBudget = JSContext(limits: .init(maximumSourceLength: 4))
+        #expect(try smallSourceBudget.evaluate("'é'").description == "é")
+        #expect(throws: JSError.budgetExceeded("source is larger than maximumSourceLength")) {
+            try smallSourceBudget.evaluate("'é';")
+        }
+
+        let smallTokenBudget = JSContext(limits: .init(maximumTokens: 2))
+        #expect(try smallTokenBudget.evaluate("1").description == "1")
+        #expect(throws: JSError.budgetExceeded("token count is larger than maximumTokens")) {
+            try smallTokenBudget.evaluate("1;")
+        }
+        #expect(throws: JSError.budgetExceeded("token count is larger than maximumTokens")) {
+            try smallTokenBudget.evaluate("1; 'unterminated")
         }
 
         let context = JSContext()
         let deepChain = Array(repeating: "1", count: 256).joined(separator: "+")
-        #expect(throws: JSError.self) { try context.evaluate(deepChain) }
+        #expect(throws: JSError.range("expression nesting is too deep")) { try context.evaluate(deepChain) }
         #expect(throws: JSError.self) { try context.evaluate("while (true) { }") }
     }
 
@@ -558,12 +633,73 @@ struct JavaScriptTests {
         #expect(try context.evaluate("trace").description == "first:adopted")
     }
 
+    @Test("host promise reactions preserve FIFO order even if script replaces the Promise intrinsics")
+    func hostPromiseReactions() throws {
+        let context = JSContext()
+        var trace: [String] = []
+        func record(_ result: Result<JSValue, any Error>) throws {
+            trace.append(try result.get().description)
+        }
+        let pending = try context.makePromise()
+        context.setGlobal("pending", value: pending.value)
+        context.setHostFunction("record") { args in
+            trace.append(args[0].description)
+            return .undefined
+        }
+        try context.evaluate("pending.then(() => record('before'))")
+        try context.observePromise(pending.value, record)
+        let ready = try context.evaluate(
+            """
+            pending.then(() => record("after"));
+            const ready = Promise.resolve("ready");
+            Promise.resolve = Promise.prototype.then = () => { throw 1; };
+            globalThis.Promise = null;
+            ready
+            """
+        )
+        try context.observePromise(.string("plain"), record)
+        try context.observePromise(ready, record)
+        let thenable = try context.evaluate(
+            "({ then(resolve, reject) { resolve('once'); reject('late'); resolve('again'); throw 2; } })"
+        )
+        try context.observePromise(thenable, record)
+        try context.resolve(pending, with: .string("pending"))
+        #expect(trace.isEmpty)
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors == [])
+        #expect(trace == ["plain", "ready", "before", "pending", "after", "once"])
+    }
+
+    @Test("host promise observers forward the original rejection, including throwing thenables")
+    func hostPromiseRejection() throws {
+        let context = JSContext()
+        var unhandled = JSPendingRejections<String>(limit: 8)
+        context.promiseRejectionTracker = { event in unhandled.track(event) { $0.description } }
+        try context.evaluate("const reason = {}, seen = []")
+        for source in [
+            "Promise.reject(reason)", "({ get then() { throw reason; } })", "({ then() { throw reason; } })",
+        ] {
+            let target = try context.makePromise()
+            context.setGlobal("target", value: target.value)
+            try context.evaluate("target.catch(error => seen.push(error === reason))")
+            try context.observePromise(context.evaluate(source)) { result in
+                guard case .failure(let error) = result else { return }
+                try context.reject(target, because: error)
+            }
+        }
+        #expect(try context.performMicrotaskCheckpoint().uncaughtErrors == [])
+        #expect(try context.evaluate("seen.join()").description == "true,true,true")
+        #expect(unhandled.drain().isEmpty)
+    }
+
     @Test("host promise failure and JSON parsing use JavaScript values")
     func hostPromiseFailureAndJSON() throws {
         let context = JSContext()
         let failure = try context.makePromise()
         let parsed = try context.makePromise()
         let invalid = try context.makePromise()
+        // A host can deliver JSON before the realm has evaluated any script.
+        try context.resolve(parsed, json: "{\"item\": 7}")
+        try context.reject(failure, typeError: "unavailable")
         context.setGlobal("failure", value: failure.value)
         context.setGlobal("parsed", value: parsed.value)
         context.setGlobal("invalid", value: invalid.value)
@@ -571,8 +707,6 @@ struct JavaScriptTests {
             "var trace = ''; failure.catch(error => trace += error.name); parsed.then(value => trace += ':' + value.item); invalid.catch(error => trace += ':' + error.name)"
         )
 
-        try context.reject(failure, typeError: "unavailable")
-        try context.resolve(parsed, json: "{\"item\": 7}")
         try context.resolve(invalid, json: "{")
         _ = try context.performMicrotaskCheckpoint()
         #expect(try context.evaluate("trace").description == "TypeError:7:SyntaxError")
@@ -581,9 +715,23 @@ struct JavaScriptTests {
         #expect(throws: JSError.type("host promise belongs to a different context")) {
             try other.resolve(parsed, with: .undefined)
         }
+        #expect(throws: JSError.type("promise input belongs to a different context")) {
+            try other.observePromise(parsed.value) { _ in }
+        }
+        let owner = try context.makeObject()
+        #expect(throws: JSError.type("promise observer belongs to a different context")) {
+            try other.observePromise(.undefined, retaining: owner) { _ in }
+        }
+        let failureReason = try JSStoredError(context.rejectionReason(.object(owner)))
+        #expect(throws: JSError.type("rejection reason belongs to a different context")) {
+            try other.reject(other.makePromise(), because: failureReason.error)
+        }
         context.invalidate()
         #expect(throws: JSError.host("context is invalidated")) {
             try context.resolve(parsed, with: .undefined)
+        }
+        #expect(throws: JSError.host("context is invalidated")) {
+            try context.observePromise(.undefined) { _ in }
         }
     }
 
@@ -599,12 +747,13 @@ struct JavaScriptTests {
         )
 
         try context.enqueueMicrotask(failing)
+        try context.observePromise(.undefined) { _ in throw JSError.type("observer") }
         try context.enqueueMicrotask(succeeding)
         let checkpoint = try context.performMicrotaskCheckpoint()
 
-        #expect(checkpoint.jobsRun == 2)
+        #expect(checkpoint.jobsRun == 3)
         #expect(checkpoint.pendingJobs == 0)
-        #expect(checkpoint.uncaughtErrors == [.type("job")])
+        #expect(checkpoint.uncaughtErrors == [.type("job"), .type("observer")])
         #expect(try context.evaluate("trace.join(',')").description == "after")
     }
 
@@ -674,6 +823,9 @@ struct JavaScriptTests {
         #expect(throws: JSError.budgetExceeded("maximumQueuedJobs reached")) {
             try pending.evaluate("pending.then(() => {})")
         }
+        #expect(throws: JSError.budgetExceeded("maximumQueuedJobs reached")) {
+            try pending.observePromise(pending.evaluate("pending")) { _ in }
+        }
 
         let resolvedThenExhausted = JSContext(
             limits: .init(maximumSteps: 64, maximumQueuedJobs: 4, maximumJobsPerCheckpoint: 4)
@@ -735,6 +887,8 @@ struct JavaScriptTests {
             "const owner = {}; owner.values = [owner].values(); return owner",
             "function* read(item) { yield item } const item = {}; item.it = read(item); return item",
             "function* read(item) { yield 1; return item } const item = {}; item.it = read(item); item.it.next(); return item",
+            "function* read(item) { return item + (yield) } const item = {}; item.it = read(item); item.it.next(); return item",
+            "function* read(item) { for (const entry of [item]) yield } const item = {}; item.it = read(item); item.it.next(); return item",
             "const owner = {}; owner.settled = Promise.resolve(owner); return owner",
             "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
             "const owner = {}; (function () { owner.arguments = arguments })(owner); return owner",
@@ -771,8 +925,7 @@ struct JavaScriptTests {
             """
             function* read(input) {
                 const local = input;
-                yield { label: 'yielded' };
-                return local;
+                return [local].concat(yield { label: 'yielded' })[0];
             }
             var stream = read({ label: 'held' });
             """
@@ -792,6 +945,93 @@ struct JavaScriptTests {
             #expect(delivered == nil)
         }
         #expect(try context.evaluate("stream.next().done").description == "true")
+    }
+
+    @Test(
+        "a cycle pass frees an async body suspended forever with the values it waits to use",
+        arguments: [
+            "await never",
+            "local + await never",
+            "local.call(local, await never)",
+            "local?.call(local, await never)",
+            "[local, await never]",
+            "`${local}${await never}`",
+            "local[await never]",
+            "local?.[await never]",
+            "local.value = await never",
+            "let total = local; total += await never",
+            "(local, await never)",
+            "(await never) ? local : local",
+            "const pair = [local], next = await never",
+            "label: while (true) { if (await never) break label }",
+            "do {} while (await never)",
+            "for (const item of [local]) await item.never",
+            "for (const item of await never) {}",
+            "for (let item = local; ; ) await never",
+            "for (let item = local; await never; ) {}",
+            "for (let item = local; ; await never) {}",
+            "try { return local } finally { await never }",
+            "try { throw local } finally { await never }",
+            "try { throw local } catch (error) { await error.never }",
+            "await (async item => { await item.never })(local)",
+        ]
+    )
+    func cyclePassFreesSuspendedAsyncBody(statement: String) throws {
+        let context = JSContext()
+        weak var cyclic: JSObject?
+        do {
+            let result = try context.evaluate(
+                """
+                (() => {
+                    const never = new Promise(() => {}), local = { never };
+                    (async () => { \(statement) })();
+                    return local;
+                })()
+                """
+            )
+            guard case .object(let object) = result else {
+                Issue.record("expected an object")
+                return
+            }
+            cyclic = object
+        }
+        #expect(cyclic != nil)
+        context.collectCycles()
+        #expect(cyclic == nil)
+    }
+
+    @Test("a suspended async body resumes with everything it holds after each cycle pass")
+    func cyclePassKeepsSuspendedAsyncBody() throws {
+        let context = JSContext()
+        let gates = try (0..<5).map { _ in try context.makePromise() }
+        context.setGlobal("gates", value: try context.makeArray(gates.map(\.value)))
+        try context.evaluate(
+            """
+            var log = [];
+            (async () => {
+                const local = { label: 'local' };
+                for (const item of [{ label: 'first' }, { label: 'second' }]) {
+                    for (let index = { count: 0 }; index.count < 1; index.count++) {
+                        try {
+                            log.push([local.label, item.label].concat({ label: 'held' }.label + (await gates.shift()).label).join());
+                        } finally {
+                            log.push(String(index.count) + (await gates.shift()).label);
+                        }
+                    }
+                }
+                try { return { label: 'returned' } } finally { log.push((await gates.shift()).label) }
+            })().then(value => log.push(value.label));
+            """
+        )
+        for (index, gate) in gates.enumerated() {
+            context.collectCycles()
+            try context.resolve(gate, with: context.evaluate("({ label: ' gate \(index)' })"))
+            try context.performMicrotaskCheckpoint()
+        }
+        #expect(
+            try context.evaluate("log.join('|')").description
+                == "local,first,held gate 0|0 gate 1|local,second,held gate 2|0 gate 3| gate 4|returned"
+        )
     }
 
     @Test("a cycle pass drops a primitive WeakMap value with its unreachable key")
@@ -937,22 +1177,5 @@ struct JavaScriptTests {
         }
         #expect(cyclic == nil)
         #expect(try context.evaluate("survivor.self === survivor").description == "true")
-    }
-}
-
-private final class ThreadEvaluation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var result: Result<String, Error>?
-
-    func set(_ result: Result<String, Error>) {
-        lock.lock()
-        self.result = result
-        lock.unlock()
-    }
-
-    func value() throws -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return try result?.get() ?? { throw JSError.host("worker did not produce a result") }()
     }
 }

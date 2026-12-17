@@ -54,6 +54,11 @@ struct JSWellKnownSymbols {
 
 /// The realm and execution state behind a `JSContext`.
 final class JSInterpreter {
+    struct EvaluationDepth {
+        var statements = 0
+        var expressions = 0
+    }
+
     static let maximumStatementDepth = 128
     static let maximumExpressionDepth = 32
     /// Nested calls made by intrinsics. Each consumes native stack without evaluating an expression.
@@ -67,23 +72,26 @@ final class JSInterpreter {
     var interruptionRequested: (@Sendable () -> Bool)?
     var redactThrownValues = false
     var sourceStack: JSSourceStack?
+    var captureException: ((JSValue?) -> Void)?
     var activations = 0
     private var stackLimit = JSStackLimit()
     var callDepth = 0
     var nativeDepth = 0
-    var statementDepth = 0
-    var expressionDepth = 0
+    var depth = EvaluationDepth()
     /// Whether the running code is strict mode code.
     var strict = false
 
     let objectPrototype: JSObject
     let functionPrototype: JSObject
+    let asyncFunctionPrototype: JSObject
     let arrayPrototype: JSObject
     let stringPrototype: JSObject
     let numberPrototype: JSObject
+    let bigIntPrototype: JSObject
     let booleanPrototype: JSObject
     let symbolPrototype: JSObject
     let promisePrototype: JSObject
+    let datePrototype: JSObject
     let regExpPrototype: JSObject
     let arrayBufferPrototype: JSObject
     let typedArrayPrototype: JSObject
@@ -123,12 +131,15 @@ final class JSInterpreter {
         self.limits = limits
         objectPrototype = JSObject(prototype: nil)
         functionPrototype = JSObject(prototype: objectPrototype, kind: .function)
+        asyncFunctionPrototype = JSObject(prototype: functionPrototype)
         arrayPrototype = JSObject(prototype: objectPrototype, kind: .array)
         stringPrototype = JSObject(prototype: objectPrototype, kind: .string)
         numberPrototype = JSObject(prototype: objectPrototype, kind: .number)
+        bigIntPrototype = JSObject(prototype: objectPrototype)
         booleanPrototype = JSObject(prototype: objectPrototype, kind: .boolean)
         symbolPrototype = JSObject(prototype: objectPrototype)
         promisePrototype = JSObject(prototype: objectPrototype)
+        datePrototype = JSObject(prototype: objectPrototype)
         regExpPrototype = JSObject(prototype: objectPrototype)
         arrayBufferPrototype = JSObject(prototype: objectPrototype)
         typedArrayPrototype = JSObject(prototype: objectPrototype)
@@ -145,10 +156,11 @@ final class JSInterpreter {
         globalObjectScope.isVarScope = true
         globalObjectScope.thisValue = .object(globalObject)
         for object in [
-            objectPrototype, functionPrototype, arrayPrototype, stringPrototype, numberPrototype,
-            booleanPrototype, symbolPrototype, regExpPrototype, errorPrototype, globalObject,
-            promisePrototype, arrayBufferPrototype, typedArrayPrototype,
-            dataViewPrototype,
+            objectPrototype, functionPrototype, asyncFunctionPrototype, arrayPrototype, stringPrototype,
+            numberPrototype, bigIntPrototype, booleanPrototype, symbolPrototype, datePrototype,
+            regExpPrototype,
+            errorPrototype,
+            globalObject, promisePrototype, arrayBufferPrototype, typedArrayPrototype, dataViewPrototype,
         ] {
             realm.register(object)
         }
@@ -296,6 +308,7 @@ final class JSInterpreter {
     /// Converts an internal failure into the public error type.
     func hostError(for error: Error) -> Error {
         sourceStack?.report(error)
+        captureException?(catchValue(for: error))
         if let failure = error as? JSSyntaxFailure { return JSError.syntax(failure.message) }
         guard let thrown = error as? JSThrow else { return error }
         if redactThrownValues { return thrown.value.redactedError }
@@ -317,7 +330,11 @@ final class JSInterpreter {
 
     /// The JavaScript value a `catch` clause receives for a native failure, or nil if it is not catchable.
     func catchValue(for error: Error) -> JSValue? {
+        if let exception = error as? JSHostException, let makeHostException {
+            return .object(makeHostException(self, exception))
+        }
         if let thrown = error as? JSThrow { return thrown.value }
+        if let exception = error as? JSHostException { return hostExceptionValue(exception) }
         if let failure = error as? JSSyntaxFailure {
             return .object(makeError("SyntaxError", failure.message))
         }
@@ -496,6 +513,7 @@ final class JSInterpreter {
             }
             return try get(stringPrototype, key, receiver: base)
         case .number: return try get(numberPrototype, key, receiver: base)
+        case .bigInt: return try get(bigIntPrototype, key, receiver: base)
         case .boolean: return try get(booleanPrototype, key, receiver: base)
         case .symbol: return try get(symbolPrototype, key, receiver: base)
         case .undefined, .null:
@@ -755,6 +773,7 @@ final class JSInterpreter {
         case .undefined, .null: false
         case .boolean(let value): value
         case .number(let value): !value.isNaN && value != 0
+        case .bigInt(let value): value != .zero
         case .string(let value): !value.isEmpty
         case .object, .symbol: true
         }
@@ -795,11 +814,19 @@ final class JSInterpreter {
         case .string(let value): return JSNumber.parse(value)
         case .object: return try toNumber(try toPrimitive(value, hint: .number))
         case .symbol: throw JSError.type("cannot convert a Symbol to a number")
+        case .bigInt: throw JSError.type("cannot implicitly convert a BigInt to a number")
         }
+    }
+
+    func toNumeric(_ value: JSValue) throws -> JSValue {
+        let primitive = try toPrimitive(value, hint: .number)
+        if case .bigInt = primitive { return primitive }
+        return .number(try toNumber(primitive))
     }
 
     func toString(_ value: JSValue) throws -> String {
         switch value {
+        case .bigInt(let integer): return try bigIntString(integer)
         case .string(let value): return value
         case .object: return try toString(try toPrimitive(value, hint: .string))
         case .symbol: throw JSError.type("cannot convert a Symbol to a string")
@@ -829,6 +856,7 @@ final class JSInterpreter {
         case .undefined, .null: throw JSError.type("cannot convert \(value.description) to an object")
         case .boolean: return makeWrapper(value, prototype: booleanPrototype, kind: .boolean)
         case .number: return makeWrapper(value, prototype: numberPrototype, kind: .number)
+        case .bigInt: return makeWrapper(value, prototype: bigIntPrototype, kind: .bigInt)
         case .string: return makeWrapper(value, prototype: stringPrototype, kind: .string)
         case .symbol: return makeWrapper(value, prototype: symbolPrototype, kind: .symbol)
         }
@@ -872,7 +900,7 @@ final class JSInterpreter {
     static func isConstructor(_ object: JSObject) -> Bool {
         switch object.callable {
         case .user(let node, _):
-            return node.kind != .normal || (!node.isArrow && !node.isMethod && !node.isGenerator)
+            return node.kind != .normal || node.isOrdinaryConstructor
         case .builtin(_, let constructs): return constructs
         case .bound(let target, _, _): return isConstructor(target)
         case .proxy(let constructs): return constructs
@@ -887,6 +915,7 @@ final class JSInterpreter {
         case .null: "object"
         case .boolean: "boolean"
         case .number: "number"
+        case .bigInt: "bigint"
         case .string: "string"
         case .symbol: "symbol"
         case .object(let object): object.callable == nil ? "object" : "function"
@@ -900,6 +929,7 @@ final class JSInterpreter {
         case (.undefined, .undefined), (.null, .null): return true
         case (.boolean(let a), .boolean(let b)): return a == b
         case (.number(let a), .number(let b)): return a == b
+        case (.bigInt(let a), .bigInt(let b)): return a == b
         case (.string(let a), .string(let b)): return JSText.equal(a, b)
         case (.object(let a), .object(let b)): return a === b
         case (.symbol(let a), .symbol(let b)): return a === b
@@ -924,19 +954,41 @@ final class JSInterpreter {
         switch (left, right) {
         case (.undefined, .null), (.null, .undefined): return true
         case (.number, .string), (.string, .number): return try toNumber(left) == toNumber(right)
+        case (.bigInt(let n), .string(let text)), (.string(let text), .bigInt(let n)):
+            return try stringToBigInt(text) == .integer(n)
+        case (.bigInt(let n), .number(let x)), (.number(let x), .bigInt(let n)):
+            return (try? JSBigInt(x)) == n
         case (.boolean, _): return try isLooselyEqual(.number(try toNumber(left)), right)
         case (_, .boolean): return try isLooselyEqual(left, .number(try toNumber(right)))
-        case (.object, .number), (.object, .string), (.object, .symbol):
+        case (.object, .number), (.object, .bigInt), (.object, .string), (.object, .symbol):
             return try isLooselyEqual(try toPrimitive(left), right)
-        case (.number, .object), (.string, .object), (.symbol, .object):
+        case (.number, .object), (.bigInt, .object), (.string, .object), (.symbol, .object):
             return try isLooselyEqual(left, try toPrimitive(right))
         default: return JSInterpreter.isStrictlyEqual(left, right)
         }
     }
 
-    /// `IsLessThan` on values that are already primitive. Returns nil when either operand is NaN.
+    /// `IsLessThan` on primitive values. NaN and malformed integer strings are unordered.
+    /// For mixed numerics, round the Number toward the appropriate integer boundary
+    /// to preserve strict ordering without ever rounding the BigInt.
     func isLessThan(_ left: JSValue, _ right: JSValue) throws -> Bool? {
-        if case (.string(let a), .string(let b)) = (left, right) { return JSText.precedes(a, b) }
+        switch (left, right) {
+        case (.string(let a), .string(let b)): return JSText.precedes(a, b)
+        case (.bigInt(let a), .bigInt(let b)): return a < b
+        case (.bigInt(let a), .string(let text)): return try stringToBigInt(text).map { .integer(a) < $0 }
+        case (.string(let text), .bigInt(let b)): return try stringToBigInt(text).map { $0 < .integer(b) }
+        case (.bigInt(let a), _):
+            let b = try toNumber(right)
+            if b.isNaN { return nil }
+            if b.isInfinite { return b > 0 }
+            return try a < JSBigInt(b.rounded(.up))
+        case (_, .bigInt(let b)):
+            let a = try toNumber(left)
+            if a.isNaN { return nil }
+            if a.isInfinite { return a < 0 }
+            return try JSBigInt(a.rounded(.down)) < b
+        default: break
+        }
         let a = try toNumber(left)
         let b = try toNumber(right)
         if a.isNaN || b.isNaN { return nil }
@@ -991,16 +1043,7 @@ final class JSInterpreter {
             let b = try toPrimitive(right)
             if case .string(let text) = a { return try concatenate(text, try toString(b)) }
             if case .string(let text) = b { return try concatenate(try toString(a), text) }
-            return .number(try toNumber(a) + toNumber(b))
-        case "-": return .number(try toNumber(left) - toNumber(right))
-        case "*": return .number(try toNumber(left) * toNumber(right))
-        case "/": return .number(try toNumber(left) / toNumber(right))
-        case "%":
-            let dividend = try toNumber(left)
-            return .number(dividend.truncatingRemainder(dividingBy: try toNumber(right)))
-        case "**":
-            let base = try toNumber(left)
-            return .number(JSNumber.power(base, try toNumber(right)))
+            return try applyNumeric(operation, a, b)
         case "==": return .boolean(try isLooselyEqual(left, right))
         case "!=": return .boolean(!(try isLooselyEqual(left, right)))
         case "===": return .boolean(JSInterpreter.isStrictlyEqual(left, right))
@@ -1014,38 +1057,56 @@ final class JSInterpreter {
             case "<=": return .boolean(try isLessThan(b, a).map { !$0 } ?? false)
             default: return .boolean(try isLessThan(a, b).map { !$0 } ?? false)
             }
-        case "&":
-            let a = try toInt32(left)
-            return .number(Double(a & (try toInt32(right))))
-        case "|":
-            let a = try toInt32(left)
-            return .number(Double(a | (try toInt32(right))))
-        case "^":
-            let a = try toInt32(left)
-            return .number(Double(a ^ (try toInt32(right))))
-        case "<<":
-            let a = try toInt32(left)
-            return .number(Double(a << Int32(try toUint32(right) & 31)))
-        case ">>":
-            let a = try toInt32(left)
-            return .number(Double(a >> Int32(try toUint32(right) & 31)))
-        case ">>>":
-            let a = try toUint32(left)
-            return .number(Double(a >> (try toUint32(right) & 31)))
         case "instanceof": return .boolean(try instanceOf(left, right))
         case "in":
             guard case .object(let object) = right else {
                 throw JSError.type("the right-hand side of 'in' is not an object")
             }
             return .boolean(try hasProperty(object, try toPropertyKey(left)))
+        default: return try applyNumeric(operation, left, right)
+        }
+    }
+
+    private func applyNumeric(_ operation: String, _ left: JSValue, _ right: JSValue) throws -> JSValue {
+        let a = try toNumeric(left)
+        let b = try toNumeric(right)
+        if case .bigInt(let x) = a, case .bigInt(let y) = b {
+            return .bigInt(try applyBigInt(operation, x, y))
+        }
+        guard case .number(let x) = a, case .number(let y) = b else {
+            throw JSError.type("cannot mix BigInt and Number")
+        }
+        switch operation {
+        case "+": return .number(x + y)
+        case "-": return .number(x - y)
+        case "*": return .number(x * y)
+        case "/": return .number(x / y)
+        case "%": return .number(x.truncatingRemainder(dividingBy: y))
+        case "**": return .number(JSNumber.power(x, y))
+        case "&": return .number(Double(JSNumber.toInt32(x) & JSNumber.toInt32(y)))
+        case "|": return .number(Double(JSNumber.toInt32(x) | JSNumber.toInt32(y)))
+        case "^": return .number(Double(JSNumber.toInt32(x) ^ JSNumber.toInt32(y)))
+        case "<<": return .number(Double(JSNumber.toInt32(x) << (JSNumber.toUint32(y) & 31)))
+        case ">>": return .number(Double(JSNumber.toInt32(x) >> (JSNumber.toUint32(y) & 31)))
+        case ">>>": return .number(Double(JSNumber.toUint32(x) >> (JSNumber.toUint32(y) & 31)))
         default: throw JSError.syntax("unsupported binary operator '\(operation)'")
         }
     }
 
     // MARK: Calls
 
-    func call(_ function: JSValue, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+    /// Count nested statements and expressions within each invocation.
+    /// Call depth and native stack checks still span the entire chain.
+    private func enterInvocation() throws -> EvaluationDepth {
         guard stackLimit.hasSpace else { throw JSError.range("native stack nesting is too deep") }
+        let caller = depth
+        depth = EvaluationDepth()
+        return caller
+    }
+
+    func call(_ function: JSValue, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+        let caller = try enterInvocation()
+        defer { depth = caller }
         guard case .object(let object) = function, let callable = object.callable else {
             throw JSError.type("value is not a function")
         }
@@ -1058,6 +1119,10 @@ final class JSInterpreter {
             }
             return try callUser(node, closure: closure, function: object, this: this, arguments)
         }
+        return try callNative(callable, this: this, arguments)
+    }
+
+    private func callNative(_ callable: JSCallable, this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
         guard nativeDepth < JSInterpreter.maximumNativeDepth else {
             throw JSError.range("native call nesting is too deep")
         }
@@ -1078,14 +1143,18 @@ final class JSInterpreter {
         }
     }
 
+    private func hostExceptionValue(_ exception: JSHostException) -> JSValue {
+        if let makeHostException { return .object(makeHostException(self, exception)) }
+        let error = makeError("Error", exception.message)
+        error.defineOwn("name", .hidden(.string(exception.name)))
+        return .object(error)
+    }
+
     func callHost(_ body: ([JSValue]) throws -> JSValue, arguments: [JSValue]) throws -> JSValue {
         do {
             return realm.adopt(try body(arguments))
         } catch let exception as JSHostException {
-            if let makeHostException { throw JSThrow(value: .object(makeHostException(self, exception))) }
-            let error = makeError("Error", exception.message)
-            error.defineOwn("name", .hidden(.string(exception.name)))
-            throw JSThrow(value: .object(error))
+            throw JSThrow(value: hostExceptionValue(exception))
         } catch {
             if error is JSError || error is JSThrow { throw error }
             throw JSError.host(String(describing: error))
@@ -1095,6 +1164,8 @@ final class JSInterpreter {
     func construct(_ constructor: JSObject, _ arguments: [JSValue], newTarget: JSObject? = nil) throws
         -> JSValue
     {
+        let caller = try enterInvocation()
+        defer { depth = caller }
         let target = newTarget ?? constructor
         if case .proxy(true) = constructor.callable, let proxy = constructor.proxy {
             return try construct(proxy: proxy, arguments, newTarget: target)
@@ -1178,10 +1249,15 @@ final class JSInterpreter {
     }
 
     func makeFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
-        let function = makeObject(
-            prototype: node.isGenerator ? generatorFunctionPrototype : functionPrototype,
-            kind: .function
-        )
+        let prototype: JSObject
+        if node.isAsync {
+            prototype = asyncFunctionPrototype
+        } else if node.isGenerator {
+            prototype = generatorFunctionPrototype
+        } else {
+            prototype = functionPrototype
+        }
+        let function = makeObject(prototype: prototype, kind: .function)
         var closure = scope
         if let referrer = node.dynamicImportReferrer {
             closure = makeScope(parent: closure)
@@ -1212,7 +1288,7 @@ final class JSInterpreter {
                 enumerable: false
             )
         )
-        if !node.isArrow, !node.isMethod || node.isGenerator {
+        if node.isOrdinaryConstructor || node.isGenerator {
             let prototype = makeObject(
                 prototype: node.isGenerator ? generatorPrototypeObject : objectPrototype
             )

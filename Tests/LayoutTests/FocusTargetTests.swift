@@ -59,6 +59,77 @@ struct FocusTargetTests {
         #expect(wide.first?.rects.count == 1)
     }
 
+    @Test func wheelClipsAndMovesOnlyScrollableContents() throws {
+        let document = parse("<div><a href='/a'>one</a><a href='/b'>two</a><i></i></div>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                div { height:20vh; overflow:visible; overflow-y:auto; border:2px solid }
+                a { display:block; height:25px }
+                i { position:fixed; top:4px; width:5px; height:5px }
+                """,
+            viewport: CGSize(width: 100, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        let initial = engine.paint(scroll: 0)
+        let first = try #require(initial.focusTargets.first)
+        let last = try #require(initial.focusTargets.last)
+        let fixed = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "i" }))
+        #expect(initial.hitRegions.first { $0.nodeID == first.id }?.rect.height == 20)
+        #expect(!initial.hitRegions.contains { $0.nodeID == last.id })
+        #expect(last.rects.first?.minY == 27)
+        #expect(initial.frames[fixed]?.minY == 4)
+        let point = CGPoint(x: 12, y: 10)
+        let top = try #require(engine.textPosition(at: point, scroll: 0))
+        #expect(engine.scroll(at: first.id, by: 40))
+        let after = engine.paint(scroll: 0)
+        #expect(after.frames[fixed] == initial.frames[fixed])
+        #expect(after.focusTargets.last?.rects.first?.minY == -3)
+        #expect(after.hitRegions.first { $0.nodeID == last.id }?.rect.height == 20)
+        #expect(!after.hitRegions.contains { $0.nodeID == first.id })
+        let bottom = try #require(engine.textPosition(at: point, scroll: 0))
+        #expect(bottom > top)
+        #expect(!engine.scroll(at: last.id, by: 1))
+        #expect(engine.clientBoxes(scroll: 0)[last.id]?.rects == after.focusTargets.last?.rects)
+        engine.resize(to: CGSize(width: 100, height: 200))
+        #expect(engine.paint(scroll: 0).focusTargets.last?.bounds.minY == 17)
+        engine.resize(to: CGSize(width: 100, height: 100))
+        #expect(engine.paint(scroll: 0).focusTargets.last?.bounds.minY == 17)
+    }
+
+    @Test(arguments: [("hidden", 20.0), ("clip", 0.0), ("scroll", 20.0)])
+    func wheelChainingAndFocusRespectOverflow(_ overflow: String, _ movement: Double) throws {
+        let document = parse("<section><div><i></i><a href='/go'></a></div><b></b></section>")
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                section { overflow:auto; height:40px }
+                div { overflow:\(overflow); height:20px }
+                i, b { display:block; height:30px }
+                a { display:block; height:10px }
+                """,
+            viewport: CGSize(width: 100, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        let initial = engine.paint(scroll: 0)
+        let link = try #require(initial.focusTargets.first)
+        let child = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "i" }))
+        let outer = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "div" }))
+        let revealed = engine.reveal(link.id, rect: link.bounds)
+        #expect(Double(revealed.minY) == 30 - movement)
+        #expect(engine.scroll(at: child, by: 12))
+        let shifted = engine.paint(scroll: 0)
+        #expect(shifted.frames[outer]?.minY == -10)
+        #expect(!engine.scroll(at: child, by: 2))
+        #expect(engine.scroll(at: child, by: -8))
+        let reversed = engine.paint(scroll: 0)
+        #expect(reversed.frames[outer]?.minY == (overflow == "scroll" ? -10 : -2))
+    }
+
     @Test func nestedTranslationsMoveLocalPaintAndUnsnappedFocusTogether() {
         let document = parse("<div><a href='/go'></a></div>")
         let result = LayoutEngine.render(
@@ -119,12 +190,13 @@ struct FocusTargetTests {
             """
             <span id=x tabindex=0>Focusable text</span>
             <button id=y>Submit</button>
+            <iframe id=f></iframe>
             <div id=z tabindex="2" style="height:40px">Section</div>
             <fieldset disabled><legend><button id=w>Legend</button></legend>
             <button>Blocked</button></fieldset>
             """
         )
-        let expected = ["z", "x", "y", "w"].compactMap { id in
+        let expected = ["z", "x", "y", "f", "w"].compactMap { id in
             document.descendants.first { $0["id"] == id }.map(ObjectIdentifier.init)
         }
         #expect(render(document).focusTargets.map(\.id) == expected)

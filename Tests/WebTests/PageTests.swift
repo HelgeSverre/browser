@@ -626,6 +626,44 @@ import Web
         #expect(page.title == "rgb(0, 0, 255)|rgb(255, 0, 0)/2|rgb(0, 128, 0)/green|rgb(0, 0, 255)|1")
     }
 
+    @Test(arguments: [true, false])
+    func windowResizeUsesTheCurrentCSSViewport(initialViewport: Bool) async throws {
+        let page = Page(
+            html: """
+                <style>body{margin:0;height:100vh}</style><body><script>
+                  document.title = window.innerWidth + 'x' + innerHeight;
+                  const narrow = matchMedia('(max-width: 200px)');
+                  function removed() { document.title += '!'; }
+                  window.onresize = function(event) {
+                    if (event.target === window && this === window && !event.bubbles && !event.cancelable)
+                      document.title += '/' + event.target.innerWidth + 'x' + document.body.getBoundingClientRect().height
+                        + ':' + narrow.matches;
+                    window.removeEventListener('resize', removed);
+                  };
+                  addEventListener('resize', removed);
+                  addEventListener('resize', () => document.body.dataset.height = innerHeight, {once:true});
+                </script>
+                """,
+            url: origin
+        )
+        let size = CGSize(width: 240, height: 120)
+        try await page.prepare(session: BrowserSession(), viewport: initialViewport ? .init(size: size) : nil)
+        let initial = initialViewport ? "240x120" : "0x0"
+        #expect(page.title == initial)
+        _ = page.layout(viewport: size)
+        _ = page.layout(viewport: size, scale: 2)
+        #expect(page.title == initial)
+        #expect(page.viewportDidResize(to: CGSize(width: 240, height: 90), scale: 2))
+        _ = page.layout(viewport: CGSize(width: 240, height: 90), scale: 2)
+        _ = page.layout(viewport: CGSize(width: 180, height: 80))
+        #expect(page.title == initial + "/240x90:false/180x80:true")
+        #expect(page.document.descendants.first { $0.tag == "body" }?["data-height"] == "90")
+        #expect(page.diagnostics.isEmpty)
+        page.close()
+        _ = page.layout(viewport: size)
+        #expect(page.title == initial + "/240x90:false/180x80:true")
+    }
+
     @Test func mediaQueriesReportOnlyMatchingStateTransitions() async throws {
         let page = Page(
             html: """
@@ -652,19 +690,21 @@ import Web
                 """,
             url: origin
         )
-        _ = page.viewportDidResize(to: 600)
-        try await page.prepare(session: BrowserSession())
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 600, height: 200))
+        )
         #expect(page.title == "initial")
 
-        #expect(page.viewportDidResize(to: 400) == false)
+        #expect(page.viewportDidResize(to: CGSize(width: 400, height: 100)) == false)
         #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
-        #expect(page.viewportDidResize(to: 300) == false)
+        #expect(page.viewportDidResize(to: CGSize(width: 300, height: 100)) == false)
         #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
-        #expect(page.viewportDidResize(to: 600) == false)
+        #expect(page.viewportDidResize(to: CGSize(width: 600, height: 100)) == false)
         #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
 
         page.close()
-        #expect(page.viewportDidResize(to: 400) == false)
+        #expect(page.viewportDidResize(to: CGSize(width: 400, height: 100)) == false)
         #expect(page.title == "initial:false:(min-width: 500px):true:true:true:true")
         #expect(page.diagnostics.isEmpty)
     }
@@ -672,20 +712,24 @@ import Web
     @Test func mediaQueryChangesReportLayoutMutations() async throws {
         let page = Page(
             html: """
-                <p id=target>before</p><script>
+                <style>body { margin:0; height:100vh }</style><p id=target>before</p><script>
                   const target = document.getElementById('target');
+                  const before = document.body.getBoundingClientRect();
                   matchMedia('(min-width: 500px)').addEventListener('change', event => {
-                    if (!event.matches) target.textContent = 'after';
+                    const current = document.body.getBoundingClientRect();
+                    if (!event.matches) target.textContent = [before.width, before.height, current.width, current.height].join();
                   });
                 </script>
                 """,
             url: origin
         )
-        _ = page.viewportDidResize(to: 600)
-        try await page.prepare(session: BrowserSession())
-        #expect(page.viewportDidResize(to: 400))
-        #expect(page.document.descendants.first { $0["id"] == "target" }?.textContent == "after")
-        #expect(page.viewportDidResize(to: 300) == false)
+        try await page.prepare(
+            session: BrowserSession(),
+            viewport: .init(size: CGSize(width: 600, height: 200))
+        )
+        #expect(page.viewportDidResize(to: CGSize(width: 400, height: 100)))
+        #expect(page.document.descendants.first { $0["id"] == "target" }?.textContent == "600,200,400,100")
+        #expect(page.viewportDidResize(to: CGSize(width: 300, height: 100)) == false)
     }
 
     @Test func selectorsUseDocumentOrderScopeAndStableNodeIdentity() async throws {
@@ -798,7 +842,11 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func laterTreeMutationInvalidatesThePageForLayout() async throws {
+    @Test(arguments: [
+        "document.body.replaceChildren('now')", "document.body.innerHTML = '<span>now</span>'",
+        "node.outerHTML = 'now'",
+    ])
+    func laterTreeMutationInvalidatesThePageForLayout(_ replace: String) async throws {
         let session = BrowserSession()
         let page = Page(
             html: """
@@ -809,7 +857,7 @@ import Web
                     node.setAttribute('class', 'later');
                     node.appendChild(document.createTextNode('later'));
                     document.body.appendChild(node);
-                    setTimeout(() => document.body.replaceChildren('now'), 0);
+                    setTimeout(() => \(replace), 0);
                   }, 0);
                 </script>
                 """,
@@ -1049,6 +1097,33 @@ import Web
         )
     }
 
+    @Test func uncaughtValuesKeepTheirNamesAndMessagesOnlyInTheConsole() async throws {
+        let page = Page(
+            html: """
+                <script>throw new Error('plain')</script>
+                <script>throw new EvalError('eval')</script>
+                <script>throw new URIError('uri')</script>
+                <script>throw new AggregateError([], 'aggregate')</script>
+                <script>throw 'a string'</script>
+                <script>throw 42</script>
+                <script>throw 'x'.repeat(4096)</script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let entries = page.console.snapshot
+        #expect(
+            entries.map(\.errorClass) == ["Error", "EvalError", "URIError", "AggregateError", nil, nil, nil]
+        )
+        #expect(
+            entries.map(\.message) == [
+                "plain", "eval", "uri", "aggregate", "a string", "42", String(repeating: "x", count: 2048),
+            ]
+        )
+        #expect(page.diagnosticSummary == "Script runtime failure")
+        #expect(page.detailedDiagnosticSummary == "Script runtime failure (other exception)")
+    }
+
     @Test func uncaughtExceptionsUseNativeBrandsWithoutInvokingScript() async throws {
         let session = BrowserSession()
         let page = Page(
@@ -1076,6 +1151,7 @@ import Web
         #expect(page.detailedDiagnosticSummary == "Script runtime failure (RangeError, other exception)")
         let errors = page.console.snapshot.filter { $0.origin == .exception }
         #expect(errors.map(\.position?.line) == [7, 8, 9, 10])
+        #expect(errors.map(\.errorClass) == ["RangeError", nil, nil, "Error"])
         #expect(errors.allSatisfy { $0.message == nil })
         let update = try await page.runDueTask(session: session)
         #expect(update?.navigation == .navigate(URL(string: "https://example.org/next")!))
@@ -1103,6 +1179,8 @@ import Web
                   const hidden = new RangeError();
                   Object.defineProperty(hidden, 'message', { get: trap });
                   Promise.reject(hidden);
+                  Promise.reject(new Error("plain"));
+                  Promise.reject("reason");
                 </script>
                 """,
             url: origin
@@ -1110,9 +1188,9 @@ import Web
         try await page.prepare(session: BrowserSession())
         #expect(page.title == "safe")
         let entries = page.console.snapshot
-        #expect(entries.map(\.errorClass) == ["other exception", "RangeError", "TypeError"])
-        #expect(entries.map(\.position?.line) == [7, 15, 10])
-        #expect(entries.map(\.message) == ["Proxy", nil, "bad value"])
+        #expect(entries.map(\.errorClass) == [nil, "RangeError", "Error", nil, "TypeError"])
+        #expect(entries.map(\.position?.line) == [7, 15, 16, 17, 10])
+        #expect(entries.map(\.message) == ["Proxy", nil, "plain", "reason", "bad value"])
         #expect(entries.first?.preview?.kind == .proxy)
         #expect(entries.last?.frames.first?.functionName == "fail")
         #expect(
@@ -1352,6 +1430,157 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func documentAndTimerCanWalkDeepTreesWithinTheScriptBudget() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  function childCount(children) {
+                    let count = 0;
+                    for (const child of children) count += size(child);
+                    return count;
+                  }
+                  function size(node) {
+                    return node.children ? 1 + childCount(node.children) : 1;
+                  }
+                  let tree = {};
+                  for (let i = 0; i < 160; ++i) tree = { children: [tree] };
+                  document.title = String(size(tree));
+                  setTimeout(() => {
+                    const cyclic = {};
+                    cyclic.children = [cyclic];
+                    try { size(cyclic); }
+                    catch (error) { document.title += "/" + error.name; }
+                    document.title += "/" + size(tree);
+                  }, 0);
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "161")
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "161/RangeError/161")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func animationFramesRunOneOrderedBatchBeforeLayout() async throws {
+        let session = BrowserSession()
+        let clock = Mutex(ContinuousClock.now)
+        let page = Page(
+            html: """
+                <title>start</title><p>old</p><script>
+                  setTimeout(() => document.title += "T", 0);
+                  let first;
+                  window.requestAnimationFrame(function (now) {
+                    "use strict";
+                    if (this === undefined && now >= 100 && now < 200) first = now;
+                    document.title += "A";
+                    cancelAnimationFrame(later);
+                    queueMicrotask(() => { document.title += "M"; cancelAnimationFrame(other); });
+                    requestAnimationFrame(next => {
+                      if (next > first) document.title += "C";
+                      requestAnimationFrame(unexpected);
+                    });
+                    throw new Error("sample");
+                  });
+                  function unexpected() { document.title = "unexpected"; }
+                  const later = requestAnimationFrame(unexpected);
+                  const other = requestAnimationFrame(unexpected);
+                  requestAnimationFrame(now => {
+                    if (now === first && document.title === "startTAM") document.title += "B";
+                    document.querySelector("p").textContent = "new";
+                  });
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        #expect(try await page.runDueTask(session: session)?.title == "startT")
+        #expect(try await page.runDueTask(session: session) == nil)
+        let frame = try #require(page.nextTaskDeadline)
+        clock.withLock { $0 = frame + .milliseconds(100) }
+        let update = try #require(try await page.runDueTask(session: session))
+        #expect(update.needsLayout)
+        #expect(update.title == "startTAMB")
+        #expect(page.document.descendants.first { $0.tag == "p" }?.textContent == "new")
+        #expect(page.diagnostics == [.scriptRuntimeFailure])
+        #expect(try await page.runDueTask(session: session) == nil)
+        let next = try #require(page.nextTaskDeadline)
+        clock.withLock { $0 = next }
+        #expect(try await page.runDueTask(session: session)?.title == "startTAMBC")
+        #expect(page.nextTaskDeadline != nil)
+        page.close()
+        clock.withLock { $0 += .seconds(1) }
+        #expect(page.nextTaskDeadline == nil)
+        #expect(try await page.runDueTask(session: session) == nil)
+    }
+
+    @Test func cancellingTheLastAnimationFrameLeavesNoDeadline() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const errors = [];
+                  try { requestAnimationFrame({}); } catch (e) { errors.push(e.name); }
+                  try { cancelAnimationFrame(); } catch (e) { errors.push(e.name); }
+                  const id = requestAnimationFrame(() => {});
+                  cancelAnimationFrame(String(id));
+                  cancelAnimationFrame(id);
+                  if (Number.isInteger(id)) document.title = errors.join();
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "TypeError,TypeError")
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func overdueRenderingCanProceedBetweenPostedMessages() async throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <title>start</title><script>
+                  window.addEventListener("message", e => {
+                    document.title += e.data;
+                    if (e.data === "A") postMessage("B", "*");
+                  });
+                  postMessage("A", "*");
+                  requestAnimationFrame(() => document.title += "F");
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        #expect(try await page.runDueTask(session: session)?.title == "startA")
+        clock.withLock { $0 += .milliseconds(50) }
+        #expect(try await page.runDueTask(session: session)?.title == "startAF")
+        #expect(try await page.runDueTask(session: session)?.title == "startAFB")
+        #expect(page.nextTaskDeadline == nil)
+    }
+
+    @Test func animationFramesBoundOnlyOutstandingRequests() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  function tick() {}
+                  for (let i = 0; i < 1100; ++i) cancelAnimationFrame(requestAnimationFrame(tick));
+                  document.title = "bounded";
+                  for (let i = 0; i < 1100; ++i) requestAnimationFrame(tick);
+                  document.title = "unbounded";
+                </script>
+                """,
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "bounded")
+        #expect(page.diagnostics == [.scriptResourceLimit])
+    }
+
     @Test func timersShareIDsAndRespectDeadlinesCancellationAndDocumentLifetime() async throws {
         let session = BrowserSession()
         let time = Mutex(ContinuousClock.now)
@@ -1577,6 +1806,29 @@ import Web
         }
     }
 
+    @Test func navigationReportsDocumentMilestonesAndSelectsTheLastUsableIcon() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try pixel.write(to: root.appending(path: "mark.png"))
+        let url = root.appending(path: "index.html")
+        try """
+        <link rel="icon" href="data:image/gif;base64,R0lGODlhAgABAIAAAAAAAP///ywAAAAAAgABAAACAkwKADs=">
+        <link rel="icon" href="./mark.png">
+        <link rel="icon" href="data:image/png,invalid">
+        """.write(to: url, atomically: true, encoding: .utf8)
+        let stages = Mutex<[Page.LoadProgress]>([])
+        let page = try await Page.load(url) { stage in stages.withLock { $0.append(stage) } }
+        #expect(stages.withLock { $0 } == [.requesting, .parsed, .stylesLoaded, .domReady, .complete])
+        #expect(page.icon?.width == 1)
+        #expect(page.diagnostics.isEmpty)
+
+        try await page.prepare(session: BrowserSession(), policyHeaders: ["img-src data:"])
+        #expect(page.icon?.width == 2)
+        try await page.prepare(session: BrowserSession(), policyHeaders: ["default-src 'none'"])
+        #expect(page.icon == nil)
+    }
+
     @Test func stylesheetAndDocumentResolveTheSameRelativeURLIndependently() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let styles = root.appending(path: "styles")
@@ -1612,25 +1864,40 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func replacedElementsAndBackgroundsUseOriginalImageDimensions() async throws {
-        let bitmap = try #require(
+    private func imageContext(width: Int, height: Int) throws -> CGContext {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        return try #require(
             CGContext(
                 data: nil,
-                width: 3072,
-                height: 5,
+                width: width,
+                height: height,
                 bitsPerComponent: 8,
                 bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGImageAlphaInfo.none.rawValue
+                space: space,
+                bitmapInfo: format
             )
         )
+    }
+
+    private func pngURL(_ bitmap: CGContext) throws -> String {
         let data = NSMutableData()
         let destination = try #require(
             CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
         )
         CGImageDestinationAddImage(destination, try #require(bitmap.makeImage()), nil)
         try #require(CGImageDestinationFinalize(destination))
-        let source = "data:image/png;base64,\(data.base64EncodedString())"
+        return "data:image/png;base64,\(data.base64EncodedString())"
+    }
+
+    @Test(arguments: [(3073, 5), (5, 3073), (3073, 1)])
+    func replacedElementsAndBackgroundsUseOriginalImageDimensions(width: Int, height: Int) async throws {
+        let bitmap = try imageContext(width: width, height: height)
+        bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: height - 1, width: 1, height: 1))
+        bitmap.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        bitmap.fill(CGRect(x: width - 1, y: 0, width: 1, height: 1))
+        let source = try pngURL(bitmap)
         let page = Page(
             html: """
                 <img src="\(source)" style="display:block">
@@ -1639,11 +1906,28 @@ import Web
             url: origin
         )
         try await page.prepare(session: BrowserSession())
-        let layout = page.layout(viewport: CGSize(width: 3200, height: 80))
+        let layout = page.layout(viewport: CGSize(width: 3200, height: 3200))
         let image = try #require(page.document.descendants.first { $0.tag == "img" })
         let natural = CGSize(width: bitmap.width, height: bitmap.height)
         let decoded = try #require(page.images[source])
-        #expect(decoded.bitmap.width < bitmap.width)
+        #expect(decoded.naturalSize == natural)
+        let mipWidth = max(1, width / 2)
+        let mipHeight = max(1, height / 2)
+        #expect(decoded.bitmap.width == mipWidth)
+        #expect(decoded.bitmap.height == mipHeight)
+
+        let mip = try imageContext(width: mipWidth, height: mipHeight)
+        mip.interpolationQuality = .none
+        mip.draw(decoded.bitmap, in: CGRect(x: 0, y: 0, width: mipWidth, height: mipHeight))
+        let bytes = try #require(mip.data).assumingMemoryBound(to: UInt8.self)
+        let expected: UInt8 = height == 1 ? 63 : 15
+        let first = UnsafeBufferPointer(start: bytes, count: 4)
+        let last = UnsafeBufferPointer(
+            start: bytes.advanced(by: (mipHeight - 1) * mip.bytesPerRow + (mipWidth - 1) * 4),
+            count: 4
+        )
+        #expect(Array(first) == [expected, 0, 0, expected])
+        #expect(Array(last) == [0, 0, expected, expected])
         #expect(layout.frames[ObjectIdentifier(image)]?.size == natural)
         #expect(
             layout.displayList.commands.contains {
@@ -1651,6 +1935,39 @@ import Web
                 return false
             }
         )
+    }
+
+    @Test(arguments: [false, true])
+    func coverPreservesAnOddSourceBoundaryWhenDecodingALargeImage(vertical: Bool) async throws {
+        let width = vertical ? 20 : 3510
+        let height = vertical ? 3510 : 20
+        let bitmap = try imageContext(width: width, height: height)
+        // Cover at 1:5 fits the long axis to 702 CSS pixels. The snapped
+        // origin is -347, so only source columns (or rows) 1735..<1770 are visible.
+        bitmap.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        bitmap.fill(
+            vertical
+                ? CGRect(x: 0, y: height - 1770, width: 20, height: 35)
+                : CGRect(x: 1735, y: 0, width: 35, height: 20)
+        )
+        let source = try pngURL(bitmap)
+        let size = vertical ? "width:4px;height:7px" : "width:7px;height:4px"
+        let page = Page(
+            html: "<img src='\(source)' style='display:block;object-fit:cover;\(size)'>",
+            url: origin
+        )
+        try await page.prepare(session: BrowserSession())
+        let layout = page.layout(viewport: CGSize(width: 30, height: 30))
+        let crop = try #require(
+            layout.displayList.commands.compactMap { command -> CGImage? in
+                guard case .image(let image, _, .cropped(let rect)) = command else { return nil }
+                return image.cropping(to: rect)
+            }.first
+        )
+        bitmap.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        bitmap.draw(crop, in: CGRect(x: 0, y: height - crop.height, width: crop.width, height: crop.height))
+        let firstPixel = try #require(bitmap.data).assumingMemoryBound(to: UInt8.self)
+        #expect(firstPixel[3] == 255)
     }
 
     @Test func binaryDataImagesReplaceFallbackContentAndPreserveTheStyleAttribute() async throws {
@@ -1774,12 +2091,19 @@ import Web
     }
 
     @Test func inlineFramesResizeNestAndReleaseReplacedDocuments() async throws {
-        let nested = "<style>body{margin:0}div{width:100%;height:20px;background:#0000ff}</style><div></div>"
-        let child =
-            "<style>body{margin:0}section{width:50vw;height:10px;background:#ff0000}iframe{display:block;width:40px;height:20px;border:0}</style><section></section><iframe srcdoc='\(nested)'></iframe>"
+        let nested = """
+            <style>body{margin:0}div{width:100%;height:20px;background:#0000ff}</style>
+            <div></div><a href=/nested tabindex=1>Nested</a>
+            """
+        let child = """
+            <style>body{margin:0}section{width:50vw;height:10px;background:#ff0000}iframe{display:block;width:40px;height:20px;border:0}</style>
+            <section></section><a href=/child tabindex=-1>Child</a><iframe srcdoc='\(nested)'></iframe>
+            """
         let page = Page(
-            html:
-                "<style>body{margin:0}iframe{display:block;width:50%;height:50px;border:0}</style><iframe srcdoc=\"\(child)\"></iframe>",
+            html: """
+                <style>body{margin:0}iframe{display:block;width:50%;height:50px;border:0}</style>
+                <a href=/before tabindex=2>Before</a><iframe srcdoc="\(child)"></iframe><a href=/after>After</a>
+                """,
             url: origin
         )
         try await page.prepare(session: BrowserSession())
@@ -1798,17 +2122,75 @@ import Web
         #expect(fill(Color(1, 0, 0, 1), in: narrow)?.size == CGSize(width: 50, height: 10))
         #expect(fill(Color(1, 0, 0, 1), in: wide)?.size == CGSize(width: 75, height: 10))
         #expect(fill(Color(0, 0, 1, 1), in: wide)?.size == CGSize(width: 40, height: 20))
-        iframe.attributes["srcdoc"] =
-            "<style>body{margin:0}div{width:100%;height:20px;background:#00ff00}</style><div></div>"
+
+        let rootID = ObjectIdentifier(page.document)
+        let documents = page.documentViewports(in: wide)
+        let childID = try #require(documents.first?.documentID)
+        let nestedID = try #require(documents.dropFirst().first?.documentID)
+        let focus = page.compositedFocusTargets(in: wide)
+        #expect(focus.programmatic.map(\.href) == ["/before", "/child", "/nested", "/after"])
+        #expect(focus.focus.map(\.href) == ["/before", "/nested", "/after"])
         #expect(
-            page.layout(viewport: CGSize(width: 200, height: 100)).displayList.commands.contains { command in
-                if case .fill(_, let color, _) = command { return color == Color(0, 1, 0, 1) }
-                return false
-            }
+            focus.programmatic.map { focus.documentOwners[$0.id] } == [rootID, childID, nestedID, rootID]
+        )
+
+        iframe.attributes["srcdoc"] =
+            "<style>body{margin:0}div{width:100%;height:20px;background:#00ff00}</style><div></div><a href=/replacement>Replacement</a>"
+        let replaced = page.layout(viewport: CGSize(width: 200, height: 100))
+        #expect(fill(Color(0, 1, 0, 1), in: replaced) != nil)
+        let replacementID = try #require(page.documentViewports(in: replaced).first?.documentID)
+        let replacedFocus = page.compositedFocusTargets(in: replaced)
+        #expect(replacedFocus.programmatic.map(\.href) == ["/before", "/replacement", "/after"])
+        #expect(replacedFocus.focus.map(\.href) == ["/before", "/replacement", "/after"])
+        #expect(
+            replacedFocus.documentOwners
+                == Dictionary(
+                    uniqueKeysWithValues: zip(
+                        replacedFocus.programmatic.map(\.id),
+                        [rootID, replacementID, rootID]
+                    )
+                )
         )
         #expect(iframe.parent?.remove(iframe) == true)
-        _ = page.layout(viewport: CGSize(width: 200, height: 100))
+        let removed = page.layout(viewport: CGSize(width: 200, height: 100))
+        let remaining = page.compositedFocusTargets(in: removed)
+        #expect(remaining.programmatic.map(\.href) == ["/before", "/after"])
+        #expect(Set(remaining.documentOwners.values) == [rootID])
+        #expect(remaining.documentOwners.count == 2)
         #expect(page.inlineFrameCount == 0)
+    }
+
+    @Test func inlineFramesKeepTabIndicesLocalToEachDocument() throws {
+        let page = Page(
+            html: """
+                <button tabindex=3>After</button>
+                <iframe tabindex=2 srcdoc="<button tabindex=0>Last</button><button tabindex=4>First</button>"></iframe>
+                <button tabindex=1>Before</button>
+                """,
+            url: origin
+        )
+        let frame = try #require(page.document.descendants.first { $0.tag == "iframe" })
+        let viewport = CGSize(width: 400, height: 300)
+        let included = page.compositedFocusTargets(in: page.layout(viewport: viewport))
+        #expect(included.focus.map(\.tabIndex) == [1, 4, 0, 3])
+        #expect(included.programmatic.map(\.tabIndex) == [3, 0, 4, 1])
+
+        frame.attributes["tabindex"] = "-1"
+        let skipped = page.compositedFocusTargets(in: page.layout(viewport: viewport))
+        #expect(skipped.focus.map(\.tabIndex) == [1, 3])
+        #expect(skipped.programmatic == included.programmatic)
+        #expect(skipped.documentOwners == included.documentOwners)
+
+        frame.attributes["tabindex"] = "2"
+        for attribute in ["inert", "hidden"] {
+            frame.attributes[attribute] = ""
+            let excluded = page.compositedFocusTargets(in: page.layout(viewport: viewport))
+            #expect(excluded.focus.map(\.tabIndex) == [1, 3])
+            #expect(excluded.programmatic.map(\.tabIndex) == [3, 1])
+            frame.attributes[attribute] = nil
+        }
+        let restored = page.compositedFocusTargets(in: page.layout(viewport: viewport))
+        #expect(restored.focus == included.focus)
     }
 
     @Test func inlineFrameDocumentCountIsBounded() {
@@ -1818,9 +2200,10 @@ import Web
             url: origin
         )
 
-        _ = page.layout(viewport: CGSize(width: 80, height: 80))
+        let result = page.layout(viewport: CGSize(width: 80, height: 80))
 
         #expect(page.inlineFrameCount == 32)
+        #expect(page.compositedFocusTargets(in: result).focus.isEmpty)
     }
 
     @Test func inlineFrameRoutesInputScrollAndSequentialFocusWithoutRetainingRemovedDocuments() async throws {
@@ -1856,7 +2239,7 @@ import Web
         #expect(try await page.runDueTask(session: BrowserSession(), input: up)?.link?.href == "/inside")
 
         let child = try #require(page.documentViewports(in: first).first)
-        #expect(page.scrollInlineDocument(child.documentID, by: 30))
+        #expect(page.scroll(in: child.documentID, at: inside.nodeID, by: 30, layout: nil))
         let scrolled = page.layout(viewport: viewport)
         #expect(
             page.inputRegions(in: scrolled).contains {

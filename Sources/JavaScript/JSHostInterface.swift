@@ -69,16 +69,47 @@ extension JSContext {
         inheriting parent: JSObject? = nil,
         configure: (JSHostInterface) -> Void = { _ in }
     ) -> JSObject {
+        installHostInterface(name, inheriting: parent, constructWithTarget: nil, configure: configure)
+    }
+
+    /// Some host constructors use new.target to find and initialize an existing object.
+    package func installHostInterface(
+        _ name: String,
+        inheriting parent: JSObject?,
+        constructWithTarget: ((JSObject) throws -> JSObject)?,
+        configure: (JSHostInterface) -> Void
+    ) -> JSObject {
         let prototype = interpreter.makeObject(prototype: parent ?? interpreter.objectPrototype)
         interpreter.defineTag(prototype, name)
-        let constructor = interpreter.constructor(name, 0, prototype: prototype) { _, _, _, _ in
-            throw JSError.type("\(name) cannot be constructed directly")
+        let constructor = interpreter.constructor(name, 0, prototype: prototype) { vm, _, _, newTarget in
+            guard let newTarget, let constructWithTarget else {
+                throw JSError.type("\(name) cannot be constructed directly")
+            }
+            return try vm.callHost({ _ in .object(try constructWithTarget(newTarget)) }, arguments: [])
         }
         if case .object(let inherited) = parent?["constructor"] {
             constructor.prototype = inherited
         }
         configure(JSHostInterface(prototype: prototype, interpreter: interpreter))
         return prototype
+    }
+
+    package func isConstructor(_ object: JSObject) -> Bool {
+        object.realm === interpreter.realm && JSInterpreter.isConstructor(object)
+    }
+
+    /// Invoke a script constructor inside the current host call, preserving thrown values.
+    package func construct(_ constructor: JSObject) throws -> JSValue {
+        try requireLive()
+        guard isConstructor(constructor) else { throw JSError.type("Expected a constructor") }
+        return try interpreter.construct(constructor, [])
+    }
+
+    package func setPrototype(of object: JSObject, to prototype: JSObject) throws {
+        try requireLive()
+        guard object.realm === interpreter.realm, prototype.realm === interpreter.realm,
+            try interpreter.setPrototype(of: .object(object), to: .object(prototype))
+        else { throw JSError.type("Cannot set the object prototype") }
     }
 
     package func makeHostObject(prototype: JSObject) -> JSObject {
@@ -123,6 +154,20 @@ extension JSContext {
             constructor.prototype = inherited
         }
         return JSHostInterface(prototype: prototype, interpreter: interpreter)
+    }
+
+    /// A legacy factory shares an interface prototype without replacing its constructor.
+    package func installHostFactory(
+        _ name: String,
+        prototype: JSObject,
+        create: @escaping ([JSValue]) throws -> JSValue
+    ) {
+        let factory = interpreter.makeBuiltin(name, 0, constructs: true) { vm, _, arguments, target in
+            guard target != nil else { throw JSError.type("\(name) requires 'new'") }
+            return try vm.callHost(create, arguments: arguments)
+        }
+        factory.defineOwn("prototype", .constant(.object(prototype)))
+        globalObject.defineOwn(name, .hidden(.object(factory)))
     }
 
     /// A namespaced API keeps its constructors off the global object.

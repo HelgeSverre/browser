@@ -4,9 +4,10 @@ import Profile
 import Workspace
 
 extension BrowserWindow {
-    /// Feed the address field's suggestions from the tabs of `windows` and the profile's bookmarks,
+    /// Feed the address field from the tabs of `windows`, bookmarks and history,
     /// and open the one the user chooses.
     func connectSuggestions(among windows: @escaping @MainActor () -> [BrowserWindow], profile: UserProfile) {
+        address.suggestions.icons = icons
         address.suggestions.sources = { [weak self] in
             guard let self else { return AddressSuggestions.Sources() }
             // This window's tabs come first, each window's in strip order.
@@ -21,6 +22,7 @@ extension BrowserWindow {
                     return Suggestions.TabCandidate(id: tab.id, title: tab.title, url: url)
                 },
                 bookmarks: Self.links(in: profile.bookmarks.value),
+                history: profile.history.value.visits.filter { $0.url != self.selectedTab?.current },
                 searchTemplate: profile.settings.value.searchTemplate
             )
         }

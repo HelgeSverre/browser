@@ -7,7 +7,7 @@ final class ScriptEventListeners {
     private struct Listener: Hashable {
         let target: ObjectIdentifier
         let type: String
-        let callback: JSCallback
+        let callback: ObjectIdentifier
         let capture: Bool
     }
 
@@ -16,17 +16,33 @@ final class ScriptEventListeners {
         let type: String
     }
 
-    private let context: JSContext
-    private let invoke: (JSCallback, DOMEvent) -> Void
-    private var listeners: [Listener: (target: DOMEventTarget, token: DOMEventListenerToken)] = [:]
-    private var handlers:
-        [Handler: (
-            target: DOMEventTarget, token: DOMEventListenerToken, value: JSValue, callback: JSCallback
-        )] = [:]
+    private struct Registration {
+        let target: DOMEventTarget
+        let token: DOMEventListenerToken
+        let value: JSValue
+    }
 
-    init(context: JSContext, invoke: @escaping (JSCallback, DOMEvent) -> Void) {
+    private unowned let context: JSContext
+    private let invoke: (JSCallback, DOMEvent, _ isHandler: Bool) -> Void
+    private var listeners: [Listener: Registration] = [:]
+    private var handlers: [Handler: Registration] = [:]
+
+    init(context: JSContext, invoke: @escaping (JSCallback, DOMEvent, Bool) -> Void) {
         self.context = context
         self.invoke = invoke
+    }
+
+    func forSingleTarget() -> ScriptEventListeners {
+        ScriptEventListeners(context: context, invoke: invoke)
+    }
+
+    /// A wrapper-owned target must report callbacks, including closures that
+    /// capture the wrapper. DOM dispatch closures hold only the lookup key.
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        listeners.reserveCapacity(listeners.count)
+        handlers.reserveCapacity(handlers.count)
+        for listener in listeners.values { graph.visit(listener.value) }
+        for handler in handlers.values { graph.visit(handler.value) }
     }
 
     func update(_ arguments: [JSValue], on target: DOMEventTarget, adding: Bool) throws {
@@ -55,10 +71,12 @@ final class ScriptEventListeners {
         case .null, .undefined: return
         default: break
         }
+        guard case .object(let function) = value else { throw JSError.type("Expected a listener") }
+        _ = try context.callback(from: value)
         let listener = Listener(
             target: ObjectIdentifier(target),
             type: type,
-            callback: try context.callback(from: value),
+            callback: ObjectIdentifier(function),
             capture: options.capture
         )
         guard adding else {
@@ -70,36 +88,51 @@ final class ScriptEventListeners {
         guard listeners[listener] == nil else { return }
         guard listeners.count < 4096 else { throw JSError.budgetExceeded("Too many event listeners") }
         let token = target.addEventListener(type, options: options) { [weak self] event in
-            guard let self else { return }
+            guard let self, let registration = listeners[listener],
+                let callback = try? context.callback(from: registration.value)
+            else { return }
             if options.once { listeners.removeValue(forKey: listener) }
-            invoke(listener.callback, event)
+            invoke(callback, event, false)
         }
-        listeners[listener] = (target, token)
+        listeners[listener] = Registration(target: target, token: token, value: value)
     }
 
     func installHandler(_ type: String, on object: JSObject, target: DOMEventTarget) {
-        let handler = Handler(target: ObjectIdentifier(target), type: type)
         object.defineAccessor(
             "on" + type,
-            getter: { [weak self] in self?.handlers[handler]?.value ?? .null },
+            getter: { [weak self, weak target] in
+                guard let self, let target else { return .null }
+                return handler(type, on: target)
+            },
             setter: { [weak self, weak target] value in
                 guard let self, let target else { return }
-                guard let callback = try? context.callback(from: value) else {
-                    if let old = handlers.removeValue(forKey: handler) {
-                        target.removeEventListener(type, token: old.token)
-                    }
-                    return
-                }
-                // Replacing a handler keeps its position among registered listeners.
-                let token =
-                    handlers[handler]?.token
-                    ?? target.addEventListener(type) { [weak self] event in
-                        guard let self, let current = handlers[handler] else { return }
-                        invoke(current.callback, event)
-                    }
-                handlers[handler] = (target, token, value, callback)
+                setHandler(type, on: target, to: value)
             }
         )
+    }
+
+    func handler(_ type: String, on target: DOMEventTarget) -> JSValue {
+        handlers[Handler(target: ObjectIdentifier(target), type: type)]?.value ?? .null
+    }
+
+    func setHandler(_ type: String, on target: DOMEventTarget, to value: JSValue) {
+        let handler = Handler(target: ObjectIdentifier(target), type: type)
+        guard (try? context.callback(from: value)) != nil else {
+            if let old = handlers.removeValue(forKey: handler) {
+                target.removeEventListener(type, token: old.token)
+            }
+            return
+        }
+        // Replacing a handler keeps its position among registered listeners.
+        let token =
+            handlers[handler]?.token
+            ?? target.addEventListener(type) { [weak self] event in
+                guard let self, let current = handlers[handler],
+                    let callback = try? context.callback(from: current.value)
+                else { return }
+                invoke(callback, event, true)
+            }
+        handlers[handler] = Registration(target: target, token: token, value: value)
     }
 
     func removeAll() {

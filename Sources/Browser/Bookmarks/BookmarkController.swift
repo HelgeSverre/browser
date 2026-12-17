@@ -79,8 +79,8 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
     init(window: BrowserWindow, bookmarks store: Store<BookmarkTree>) {
         self.window = window
         self.store = store
-        bar = BookmarksBar(bookmarks: store)
-        panel = BookmarksPanel(bookmarks: store)
+        bar = BookmarksBar(bookmarks: store, icons: window.icons)
+        panel = BookmarksPanel(bookmarks: store, icons: window.icons)
         super.init()
         bar.onOpen = { [weak self] url, inNewTab in self?.open(url, inNewTab: inNewTab) }
         bar.onImport = { [weak self] in self?.importBookmarks() }
@@ -198,10 +198,6 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
         return group
     }
 
-    private func canOpenAll(in folder: BookmarkID) -> Bool {
-        store.value.children(of: folder).contains { $0.url != nil }
-    }
-
     /// Where a panel about a bookmark opens from.
     private typealias Anchor = (view: NSView, rect: NSRect?)
 
@@ -298,29 +294,39 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
     /// Delete a bookmark, or a folder with everything in it after asking.
     func delete(_ id: BookmarkID) {
         let tree = store.value
-        guard let bookmark = tree.node(id) else { return }
-        let count = Self.count(in: id, of: tree)
-        guard bookmark.isFolder, count > 0, let host = window?.window else {
+        guard let bookmark = tree.node(id), let parent = tree.parent(of: id) else { return }
+        let removal = Self.subtree(of: bookmark, in: tree)
+        guard removal.count > 1 else {
             store.update { $0.remove(id) }
             return
         }
-        confirmRemoval(BookmarkLook.title(of: bookmark), count, host) { [weak self] confirmed in
-            if confirmed { self?.store.update { $0.remove(id) } }
+        guard let host = window?.window else { return }
+        confirmRemoval(BookmarkLook.title(of: bookmark), removal.count - 1, host) { [weak self] confirmed in
+            guard confirmed else { return }
+            self?.store.update { current in
+                // Another window can edit the folder while the sheet is open. Each folder's
+                // value includes its child IDs, so additions and replacements invalidate consent.
+                guard current.parent(of: id) == parent,
+                    removal.allSatisfy({ current.node($0.id) == $0 })
+                else { return }
+                current.remove(id)
+            }
         }
     }
 
-    /// How many links and folders a folder holds, at every depth.
-    private static func count(in id: BookmarkID, of tree: BookmarkTree) -> Int {
-        tree.children(of: id).reduce(0) { $0 + 1 + count(in: $1.id, of: tree) }
+    /// The item and everything that would be deleted with it.
+    private static func subtree(of root: Bookmark, in tree: BookmarkTree) -> [Bookmark] {
+        var nodes = [root]
+        var index = 0
+        while index < nodes.count {
+            nodes.append(contentsOf: tree.children(of: nodes[index].id))
+            index += 1
+        }
+        return nodes
     }
 
     func move(_ id: BookmarkID, by offset: Int) {
         store.update { _ = $0.moveWithinParent(id, by: offset) }
-    }
-
-    private func canMove(_ id: BookmarkID, by offset: Int) -> Bool {
-        var tree = store.value
-        return tree.moveWithinParent(id, by: offset)
     }
 
     /// A bookmark and a folder it can be moved to, as a "Move to" item carries them.
@@ -339,7 +345,7 @@ final class BookmarkController: NSObject, NSMenuItemValidation {
 
     /// Whether the move changes the bookmark's folder. The roots, a folder's own subtree and the folder
     /// it is in already are refused.
-    private func canMove(_ move: MoveTarget) -> Bool {
+    func canMove(_ move: MoveTarget) -> Bool {
         var tree = store.value
         guard tree.parent(of: move.bookmark) != move.folder else { return false }
         return (try? tree.move(move.bookmark, to: move.folder, at: 0)) != nil

@@ -58,15 +58,11 @@ extension BrowserWindow {
     @discardableResult
     func duplicate(_ tab: BrowserTab) -> BrowserTab {
         let address = tab.page == nil ? tab.current : nil
-        let copy = openTab(beside: tab, showing: address == nil ? tab.page ?? .start : nil)
-        // The setting that sends a tab opened from a grouped tab to the end of the strip is about
-        // new pages; a copy stays beside its original.
-        if let index = strip.tabs.firstIndex(where: { $0.id == tab.id }),
-            strip.tabs.firstIndex(where: { $0.id == copy.id }) != index + 1
-        {
-            let group = strip.tabs[index].group
-            update { $0.move(copy.id, to: index + 1, joining: group) }
-        }
+        let copy = openTab(
+            beside: tab,
+            showing: address == nil ? tab.page ?? .start : nil,
+            placement: .sameGroup
+        )
         if let address { copy.open(address) }
         return copy
     }

@@ -3,7 +3,10 @@ struct BinaryReader {
     var offset: Int
     let end: Int
 
-    init(bytes: [UInt8], range: Range<Int>) {
+    let isCancelled: @Sendable () -> Bool
+
+    init(bytes: [UInt8], range: Range<Int>, isCancelled: @escaping @Sendable () -> Bool = { false }) {
+        self.isCancelled = isCancelled
         self.bytes = bytes
         offset = range.lowerBound
         end = range.upperBound
@@ -111,7 +114,10 @@ struct BinaryReader {
         guard count <= remaining else { throw WebAssemblyBinaryError.truncatedSectionContents }
         var elements: [Element] = []
         elements.reserveCapacity(count)
-        for _ in 0..<count { elements.append(try element(&self)) }
+        for index in 0..<count {
+            if index.isMultiple(of: 1024), isCancelled() { throw CancellationError() }
+            elements.append(try element(&self))
+        }
         return elements
     }
 

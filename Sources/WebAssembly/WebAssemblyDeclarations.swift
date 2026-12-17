@@ -118,17 +118,25 @@ extension WebAssemblyDeclarations {
         return imported + definedFunctionTypeIndices
     }
 
-    var importedGlobals: [WebAssemblyGlobalType] {
-        imports.compactMap {
-            if case .global(let global) = $0.descriptor { return global }
-            return nil
-        }
-    }
+    var importedGlobals: [WebAssemblyGlobalType] { imports.globalTypes }
 
     var importedTables: [WebAssemblyTableType] {
         imports.compactMap {
             if case .table(let table) = $0.descriptor { return table }
             return nil
         }
+    }
+}
+
+extension Array where Element == WebAssemblyImport {
+    var globalTypes: [WebAssemblyGlobalType] {
+        compactMap {
+            if case .global(let global) = $0.descriptor { return global }
+            return nil
+        }
+    }
+
+    var functionCount: Int {
+        count { if case .function = $0.descriptor { true } else { false } }
     }
 }

@@ -100,6 +100,23 @@ extension ViewportTests {
     }
 
     @Test(arguments: [true, false])
+    func newTabUsesTheBackgroundOpenerAndTheGroupPreference(sameGroup: Bool) throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        browser.profile.settings.update { $0.newTabOpensInSameGroup = sameGroup }
+        let (window, tabs) = try openWindow(withTabs: 3, in: browser)
+        let group = try #require(window.groupTabs([tabs[1].id], name: "Reading", color: .blue))
+        #expect(window.selectedTab === tabs[0])
+
+        #expect(choose(try item("New Tab", inMenuOf: tabs[1], in: window), in: window))
+        let opened = try #require(window.selectedTab)
+        try #require(window.strip.tabs.count == 4)
+        let entry = window.strip.tabs[sameGroup ? 2 : 3]
+        #expect(entry.id == opened.id)
+        #expect(entry.group == (sameGroup ? group : nil))
+    }
+
+    @Test(arguments: [true, false])
     func duplicateTabOpensASelectedCopyRightAfterTheTabInItsGroup(sameGroup: Bool) async throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
@@ -110,7 +127,6 @@ extension ViewportTests {
         await load("/start", in: first)
         let second = window.openTab(beside: first, selected: false)
         await load("/next", in: second)
-        let loose = window.openTab(beside: second, selected: false)
         let group = try #require(window.groupTabs([first.id, second.id], name: "Reading", color: .blue))
         #expect(window.strip.selected == first.id)
 
@@ -119,8 +135,8 @@ extension ViewportTests {
         #expect(choose(try item("Duplicate Tab", inMenuOf: first, in: window), in: window))
         let copy = try #require(window.selectedTab)
         #expect(copy !== first)
-        #expect(window.strip.tabs.map(\.id) == [first.id, copy.id, second.id, loose.id])
-        #expect(window.strip.tabs.map(\.group) == [group, group, group, nil])
+        #expect(window.strip.tabs.map(\.id) == [first.id, copy.id, second.id])
+        #expect(window.strip.tabs.map(\.group) == [group, group, group])
         #expect(window.tabStrip.tabIDs == window.strip.tabs.map(\.id))
         await settle(copy)
         #expect(copy.current == first.current)
@@ -133,14 +149,14 @@ extension ViewportTests {
         // A background tab's copy is selected too, at the end of the group when the tab ends it.
         #expect(choose(try item("Duplicate Tab", inMenuOf: second, in: window), in: window))
         let other = try #require(window.selectedTab)
-        #expect(window.strip.tabs.map(\.id) == [first.id, copy.id, second.id, other.id, loose.id])
-        #expect(window.strip.tabs.map(\.group) == [group, group, group, group, nil])
+        #expect(window.strip.tabs.map(\.id) == [first.id, copy.id, second.id, other.id])
+        #expect(window.strip.tabs.map(\.group) == [group, group, group, group])
         await settle(other)
         #expect(other.current == second.current)
         #expect(other.title == "session=shared")
 
         // The Tab menu duplicates the selected tab; a loose tab's copy stays loose.
-        window.select(loose)
+        let loose = window.openTab()
         #expect(choose(try tabMenuItem("Duplicate Tab"), in: window))
         let last = try #require(window.selectedTab)
         #expect(Array(window.strip.tabs.map(\.id).suffix(2)) == [loose.id, last.id])

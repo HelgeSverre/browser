@@ -69,7 +69,8 @@ final class ConsoleModel {
     /// The newest run of code, which the next one waits for.
     private var lastRun: Task<Void, Never>?
     /// Counts the feeds followed, so that what comes back for an earlier one is dropped.
-    private var generation = 0
+    private(set) var generation = 0
+    private var expanding: [ConsoleMessage.Handle: Task<Void, Never>] = [:]
 
     var canEvaluate: Bool { feed?.evaluate != nil }
     var canExpand: Bool { feed?.expand != nil }
@@ -85,6 +86,7 @@ final class ConsoleModel {
         subscription = nil
         for task in pending.values { task.cancel() }
         pending = [:]
+        expanding = [:]
         lastRun = nil
         messages = []
         expanded = [:]
@@ -107,17 +109,24 @@ final class ConsoleModel {
     private func reload() {
         guard let feed else { return }
         messages = feed.snapshot()
-        // A value whose row is gone cannot be closed again, so its properties go with it.
-        if !expanded.isEmpty {
-            var shown = Set<ConsoleMessage.Handle>()
-            func collect(_ preview: ConsoleMessage.Preview) {
-                guard let handle = preview.handle, shown.insert(handle).inserted else { return }
-                for property in expanded[handle] ?? [] { collect(property.value) }
-            }
-            for message in messages { message.preview.map(collect) }
-            expanded = expanded.filter { shown.contains($0.key) }
-        }
+        pruneExpansions()
         onChange?()
+    }
+
+    /// A row can disappear while a property request is in flight. Closing
+    /// a parent also retires the requests for all its visible descendants.
+    private func pruneExpansions() {
+        guard !expanded.isEmpty || !expanding.isEmpty else { return }
+        var shown = Set<ConsoleMessage.Handle>()
+        func collect(_ preview: ConsoleMessage.Preview) {
+            guard let handle = preview.handle, shown.insert(handle).inserted else { return }
+            for property in expanded[handle] ?? [] { collect(property.value) }
+        }
+        for message in messages { message.preview.map(collect) }
+        expanded = expanded.filter { shown.contains($0.key) }
+        for handle in expanding.keys where !shown.contains(handle) {
+            expanding.removeValue(forKey: handle)?.cancel()
+        }
     }
 
     /// Empty the document's console.
@@ -136,7 +145,7 @@ final class ConsoleModel {
         let generation = generation
         let task = Task { [weak self] in
             guard let model = self else { return }
-            await work(model)
+            if !Task.isCancelled { await work(model) }
             if model.generation == generation { model.pending[key] = nil }
         }
         pending[key] = task
@@ -156,25 +165,32 @@ final class ConsoleModel {
 
     /// Show the properties of a value, or hide them again.
     func toggle(_ handle: ConsoleMessage.Handle) {
+        if let request = expanding.removeValue(forKey: handle) {
+            request.cancel()
+            return
+        }
         if expanded.removeValue(forKey: handle) != nil {
+            pruneExpansions()
             onChange?()
             return
         }
         guard let expand = feed?.expand else { return }
-        let generation = generation
-        start { model in
+        expanding[handle] = start { model in
             let properties = await expand(handle)
-            // Nil is a value of a document that is gone: there is nothing to show for it.
-            guard let properties, !Task.isCancelled, model.generation == generation else { return }
+            guard !Task.isCancelled else { return }
+            model.expanding[handle] = nil
+            guard let properties else { return }
             model.expanded[handle] = properties
             model.onChange?()
         }
     }
 
-    /// The names that complete an expression, or none when the feed cannot tell.
+    /// Discard names from a document which was replaced during the request.
     func completions(for expression: String) async -> [String] {
         guard let complete = feed?.complete else { return [] }
-        return await complete(expression)
+        let generation = generation
+        let names = await complete(expression)
+        return generation == self.generation ? names : []
     }
 
     // MARK: Rows

@@ -18,6 +18,8 @@ public struct FocusTarget: Sendable, Identifiable, Equatable {
     public let target: String?
     public let rects: [CGRect]
     public let tabIndex: Int?
+    package var scrollClip: CGRect?
+    package var bounds: CGRect { rects.reduce(CGRect.null) { $0.union($1) } }
 
     public init(id: ObjectIdentifier, href: String?, target: String? = nil, rects: [CGRect], tabIndex: Int?) {
         self.id = id
@@ -70,6 +72,7 @@ package struct HitRegion: Sendable {
     package let focusID: ObjectIdentifier?
     package let cursor: String
     package let containsEmbeddedContent: Bool
+    package let hasWheelTarget: Bool
 }
 
 /// Keep inline fragments associated with the element that owns them, even
@@ -179,13 +182,14 @@ struct InteractionGeometry {
             if let href {
                 links[id] = rects.map { LinkRegion(nodeID: id, rect: $0, href: href, target: target) }
             }
-            let focus = FocusTarget(
+            var focus = FocusTarget(
                 id: id,
                 href: href,
                 target: target,
                 rects: rects,
                 tabIndex: node.parsedTabIndex
             )
+            focus.scrollClip = result.scrollPorts[id]?.ancestor(of: id)?.clip
             result.programmaticFocusTargets.append(focus)
             if focus.tabIndex.map({ $0 >= 0 }) ?? node.naturallyFocusable {
                 result.focusTargets.append(focus)
@@ -221,7 +225,8 @@ struct InteractionGeometry {
                 linkID: action.linkID,
                 focusID: action.focusID,
                 cursor: cursor,
-                containsEmbeddedContent: hit.containsEmbeddedContent
+                containsEmbeddedContent: hit.containsEmbeddedContent,
+                hasWheelTarget: result.scrollPorts[id]?.acceptsWheel == true
             )
         }
         // HTML §6.6.3. Positive tabindex groups come before ordinarily
@@ -271,7 +276,7 @@ struct InteractionGeometry {
 }
 
 extension Array where Element == CGRect {
-    fileprivate mutating func appendFragment(_ rect: CGRect) {
+    mutating func appendFragment(_ rect: CGRect) {
         if let previous = last, previous.minY == rect.minY, previous.height == rect.height,
             previous.maxX >= rect.minX, rect.maxX >= previous.minX
         {

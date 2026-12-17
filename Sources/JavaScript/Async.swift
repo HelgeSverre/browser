@@ -1,10 +1,27 @@
 import Foundation
 
 /// Drives an async or generator body through Promise reactions or iterator resumes.
-final class JSAsyncExecution {
+///
+/// A suspended body is a chain of frames from the innermost one back to the function's own frame.
+/// The pending `await` or the generator owns the innermost frame, so the cycle pass follows the
+/// chain like any other record. Continuations therefore refer to their frame `unowned`, and a
+/// script value that a continuation needs once it resumes waits in `held`, never in its captures.
+final class JSAsyncExecution: JSReferenceHolder {
     private enum AssignmentReference {
         case binding(String, JSScope?)
         case property(JSValue, JSPropertyKey)
+    }
+
+    /// A value that a pending continuation reads once it resumes.
+    private enum Held {
+        case value(JSValue?)
+        case reference(AssignmentReference)
+        case iterator(JSIteratorRecord)
+        case completion(JSCompletion)
+        /// A thrown value, or the value of a generator's `return()`, held apart from its error.
+        case thrown(JSValue, generatorReturn: Bool)
+        /// Any other failure, which holds no script values the engine knows of.
+        case failure(Error)
     }
 
     // Async jobs own their interpreter. A generator can only resume through its
@@ -16,7 +33,7 @@ final class JSAsyncExecution {
 
     /// Nested blocks can resume the same async call. A host failure must
     /// escape the current entry point, never become a catchable rejection.
-    private final class AsyncCall {
+    private final class AsyncCall: JSReferenceHolder {
         let promise: JSObject
         let functionName: String?
         var completed = false
@@ -26,13 +43,19 @@ final class JSAsyncExecution {
             self.promise = promise
             self.functionName = functionName
         }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(promise) }
     }
 
     private let call: AsyncCall?
     private let strict: Bool
     private weak var generator: JSGeneratorExecution?
+    /// The frame that runs this one. A suspended continuation reaches its frames only through it.
     private let parent: JSAsyncExecution?
     private var index = 0
+    /// Values that pending continuations read once they resume, innermost last. Evaluation within
+    /// one frame nests, so each continuation reads from the depth it recorded and drops the rest.
+    private var held: [Held] = []
 
     init(
         interpreter: JSInterpreter,
@@ -54,21 +77,31 @@ final class JSAsyncExecution {
             }
         self.strict = strict
         self.generator = generator
-        self.parent = generator == nil ? nil : parent
+        self.parent = parent
     }
 
-    /// The suspended iterator owns this chain of frames. Report each frame's
-    /// stored scope once. Other values captured by continuations stay pinned.
-    func visitGeneratorScopes(_ graph: inout JSReferenceGraph) {
-        var frame: JSAsyncExecution? = self
-        while let current = frame {
-            graph.visit(current.scope)
-            frame = current.parent
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        held.claimStorage()
+        graph.visit(scope)
+        graph.visit(record: parent)
+        graph.visit(record: call)
+        for entry in held {
+            switch entry {
+            case .value(let value), .completion(.normal(let value)), .completion(.breakTo(_, let value)),
+                .completion(.continueTo(_, let value)):
+                graph.visit(value)
+            case .completion(.returned(let value)), .thrown(let value, _),
+                .reference(.property(let value, _)):
+                graph.visit(value)
+            case .reference(.binding(_, let scope)): graph.visit(scope)
+            case .iterator(let record): graph.visit(record: record)
+            case .failure: break
+            }
         }
     }
 
     func start() throws {
-        run(finish)
+        run { [unowned self] in self.finish($0) }
         if let failure = call?.failure { throw failure }
     }
 
@@ -97,6 +130,70 @@ final class JSAsyncExecution {
             }
         }
     }
+
+    // MARK: Held values
+
+    /// Holds values for a continuation and returns the depth it reads them from.
+    private func keep(_ entries: Held...) -> Int {
+        let depth = held.count
+        held.append(contentsOf: entries)
+        return depth
+    }
+
+    /// Holds a value at `depth`, dropping whatever a finished evaluation left above it.
+    private func place(_ entry: Held, at depth: Int) {
+        release(from: depth)
+        held.append(entry)
+    }
+
+    /// Drops the values held from `depth` on.
+    private func release(from depth: Int) {
+        held.removeSubrange(depth...)
+    }
+
+    private func optionalValue(at depth: Int) -> JSValue? {
+        guard case .value(let value) = held[depth] else {
+            preconditionFailure("the held entry is not a value")
+        }
+        return value
+    }
+
+    private func value(at depth: Int) -> JSValue { optionalValue(at: depth) ?? .undefined }
+
+    private func reference(at depth: Int) -> AssignmentReference {
+        guard case .reference(let reference) = held[depth] else {
+            preconditionFailure("the held entry is not a reference")
+        }
+        return reference
+    }
+
+    private func iterator(at depth: Int) -> JSIteratorRecord {
+        guard case .iterator(let record) = held[depth] else {
+            preconditionFailure("the held entry is not an iterator")
+        }
+        return record
+    }
+
+    private static func held(_ result: Result<JSCompletion, Error>) -> Held {
+        switch result {
+        case .success(let completion): .completion(completion)
+        case .failure(let error as JSThrow): .thrown(error.value, generatorReturn: false)
+        case .failure(let error as JSGeneratorReturn): .thrown(error.value, generatorReturn: true)
+        case .failure(let error): .failure(error)
+        }
+    }
+
+    private func completion(at depth: Int) -> Result<JSCompletion, Error> {
+        switch held[depth] {
+        case .completion(let completion): .success(completion)
+        case .thrown(let value, false): .failure(JSThrow(value: value))
+        case .thrown(let value, true): .failure(JSGeneratorReturn(value: value))
+        case .failure(let error): .failure(error)
+        default: preconditionFailure("the held entry is not a completion")
+        }
+    }
+
+    // MARK: Statements
 
     private func execute(
         _ statement: JSStatement,
@@ -138,7 +235,7 @@ final class JSAsyncExecution {
         case .block(let block):
             executeBlock(block, in: scope, completion: completion)
         case .if(let condition, let consequent, let alternative):
-            evaluate(condition) { result in
+            evaluate(condition) { [unowned self] result in
                 switch result {
                 case .success(let value):
                     if JSInterpreter.toBoolean(value) {
@@ -215,7 +312,7 @@ final class JSAsyncExecution {
         finalizer: JSBlockNode?,
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
-        executeBlock(block, in: scope) { result in
+        executeBlock(block, in: scope) { [unowned self] result in
             self.executeCatch(
                 result,
                 parameter: parameter,
@@ -259,7 +356,7 @@ final class JSAsyncExecution {
                 }
                 try interpreter.bind(parameter, to: thrown, mode: .parameter, in: handlerScope)
             }
-            executeBlock(handler, in: handlerScope) { result in
+            executeBlock(handler, in: handlerScope) { [unowned self] result in
                 self.executeFinally(finalizer, after: result, completion: completion)
             }
         } catch {
@@ -276,7 +373,10 @@ final class JSAsyncExecution {
             completion(prior)
             return
         }
-        executeBlock(finalizer, in: scope) { result in
+        let depth = keep(Self.held(prior))
+        executeBlock(finalizer, in: scope) { [unowned self] result in
+            let prior = self.completion(at: depth)
+            self.release(from: depth)
             switch result {
             case .success(.normal): completion(prior)
             case .success, .failure: completion(result)
@@ -289,6 +389,8 @@ final class JSAsyncExecution {
         body: JSStatement,
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
+        unowned let frame = self
+
         func resumeAfterBody(_ result: Result<JSCompletion, Error>) {
             switch result {
             case .failure(let error): completion(.failure(error))
@@ -307,7 +409,7 @@ final class JSAsyncExecution {
                     return
                 }
                 if let result = immediate(
-                    { self.run([body], in: self.scope, completion: $0) },
+                    { frame.run([body], in: frame.scope, completion: $0) },
                     afterSuspension: resumeAfterBody
                 ) {
                     resumeAfterBody(result)
@@ -319,7 +421,7 @@ final class JSAsyncExecution {
             while true {
                 guard
                     let test = immediate(
-                        { self.evaluate(condition, completion: $0) },
+                        { frame.evaluate(condition, completion: $0) },
                         afterSuspension: resumeAfterTest
                     )
                 else {
@@ -337,7 +439,7 @@ final class JSAsyncExecution {
                 }
                 guard
                     let result = immediate(
-                        { self.run([body], in: self.scope, completion: $0) },
+                        { frame.run([body], in: frame.scope, completion: $0) },
                         afterSuspension: resumeAfterBody
                     )
                 else {
@@ -366,6 +468,8 @@ final class JSAsyncExecution {
         condition: JSExpression,
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
+        unowned let frame = self
+
         func resumeAfterTest(_ result: Result<JSValue, Error>) {
             switch result {
             case .failure(let error): completion(.failure(error))
@@ -386,7 +490,7 @@ final class JSAsyncExecution {
                 completion(result)
             case .success:
                 if let test = immediate(
-                    { self.evaluate(condition, completion: $0) },
+                    { frame.evaluate(condition, completion: $0) },
                     afterSuspension: resumeAfterTest
                 ) {
                     resumeAfterTest(test)
@@ -398,7 +502,7 @@ final class JSAsyncExecution {
             while true {
                 guard
                     let bodyResult = immediate(
-                        { self.run([body], in: self.scope, completion: $0) },
+                        { frame.run([body], in: frame.scope, completion: $0) },
                         afterSuspension: resumeAfterBody
                     )
                 else {
@@ -419,7 +523,7 @@ final class JSAsyncExecution {
                 }
                 guard
                     let test = immediate(
-                        { self.evaluate(condition, completion: $0) },
+                        { frame.evaluate(condition, completion: $0) },
                         afterSuspension: resumeAfterTest
                     )
                 else {
@@ -447,7 +551,7 @@ final class JSAsyncExecution {
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
         let head = nestedExecution(in: binding.makeScope(interpreter, in: scope))
-        head.evaluate(subject) { result in
+        head.evaluate(subject) { [unowned self] result in
             let iterator = self.strictResult { try self.interpreter.getIterator(result.get()) }
             switch iterator {
             case .failure(let error): completion(.failure(error))
@@ -464,42 +568,56 @@ final class JSAsyncExecution {
     }
 
     private func executeForOfBody(
-        _ record: JSIteratorRecord,
+        _ iterator: JSIteratorRecord,
         binding: JSIterationBinding,
         body: JSStatement,
         labels: [String],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
-        var value = JSValue.undefined
+        unowned let frame = self
+        // The iterator and the loop's completion value outlive a suspended body.
+        let depth = keep(.iterator(iterator), .value(.undefined))
+
+        func finish(_ result: Result<JSCompletion, Error>) {
+            frame.release(from: depth)
+            completion(result)
+        }
 
         // A synchronous iteration stays in this loop. Only a suspended body needs
         // to re-enter it, with the same iterator and the resumed completion.
         func drive(_ previous: Result<JSCompletion, Error>?) {
+            let interpreter = frame.interpreter
             let savedStrict = interpreter.strict
-            interpreter.strict = strict
+            interpreter.strict = frame.strict
             defer { interpreter.strict = savedStrict }
+            let record = frame.iterator(at: depth)
             var result = previous
             do {
                 while true {
-                    if let result, let exit = try interpreter.forOfExit(result, record, labels, &value) {
-                        completion(.success(exit))
-                        return
+                    if let result {
+                        var value = frame.value(at: depth + 1)
+                        let exit = try interpreter.forOfExit(result, record, labels, &value)
+                        frame.place(.value(value), at: depth + 1)
+                        if let exit {
+                            finish(.success(exit))
+                            return
+                        }
                     }
                     guard let item = try interpreter.iteratorStep(record) else {
-                        completion(.success(.normal(value)))
+                        finish(.success(.normal(frame.value(at: depth + 1))))
                         return
                     }
                     let bodyScope = try interpreter.closingOnThrow(record) {
-                        try binding.bind(item, using: interpreter, in: scope)
+                        try binding.bind(item, using: interpreter, in: frame.scope)
                     }
                     result = immediate(
-                        { self.run([body], in: bodyScope, completion: $0) },
+                        { frame.run([body], in: bodyScope, completion: $0) },
                         afterSuspension: { drive($0) }
                     )
                     if result == nil { return }
                 }
             } catch {
-                completion(.failure(error))
+                finish(.failure(error))
             }
         }
         drive(nil)
@@ -520,13 +638,15 @@ final class JSAsyncExecution {
             initialScope = interpreter.makeScope(parent: scope)
             interpreter.instantiate(JSDeclarations(lexicals: perIteration), in: initialScope)
         }
-        run(initializer.map { [$0] } ?? [], in: initialScope) { result in
+        // The nested frame holds the loop scope while the initializer is suspended.
+        let setup = nestedExecution(initializer.map { [$0] } ?? [], in: initialScope)
+        setup.run { [unowned self, unowned setup] result in
             guard case .success(.normal) = result else {
                 completion(result)
                 return
             }
             let firstScope =
-                perIteration.isEmpty ? initialScope : self.interpreter.copyBindings(of: initialScope)
+                perIteration.isEmpty ? setup.scope : self.interpreter.copyBindings(of: setup.scope)
             self.executeForIteration(
                 test,
                 update: update,
@@ -538,6 +658,8 @@ final class JSAsyncExecution {
         }
     }
 
+    /// Each step runs in a nested frame whose scope is the iteration's, which a suspended
+    /// continuation reads back from that frame.
     private func executeForIteration(
         _ test: JSExpression?,
         update: JSExpression?,
@@ -546,12 +668,15 @@ final class JSAsyncExecution {
         scope iterationScope: JSScope,
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
+        unowned let frame = self
+        let updates: [JSStatement] = update.map { [.expression($0)] } ?? []
+
         func resumeAfterUpdate(_ result: Result<JSCompletion, Error>, scope: JSScope) {
             guard case .success(.normal) = result else {
                 completion(result)
                 return
             }
-            self.executeForIteration(
+            frame.executeForIteration(
                 test,
                 update: update,
                 body: body,
@@ -569,10 +694,11 @@ final class JSAsyncExecution {
             case .success(.breakTo(nil, let value)):
                 completion(.success(.normal(value)))
             case .success:
-                let updateScope = perIteration.isEmpty ? scope : self.interpreter.copyBindings(of: scope)
+                let updateScope = perIteration.isEmpty ? scope : frame.interpreter.copyBindings(of: scope)
+                let updating = frame.nestedExecution(updates, in: updateScope)
                 if let result = immediate(
-                    { self.run(update.map { [.expression($0)] } ?? [], in: updateScope, completion: $0) },
-                    afterSuspension: { resumeAfterUpdate($0, scope: updateScope) }
+                    { updating.run($0) },
+                    afterSuspension: { [unowned updating] in resumeAfterUpdate($0, scope: updating.scope) }
                 ) {
                     resumeAfterUpdate(result, scope: updateScope)
                 }
@@ -587,9 +713,10 @@ final class JSAsyncExecution {
                     completion(.success(.normal(.undefined)))
                     return
                 }
+                let running = frame.nestedExecution([body], in: scope)
                 if let result = immediate(
-                    { self.run([body], in: scope, completion: $0) },
-                    afterSuspension: { resumeAfterBody($0, scope: scope) }
+                    { running.run($0) },
+                    afterSuspension: { [unowned running] in resumeAfterBody($0, scope: running.scope) }
                 ) {
                     resumeAfterBody(result, scope: scope)
                 }
@@ -599,11 +726,11 @@ final class JSAsyncExecution {
         var currentScope = iterationScope
         while true {
             if let test {
-                let testExecution = nestedExecution(in: currentScope)
+                let testing = nestedExecution(in: currentScope)
                 guard
                     let result = immediate(
-                        { testExecution.evaluate(test, completion: $0) },
-                        afterSuspension: { resumeAfterTest($0, scope: currentScope) }
+                        { testing.evaluate(test, completion: $0) },
+                        afterSuspension: { [unowned testing] in resumeAfterTest($0, scope: testing.scope) }
                     )
                 else {
                     return
@@ -619,10 +746,11 @@ final class JSAsyncExecution {
                     }
                 }
             }
+            let running = nestedExecution([body], in: currentScope)
             guard
                 let bodyResult = immediate(
-                    { self.run([body], in: currentScope, completion: $0) },
-                    afterSuspension: { resumeAfterBody($0, scope: currentScope) }
+                    { running.run($0) },
+                    afterSuspension: { [unowned running] in resumeAfterBody($0, scope: running.scope) }
                 )
             else {
                 return
@@ -641,10 +769,11 @@ final class JSAsyncExecution {
                 break
             }
             let updateScope = perIteration.isEmpty ? currentScope : interpreter.copyBindings(of: currentScope)
+            let updating = nestedExecution(updates, in: updateScope)
             guard
                 let updateResult = immediate(
-                    { self.run(update.map { [.expression($0)] } ?? [], in: updateScope, completion: $0) },
-                    afterSuspension: { resumeAfterUpdate($0, scope: updateScope) }
+                    { updating.run($0) },
+                    afterSuspension: { [unowned updating] in resumeAfterUpdate($0, scope: updating.scope) }
                 )
             else {
                 return
@@ -691,7 +820,7 @@ final class JSAsyncExecution {
             guard
                 let result = immediate(
                     { self.execute(statement, completion: $0) },
-                    afterSuspension: { result in
+                    afterSuspension: { [unowned self] result in
                         if case .success(.normal) = result {
                             self.run(completion)
                         } else {
@@ -711,38 +840,21 @@ final class JSAsyncExecution {
         completion(.success(.normal(nil)))
     }
 
-    /// Executes a continuation and reports whether it completed before its caller returned.
-    /// Promise reactions call the callback later, so resuming those paths never grows the native stack.
-    private func immediate<Value>(
-        _ operation: (@escaping (Value) -> Void) -> Void,
-        afterSuspension: @escaping (Value) -> Void
-    ) -> Value? {
-        var isSynchronous = true
-        var result: Value?
-        operation { value in
-            if isSynchronous {
-                result = value
-            } else {
-                afterSuspension(value)
-            }
-        }
-        isSynchronous = false
-        return result
-    }
-
     private func executeDeclarations(
         _ kind: JSVariableKind,
         _ declarations: [JSVariableDeclarator],
         completion: @escaping (Result<JSCompletion, Error>) -> Void
     ) {
+        unowned let frame = self
         var index = 0
 
         func initialize(_ declaration: JSVariableDeclarator, with value: JSValue) -> Error? {
+            let scope = frame.scope
             do {
                 switch kind {
                 case .var:
-                    let holder = try interpreter.lookup(declaration.name, in: scope)
-                    try interpreter.writeBinding(declaration.name, value, in: holder)
+                    let holder = try frame.interpreter.lookup(declaration.name, in: scope)
+                    try frame.interpreter.writeBinding(declaration.name, value, in: holder)
                 case .let, .const:
                     if scope.bindings[declaration.name] == nil {
                         scope.bindings[declaration.name] = JSScope.Binding(
@@ -789,7 +901,7 @@ final class JSAsyncExecution {
                 }
                 guard
                     let result = immediate(
-                        { self.evaluate(initializer, completion: $0) },
+                        { frame.evaluate(initializer, completion: $0) },
                         afterSuspension: resume
                     )
                 else {
@@ -813,6 +925,8 @@ final class JSAsyncExecution {
         drive()
     }
 
+    // MARK: Expressions
+
     private func evaluate(_ expression: JSExpression, completion: @escaping (Result<JSValue, Error>) -> Void)
     {
         let savedStrict = interpreter.strict
@@ -830,7 +944,7 @@ final class JSAsyncExecution {
         }
         switch expression {
         case .await(let operand):
-            evaluate(operand) { result in
+            evaluate(operand) { [unowned self] result in
                 switch result {
                 case .success(let value): self.awaitValue(value, completion: completion)
                 case .failure(let error): completion(.failure(error))
@@ -842,7 +956,7 @@ final class JSAsyncExecution {
                 return
             }
             if let operand {
-                evaluate(operand) { [weak generator] result in
+                evaluate(operand) { [unowned self, weak generator] result in
                     switch result {
                     case .failure(let error): completion(.failure(error))
                     case .success(let value):
@@ -855,7 +969,7 @@ final class JSAsyncExecution {
         case .sequence(let expressions):
             evaluateSequence(expressions, completion: completion)
         case .conditional(let condition, let consequent, let alternative):
-            evaluate(condition) { result in
+            evaluate(condition) { [unowned self] result in
                 switch result {
                 case .success(let value):
                     self.evaluate(
@@ -866,13 +980,13 @@ final class JSAsyncExecution {
                 }
             }
         case .privateIn(let name, let object):
-            evaluate(object) { result in
+            evaluate(object) { [unowned self] result in
                 completion(
                     Result { try self.interpreter.hasPrivate(name, in: result.get(), scope: self.scope) }
                 )
             }
         case .binary(let left, let operation, let right):
-            evaluate(left) { result in
+            evaluate(left) { [unowned self] result in
                 switch result {
                 case .failure(let error): completion(.failure(error))
                 case .success(let lhs):
@@ -896,7 +1010,10 @@ final class JSAsyncExecution {
                             completion(.success(lhs))
                         }
                     default:
-                        self.evaluate(right) { result in
+                        let depth = self.keep(.value(lhs))
+                        self.evaluate(right) { [unowned self] result in
+                            let lhs = self.value(at: depth)
+                            self.release(from: depth)
                             switch result {
                             case .success(let rhs):
                                 completion(Result { try self.interpreter.applyBinary(operation, lhs, rhs) })
@@ -907,7 +1024,7 @@ final class JSAsyncExecution {
                 }
             }
         case .unary(let operation, let operand):
-            evaluate(operand) { result in
+            evaluate(operand) { [unowned self] result in
                 switch result {
                 case .success(let value):
                     completion(
@@ -919,7 +1036,7 @@ final class JSAsyncExecution {
                 }
             }
         case .dynamicImport(let specifier, let options):
-            evaluate(specifier) { specifierResult in
+            evaluate(specifier) { [unowned self] specifierResult in
                 switch specifierResult {
                 case .failure(let error): completion(.failure(error))
                 case .success(let specifier):
@@ -931,7 +1048,10 @@ final class JSAsyncExecution {
                         )
                         return
                     }
-                    self.evaluate(options) { optionsResult in
+                    let depth = self.keep(.value(specifier))
+                    self.evaluate(options) { [unowned self] optionsResult in
+                        let specifier = self.value(at: depth)
+                        self.release(from: depth)
                         completion(
                             optionsResult.flatMap { options in
                                 self.strictResult {
@@ -947,7 +1067,7 @@ final class JSAsyncExecution {
                 }
             }
         case .assignment(let target, let operation, let value):
-            captureAssignmentReference(target, operation: operation) { reference in
+            captureAssignmentReference(target, operation: operation) { [unowned self] reference in
                 switch reference {
                 case .failure(let error): completion(.failure(error))
                 case .success(let reference):
@@ -960,20 +1080,24 @@ final class JSAsyncExecution {
                 }
             }
         case .call(let callee, let arguments, let position):
-            evaluateCallee(callee) { target in
+            evaluateCallee(callee) { [unowned self] target in
                 switch target {
                 case .failure(let error): completion(.failure(error))
                 case .success(let target):
-                    self.evaluateArguments(arguments) { result in
+                    let depth = self.keep(.value(target.0), .value(target.1))
+                    self.evaluateArguments(arguments) { [unowned self] result in
+                        let function = self.value(at: depth)
+                        let this = self.value(at: depth + 1)
+                        self.release(from: depth)
                         switch result {
                         case .success(let values):
                             completion(
                                 Result {
-                                    guard JSInterpreter.isCallable(target.0) else {
+                                    guard JSInterpreter.isCallable(function) else {
                                         throw JSError.type("value is not a function")
                                     }
                                     return try self.interpreter.at(position) {
-                                        try self.interpreter.call(target.0, this: target.1, values)
+                                        try self.interpreter.call(function, this: this, values)
                                     }
                                 }
                             )
@@ -983,10 +1107,15 @@ final class JSAsyncExecution {
                 }
             }
         case .member(let object, let key):
-            evaluate(object) { objectResult in
-                self.evaluate(key) { keyResult in
-                    completion(
-                        objectResult.flatMap { base in
+            evaluate(object) { [unowned self] objectResult in
+                switch objectResult {
+                case .failure(let error): completion(.failure(error))
+                case .success(let base):
+                    let depth = self.keep(.value(base))
+                    self.evaluate(key) { [unowned self] keyResult in
+                        let base = self.value(at: depth)
+                        self.release(from: depth)
+                        completion(
                             keyResult.flatMap { key in
                                 Result {
                                     try self.interpreter.getValue(
@@ -995,12 +1124,12 @@ final class JSAsyncExecution {
                                     )
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         case .optionalMember(let object, let key):
-            evaluate(object) { objectResult in
+            evaluate(object) { [unowned self] objectResult in
                 switch objectResult {
                 case .failure(let error): completion(.failure(error))
                 case .success(let base):
@@ -1008,7 +1137,10 @@ final class JSAsyncExecution {
                         completion(.failure(JSOptionalChainExit()))
                         return
                     }
-                    self.evaluate(key) { keyResult in
+                    let depth = self.keep(.value(base))
+                    self.evaluate(key) { [unowned self] keyResult in
+                        let base = self.value(at: depth)
+                        self.release(from: depth)
                         completion(
                             keyResult.flatMap { key in
                                 Result {
@@ -1031,7 +1163,7 @@ final class JSAsyncExecution {
                 }
             }
         case .optionalCall(let callee, let arguments, let position):
-            evaluateCallee(callee) { target in
+            evaluateCallee(callee) { [unowned self] target in
                 switch target {
                 case .failure(let error): completion(.failure(error))
                 case .success(let target):
@@ -1039,17 +1171,21 @@ final class JSAsyncExecution {
                         completion(.failure(JSOptionalChainExit()))
                         return
                     }
-                    self.evaluateArguments(arguments) { result in
+                    let depth = self.keep(.value(target.0), .value(target.1))
+                    self.evaluateArguments(arguments) { [unowned self] result in
+                        let function = self.value(at: depth)
+                        let this = self.value(at: depth + 1)
+                        self.release(from: depth)
                         switch result {
                         case .failure(let error): completion(.failure(error))
                         case .success(let values):
                             completion(
                                 self.strictResult {
-                                    guard JSInterpreter.isCallable(target.0) else {
+                                    guard JSInterpreter.isCallable(function) else {
                                         throw JSError.type("value is not a function")
                                     }
                                     return try self.interpreter.at(position) {
-                                        try self.interpreter.call(target.0, this: target.1, values)
+                                        try self.interpreter.call(function, this: this, values)
                                     }
                                 }
                             )
@@ -1060,7 +1196,7 @@ final class JSAsyncExecution {
         case .array(let elements):
             evaluateArray(elements, completion: completion)
         case .template(let strings, let expressions):
-            evaluateArguments(expressions) { result in
+            evaluateArguments(expressions) { [unowned self] result in
                 completion(
                     result.flatMap { values in
                         Result {
@@ -1092,43 +1228,43 @@ final class JSAsyncExecution {
         return Result(catching: operation)
     }
 
+    /// Only the last value is the result, so nothing waits between the expressions.
     private func evaluateSequence(
         _ expressions: [JSExpression],
         completion: @escaping (Result<JSValue, Error>) -> Void
     ) {
+        guard !expressions.isEmpty else {
+            completion(.success(.undefined))
+            return
+        }
+        unowned let frame = self
         var index = 0
-        var value = JSValue.undefined
 
         func resume(_ result: Result<JSValue, Error>) {
-            switch result {
-            case .failure(let error): completion(.failure(error))
-            case .success(let next):
-                value = next
-                index += 1
-                drive()
+            guard case .success = result, index < expressions.count - 1 else {
+                completion(result)
+                return
             }
+            index += 1
+            drive()
         }
 
         func drive() {
-            while index < expressions.count {
+            while true {
                 guard
                     let result = immediate(
-                        { self.evaluate(expressions[index], completion: $0) },
+                        { frame.evaluate(expressions[index], completion: $0) },
                         afterSuspension: resume
                     )
                 else {
                     return
                 }
-                switch result {
-                case .failure(let error):
-                    completion(.failure(error))
+                guard case .success = result, index < expressions.count - 1 else {
+                    completion(result)
                     return
-                case .success(let next):
-                    value = next
-                    index += 1
                 }
+                index += 1
             }
-            completion(.success(value))
         }
         drive()
     }
@@ -1139,11 +1275,14 @@ final class JSAsyncExecution {
     ) {
         switch expression {
         case .member(let object, let key):
-            evaluate(object) { objectResult in
+            evaluate(object) { [unowned self] objectResult in
                 switch objectResult {
                 case .failure(let error): completion(.failure(error))
                 case .success(let receiver):
-                    self.evaluate(key) { keyResult in
+                    let depth = self.keep(.value(receiver))
+                    self.evaluate(key) { [unowned self] keyResult in
+                        let receiver = self.value(at: depth)
+                        self.release(from: depth)
                         switch keyResult {
                         case .failure(let error): completion(.failure(error))
                         case .success(let key):
@@ -1158,7 +1297,7 @@ final class JSAsyncExecution {
                 }
             }
         case .optionalMember(let object, let key):
-            evaluate(object) { objectResult in
+            evaluate(object) { [unowned self] objectResult in
                 switch objectResult {
                 case .failure(let error): completion(.failure(error))
                 case .success(let receiver):
@@ -1166,7 +1305,10 @@ final class JSAsyncExecution {
                         completion(.failure(JSOptionalChainExit()))
                         return
                     }
-                    self.evaluate(key) { keyResult in
+                    let depth = self.keep(.value(receiver))
+                    self.evaluate(key) { [unowned self] keyResult in
+                        let receiver = self.value(at: depth)
+                        self.release(from: depth)
                         switch keyResult {
                         case .failure(let error): completion(.failure(error))
                         case .success(let key):
@@ -1204,11 +1346,14 @@ final class JSAsyncExecution {
         case .identifier(let name):
             completion(Result { .binding(name, try interpreter.lookup(name, in: scope)) })
         case .member(let object, let key):
-            evaluate(object) { objectResult in
+            evaluate(object) { [unowned self] objectResult in
                 switch objectResult {
                 case .failure(let error): completion(.failure(error))
                 case .success(let base):
-                    self.evaluate(key) { keyResult in
+                    let depth = self.keep(.value(base))
+                    self.evaluate(key) { [unowned self] keyResult in
+                        let base = self.value(at: depth)
+                        self.release(from: depth)
                         switch keyResult {
                         case .failure(let error): completion(.failure(error))
                         case .success(let key):
@@ -1254,7 +1399,11 @@ final class JSAsyncExecution {
                 completion(.success(existing))
                 return
             }
-            evaluate(value) { result in
+            let depth = keep(.reference(reference), .value(existing))
+            evaluate(value) { [unowned self] result in
+                let reference = self.reference(at: depth)
+                let existing = self.optionalValue(at: depth + 1)
+                self.release(from: depth)
                 switch result {
                 case .failure(let error): completion(.failure(error))
                 case .success(let right):
@@ -1276,21 +1425,25 @@ final class JSAsyncExecution {
         }
     }
 
+    /// Evaluated arguments wait in `held` while a later one is suspended.
     private func evaluateArguments(
         _ arguments: [JSExpression],
         completion: @escaping (Result<[JSValue], Error>) -> Void
     ) {
+        unowned let frame = self
+        let depth = held.count
         var index = 0
-        var values: [JSValue] = []
-        values.reserveCapacity(arguments.count)
 
-        func resume(_ result: Result<JSValue, Error>) {
+        func store(_ result: Result<JSValue, Error>) -> Bool {
             switch result {
-            case .failure(let error): completion(.failure(error))
+            case .failure(let error):
+                frame.release(from: depth)
+                completion(.failure(error))
+                return false
             case .success(let value):
-                values.append(value)
+                frame.place(.value(value), at: depth + index)
                 index += 1
-                drive()
+                return true
             }
         }
 
@@ -1298,76 +1451,71 @@ final class JSAsyncExecution {
             while index < arguments.count {
                 guard
                     let result = immediate(
-                        { self.evaluate(arguments[index], completion: $0) },
-                        afterSuspension: resume
+                        { frame.evaluate(arguments[index], completion: $0) },
+                        afterSuspension: { if store($0) { drive() } }
                     )
                 else {
                     return
                 }
-                switch result {
-                case .failure(let error):
-                    completion(.failure(error))
-                    return
-                case .success(let value):
-                    values.append(value)
-                    index += 1
-                }
+                guard store(result) else { return }
             }
+            let values = (depth..<depth + arguments.count).map(frame.value(at:))
+            frame.release(from: depth)
             completion(.success(values))
         }
         drive()
     }
 
+    /// Evaluated elements wait in `held` while a later one is suspended.
     private func evaluateArray(
         _ elements: [JSExpression?],
         completion: @escaping (Result<JSValue, Error>) -> Void
     ) {
+        unowned let frame = self
+        let depth = held.count
         var index = 0
-        var values: [JSValue?] = []
-        values.reserveCapacity(elements.count)
 
-        func complete() {
-            let array = interpreter.makeArray()
-            for (index, value) in values.enumerated() where value != nil {
-                array.defineOwn(String(index), JSProperty(slot: .data(value!)))
+        func store(_ result: Result<JSValue, Error>) -> Bool {
+            switch result {
+            case .failure(let error):
+                frame.release(from: depth)
+                completion(.failure(error))
+                return false
+            case .success(let value):
+                frame.place(.value(value), at: depth + index)
+                index += 1
+                return true
             }
-            array.arrayLength = values.count
-            completion(.success(.object(array)))
         }
 
-        func resume(_ result: Result<JSValue, Error>) {
-            switch result {
-            case .failure(let error): completion(.failure(error))
-            case .success(let value):
-                values.append(value)
-                index += 1
-                drive()
+        func complete() {
+            let array = frame.interpreter.makeArray()
+            for position in elements.indices {
+                if let value = frame.optionalValue(at: depth + position) {
+                    array.defineOwn(String(position), JSProperty(slot: .data(value)))
+                }
             }
+            array.arrayLength = elements.count
+            frame.release(from: depth)
+            completion(.success(.object(array)))
         }
 
         func drive() {
             while index < elements.count {
                 guard let element = elements[index] else {
-                    values.append(nil)
+                    frame.place(.value(nil), at: depth + index)
                     index += 1
                     continue
                 }
                 guard
                     let result = immediate(
-                        { self.evaluate(element, completion: $0) },
-                        afterSuspension: resume
+                        { frame.evaluate(element, completion: $0) },
+                        afterSuspension: { if store($0) { drive() } }
                     )
                 else {
                     return
                 }
-                switch result {
-                case .failure(let error):
-                    completion(.failure(error))
-                    return
-                case .success(let value):
-                    values.append(value)
-                    index += 1
-                }
+                guard store(result) else { return }
             }
             complete()
         }
@@ -1375,22 +1523,20 @@ final class JSAsyncExecution {
     }
 
     private func awaitValue(_ value: JSValue, completion: @escaping (Result<JSValue, Error>) -> Void) {
-        func resume(_ result: Result<JSValue, Error>) throws -> JSValue {
-            guard let call, !call.completed else { return .undefined }
-            interpreter.sourceStack?.push(call.functionName)
-            defer { interpreter.sourceStack?.pop() }
-            completion(result)
-            if let failure = call.failure { throw failure }
-            return .undefined
-        }
-
         do {
             let promise = try interpreter.promiseResolve(value)
-            let fulfill = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
-                try resume(.success(arguments.at(0)))
+            let continuation = JSAwaitContinuation(frame: self, completion: completion)
+            let fulfill = interpreter.makeBuiltin("", 1, capturing: continuation) {
+                continuation,
+                _,
+                arguments in
+                try continuation.resume(with: .success(arguments.at(0)))
             }
-            let reject = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
-                try resume(.failure(JSThrow(value: arguments.at(0))))
+            let reject = interpreter.makeBuiltin("", 1, capturing: continuation) {
+                continuation,
+                _,
+                arguments in
+                try continuation.resume(with: .failure(JSThrow(value: arguments.at(0))))
             }
             _ = try interpreter.performPromiseThen(
                 promise,
@@ -1398,6 +1544,18 @@ final class JSAsyncExecution {
                 onRejected: .object(reject)
             )
         } catch { completion(.failure(error)) }
+    }
+
+    /// Continues the async call once the awaited promise settles.
+    fileprivate func resume(
+        _ completion: (Result<JSValue, Error>) -> Void,
+        with result: Result<JSValue, Error>
+    ) throws {
+        guard let call, !call.completed else { return }
+        interpreter.sourceStack?.push(call.functionName)
+        defer { interpreter.sourceStack?.pop() }
+        completion(result)
+        if let failure = call.failure { throw failure }
     }
 
     private static func containsAwait(_ statement: JSStatement) -> Bool {
@@ -1472,4 +1630,47 @@ final class JSAsyncExecution {
     private static func containsSuspension(_ expression: JSExpression) -> Bool {
         containsAwait(expression)
     }
+}
+
+/// The pending continuation of an `await`, which its fulfill and reject functions share.
+private final class JSAwaitContinuation: JSReferenceHolder {
+    private var frame: JSAsyncExecution?
+    private var completion: ((Result<JSValue, Error>) -> Void)?
+
+    init(frame: JSAsyncExecution, completion: @escaping (Result<JSValue, Error>) -> Void) {
+        self.frame = frame
+        self.completion = completion
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(record: frame) }
+
+    /// Only one of the two functions runs, once. The frames leave the record before the body
+    /// continues, so a later pass does not find them here.
+    func resume(with result: Result<JSValue, Error>) throws -> JSValue {
+        guard let frame, let completion else { return .undefined }
+        self.frame = nil
+        self.completion = nil
+        try frame.resume(completion, with: result)
+        return .undefined
+    }
+}
+
+/// Runs a continuation-passing operation and returns its result if it finished before returning.
+/// Otherwise `afterSuspension` receives the result later. Promise reactions call it from a job,
+/// so resuming those paths never grows the native stack.
+private func immediate<Value>(
+    _ operation: (@escaping (Value) -> Void) -> Void,
+    afterSuspension: @escaping (Value) -> Void
+) -> Value? {
+    var isSynchronous = true
+    var result: Value?
+    operation { value in
+        if isSynchronous {
+            result = value
+        } else {
+            afterSuspension(value)
+        }
+    }
+    isSynchronous = false
+    return result
 }

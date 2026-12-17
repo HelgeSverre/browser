@@ -16,8 +16,8 @@ package enum DedicatedWorkerTaskResult: Sendable, Equatable {
 
 package enum DedicatedWorkerEvent: Sendable, Equatable {
     case message(JSStructuredClone)
-    case messageError
-    case scriptError(JSError)
+    case startupError
+    case scriptError(ScriptErrorInfo)
 }
 
 /// Resource bounds for an isolated worker realm and its host task queue.
@@ -69,18 +69,21 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private let limits: DedicatedWorkerLimits
         private var context: JSContext?
         private var closeRequested = false
+        private var reportingError = false
         private var events: WorkerEvents?
         private var textEncoding: TextEncodingInstaller?
         private var webAssembly: WebAssemblyHost?
+        private let clock = PerformanceClock()
+        private var performance: PerformanceTimeline?
         private let timers = ScriptTimers(now: { .now })
         private let fetches = ScriptFetches()
         private var session: BrowserSession?
         private var alarm: Task<Void, Error>?
         private var alarmDeadline: ContinuousClock.Instant?
         var modules: WorkerModuleLoader?
-        private let emit: @Sendable (DedicatedWorkerEvent) -> Void
+        private let emit: @Sendable (DedicatedWorkerEvent) throws -> Void
 
-        init(limits: DedicatedWorkerLimits, emit: @escaping @Sendable (DedicatedWorkerEvent) -> Void) {
+        init(limits: DedicatedWorkerLimits, emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void) {
             self.limits = limits
             self.emit = emit
         }
@@ -106,8 +109,17 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             for _ in 0..<max(0, limits.maximumMicrotaskCheckpointsPerTask) {
                 if stopped() { return .terminated }
                 if closeRequested { return .value(result) }
-                let checkpoint = try context.performMicrotaskCheckpoint()
-                if let error = checkpoint.uncaughtErrors.first { return .failure(error) }
+                var failure: JSError?
+                let checkpoint = try context.withExceptionCapture { take in
+                    try context.performMicrotaskCheckpoint { error in
+                        if modules != nil, let value = take() {
+                            report(value)
+                        } else if failure == nil {
+                            failure = error
+                        }
+                    }
+                }
+                if let failure { return .failure(failure) }
                 if checkpoint.pendingJobs == 0 { return .value(result) }
             }
             return .failure(.budgetExceeded("Maximum worker microtask checkpoints reached"))
@@ -120,12 +132,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         {
             guard !closeRequested, !stopped(), let context else { return .terminated }
             do {
-                let data = try context.reconstructStructuredClone(clone)
-                try events?.dispatch("message", data: data)
+                try events?.deliver(clone, in: context)
                 return try finish("undefined", in: context, stopped: stopped)
-            } catch is JSStructuredCloneError {
-                emit(.messageError)
-                return .value("undefined")
             } catch let error as JSError {
                 return .failure(error)
             } catch {
@@ -133,7 +141,46 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             }
         }
 
-        func report(_ error: JSError) { emit(.scriptError(error)) }
+        /// Error listeners run synchronously in the worker, before the next
+        /// listener or microtask. Only the uncanceled report leaves this realm.
+        func report(_ value: JSValue) {
+            guard !reportingError, let events else { return }
+            reportingError = true
+            defer { reportingError = false }
+            let position = context?.takeExceptionDetails()?.frames.lazy.compactMap(\.position).first
+            let source = if let modules { modules.errorSource(position) } else { position?.address ?? "" }
+            let info: ScriptErrorInfo
+            let error: JSValue
+            if let filename = source {
+                let message: String
+                switch value.inspection {
+                case .error(let name, let text):
+                    message = text.map { name + ": " + jsDisplayText($0) } ?? name
+                case .string(let text): message = jsDisplayText(text)
+                case .object, .array, .function, .proxy: message = "Uncaught exception"
+                default: message = jsDisplayText(value.description)
+                }
+                info = ScriptErrorInfo(
+                    message: message,
+                    filename: filename,
+                    line: UInt32(clamping: position?.line ?? 0),
+                    column: UInt32(clamping: position?.column ?? 0)
+                )
+                error = value
+            } else {
+                info = ScriptErrorInfo(message: "Script error.", filename: "", line: 0, column: 0)
+                error = .null
+            }
+            if (try? events.dispatchError(info, error: error)) == true {
+                try? emit(.scriptError(info))
+            }
+        }
+
+        func reportFailure(_ error: JSError) {
+            try? emit(
+                .scriptError(ScriptErrorInfo(message: error.description, filename: "", line: 0, column: 0))
+            )
+        }
 
         func installFetch(for script: WorkerScript, in context: JSContext) {
             session = script.session
@@ -165,7 +212,10 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
         func runReadyTask(in context: JSContext) throws {
             if try !fetches.deliver(before: timers.nextDeadline, in: context) {
-                try timers.runNext(in: context)
+                _ = try context.reportingExceptions(to: report) {
+                    try timers.runNext(in: context)
+                    return .undefined
+                }
             }
         }
 
@@ -179,17 +229,32 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             events = nil
             textEncoding = nil
             webAssembly = nil
+            performance = nil
             context?.invalidate()
             context = nil
         }
 
         private func makeContext(stopped: @escaping @Sendable () -> Bool) -> JSContext {
             let context = JSContext(limits: limits.execution, redactThrownValues: true)
+            context.enableSourceTracking()
             context.setInterruptionCheck(stopped)
             DOMException.install(in: context)
             textEncoding = TextEncodingInstaller(context: context)
-            webAssembly = WebAssemblyHost(context: context)
-            let interfaces = EventInterfaces(context: context)
+            webAssembly = WebAssemblyHost(
+                context: context,
+                consumeResponse: ScriptResponse.consumeWebAssembly
+            )
+            let interfaces = EventInterfaces(context: context, clock: clock, isWindow: false)
+            interfaces.reportThrownValue = { [weak self] in self?.report($0) }
+            interfaces.reportException = { [weak self] error in
+                if let error = error as? JSError { self?.reportFailure(error) }
+            }
+            performance = PerformanceTimeline(
+                context: context,
+                events: interfaces,
+                clock: clock,
+                isWindow: false
+            )
             let scope = context.installHostInterface(
                 "WorkerGlobalScope",
                 inheriting: interfaces.targetPrototype
@@ -197,6 +262,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             context.installGlobalInterface("DedicatedWorkerGlobalScope", inheriting: scope)
             Navigator.worker.install(in: context)
             URLBindings.install(in: context)
+            ScriptStreams.install(in: context)
             timers.install(in: context)
             events = WorkerEvents(object: context.globalObject, events: interfaces)
             context.setGlobal("self", value: .object(context.globalObject))
@@ -209,7 +275,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 guard let self, let context = self.context else {
                     throw JSError.host("worker context is closed")
                 }
-                try context.cloneMessage(arguments) { clone in self.emit(.message(clone)) }
+                try context.cloneMessage(arguments) { clone in try self.emit(.message(clone)) }
                 return .undefined
             }
             self.context = context
@@ -226,7 +292,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
     package init(
         limits: DedicatedWorkerLimits = .init(),
         onClose: @escaping @Sendable () -> Void = {},
-        emit: @escaping @Sendable (DedicatedWorkerEvent) -> Void = { _ in }
+        emit: @escaping @Sendable (DedicatedWorkerEvent) throws -> Void = { _ in }
     ) {
         self.limits = limits
         self.onClose = onClose
@@ -254,7 +320,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 self?.resumeImport(reply)
             }
             realm.modules = modules
-            return try modules.execute()
+            return try modules.execute(report: realm.report)
         }
     }
 
@@ -309,7 +375,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
     private func event(_ kind: WorkKind, source: TaskSource? = nil) -> Work {
         Work(kind: kind, source: source) { [realm] result in
-            if case .failure(let error) = result { realm.report(error) }
+            if case .failure(let error) = result { realm.reportFailure(error) }
         }
     }
 

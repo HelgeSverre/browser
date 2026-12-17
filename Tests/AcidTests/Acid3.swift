@@ -5,6 +5,7 @@ import Networking
 import Rendering
 import Synchronization
 import Testing
+
 @testable import Web
 
 /// An unfinished page may display "JS" or a running score. Neither is a final result.
@@ -71,7 +72,6 @@ extension AcidTests {
         let response = try await session.fetch(base.appending(path: "test.html"))
         let page = Page(html: String(decoding: response.data, as: UTF8.self), url: response.url)
         defer { page.close() }
-        page.viewportWidth = viewport.width
 
         // Fast-forward document timers, including retry delays, without changing the scripts.
         // Bound both virtual time and real work even if a callback reschedules indefinitely.
@@ -81,7 +81,12 @@ extension AcidTests {
         var count: Int?
         var outcomes: [Acid3Progress.Outcome] = []
         let listener = page.windowTarget.addEventListener("message") { [weak page] event in
-            guard case .object(let data) = page?.scripts?.wrap(event)["data"] else { return }
+            guard let scripts = page?.scripts,
+                case .object(let data) = try? scripts.context.property(
+                    "data",
+                    of: .object(scripts.wrap(event))
+                )
+            else { return }
             if case .number(let total) = data["num_tests"] {
                 count = Int(exactly: total)
             } else if case .number(let index) = data["test"], let test = Int(exactly: index),
@@ -93,7 +98,11 @@ extension AcidTests {
             }
         }
         defer { page.windowTarget.removeEventListener("message", token: listener) }
-        try await page.prepare(session: session, now: { clock.withLock { $0 } })
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: viewport),
+            now: { clock.withLock { $0 } }
+        )
         let root = try #require(page.document.descendants.first { $0.tag == "html" })
         var tasks = 0
         var timedOut = false
@@ -135,7 +144,7 @@ extension AcidTests {
             base.appending(path: "reference.sub.html"),
             session: session,
             scripting: false,
-            viewportWidth: viewport.width
+            viewport: .init(size: viewport)
         )
         defer { reference.close() }
         #expect(reference.diagnostics.isEmpty)

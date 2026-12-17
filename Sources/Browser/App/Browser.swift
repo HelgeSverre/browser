@@ -7,8 +7,10 @@ import Workspace
 @MainActor
 final class Browser: NSObject, NSApplicationDelegate {
     private let session: BrowserSession
+    let icons = PageIcons()
     /// The user's settings, bookmarks and favorites. It is in memory unless `main()` chose a directory.
     let profile: UserProfile
+    let downloads = DownloadList()
     private(set) var windows: [BrowserWindow] = []
     var tabs: Set<BrowserTab> { Set(windows.flatMap(\.tabs.values)) }
     /// The open windows as the profile saves them for the next launch.
@@ -16,8 +18,8 @@ final class Browser: NSObject, NSApplicationDelegate {
     /// Tabs dragged from one window to another, or out into a window of their own.
     private(set) lazy var tabTransfer = TabTransfer(browser: self)
     private var themeObservation: Profile.Observation?
-    private var reportedProfileProblem = false
-    /// How the user learns that the profile is not saving normally. Called at most once per launch.
+    private var reportedProfileProblems: Set<StoreFailure> = []
+    /// How the user learns that the profile is not saving normally. Called once per kind of problem.
     var onProfileProblem: @MainActor (StoreFailure, NSWindow) -> Void = {
         Browser.showProfileProblem($0, in: $1)
     }
@@ -38,6 +40,7 @@ final class Browser: NSObject, NSApplicationDelegate {
         self.profile = profile
         windowSession = WindowSession(profile: profile)
         super.init()
+        profile.onWriteFailure = { [weak self] in self?.reportProfileProblem(.write) }
         themeObservation = ThemeBridge.follow(profile.settings, override: appearance) { [weak self] in
             self?.windows.compactMap(\.window) ?? []
         }
@@ -212,17 +215,18 @@ final class Browser: NSObject, NSApplicationDelegate {
         let failures = [
             profile.settings.failure, profile.bookmarks.failure, profile.favorites.failure,
             windowSession.failure,
+            profile.history.failure,
         ]
         let order: [StoreFailure] = [.locked, .newerVersion, .write, .corrupt]
         return order.first { failures.contains($0) }
     }
 
-    /// Tell the user once when the profile is read-only or a store could not be read or written.
-    private func reportProfileProblem() {
-        guard !reportedProfileProblem, let problem = profileProblem,
-            let window = (windows.first { $0.window?.isMainWindow == true } ?? windows.last)?.window
+    /// A notice at launch must not hide a later save failure.
+    private func reportProfileProblem(_ failure: StoreFailure? = nil) {
+        guard let problem = failure ?? profileProblem,
+            let window = (windows.first { $0.window?.isMainWindow == true } ?? windows.last)?.window,
+            reportedProfileProblems.insert(problem).inserted
         else { return }
-        reportedProfileProblem = true
         onProfileProblem(problem, window)
     }
 
@@ -230,8 +234,8 @@ final class Browser: NSObject, NSApplicationDelegate {
         switch problem {
         case .locked:
             (
-                "This profile is open in another Browser",
-                "Bookmarks and settings are shown, and changes made in this window are not saved."
+                "Some profile data is read-only",
+                "Browser couldn’t get exclusive access. Changes to the affected data will be lost when you quit."
             )
         case .newerVersion:
             (

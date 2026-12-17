@@ -4,6 +4,7 @@ import Synchronization
 /// A tab owns this opt-in inspector. No session, request or response object is
 /// retained here. A navigation token keeps late callbacks out of a new document.
 public final class NetworkLog: Sendable {
+    static let previewLimit = 65_536
     package enum Kind: String, CaseIterable, Sendable {
         case document, styleSheet, script, image, font, fetch, other
     }
@@ -52,7 +53,9 @@ public final class NetworkLog: Sendable {
         var recording = false
         var preserve = false
         var bypass = false
-        var navigationID: UInt64 = 0
+        var nextNavigationID: UInt64 = 0
+        var activeID: UInt64 = 0
+        var pending: (id: UInt64, milestones: Milestones)?
         var nextID: UInt64 = 0
         var records: [Record] = []
         var bodies: [UInt64: Body] = [:]
@@ -63,6 +66,13 @@ public final class NetworkLog: Sendable {
             records.removeAll()
             bodies.removeAll()
             milestones = Milestones()
+            pending?.milestones = Milestones()
+        }
+
+        mutating func begin() -> UInt64 {
+            nextNavigationID &+= 1
+            if !preserve { clear() }
+            return nextNavigationID
         }
     }
 
@@ -90,7 +100,7 @@ public final class NetworkLog: Sendable {
     }
 
     package var snapshot: [Record] { storage.withLock { $0.records } }
-    package var milestones: Milestones { storage.withLock { $0.milestones } }
+    package var milestones: Milestones { storage.withLock { $0.pending?.milestones ?? $0.milestones } }
     package func body(for id: UInt64) -> Body? { storage.withLock { $0.bodies[id] } }
 
     package func updates() -> AsyncStream<Void> {
@@ -124,18 +134,51 @@ public final class NetworkLog: Sendable {
 
         private func mark(_ key: WritableKeyPath<Milestones, Duration?>) {
             log.update {
-                guard $0.navigationID == id, $0.recording else { return }
-                $0.milestones[keyPath: key] = start.duration(to: .now)
+                guard $0.recording else { return }
+                if $0.pending?.id == id {
+                    $0.pending?.milestones[keyPath: key] = start.duration(to: .now)
+                } else if $0.activeID == id {
+                    $0.milestones[keyPath: key] = start.duration(to: .now)
+                }
+            }
+        }
+
+        package func commit() throws {
+            try log.storage.withLock { storage in
+                guard let pending = storage.pending, pending.id == id else { throw CancellationError() }
+                storage.activeID = id
+                storage.milestones = pending.milestones
+                storage.pending = nil
+            }
+        }
+
+        package func abort() {
+            log.update {
+                if $0.pending?.id == id { $0.pending = nil }
             }
         }
     }
 
     package func navigate() -> Navigation {
         update {
-            $0.navigationID &+= 1
-            if $0.preserve { $0.milestones = Milestones() } else { $0.clear() }
-            return Navigation(log: self, id: $0.navigationID, start: .now)
+            $0.activeID = $0.begin()
+            $0.pending = nil
+            $0.milestones = Milestones()
+            return Navigation(log: self, id: $0.activeID, start: .now)
         }
+    }
+
+    /// The current page remains a source until its replacement commits. A script
+    /// redirect may continue only the pending load that requested it.
+    package func beginNavigation(replacing previous: Navigation? = nil) throws -> Navigation {
+        let attempt = update { storage -> Navigation? in
+            if let previous, storage.pending?.id != previous.id { return nil }
+            let id = storage.begin()
+            storage.pending = (id, Milestones())
+            return Navigation(log: self, id: id, start: .now)
+        }
+        guard let attempt else { throw CancellationError() }
+        return attempt
     }
 
     /// Metadata common to every hop. A failure sink can supply the document
@@ -168,7 +211,9 @@ public final class NetworkLog: Sendable {
             let capture: Capture? = navigation.flatMap { navigation in
                 guard navigation.log.isRecording else { return nil }
                 return navigation.log.update { storage -> Capture? in
-                    guard storage.recording, navigation.id == storage.navigationID else { return nil }
+                    guard storage.recording,
+                        navigation.id == storage.activeID || navigation.id == storage.pending?.id
+                    else { return nil }
                     let now = ContinuousClock.now
                     let id = storage.nextID
                     storage.nextID &+= 1
@@ -225,13 +270,18 @@ public final class NetworkLog: Sendable {
             }
         }
 
-        package func finish(_ response: Response) {
+        package func finish(_ response: Response, preview: Data? = nil, decodedSize: Int? = nil) {
             let failed = response.status >= 400
             if failed { failure?(method, address(url), response.status) }
-            complete(failed ? .failed("HTTP error") : .finished, response: response)
+            complete(
+                failed ? .failed("HTTP error") : .finished,
+                response: response,
+                preview: preview ?? response.data,
+                decodedSize: decodedSize
+            )
         }
 
-        package func fail(_ error: any Error, response: Response? = nil) {
+        package func fail(_ error: any Error, response: Response? = nil, decodedSize: Int? = nil) {
             let state: State =
                 switch error {
                 case BrowserSessionError.mixedContent: .blocked("Mixed content")
@@ -249,10 +299,10 @@ public final class NetworkLog: Sendable {
                 default: .failed("Network error")
                 }
             if state != .failed("Canceled") { failure?(method, address(url), response?.status) }
-            complete(state, response: response, allowBody: false)
+            complete(state, response: response, preview: nil, decodedSize: decodedSize)
         }
 
-        private func complete(_ state: State, response: Response?, allowBody: Bool = true) {
+        private func complete(_ state: State, response: Response?, preview: Data?, decodedSize: Int?) {
             guard let capture else { return }
             capture.log.update { storage in
                 guard let index = storage.records.lastIndex(where: { $0.id == capture.id }) else { return }
@@ -267,17 +317,17 @@ public final class NetworkLog: Sendable {
                     ? "OK" : HTTPURLResponse.localizedString(forStatusCode: response.status)
                 record.responseHeaders = headers(response.headers)
                 record.mediaType = response.mimeType.map { bounded($0, limit: 256) }
-                record.decodedSize = response.data.count
+                record.decodedSize = decodedSize ?? response.data.count
                 if !record.fromCache && record.transferredSize == 0 {
-                    record.transferredSize = response.data.count
+                    record.transferredSize = record.decodedSize
                 }
-                guard allowBody else { return }
+                guard let preview else { return }
                 // Copy the prefix so a slice cannot pin a much larger backing buffer.
-                let data = response.data.withUnsafeBytes { Data($0.prefix(65_536)) }
+                let data = preview.withUnsafeBytes { Data($0.prefix(NetworkLog.previewLimit)) }
                 storage.bodies[capture.id] = Body(
                     data: data,
                     mediaType: record.mediaType,
-                    truncated: data.count < response.data.count,
+                    truncated: data.count < record.decodedSize,
                     charset: response.charset
                 )
             }

@@ -267,6 +267,10 @@ extension JSParser {
 
     /// Reinterprets an array or object literal as an assignment pattern.
     private func toPattern(_ expression: JSExpression) throws -> JSPattern {
+        try recursing { try unguardedPattern(expression) }
+    }
+
+    private func unguardedPattern(_ expression: JSExpression) throws -> JSPattern {
         switch expression {
         case .identifier, .member, .privateMember:
             try checkTarget(expression, operation: "=")

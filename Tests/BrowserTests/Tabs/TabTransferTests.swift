@@ -192,6 +192,28 @@ extension ViewportTests {
         #expect(!browser.tabTransfer.preview.isShown)
     }
 
+    @Test func releaseBackInTheOriginalStripReordersThereAfterHoveringOverAnotherWindow() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (source, target, tabs, others) = try twoWindows((2, 1), in: browser)
+        let away = try #require(target.tabStrip.frame(of: others[0].id))
+        let last = try #require(source.tabStrip.frame(of: tabs[1].id))
+        let over = CGPoint(x: away.midX, y: away.midY)
+        let back = CGPoint(x: last.midX, y: last.midY)
+        try drag(
+            tabs[0],
+            in: source,
+            then: [
+                try event(.leftMouseDragged, from: source, over: target, at: over, in: browser),
+                try press(.leftMouseUp, in: source.tabStrip, at: back),
+            ]
+        )
+        #expect(source.strip.tabs.map(\.id) == [tabs[1].id, tabs[0].id])
+        #expect(tabs[0].host === source && source.selectedTab === tabs[0])
+        #expect(target.strip.tabs.map(\.id) == [others[0].id])
+        #expect(target.tabStrip.guest == nil && !browser.tabTransfer.preview.isShown)
+    }
+
     @Test func escapeOverAnotherWindowPutsBothStripsBackAndTheReleaseDoesNothing() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
@@ -309,6 +331,7 @@ extension ViewportTests {
             guard handed == 2 else { return }
             pictured = preview.isShown ? preview.frame : nil
             isLoadingPictured = preview.item.isLoading && preview.item.title == tab.title
+            #expect(preview.item.progress == tab.progress.fraction)
             isOutOfSight = strip.item(for: tab.id)?.isHidden
             // The picture is decoration: nothing of it reaches assistive technology, and the strip
             // still lists the tab.
