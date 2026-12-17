@@ -5,6 +5,7 @@ struct UIEventFields {
     private let view = EventAttribute("view")
     private let detail = EventAttribute("detail")
     private let relatedTarget = EventAttribute("relatedTarget")
+    private let dataTransfer = EventAttribute("dataTransfer")
 
     private func initialize(_ object: JSObject, view: JSValue, detail: Int) {
         self.view.slot[object] = view
@@ -13,6 +14,7 @@ struct UIEventFields {
 
     func initializeNative(_ object: JSObject, event: DOMEvent, view: JSValue, related: JSValue) {
         initialize(object, view: view, detail: event.mouse?.detail ?? 0)
+        if event.input != nil { dataTransfer.slot[object] = .null }
         if event.mouse != nil { relatedTarget.slot[object] = related }
     }
 
@@ -37,11 +39,7 @@ struct UIEventFields {
             case .undefined, .null: data = nil
             case let value: data = try context.string(value)
             }
-            // Plain-text controls have no DataTransfer or StaticRange payload.
-            switch try member("dataTransfer") {
-            case .undefined, .null: break
-            default: throw JSError.type("Expected a DataTransfer")
-            }
+            dataTransfer.slot[object] = try ScriptDataTransfer.nullable(member("dataTransfer"))
             event.input = try InputEventDetails(
                 data: data,
                 inputType: context.eventString(member("inputType")),
@@ -88,10 +86,7 @@ struct UIEventFields {
         interface.getter("data") { try input($0).data.map(JSValue.string) ?? .null }
         interface.getter("inputType") { .string(try input($0).inputType) }
         interface.getter("isComposing") { .boolean(try input($0).isComposing) }
-        interface.getter("dataTransfer") {
-            _ = try input($0)
-            return .null
-        }
+        dataTransfer.install(on: interface)
         interface.method("getTargetRanges", length: 0) { [weak context] receiver, _ in
             _ = try input(receiver)
             return try context?.makeArray([]) ?? .undefined

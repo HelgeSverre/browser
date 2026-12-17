@@ -22,6 +22,7 @@ import Testing
             msg.data = null;
             failure.message = "changed";
             typeof InputEvent === "undefined" && typeof MouseEvent === "undefined" &&
+              typeof ClipboardEvent === "undefined" && typeof DataTransfer === "undefined" &&
               blank.data === null && blank.source === null && blank.origin === "" && blank.lastEventId === "" &&
               Array.isArray(blank.ports) && Object.isFrozen(blank.ports) && blank.ports === blank.ports &&
               msg instanceof Event && msg.data === payload && msg.lastEventId === "7" && msg.origin === "here" &&
@@ -31,6 +32,85 @@ import Testing
             """
         )
         #expect(result == .value("true"))
+    }
+
+    @Test func syntheticClipboardEventsShareOnlyTheSuppliedStringStore() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const data = new DataTransfer(), other = new DataTransfer();
+                  const event = new ClipboardEvent("paste", {clipboardData: data, bubbles: true});
+                  event.clipboardData = other;
+                  data.setData("TeXt", "first");
+                  data.setData("text/HTML", "second");
+                  const types = data.types;
+                  document.onpaste = e => {
+                    if (e === event && e.clipboardData === data) e.clipboardData.setData("TEXT/PLAIN", 3);
+                    return false;
+                  };
+                  if (event instanceof Event && Object.getPrototypeOf(ClipboardEvent) === Event &&
+                      !event.isTrusted && !event.cancelable && !event.composed && event.bubbles &&
+                      new ClipboardEvent("copy").clipboardData === null &&
+                      new InputEvent("input", {dataTransfer: data}).dataTransfer === data &&
+                      document.dispatchEvent(event) && !event.defaultPrevented &&
+                      data.getData("text") === "3" && other.getData("text") === "" &&
+                      Object.isFrozen(types) && types.join() === "text/plain,text/html") {
+                    data.clearData("Text");
+                    document.title = data.types.join() + ":" + data.getData("text/html");
+                    data.clearData();
+                    if (data.types.length) document.title = "not cleared";
+                  }
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "text/html:second")
+    }
+
+    @Test func nativeClipboardEventsLimitDataToTheCurrentDispatch() async throws {
+        let page = Page(
+            html: """
+                <input><script>
+                  const input = document.querySelector("input");
+                  const held = [];
+                  input.oncopy = input.oncut = input.onpaste = e => {
+                    const data = e.clipboardData;
+                    if (!(e instanceof ClipboardEvent && e.isTrusted && e.bubbles && e.composed &&
+                          e.cancelable && data instanceof DataTransfer)) return;
+                    held.push(data);
+                    data.clearData();
+                    data.setData("Text", e.type === "cut" ? "" : "replacement");
+                    if (held.length > 1) e.preventDefault();
+                  };
+                  window.onpaste = e => {
+                    if (e.clipboardData === held[3] && e.defaultPrevented)
+                      document.title = e.clipboardData.types.join() + "/" + e.clipboardData.getData("text");
+                  };
+                  input.onchange = () => {
+                    for (const data of held) {
+                      data.setData("text/plain", "late");
+                      if (data.types.length || data.getData("text")) document.title = "stale";
+                    }
+                  };
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        let input = try #require(page.document.descendants.first { $0.tag == "input" })
+        let copy = try input.dispatchClipboardEvent(.copy)
+        #expect(copy.allowed && copy.text == nil)
+        let overridden = try input.dispatchClipboardEvent(.copy)
+        #expect(!overridden.allowed && overridden.text == "replacement")
+        let cut = try input.dispatchClipboardEvent(.cut)
+        #expect(!cut.allowed && cut.text == "")
+        let paste = try input.dispatchClipboardEvent(.paste("café"))
+        #expect(!paste.allowed && paste.text == nil)
+        try input.dispatchEvent(DOMEvent(type: "change"))
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "text/plain/café")
     }
 
     @Test func inputEventsExposeReadOnlyEditingDataAndUIEventDefaults() async throws {
@@ -216,6 +296,10 @@ import Testing
                     () => new CustomEvent("bad", 3),
                     () => Object.getOwnPropertyDescriptor(InputEvent.prototype, "data").get.call(e),
                     () => new InputEvent("bad", { view: {} }),
+                    () => new ClipboardEvent("copy", {clipboardData: {}}),
+                    () => Object.getOwnPropertyDescriptor(ClipboardEvent.prototype, "clipboardData").get.call(e),
+                    () => DataTransfer.prototype.clearData.call({}),
+                    () => new DataTransfer().setData("text"),
                     () => Object.getOwnPropertyDescriptor(HTMLElement.prototype, "oninput").get.call(document)
                   ];
                   document.title = invalid.every((check, index) => {

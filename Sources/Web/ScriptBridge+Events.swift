@@ -14,6 +14,7 @@ extension ScriptBridge {
 
     static let globalEventHandlerTypes = [
         "beforeinput", "input", "change", "click", "reset", "select", "selectionchange", "scroll",
+        "copy", "cut", "paste",
     ]
 
     func installGlobalEventHandlers(on interface: JSHostInterface, document: Bool = false) {
