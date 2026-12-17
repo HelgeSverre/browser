@@ -2,7 +2,8 @@ import Foundation
 import Networking
 import Synchronization
 import Testing
-import Web
+
+@testable import Web
 
 @Suite("Worker script loading", .serialized)
 struct WorkerLoadingTests {
@@ -208,6 +209,39 @@ struct WorkerLoadingTests {
         #expect(bytes.value(forHTTPHeaderField: "Referer") == nil)
     }
 
+    @Test(arguments: [false, true])
+    func responseMethodsConsumeOnlyTheirReceiver(inWorker: Bool) async throws {
+        let page = try await load(
+            inWorker
+                ? "const w = new Worker('bodies.js'); w.onmessage = e => document.title = e.data;"
+                : WorkerTransport.bodyChecks
+        )
+        try await drain(page, until: "passed")
+    }
+
+    @Test func nativeBodyReadsUseOriginalMetadataAndConsumeTheScriptBody() async throws {
+        let page = try await load(
+            """
+            fetch("detail").then(response => {
+              response.headers.get = () => "overridden";
+              Object.defineProperty(response, "status", { value: 200 });
+              readBody(response);
+              return response.text().catch(e => { document.title = e.name + "/" + response.bodyUsed; });
+            });
+            """
+        )
+        let bridge = try #require(page.scripts)
+        bridge.context.setHostFunction("readBody") { args in
+            let state = try ScriptResponse.require(args[0])
+            #expect(state.status == 404 && !state.ok)
+            #expect(state.type == "basic")
+            #expect(state.contentType == "text/plain; charset=utf-8")
+            #expect(try state.consume() == Data("missing".utf8))
+            return .undefined
+        }
+        try await drain(page, until: "TypeError/true")
+    }
+
     @Test func workerTimersCheckpointMicrotasksAndRespectCancellation() async throws {
         let page = try await load(
             """
@@ -251,6 +285,26 @@ struct WorkerLoadingTests {
 }
 
 private final class WorkerTransport: URLProtocol, @unchecked Sendable {
+    static let bodyChecks = """
+        async function checkBodies() {
+          const empty = await fetch("empty"), data = await fetch("/api/data"), none = await fetch("none");
+          if (await empty.text() !== "" || !empty.bodyUsed) return "empty";
+          const rejected = error => error instanceof TypeError;
+          if (await empty.arrayBuffer().catch(rejected) !== true) return "second read";
+          const read = empty.json.call(data), retry = data.text().catch(rejected);
+          if (!data.bodyUsed || (await read).number !== 7 || await retry !== true) return "borrow";
+          if (await none.text() !== "" || (await none.arrayBuffer()).byteLength !== 0 || none.bodyUsed) return "null";
+          const fake = Object.create(Response.prototype);
+          if (await Response.prototype.text.call(fake).catch(rejected) !== true) return "forged";
+          const get = Object.getOwnPropertyDescriptor(Response.prototype, "status").get;
+          if (get.call(none) !== 204) return "status";
+          try { get.call(fake); } catch (e) { if (e instanceof TypeError) return "passed"; }
+          return "forged status";
+        }
+        const report = result => typeof document === "undefined" ? postMessage(result) : document.title = result;
+        checkBodies().then(report, e => report(String(e)));
+        """
+
     static let requests = Mutex<[URLRequest]>([])
     static let cancelled = Mutex(false)
     static func session() -> BrowserSession {
@@ -273,6 +327,13 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         var headers = ["Content-Type": "text/javascript"]
         var body = ""
         switch url.path {
+        case "/dir/bodies.js": body = Self.bodyChecks
+        case "/dir/empty": break
+        case "/dir/none": status = 204
+        case "/dir/detail":
+            status = 404
+            headers["Content-Type"] = "text/plain; charset=utf-8"
+            body = "missing"
         case "/dir/fetch.js":
             status = 302
             headers["Location"] = "/api/main.js"
