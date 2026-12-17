@@ -1,7 +1,7 @@
 import Foundation
 
 /// CSS Syntax §4.3.12. Consume only the number, leaving any dimension unit intact.
-private func numberPrefix(_ text: String) -> (value: Double, end: String.Index)? {
+func numberPrefix(_ text: String) -> (value: Double, end: String.Index)? {
     var input = text.unicodeScalars[...]
     func consumeSign() {
         if input.first == "+" || input.first == "-" { input.removeFirst() }
