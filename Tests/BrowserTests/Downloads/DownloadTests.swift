@@ -58,7 +58,8 @@ extension ViewportTests {
         #expect(tab.page == .start)
     }
 
-    @Test func downloadsCanBeCancelledFromAnotherWindowsAccessibilityTree() async throws {
+    @Test(arguments: [false, true])
+    func downloadsOutliveTheirTabUntilCancelledInAnotherWindowOrAtQuit(quitting: Bool) async throws {
         _ = NSApplication.shared
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [PendingAttachment.self]
@@ -91,6 +92,22 @@ extension ViewportTests {
         await tab.loading?.value
         let entry = try #require(browser.downloads.entries.first)
         tab.close()
+        try await waitFor {
+            browser.downloads.entries.first?.state == .receiving(bytes: 8192, total: 16384)
+        }
+        try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+        if quitting {
+            var replied = false
+            let decision = browser.downloads.prepareForTermination {
+                replied = true
+                #expect((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [])
+            }
+            try #require(decision == .terminateLater)
+            try await waitFor { replied }
+            #expect(browser.downloads.entries.first?.state == .cancelled)
+            #expect(browser.applicationShouldTerminate(.shared) == .terminateNow)
+            return
+        }
         #expect(button.isOn)
         #expect(button.accessibilityPerformPress())
         let row = try #require(children(of: list).first)

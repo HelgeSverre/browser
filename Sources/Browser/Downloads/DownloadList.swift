@@ -14,6 +14,7 @@ final class DownloadList {
     private(set) var entries: [Entry] = []
     private var active: [UUID: Download] = [:]
     private var observers: [UUID: Task<Void, Never>] = [:]
+    private var terminationReply: (() -> Void)?
     private let panels = NSHashTable<DownloadsPanel>.weakObjects()
 
     func connect(_ panel: DownloadsPanel) {
@@ -23,10 +24,20 @@ final class DownloadList {
 
     var hasActiveDownloads: Bool { !active.isEmpty }
 
+    /// A terminal update arrives only after the writer has published or removed its staging file.
+    func prepareForTermination(reply: @escaping () -> Void) -> NSApplication.TerminateReply {
+        guard hasActiveDownloads else { return .terminateNow }
+        guard terminationReply == nil else { return .terminateLater }
+        terminationReply = reply
+        for download in active.values { download.cancel() }
+        return .terminateLater
+    }
+
     func add(_ download: Download) {
         let entry = Entry(filename: download.filename)
         entries.insert(entry, at: 0)
         active[entry.id] = download
+        if terminationReply != nil { download.cancel() }
         notify()
         observers[entry.id] = Task { [weak self] in
             var nextUpdate = ContinuousClock.now
@@ -45,6 +56,10 @@ final class DownloadList {
                     active[entry.id] = nil
                     observers[entry.id] = nil
                     notify()
+                    if active.isEmpty, let reply = terminationReply {
+                        terminationReply = nil
+                        reply()
+                    }
                 }
             }
         }
