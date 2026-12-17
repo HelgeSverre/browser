@@ -238,8 +238,7 @@ extension ViewportTests {
     @Test func theBookmarksPositionFollowsTheSettingAndThePageGetsItsRoomBack() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
-        let tab = browser.openTab()
-        let window = try #require(tab.host as? BrowserWindow)
+        let (window, tab) = try openWindow(browser)
         let page = try #require(window.content(of: tab).superview).frame
         #expect(window.bookmarksPosition == .top)
         for (setting, shown) in [
