@@ -49,8 +49,8 @@ public final class LayoutEngine {
     private let didPaint: ((CGSize, LayoutResult) -> Void)?
     package var didPresent: ((LayoutEngine, LayoutViewport) -> Void)?
 
-    package func clientRects(scroll: Double) -> [ObjectIdentifier: [CGRect]] {
-        root.clientRects(scroll: scroll, scale: engine.scale, viewport: engine.viewport)
+    package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
+        root.clientBoxes(scroll: scroll, scale: engine.scale, viewport: engine.viewport)
     }
 
     /// Report the initial layout and subsequent reflows even for clipped
