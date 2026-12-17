@@ -469,12 +469,18 @@ final class ScriptBridge {
             object.defineAccessor("textContent", getter: { .string(node.textContent) }, setter: setText)
         }
         guard node.isElement else { return .object(object) }
-        if node.tag == "style" || node.tag == "link" {
-            object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
+        if node.isStyleSheetOwner {
+            if node.namespace == .html {
+                object.defineAccessor("innerText", getter: { .string(node.textContent) }, setter: setText)
+            }
             installStyleSheet(on: object, node: node)
         }
-        installElementStyle(on: object, node: node)
-        installElementFocus(on: object, node: node)
+        switch node.namespace {
+        case .html, .svg, .mathML:
+            installElementStyle(on: object, node: node)
+            installElementFocus(on: object, node: node)
+        case .other: break
+        }
         for (key, attribute) in [("id", "id"), ("className", "class")] {
             object.defineAccessor(
                 key,
@@ -486,7 +492,7 @@ final class ScriptBridge {
                 }
             )
         }
-        if node.tag == "iframe" {
+        if node.htmlInterface == .webHTMLIFrameElement {
             for attribute in ["src", "srcdoc", "sandbox"] {
                 object.defineAccessor(
                     attribute,

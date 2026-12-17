@@ -200,7 +200,7 @@ extension Page {
     }
 
     func synchronizeInlineFrames() {
-        let frames = document.descendants.filter { $0.tag == "iframe" }
+        let frames = document.descendants.filter { $0.namespace == .html && $0.tag == "iframe" }
         let active = Set(frames.map(ObjectIdentifier.init))
         let stale = inlineFrames.keys.filter { !active.contains($0) }
         for id in stale {

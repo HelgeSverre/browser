@@ -63,9 +63,10 @@ extension ScriptBridge {
     func nodeName(of node: Node) -> String {
         if node.tag == "#doctype" { return node.data }
         if node.tag.hasPrefix("#") { return node.tag }
-        guard node.namespace == .html else { return node.tag }
+        let name = node.qualifiedName
+        guard node.namespace == .html else { return name }
         return String(
-            decoding: node.tag.utf8.map { (97...122).contains($0) ? $0 - 32 : $0 },
+            decoding: name.utf8.map { (97...122).contains($0) ? $0 - 32 : $0 },
             as: UTF8.self
         )
     }
