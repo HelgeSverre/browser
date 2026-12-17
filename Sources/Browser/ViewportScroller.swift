@@ -16,6 +16,8 @@ final class ViewportScroller: NSScroller {
         isHidden = true
         alphaValue = 0
         wantsLayer = true
+        setAccessibilityLabel("Vertical scroll bar")
+        setAccessibilityIdentifier("page-scroll-bar")
     }
 
     required init?(coder: NSCoder) { nil }
