@@ -56,25 +56,55 @@ package struct BitmapMip {
 
     /// Draw source pixels in bands so conversion to canonical RGBA needs a
     /// small row buffer instead of a second original-sized bitmap.
-    package static func image(from source: CGImage, maximumSide: Int, byteBudget: Int) -> CGImage? {
+    package static func image(
+        from source: CGImage,
+        maximumSide: Int,
+        byteBudget: Int,
+        encodedBytes: Int,
+        cropBytes: inout Int
+    ) -> DecodedImage? {
         var mip = Self(width: source.width, height: source.height)
         guard maximumSide > 0, max(source.width, source.height) > maximumSide, source.bitsPerComponent <= 8,
-            mip.fitsDecodeBudget(sourceRowBytes: source.bytesPerRow, bytes: byteBudget),
-            var pixels = mip.seed(from: source)
+            mip.fitsDecodeBudget(sourceRowBytes: source.bytesPerRow, bytes: byteBudget)
         else { return nil }
-        while max(mip.width, mip.height) > maximumSide {
-            mip = Self(width: mip.width, height: mip.height)
-            pixels = pixels.withUnsafeBytes { mip.reduced($0.bindMemory(to: Pixel.self)) }
+        var pixels = Data(count: mip.width * mip.height * 4)
+        guard pixels.withUnsafeMutableBytes({ mip.seed(from: source, into: $0.bindMemory(to: Pixel.self)) })
+        else { return nil }
+        // Preserve at most the level just above the ordinary bitmap. When
+        // that level is the decoder's original, also account for its provider.
+        var detail: CGImage?
+        var detailCost = max(source.bytesPerRow, source.width * 4) * source.height + encodedBytes
+        if max(mip.width, mip.height) <= maximumSide, detailCost <= cropBytes {
+            detail = source
         }
+        while max(mip.width, mip.height) > maximumSide {
+            let next = Self(width: mip.width, height: mip.height)
+            if max(next.width, next.height) <= maximumSide, pixels.count <= cropBytes {
+                detailCost = pixels.count
+                detail = mip.image(pixels)
+            }
+            pixels = pixels.withUnsafeBytes { next.reduced($0.bindMemory(to: Pixel.self)) }
+            mip = next
+        }
+        guard let bitmap = mip.image(pixels) else { return nil }
+        if detail != nil { cropBytes -= detailCost }
+        return DecodedImage(
+            bitmap: bitmap,
+            naturalSize: CGSize(width: source.width, height: source.height),
+            cropSource: detail
+        )
+    }
+
+    private func image(_ pixels: Data) -> CGImage? {
         guard let provider = CGDataProvider(data: pixels as CFData) else { return nil }
         return CGImage(
-            width: mip.width,
-            height: mip.height,
+            width: width,
+            height: height,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: mip.width * 4,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo,
+            bytesPerRow: width * 4,
+            space: Self.colorSpace,
+            bitmapInfo: Self.bitmapInfo,
             provider: provider,
             decode: nil,
             shouldInterpolate: true,
@@ -98,11 +128,17 @@ package struct BitmapMip {
         return data
     }
 
-    private func seed(from image: CGImage) -> Data? {
+    /// Convert only the requested source rectangle. The first pair of rows
+    /// starts at its own top edge, independently of the full image grid.
+    package func seed(
+        from image: CGImage,
+        origin: CGPoint = .zero,
+        into pixels: UnsafeMutableBufferPointer<Pixel>
+    ) -> Bool {
+        precondition(pixels.count == width * height)
         let bandHeight = scratchHeight
         var scratch = [Pixel](repeating: .zero, count: sourceWidth * bandHeight)
-        var output = Data(count: width * height * 4)
-        let success = scratch.withUnsafeMutableBytes { rows in
+        return scratch.withUnsafeMutableBytes { rows in
             guard
                 let context = CGContext(
                     data: rows.baseAddress,
@@ -117,28 +153,24 @@ package struct BitmapMip {
             context.setBlendMode(.copy)
             context.interpolationQuality = .none
             let input = UnsafeBufferPointer(rows.bindMemory(to: Pixel.self))
-            output.withUnsafeMutableBytes { bytes in
-                let pixels = bytes.bindMemory(to: Pixel.self)
-                for start in stride(from: 0, to: height, by: Self.batchRows) {
-                    let count = min(Self.batchRows, height - start)
-                    let sourceY = start * verticalStep
-                    context.draw(
-                        image,
-                        in: CGRect(
-                            x: 0,
-                            y: bandHeight + sourceY - sourceHeight,
-                            width: sourceWidth,
-                            height: sourceHeight
-                        )
+            for start in stride(from: 0, to: height, by: Self.batchRows) {
+                let count = min(Self.batchRows, height - start)
+                let sourceY = start * verticalStep
+                context.draw(
+                    image,
+                    in: CGRect(
+                        x: -origin.x,
+                        y: origin.y + CGFloat(bandHeight + sourceY - image.height),
+                        width: CGFloat(image.width),
+                        height: CGFloat(image.height)
                     )
-                    let position = pixels.baseAddress!.advanced(by: start * width)
-                    let destination = UnsafeMutableBufferPointer(start: position, count: count * width)
-                    filter(input, outputRows: count, into: destination)
-                }
+                )
+                let position = pixels.baseAddress!.advanced(by: start * width)
+                let destination = UnsafeMutableBufferPointer(start: position, count: count * width)
+                filter(input, outputRows: count, into: destination)
             }
             return true
         }
-        return success ? output : nil
     }
 
     private func filter(
