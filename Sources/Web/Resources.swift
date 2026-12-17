@@ -89,7 +89,6 @@ struct Resources: Sendable {
             inspector?.begin(url).fail(BrowserSessionError.policyRejected)
             throw BrowserSessionError.policyRejected
         }
-        let credentials: ScriptCredentials? = if case .module(let mode) = kind { mode } else { nil }
         guard remainingRequests > 0, remainingBytes > 0 else {
             inspector?.begin(url).fail(URLError(.dataLengthExceedsMaximum))
             throw URLError(.dataLengthExceedsMaximum)
@@ -99,7 +98,7 @@ struct Resources: Sendable {
             url,
             inspector: inspector,
             policy: boundary,
-            credentials: credentials,
+            credentials: kind.corsCredentials(for: url),
             referrer: referrer
         )
         remainingBytes -= response.data.count
