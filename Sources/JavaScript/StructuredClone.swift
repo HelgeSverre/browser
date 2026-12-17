@@ -28,6 +28,8 @@ package enum JSStructuredCloneNode: Sendable, Equatable {
 
     case array(length: Int, properties: [JSStructuredCloneProperty])
     case object(properties: [JSStructuredCloneProperty])
+    case date(Double)
+    case regExp(source: String, flags: String)
     case arrayBuffer([UInt8])
     case view(ViewKind, buffer: Int, byteOffset: Int, byteLength: Int)
 }
@@ -140,17 +142,17 @@ final class JSStructuredCloneSerializer {
         let length: Int?
         var remaining: ArraySlice<String>
         var properties: [JSStructuredCloneProperty] = []
-        var binary: JSStructuredCloneNode?
+        var intrinsic: JSStructuredCloneNode?
 
-        init(source: JSObject, keys: [String] = [], binary: JSStructuredCloneNode? = nil) {
+        init(source: JSObject, keys: [String] = [], intrinsic: JSStructuredCloneNode? = nil) {
             self.source = source
             length = source.kind == .array ? source.arrayLength : nil
             remaining = keys[...]
-            self.binary = binary
+            self.intrinsic = intrinsic
         }
 
         var node: JSStructuredCloneNode {
-            if let binary { return binary }
+            if let intrinsic { return intrinsic }
             if let length { return .array(length: length, properties: properties) }
             return .object(properties: properties)
         }
@@ -210,7 +212,7 @@ final class JSStructuredCloneSerializer {
         for (object, buffer) in zip(objects, buffers) {
             guard !buffer.isDetached else { throw JSStructuredCloneError.unsupportedValue }
             if let index = identities[ObjectIdentifier(object)] {
-                records[index].binary = .arrayBuffer(try buffer.copiedBytes())
+                records[index].intrinsic = .arrayBuffer(try buffer.copiedBytes())
             }
         }
         let storageBytes =
@@ -261,27 +263,39 @@ final class JSStructuredCloneSerializer {
         }
 
         switch object.kind {
+        case .date:
+            guard let time = object.dateValue else { throw JSStructuredCloneError.unsupportedValue }
+            try charge(bytes: 8)
+            return try register(Record(source: object, intrinsic: .date(time)))
+        case .regExp:
+            guard let state = object.regExp else { throw JSStructuredCloneError.unsupportedValue }
+            let flags = state.program.flags.text
+            try charge(bytes: state.source.utf8.count)
+            try charge(bytes: flags.utf8.count)
+            return try register(
+                Record(source: object, intrinsic: .regExp(source: state.source, flags: flags))
+            )
         case .arrayBuffer:
             guard let buffer = object.arrayBuffer else { throw JSStructuredCloneError.unsupportedValue }
             try charge(bytes: buffer.byteLength)
             if transfers.contains(ObjectIdentifier(object)) {
-                return try register(Record(source: object, binary: .arrayBuffer([])))
+                return try register(Record(source: object, intrinsic: .arrayBuffer([])))
             }
             guard !buffer.isDetached else { throw JSStructuredCloneError.unsupportedValue }
-            return try register(Record(source: object, binary: .arrayBuffer(try buffer.copiedBytes())))
+            return try register(Record(source: object, intrinsic: .arrayBuffer(try buffer.copiedBytes())))
         case .typedArray, .dataView:
             guard let view = try? interpreter.bufferSource(of: .object(object), operation: "structured clone")
             else {
                 throw JSStructuredCloneError.unsupportedValue
             }
             let buffer = try reference(to: view.bufferObject)
-            let binary = JSStructuredCloneNode.view(
+            let intrinsic = JSStructuredCloneNode.view(
                 object.typedArray.map { .typedArray($0.elementKind) } ?? .dataView,
                 buffer: buffer,
                 byteOffset: view.byteOffset,
                 byteLength: view.byteLength
             )
-            return try register(Record(source: object, binary: binary))
+            return try register(Record(source: object, intrinsic: intrinsic))
         case .array:
             break
         case .ordinary:
@@ -338,6 +352,15 @@ struct JSStructuredCloneReconstructor {
                 objects.append(array)
             case .object:
                 objects.append(interpreter.makeObject())
+            case .date(let time):
+                objects.append(interpreter.makeDate(time: time))
+            case .regExp(let source, let flags):
+                do {
+                    let program = try JSInterpreter.compileRegExp(source, flags, limits: interpreter.limits)
+                    objects.append(interpreter.makeRegExp(source: source, program: program))
+                } catch is JSSyntaxFailure {
+                    throw JSStructuredCloneError.invalidGraph
+                }
             case .arrayBuffer(let bytes):
                 objects.append(try interpreter.makeArrayBuffer(copying: bytes))
             case .view(let kind, let buffer, let offset, let length):
@@ -365,7 +388,7 @@ struct JSStructuredCloneReconstructor {
             let properties: [JSStructuredCloneProperty]
             switch node {
             case .array(_, let values), .object(let values): properties = values
-            case .arrayBuffer, .view: continue
+            case .date, .regExp, .arrayBuffer, .view: continue
             }
             for property in properties {
                 objects[index].defineOwn(
@@ -389,6 +412,14 @@ struct JSStructuredCloneReconstructor {
             let length: Int?
             let properties: [JSStructuredCloneProperty]
             switch node {
+            case .date(let time):
+                guard time.isNaN || time == JSTime.timeClip(time) else {
+                    throw JSStructuredCloneError.invalidGraph
+                }
+                continue
+            case .regExp:
+                // Validate the pattern and flags together when compiling in the destination realm.
+                continue
             case .arrayBuffer(let bytes):
                 guard bytes.count <= JSArrayBuffer.maximumByteLength else {
                     throw JSStructuredCloneError.invalidGraph

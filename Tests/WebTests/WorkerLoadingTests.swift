@@ -54,6 +54,21 @@ struct WorkerLoadingTests {
         #expect(requests.dropFirst().allSatisfy { $0.value(forHTTPHeaderField: "Referer") == nil })
     }
 
+    @Test func opaqueClassicCallbacksMuteTheErrorBeforeEitherRealmObservesIt() async throws {
+        let page = try await load(
+            """
+            const worker = new Worker('listener.js');
+            worker.onmessage = e => document.title = e.data;
+            worker.onerror = e => {
+              e.preventDefault();
+              document.title += '/' + [e.message, e.filename, e.lineno, e.colno, e.error === null].join();
+            };
+            worker.postMessage(0);
+            """
+        )
+        try await drain(page, until: "Script error.,,0,0,true/Script error.,,0,0,true")
+    }
+
     @Test func moduleMapIsSharedOnlyInsideOneWorker() async throws {
         await session.setDocumentCookie("color=red; Path=/", for: document)
         let page = try await load(
@@ -974,6 +989,12 @@ private final class WorkerTransport: URLProtocol, @unchecked Sendable {
         var body = ""
         var binary: Data?
         switch url.path {
+        case "/dir/listener.js":
+            body = """
+                self.onerror = (...args) => postMessage([...args.slice(0, 4), args[4] === null].join());
+                importScripts("https://other.example.test/handler.js");
+                """
+        case "/handler.js": body = "self.onmessage = () => { throw new Error('private'); }"
         case "/dir/stream.js": body = Self.streamChecks
         case "/dir/open": body = "a"
         case "/dir/held.wasm":
