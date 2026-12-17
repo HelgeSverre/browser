@@ -83,6 +83,10 @@
      "mutationobservers.js": [
       "a95529ab39cdcbc19c627d1b1dc998ac426c5e9b",
       []
+     ],
+     "pre-insertion-validation-hierarchy.js": [
+      "7f48bf8c1577af9e8c248d73e01539fd59b40984",
+      []
      ]
     }
    },
@@ -537,6 +541,58 @@
     }
    },
    "dom": {
+    "abort": {
+     "AbortSignal.any.js": [
+      "ab238ebc0cd581f090906c66b1464374f3c4d8bc",
+      [
+       "dom/abort/AbortSignal.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker"
+         ]
+        ]
+       }
+      ],
+      [
+       "dom/abort/AbortSignal.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker"
+         ]
+        ]
+       }
+      ]
+     ],
+     "event.any.js": [
+      "00ff74af05b9eb4e2c342637c5ada6bdedadf58a",
+      [
+       "dom/abort/event.any.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker"
+         ]
+        ]
+       }
+      ],
+      [
+       "dom/abort/event.any.worker.html",
+       {
+        "script_metadata": [
+         [
+          "global",
+          "window,dedicatedworker"
+         ]
+        ]
+       }
+      ]
+     ]
+    },
     "events": {
      "CustomEvent.html": [
       "87050943f9bffac8c17b85e1dba977eaebc78ec5",
@@ -659,6 +715,27 @@
      ],
      "MutationObserver-takeRecords.html": [
       "6a27ef77ecacf55a7eaaae18cdd007e017e42cd9",
+      [
+       null,
+       {}
+      ]
+     ],
+     "ParentNode-append.html": [
+      "928c184b8d56198e230d33f8a6f7787203b8e375",
+      [
+       null,
+       {}
+      ]
+     ],
+     "ParentNode-prepend.html": [
+      "f6aa38a2dd58a18ff2020fba3ee0b2b6fa0aefd9",
+      [
+       null,
+       {}
+      ]
+     ],
+     "ParentNode-replaceChildren.html": [
+      "75fdd41a2726850d6bc89c867cb80431f1a6579d",
       [
        null,
        {}
