@@ -56,10 +56,7 @@ extension Node {
 
     package var formOwner: Node? {
         if let id = self["form"], root(composed: true).tag == "#document" {
-            guard !id.isEmpty,
-                let first = root(composed: false).descendants.first(where: {
-                    $0["id"]?.utf8.elementsEqual(id.utf8) == true
-                }), first.namespace == .html, first.tag == "form"
+            guard let first = firstElementInTree(withID: id), first.namespace == .html, first.tag == "form"
             else { return nil }
             return first
         }
@@ -141,14 +138,19 @@ extension Node {
     }
 
     /// HTML §6.5. A nested call to click() on this same element is ignored.
-    package func click() throws(DOMEventError) {
+    package func click(forwardedFrom source: DOMEvent? = nil) throws(DOMEventError) {
         guard !clickInProgress, !isDisabledFormControl else { return }
         clickInProgress = true
         defer { clickInProgress = false }
+        if source != nil {
+            nodeDocument?.focusLabeledControl?(self)
+            guard !isDisabledFormControl else { return }
+        }
         let event = DOMEvent(type: "click", bubbles: true, cancelable: true)
         event.composed = true
-        event.isTrusted = false
-        event.mouse = MouseEventDetails()
+        event.isTrusted = source?.isTrusted ?? false
+        event.mouse = source?.mouse ?? MouseEventDetails()
+        if !event.isTrusted { event.mouse?.detail = 0 }
         try dispatchEvent(event)
     }
 
