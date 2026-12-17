@@ -530,6 +530,7 @@ public final class Page {
 
     package struct TaskUpdate: Sendable {
         package var needsLayout: Bool
+        package let dataAttributesChanged: Bool
         package let userActions: UserActionState
         package let focus: FocusChange?
         package let canceled: Bool
@@ -537,6 +538,25 @@ public final class Page {
         package let title: String?
         package let navigation: DocumentNavigation?
         package let link: (href: String, target: String?)?
+
+        /// Apply document changes to the retained layout and report whether the frame needs painting.
+        package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
+            if needsLayout {
+                layout = nil
+                return true
+            }
+            guard let current = layout else { return dataAttributesChanged }
+            if dataAttributesChanged {
+                switch current.updateAttributeStyles() {
+                case .unchanged: return false
+                case .paint: return true
+                case .rebuild:
+                    layout = nil
+                    return true
+                }
+            }
+            return current.updateUserActions(userActions)
+        }
     }
 
     package var hasScripts: Bool { scripts != nil }
@@ -667,6 +687,7 @@ public final class Page {
             try Task.checkCancellation()
             guard scripts === bridge else { return nil }
             bridge.needsLayout = false
+            bridge.dataAttributesChanged = false
             bridge.titleChanged = false
             let writes = performTask(
                 using: bridge,
@@ -696,8 +717,11 @@ public final class Page {
         if scripts?.needsLayout == true { startFrameNavigations(using: session) }
         outcome.changes.formUnion(interaction.takePendingChanges())
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
+        let dataAttributesChanged = scripts?.dataAttributesChanged == true
+        scripts?.dataAttributesChanged = false
         return TaskUpdate(
             needsLayout: arrival != nil || scripts?.needsLayout == true,
+            dataAttributesChanged: dataAttributesChanged,
             userActions: outcome.changes,
             focus: focus,
             canceled: outcome.canceled,
@@ -724,6 +748,7 @@ public final class Page {
         else { return nil }
         return TaskUpdate(
             needsLayout: child.updateAfterTask(update),
+            dataAttributesChanged: false,
             userActions: [],
             focus: update.focus,
             canceled: update.canceled,
@@ -982,6 +1007,7 @@ public final class Page {
             performScriptOperation(operation)
             bridge.checkpoint()
         }
+        if bridge.dataAttributesChanged && !bridge.needsLayout { interaction.focus.reconcile() }
         if bridge.needsLayout {
             if authorSheets.current.exceededLimit { record(.resourceLoadFailure) }
             interaction.reconcile()
@@ -1044,11 +1070,38 @@ public final class Page {
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maximumSide,
             ]
-            bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            bitmap =
+                sourceAlignedMip(
+                    source,
+                    width: width,
+                    height: height,
+                    depth: metadata[kCGImagePropertyDepth] as? Int,
+                    maximumSide: maximumSide
+                ) ?? CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         } else {
             bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
         return bitmap.map { DecodedImage(bitmap: $0, naturalSize: CGSize(width: width, height: height)) }
+    }
+
+    private static func sourceAlignedMip(
+        _ source: CGImageSource,
+        width: Int,
+        height: Int,
+        depth: Int?,
+        maximumSide: Int
+    ) -> CGImage? {
+        let workingBytes = 128 * 1024 * 1024
+        guard let depth, (1...8).contains(depth),
+            BitmapMip.fitsDecodeBudget(width: width, height: height, bytes: workingBytes)
+        else { return nil }
+        // Keep ImageIO's ordinary orientation and cache one lazy decode across
+        // the band draws. The mip helper checks the native stride before drawing.
+        let options = [kCGImageSourceShouldCache: true, kCGImageSourceShouldCacheImmediately: false]
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary),
+            image.width == width, image.height == height
+        else { return nil }
+        return BitmapMip.image(from: image, maximumSide: maximumSide, byteBudget: workingBytes)
     }
 
     private static func supportsStyleSheet(_ response: Response) -> Bool {

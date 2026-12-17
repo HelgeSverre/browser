@@ -28,12 +28,7 @@ enum FrameBenchmarks {
                 }
             },
             Benchmark("render.metal.offscreen-readback", units: offscreenPixels, unit: "pixels") {
-                let renderer: MetalRenderer
-                do {
-                    renderer = try MetalRenderer()
-                } catch RenderingError.metalUnavailable {
-                    throw BenchmarkError.unavailable("This host has no Metal device")
-                }
+                let renderer = try metalRenderer()
                 let list = renderScene()
                 return Trial {
                     try renderer.render(list)
@@ -41,7 +36,93 @@ enum FrameBenchmarks {
                     matchesScene(image)
                 }
             },
+            textFrame(metal: false),
+            textFrame(metal: true),
         ]
+    }
+
+    private static func metalRenderer() throws -> MetalRenderer {
+        do {
+            return try MetalRenderer()
+        } catch RenderingError.metalUnavailable {
+            throw BenchmarkError.unavailable("This host has no Metal device")
+        }
+    }
+
+    private static func textFrame(metal: Bool) -> Benchmark {
+        let name = metal ? "render.metal.text-readback" : "render.software.text"
+        let size = CGSize(width: 1024, height: 768)
+        let columns = 12
+        let labels = columns * 36
+        let width = 85
+        let height = 21
+
+        func cell(_ index: Int) -> (x: Int, y: Int) {
+            ((index % columns) * width + 2, (index / columns) * height + 6)
+        }
+
+        // Both the word and the number should have visible ink, with clear gutters on all sides.
+        func hasLabel(_ index: Int, pixel: (Int, Int) -> SIMD4<UInt8>) -> Bool {
+            let (x, y) = cell(index)
+            var word = false
+            var number = false
+            for dy in 0..<height {
+                for dx in 0..<width {
+                    let color = pixel(x + dx, y + dy)
+                    if color == SIMD4(repeating: 255) { continue }
+                    guard color.w == 255, dy > 0, dy < height - 1, dx > 0, dx < width - 1
+                    else { return false }
+                    let contrast = Int(color.z) - Int(color.x)
+                    if index.isMultiple(of: 2) ? contrast > 60 : contrast < -60 {
+                        if dx < 32 { word = true }
+                        if dx > 44 { number = true }
+                    }
+                }
+            }
+            return word && number
+        }
+
+        return Benchmark(name, units: labels, unit: "labels") {
+            let renderer = metal ? try metalRenderer() : nil
+            let fonts = [14, 15].map { CTFontCreateWithName("Verdana" as CFString, CGFloat($0), nil) }
+            let inks = [Color(0.16, 0.35, 0.65, 1), Color(0.68, 0.24, 0.18, 1)]
+            var list = DisplayList(
+                size: size,
+                commands: [.fill(CGRect(origin: .zero, size: size), Color(repeating: 1), radius: 0)]
+            )
+            for index in 0..<labels {
+                let (x, y) = cell(index)
+                let row = index / columns
+                let origin = CGPoint(
+                    x: Double(x + 7) + Double(row % 4) / 4,
+                    y: Double(y + 16) + Double(row % 2) / 2
+                )
+                list.commands.append(
+                    .text(
+                        "Item \(100 + index)",
+                        fonts[row % 2],
+                        inks[index % 2],
+                        origin: origin,
+                        spacing: TextSpacing()
+                    )
+                )
+            }
+            // Compare against this renderer's first checked frame, independent of system font version.
+            var reference: Data?
+            return Trial {
+                try renderer?.render(list) ?? SoftwareRenderer.render(list)
+            } check: { image in
+                guard image.width == Int(size.width), image.height == Int(size.height),
+                    let bytes = image.dataProvider?.data as Data?
+                else { return false }
+                if let reference { return bytes == reference }
+                let valid = image.checkPixels(size: size) { pixel in
+                    (0..<labels).allSatisfy { hasLabel($0, pixel: pixel) }
+                }
+                if valid { reference = bytes }
+                return valid
+            }
+        }
     }
 
     private static func linkPage(rows: Int) async throws -> Page {
