@@ -1013,7 +1013,9 @@ final class Viewport: NSView, NSMenuItemValidation {
                 active = request
                 do {
                     let drawable = drawable(for: request)
-                    let frame = try await content.frame(for: request, target: drawable.map(WindowTarget.init))
+                    let frame = try await withTaskExecutorPreference(DocumentExecutor.shared) {
+                        try await content.frame(for: request, target: drawable.map(WindowTarget.init))
+                    }
                     guard !Task.isCancelled else { return }
                     if let frame { present(frame, on: drawable) }
                 } catch {

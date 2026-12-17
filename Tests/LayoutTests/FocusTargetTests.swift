@@ -119,12 +119,13 @@ struct FocusTargetTests {
             """
             <span id=x tabindex=0>Focusable text</span>
             <button id=y>Submit</button>
+            <iframe id=f></iframe>
             <div id=z tabindex="2" style="height:40px">Section</div>
             <fieldset disabled><legend><button id=w>Legend</button></legend>
             <button>Blocked</button></fieldset>
             """
         )
-        let expected = ["z", "x", "y", "w"].compactMap { id in
+        let expected = ["z", "x", "y", "f", "w"].compactMap { id in
             document.descendants.first { $0["id"] == id }.map(ObjectIdentifier.init)
         }
         #expect(render(document).focusTargets.map(\.id) == expected)

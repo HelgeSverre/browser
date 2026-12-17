@@ -241,7 +241,7 @@ struct ViewportTests {
         </style>
         <a href="/before">Before</a>
         <section>
-          <iframe srcdoc='<style>body{margin:0}a{display:block;height:12px}</style><a href="/inside">Inside</a><a href="/second">Second</a>'></iframe>
+          <iframe srcdoc='<style>body{margin:0}a{display:block;height:12px}</style><a href="/inside" tabindex="1">Inside</a><a href="/second">Second</a>'></iframe>
           <i></i>
         </section>
         <a href="/after">After</a>
@@ -284,18 +284,16 @@ struct ViewportTests {
         viewport.moveFocus(.backward)
         await viewport.pageTasks?.value
         #expect(viewport.focusedTargetID == before.id)
-        viewport.moveFocus(.forward)
-        await viewport.pageTasks?.value
-        #expect(viewport.focusedTargetID == inside.id)
-        viewport.moveFocus(.forward)
-        await viewport.pageTasks?.value
-        #expect(viewport.focusedTargetID == second.id)
-        viewport.moveFocus(.forward)
-        await viewport.pageTasks?.value
-        #expect(viewport.focusedTargetID == after.id)
-        viewport.moveFocus(.backward)
-        await viewport.pageTasks?.value
-        #expect(viewport.focusedTargetID == second.id)
+        for target in [inside, second, after] {
+            viewport.moveFocus(.forward)
+            await viewport.pageTasks?.value
+            #expect(viewport.focusedTargetID == target.id)
+        }
+        for target in [second, inside, before] {
+            viewport.moveFocus(.backward)
+            await viewport.pageTasks?.value
+            #expect(viewport.focusedTargetID == target.id)
+        }
 
         viewport.pausePageTasks()
         try "<a href='/replacement'>Replacement</a>".write(to: file, atomically: true, encoding: .utf8)

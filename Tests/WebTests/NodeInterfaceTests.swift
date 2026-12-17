@@ -20,6 +20,9 @@ import Web
                   document.body.append(fallback);
                   customElements.upgrade(document);
                   if (calls === 2 && fallback instanceof HTMLUnknownElement &&
+                      document.createElement("blink") instanceof HTMLUnknownElement &&
+                      document.createElement("unlisted") instanceof HTMLUnknownElement &&
+                      Object.getPrototypeOf(document.createElement("x-pending")) === HTMLElement.prototype &&
                       fallback.localName === "x-fail") document.title = "failed once";
                 </script>
                 """,
@@ -281,6 +284,32 @@ import Web
                       Object.getPrototypeOf(Element.prototype) === Node.prototype &&
                       Object.prototype.toString.call(comment) === "[object Comment]") {
                     try { new Element(); } catch (error) { document.title = error.name; }
+                  }
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "TypeError")
+    }
+
+    @Test func htmlElementsShareTheirDeclaredInterfaceAndInheritItsParents() async throws {
+        let page = Page(
+            html: """
+                <h2></h2><video></video><svg><title></title></svg>
+                <script>
+                  const Frame = HTMLIFrameElement;
+                  window.HTMLIFrameElement = null;
+                  const video = document.querySelector("video");
+                  if (document.createElement("iframe") instanceof Frame &&
+                      document.querySelector("h2") instanceof HTMLHeadingElement &&
+                      document.createElement("h6") instanceof HTMLHeadingElement &&
+                      video instanceof HTMLVideoElement && video instanceof HTMLMediaElement &&
+                      video instanceof HTMLElement && document.createElement("audio") instanceof HTMLMediaElement &&
+                      Object.getPrototypeOf(HTMLAudioElement) === HTMLMediaElement &&
+                      document.querySelector("svg title") instanceof SVGElement) {
+                    try { new Frame(); } catch (error) { document.title = error.name; }
                   }
                 </script>
                 """,

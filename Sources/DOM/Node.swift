@@ -1,8 +1,28 @@
 /// The namespace associated with an element node.
-public enum NodeNamespace: Sendable {
+public enum NodeNamespace: Hashable, Sendable {
     case html
     case svg
     case mathML
+    case other(String?)
+
+    package init(uri: String?) {
+        switch uri {
+        case Self.html.uri: self = .html
+        case Self.svg.uri: self = .svg
+        case Self.mathML.uri: self = .mathML
+        case "": self = .other(nil)
+        default: self = .other(uri)
+        }
+    }
+
+    package var uri: String? {
+        switch self {
+        case .html: "http://www.w3.org/1999/xhtml"
+        case .svg: "http://www.w3.org/2000/svg"
+        case .mathML: "http://www.w3.org/1998/Math/MathML"
+        case .other(let uri): uri
+        }
+    }
 }
 
 package struct ShadowRootOptions {
@@ -32,12 +52,17 @@ public final class Node: DOMEventTarget {
 
     public let tag: String
     public let namespace: NodeNamespace
+    package var prefix: String?
+    package var qualifiedName: String { prefix.map { $0 + ":" + tag } ?? tag }
     package let isElement: Bool
     package var attributeList: AttributeList
     public var attributes: [String: String] {
         get { attributeList.values }
         set { attributeList.replace(with: newValue) }
     }
+    package internal(set) var options: [Node] = []
+    var selected = false
+    var selectionDirty = false
     public var children: [Node]
     public weak var parent: Node? {
         didSet {
@@ -130,6 +155,7 @@ public final class Node: DOMEventTarget {
         self.children = []
         self.data = data
         super.init()
+        selected = namespace == .html && tag == "option" && attributes["selected"] != nil
         if namespace == .html, tag == "template" {
             let content = Node.documentFragment()
             content.documentFragmentHost = self
@@ -221,6 +247,20 @@ public final class Node: DOMEventTarget {
         case notFound
     }
 
+    package enum ChildInsertion {
+        case before(Node?)
+        case replace(Node)
+        case replaceAll
+
+        package func removedChildren(of parent: Node) -> [Node] {
+            switch self {
+            case .before: []
+            case .replace(let child): [child]
+            case .replaceAll: parent.children
+            }
+        }
+    }
+
     /// DOM §4.2.6. Plan the contents of the temporary fragment without
     /// moving anything. A fragment contributes its children only once and
     /// excludes any that earlier arguments already moved out of it.
@@ -251,7 +291,7 @@ public final class Node: DOMEventTarget {
     }
 
     @discardableResult
-    package func insertChildren(_ nodes: [Node], before reference: Node? = nil, replacingAll: Bool = false)
+    package func insertChildren(_ nodes: [Node], at position: ChildInsertion = .before(nil))
         throws(InsertionError) -> [Node]
     {
         guard isParentNode else { throw .hierarchyRequest }
@@ -263,13 +303,27 @@ public final class Node: DOMEventTarget {
             remaining -= 1
             ancestor = current.parent ?? current.documentFragmentHost
         }
-        if let reference, reference.parent !== self { throw .notFound }
+        let reference: Node?
+        switch position {
+        case .before(let sibling):
+            if let sibling, sibling.parent !== self { throw .notFound }
+            reference = sibling
+        case .replace(let child):
+            guard child.parent === self else { throw .notFound }
+            reference = child.nextSibling
+        case .replaceAll: reference = nil
+        }
         let additions = Self.insertionNodes(nodes)
         guard additions.allSatisfy({ $0.tag != "#document" && $0.fits(depth: remaining) }) else {
             throw .hierarchyRequest
         }
         if tag == "#document" {
-            var result = replacingAll ? [] : children
+            var result = children
+            switch position {
+            case .before: break
+            case .replace(let child): result.removeAll { $0 === child }
+            case .replaceAll: result = []
+            }
             let index = reference.flatMap { node in result.firstIndex { $0 === node } } ?? result.endIndex
             result.insert(contentsOf: additions, at: index)
             var hasDoctype = false
@@ -291,12 +345,12 @@ public final class Node: DOMEventTarget {
         let next = reference === nodes.first ? reference?.nextSibling : reference
         for child in nodes {
             if child.isDocumentFragment {
-                child.updateChildren(adding: [], replacingAll: true)
+                child.updateChildren(adding: [], removing: child.children)
             } else if nodes.count > 1 {
                 child.parent?.remove(child)
             }
         }
-        updateChildren(adding: additions, replacingAll: replacingAll, before: next)
+        updateChildren(adding: additions, removing: position.removedChildren(of: self), before: next)
         return additions
     }
 
@@ -324,27 +378,23 @@ public final class Node: DOMEventTarget {
             if current === child { return false }
             ancestor = current.parent ?? current.documentFragmentHost
         }
-        updateChildren(adding: [child], replacingAll: false)
+        updateChildren(adding: [child])
         return true
     }
 
     /// Queue one destination record while preserving removals from other parents.
-    private func updateChildren(adding added: [Node], replacingAll: Bool, before next: Node? = nil) {
-        let removed = replacingAll ? children : []
+    private func updateChildren(adding added: [Node], removing removed: [Node] = [], before next: Node? = nil)
+    {
         guard !removed.isEmpty || !added.isEmpty else { return }
-        if replacingAll {
-            while let child = children.last {
-                child.installTransientMutationRegistrations(from: self)
-                prepareToRemove(child)
-                children.removeLast()
-                child.parent = nil
-            }
+        for child in removed.reversed() {
+            if let index = children.lastIndex(where: { $0 === child }) { detachChild(at: index) }
         }
         for child in added { child.parent?.remove(child) }
         let index = next.flatMap { sibling in children.firstIndex { $0 === sibling } } ?? children.endIndex
         let previous = index == 0 ? nil : children[index - 1]
         for child in added { child.parent = self }
         children.insert(contentsOf: added, at: index)
+        updateOptions(adding: added, removing: removed)
         queueMutation(
             DOMMutation(
                 type: .childList,
@@ -357,16 +407,22 @@ public final class Node: DOMEventTarget {
         )
     }
 
+    private func detachChild(at index: Int) {
+        let child = children[index]
+        child.installTransientMutationRegistrations(from: self)
+        prepareToRemove(child)
+        children.remove(at: index)
+        child.parent = nil
+    }
+
     /// Removes an immediate child and clears its parent pointer.
     @discardableResult
     public func remove(_ child: Node) -> Bool {
         guard let index = children.firstIndex(where: { $0 === child }) else { return false }
         let previous = index > 0 ? children[index - 1] : nil
         let next = children.indices.contains(index + 1) ? children[index + 1] : nil
-        child.installTransientMutationRegistrations(from: self)
-        prepareToRemove(child)
-        children.remove(at: index)
-        child.parent = nil
+        detachChild(at: index)
+        updateOptions(adding: [], removing: [child])
         queueMutation(
             DOMMutation(
                 type: .childList,
@@ -396,26 +452,55 @@ public final class Node: DOMEventTarget {
         return document
     }
 
-    // DOM §1.4 uses different character sets for HTML tag and attribute names.
-    package static func htmlElement(named name: String) -> Node? {
-        guard let first = name.utf8.first else { return nil }
+    package enum ElementNameError: String, Error {
+        case invalidCharacter = "InvalidCharacterError"
+        case namespace = "NamespaceError"
+    }
+
+    /// DOM §1.4. Only createElementNS splits a qualified name, at its first colon.
+    package static func element(named name: String, namespace: NodeNamespace? = nil) throws(ElementNameError)
+        -> Node
+    {
+        var prefix: String?
+        var localName = name
+        if namespace != nil, let colon = name.utf8.firstIndex(of: 58) {
+            let before = name.utf8[..<colon]
+            guard !before.isEmpty, !before.contains(where: invalidNameByte) else { throw .invalidCharacter }
+            prefix = String(decoding: before, as: UTF8.self)
+            localName = String(decoding: name.utf8[name.utf8.index(after: colon)...], as: UTF8.self)
+        }
+        guard isValidElementName(localName) else { throw .invalidCharacter }
+        if let namespace {
+            let declaresNamespace = name == "xmlns" || prefix == "xmlns"
+            if prefix != nil && namespace.uri == nil
+                || prefix == "xml" && namespace.uri != "http://www.w3.org/XML/1998/namespace"
+                || declaresNamespace != (namespace.uri == "http://www.w3.org/2000/xmlns/")
+            {
+                throw .namespace
+            }
+        } else {
+            localName = localName.asciiLowercased
+        }
+        let node = Node(tag: localName, namespace: namespace ?? .html)
+        node.prefix = prefix
+        node.forceAsync = node.namespace == .html && localName == "script"
+        return node
+    }
+
+    private static func isValidElementName(_ name: String) -> Bool {
+        guard let first = name.utf8.first else { return false }
         switch first {
         case 65...90, 97...122:
-            guard !name.utf8.contains(where: invalidNameByte) else { return nil }
+            return !name.utf8.contains(where: invalidNameByte)
         case 58, 95, 128...255:
-            guard
-                name.utf8.dropFirst().allSatisfy({ byte in
-                    switch byte {
-                    case 45, 46, 48...58, 65...90, 95, 97...122, 128...255: true
-                    default: false
-                    }
-                })
-            else { return nil }
-        default: return nil
+            return name.utf8.dropFirst().allSatisfy { byte in
+                switch byte {
+                case 45, 46, 48...58, 65...90, 95, 97...122, 128...255: true
+                default: false
+                }
+            }
+        default: return false
         }
-        let node = Node(tag: name.asciiLowercased)
-        node.forceAsync = node.tag == "script"
-        return node
     }
 
     private static func invalidNameByte(_ byte: UInt8) -> Bool {
@@ -436,6 +521,7 @@ public final class Node: DOMEventTarget {
         let oldValue = attributes[key]
         if key == "async", oldValue == nil { forceAsync = false }
         attributeList[key] = value
+        selectionAttributeChanged(key, presenceChanged: oldValue == nil)
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )
@@ -447,6 +533,7 @@ public final class Node: DOMEventTarget {
         let key = name.asciiLowercased
         guard let oldValue = attributes[key] else { return false }
         attributeList[key] = nil
+        selectionAttributeChanged(key, presenceChanged: true)
         queueMutation(
             DOMMutation(type: .attributes, target: self, attributeName: key, oldValue: oldValue)
         )
@@ -472,7 +559,7 @@ public final class Node: DOMEventTarget {
             }
             updateChildren(
                 adding: newValue.isEmpty ? [] : [Node(tag: "#text", data: newValue)],
-                replacingAll: true
+                removing: children
             )
         }
     }

@@ -148,6 +148,7 @@ public actor BrowserSession {
     private static let maximumResponseBytes = 20 * 1_024 * 1_024
     private let session: URLSession
     private var cookieStore = CookieStore()
+    package nonisolated let localStorage = LocalStorage()
 
     public init() {
         self.init(configuration: .ephemeral)

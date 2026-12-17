@@ -626,6 +626,44 @@ import Web
         #expect(page.title == "rgb(0, 0, 255)|rgb(255, 0, 0)/2|rgb(0, 128, 0)/green|rgb(0, 0, 255)|1")
     }
 
+    @Test(arguments: [true, false])
+    func windowResizeUsesTheCurrentCSSViewport(initialViewport: Bool) async throws {
+        let page = Page(
+            html: """
+                <style>body{margin:0;height:100vh}</style><body><script>
+                  document.title = window.innerWidth + 'x' + innerHeight;
+                  const narrow = matchMedia('(max-width: 200px)');
+                  function removed() { document.title += '!'; }
+                  window.onresize = function(event) {
+                    if (event.target === window && this === window && !event.bubbles && !event.cancelable)
+                      document.title += '/' + event.target.innerWidth + 'x' + document.body.getBoundingClientRect().height
+                        + ':' + narrow.matches;
+                    window.removeEventListener('resize', removed);
+                  };
+                  addEventListener('resize', removed);
+                  addEventListener('resize', () => document.body.dataset.height = innerHeight, {once:true});
+                </script>
+                """,
+            url: origin
+        )
+        let size = CGSize(width: 240, height: 120)
+        try await page.prepare(session: BrowserSession(), viewport: initialViewport ? .init(size: size) : nil)
+        let initial = initialViewport ? "240x120" : "0x0"
+        #expect(page.title == initial)
+        _ = page.layout(viewport: size)
+        _ = page.layout(viewport: size, scale: 2)
+        #expect(page.title == initial)
+        #expect(page.viewportDidResize(to: CGSize(width: 240, height: 90), scale: 2))
+        _ = page.layout(viewport: CGSize(width: 240, height: 90), scale: 2)
+        _ = page.layout(viewport: CGSize(width: 180, height: 80))
+        #expect(page.title == initial + "/240x90:false/180x80:true")
+        #expect(page.document.descendants.first { $0.tag == "body" }?["data-height"] == "90")
+        #expect(page.diagnostics.isEmpty)
+        page.close()
+        _ = page.layout(viewport: size)
+        #expect(page.title == initial + "/240x90:false/180x80:true")
+    }
+
     @Test func mediaQueriesReportOnlyMatchingStateTransitions() async throws {
         let page = Page(
             html: """
@@ -804,7 +842,11 @@ import Web
         #expect(page.diagnostics.isEmpty)
     }
 
-    @Test func laterTreeMutationInvalidatesThePageForLayout() async throws {
+    @Test(arguments: [
+        "document.body.replaceChildren('now')", "document.body.innerHTML = '<span>now</span>'",
+        "node.outerHTML = 'now'",
+    ])
+    func laterTreeMutationInvalidatesThePageForLayout(_ replace: String) async throws {
         let session = BrowserSession()
         let page = Page(
             html: """
@@ -815,7 +857,7 @@ import Web
                     node.setAttribute('class', 'later');
                     node.appendChild(document.createTextNode('later'));
                     document.body.appendChild(node);
-                    setTimeout(() => document.body.replaceChildren('now'), 0);
+                    setTimeout(() => \(replace), 0);
                   }, 0);
                 </script>
                 """,
@@ -1385,6 +1427,34 @@ import Web
         #expect(page.title == "SDallowedslashany")
         page.close()
         #expect(try await page.runDueTask(session: session) == nil)
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func documentAndTimerCanWalkDeepTreesWithinTheScriptBudget() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  function size(node) {
+                    let count = 1;
+                    if (node.children) {
+                      for (const child of node.children) count += size(child);
+                    }
+                    return count;
+                  }
+                  let tree = {};
+                  for (let i = 0; i < 120; ++i) tree = { children: [tree] };
+                  setTimeout(() => document.title += "/" + size(tree), 0);
+                  document.title = String(size(tree));
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(page.title == "121")
+        _ = try await page.runDueTask(session: session)
+        #expect(page.title == "121/121")
         #expect(page.diagnostics.isEmpty)
     }
 
@@ -2018,7 +2088,7 @@ import Web
         let nestedID = try #require(documents.dropFirst().first?.documentID)
         let focus = page.compositedFocusTargets(in: wide)
         #expect(focus.programmatic.map(\.href) == ["/before", "/child", "/nested", "/after"])
-        #expect(focus.focus.map(\.href) == ["/nested", "/before", "/after"])
+        #expect(focus.focus.map(\.href) == ["/before", "/nested", "/after"])
         #expect(
             focus.programmatic.map { focus.documentOwners[$0.id] } == [rootID, childID, nestedID, rootID]
         )
@@ -2049,6 +2119,39 @@ import Web
         #expect(page.inlineFrameCount == 0)
     }
 
+    @Test func inlineFramesKeepTabIndicesLocalToEachDocument() throws {
+        let page = Page(
+            html: """
+                <button tabindex=3>After</button>
+                <iframe tabindex=2 srcdoc="<button tabindex=0>Last</button><button tabindex=4>First</button>"></iframe>
+                <button tabindex=1>Before</button>
+                """,
+            url: origin
+        )
+        let frame = try #require(page.document.descendants.first { $0.tag == "iframe" })
+        let viewport = CGSize(width: 400, height: 300)
+        let included = page.compositedFocusTargets(in: page.layout(viewport: viewport))
+        #expect(included.focus.map(\.tabIndex) == [1, 4, 0, 3])
+        #expect(included.programmatic.map(\.tabIndex) == [3, 0, 4, 1])
+
+        frame.attributes["tabindex"] = "-1"
+        let skipped = page.compositedFocusTargets(in: page.layout(viewport: viewport))
+        #expect(skipped.focus.map(\.tabIndex) == [1, 3])
+        #expect(skipped.programmatic == included.programmatic)
+        #expect(skipped.documentOwners == included.documentOwners)
+
+        frame.attributes["tabindex"] = "2"
+        for attribute in ["inert", "hidden"] {
+            frame.attributes[attribute] = ""
+            let excluded = page.compositedFocusTargets(in: page.layout(viewport: viewport))
+            #expect(excluded.focus.map(\.tabIndex) == [1, 3])
+            #expect(excluded.programmatic.map(\.tabIndex) == [3, 1])
+            frame.attributes[attribute] = nil
+        }
+        let restored = page.compositedFocusTargets(in: page.layout(viewport: viewport))
+        #expect(restored.focus == included.focus)
+    }
+
     @Test func inlineFrameDocumentCountIsBounded() {
         let html = String(repeating: "<iframe srcdoc=''></iframe>", count: 33)
         let page = Page(
@@ -2056,9 +2159,10 @@ import Web
             url: origin
         )
 
-        _ = page.layout(viewport: CGSize(width: 80, height: 80))
+        let result = page.layout(viewport: CGSize(width: 80, height: 80))
 
         #expect(page.inlineFrameCount == 32)
+        #expect(page.compositedFocusTargets(in: result).focus.isEmpty)
     }
 
     @Test func inlineFrameRoutesInputScrollAndSequentialFocusWithoutRetainingRemovedDocuments() async throws {

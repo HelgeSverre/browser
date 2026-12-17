@@ -166,6 +166,13 @@ final class AttributeInterfaces {
         try AttributeView.from(receiver).document
     }
 
+    static func matches(_ lhs: JSValue, _ rhs: JSValue, byValue: Bool) throws -> Bool {
+        let a = try AttributeView.from(lhs)
+        let b = try AttributeView.from(rhs)
+        if !byValue { return a === b }
+        return a.name.utf8.elementsEqual(b.name.utf8) && a.value.utf8.elementsEqual(b.value.utf8)
+    }
+
     static func isAttribute(_ receiver: JSValue) -> Bool {
         guard case .object(let object) = receiver else { return false }
         return object.hostState is AttributeView

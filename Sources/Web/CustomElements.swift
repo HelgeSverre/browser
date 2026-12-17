@@ -21,8 +21,6 @@ final class CustomElements {
     private unowned let bridge: ScriptBridge
     private var context: JSContext { bridge.context }
     private let htmlConstructor: JSObject
-    private let htmlPrototype: JSObject
-    private let failedPrototype: JSObject
     private var registry: JSObject?
     private var definitions: [String: Definition] = [:]
     private var constructors: [ObjectIdentifier: Definition] = [:]
@@ -33,12 +31,10 @@ final class CustomElements {
 
     init(_ bridge: ScriptBridge) {
         self.bridge = bridge
-        guard case .object(let constructor) = bridge.window["HTMLElement"],
-            case .object(let prototype) = constructor["prototype"]
-        else { preconditionFailure("HTMLElement must be installed before its registry") }
+        guard case .object(let constructor) = bridge.nodeInterfaces.html["constructor"] else {
+            preconditionFailure("HTMLElement must be installed before its registry")
+        }
         htmlConstructor = constructor
-        htmlPrototype = prototype
-        failedPrototype = bridge.context.installHostInterface("HTMLUnknownElement", inheriting: prototype)
         let type = context.installHostInterface("CustomElementRegistry", configure: install)
         let instance = context.makeHostObject(prototype: type)
         registry = instance
@@ -202,7 +198,7 @@ final class CustomElements {
         if case .object(let object) = try context.property("prototype", of: .object(target)) {
             prototype = object
         } else {
-            prototype = htmlPrototype
+            prototype = bridge.nodeInterfaces.html
         }
         if let index = definition.constructionStack.indices.last {
             guard let instance = definition.constructionStack[index] else {
@@ -222,7 +218,9 @@ final class CustomElements {
     }
 
     func create(_ node: Node) throws -> JSValue {
-        guard node.ownerDocument === bridge.document, let definition = definitions[node.tag] else {
+        guard node.namespace == .html, node.ownerDocument === bridge.document,
+            let definition = definitions[node.tag]
+        else {
             return try bridge.wrapNewNode(node)
         }
         do {
@@ -234,6 +232,7 @@ final class CustomElements {
             else {
                 throw JSHostException("NotSupportedError", "Invalid custom element constructor result")
             }
+            element.prefix = node.prefix
             return value
         } catch {
             bridge.reportException(error)
@@ -241,7 +240,7 @@ final class CustomElements {
             // partially initialized object the constructor may have exposed.
             let failed = try bridge.wrapNewNode(
                 node,
-                using: context.makeHostObject(prototype: failedPrototype)
+                using: context.makeHostObject(prototype: bridge.nodeInterfaces.unknownHTML)
             )
             attempted.insert(ObjectIdentifier(node))
             return failed
@@ -310,12 +309,13 @@ final class CustomElements {
     }
 
     /// Capture fragment children before insertion. Failed insertions discard these reactions.
-    func insertionReactions(_ children: [Node], into parent: Node, replacingAll: Bool) -> (() -> Void)? {
+    func insertionReactions(_ children: [Node], into parent: Node, removing replaced: [Node]) -> (() -> Void)?
+    {
         guard !definitions.isEmpty else { return nil }
         let connected = parent.root(composed: true) === bridge.document
         let incoming = children.flatMap { $0.isDocumentFragment ? $0.children : [$0] }
         var removed = incoming.filter { $0.root(composed: true) === bridge.document }
-        if replacingAll && connected { removed += parent.children }
+        if connected { removed += replaced }
         let disconnected = candidates(removed)
         let added = connected ? candidates(incoming) : []
         return {

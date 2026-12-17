@@ -1,7 +1,11 @@
 import JavaScript
 
-final class StreamReader {
+final class StreamReader: JSReferenceHolder {
     var closed: JSHostPromise
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(closed)
+    }
 
     init(stream: ScriptStream) throws {
         guard stream.reader == nil else { throw JSError.type("Readable stream is locked") }
@@ -154,12 +158,7 @@ extension ScriptStream {
         } else {
             try discardChunks()
             try closeReadable(cancelling: true)
-            try observe(finish(.cancel(reason))) { stream, outcome in
-                switch outcome {
-                case .success: try stream.context.resolve(request, with: .undefined)
-                case .failure(let error): try stream.context.reject(request, because: error)
-                }
-            }
+            try forward(finish(.cancel(reason)), to: request)
         }
         return request.value
     }

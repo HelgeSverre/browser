@@ -32,14 +32,17 @@ import Testing
         try await check(
             "<template><b id=item>text</b></template>",
             """
-            const contains = Node.prototype.contains, template = root.firstChild;
-            const fragment = template.content, item = fragment.firstChild, text = item.firstChild;
-            check(contains.length === 1 && contains === root.contains && contains.call(text, text) &&
-              !root.contains(null) && !root.contains(undefined), "identity and nullable argument");
+            const template = root.firstChild, fragment = template.content;
+            const item = fragment.firstChild, text = item.firstChild;
             const fake = Object.create(Node.prototype);
-            check(rejects("TypeError", () => contains.call(fake, null)) &&
-              rejects("TypeError", () => root.contains()) &&
-              rejects("TypeError", () => root.contains(fake)), "conversion");
+            for (const name of ["contains", "isEqualNode", "isSameNode"]) {
+              const method = Node.prototype[name];
+              check(method.length === 1 && method === root[name] && method.call(text, text) &&
+                !root[name](null) && !root[name](undefined), name + " identity and nullable argument");
+              check(rejects("TypeError", () => method.call(fake, null)) &&
+                rejects("TypeError", () => root[name]()) &&
+                rejects("TypeError", () => root[name](fake)), name + " conversion");
+            }
             const attr = item.getAttributeNode("id");
             check(attr.contains(attr) && !item.contains(attr) && !attr.contains(item) &&
               rejects("TypeError", () => attr.contains(1)), "attribute ownership");
@@ -52,6 +55,60 @@ import Testing
             const shadow = root.attachShadow({mode: "closed"});
             shadow.append(item);
             check(shadow.contains(text) && !root.contains(shadow) && !document.contains(text), "shadow tree");
+            """
+        )
+    }
+
+    @Test func nodeEqualityComparesLiveStructureAcrossDocuments() async throws {
+        try await check(
+            "<div a=1 b=2><i>one</i><!--two--></div>",
+            """
+            const parser = new DOMParser(), left = root.firstChild;
+            const other = parser.parseFromString("<div b=2 a=1><i>one</i><!--two--></div>", "text/html");
+            const right = other.body.firstChild;
+            right.remove();
+            Object.defineProperty(right, "attributes", { get() { throw Error(); } });
+            check(left.isEqualNode(right) && !left.isSameNode(right), "detached node and attribute order");
+            const shadow = left.attachShadow({mode: "closed"});
+            check(!shadow.isEqualNode(document.createDocumentFragment()), "distinct fragment interfaces");
+            shadow.append("hidden");
+            check(left.isEqualNode(right), "ordinary children only");
+            right.firstChild.firstChild.data = "two";
+            check(!left.isEqualNode(right), "descendant data");
+            right.firstChild.firstChild.data = "one";
+            right.appendChild(right.firstChild);
+            check(!right.isEqualNode(left), "sibling order");
+            right.appendChild(right.firstChild);
+            right.setAttribute("b", "3");
+            check(!left.isEqualNode(right), "attribute value");
+            const doc = markup => parser.parseFromString(markup, "text/html");
+            const a = doc("<!DOCTYPE html>");
+            check(a.isEqualNode(document.implementation.createHTMLDocument()) &&
+              !a.isEqualNode(doc("<!DOCTYPE html SYSTEM 'alternate'>")), "document and doctype");
+            """
+        )
+    }
+
+    @Test func nodeEqualityDistinguishesNamesAndCharacterData() async throws {
+        try await check(
+            "<i title=é></i>",
+            """
+            const item = root.firstChild, attr = item.getAttributeNode("title");
+            const copy = document.createAttribute("title");
+            copy.value = "é";
+            check(copy.isEqualNode(attr) && !copy.isSameNode(attr) &&
+              attr.isSameNode(item.attributes[0]), "attribute ownership and identity");
+            item.removeAttributeNode(attr);
+            attr.value = "e\\u0301";
+            check(!attr.isEqualNode(copy) && !attr.isEqualNode(item), "detached attribute");
+            const text = document.createTextNode("é");
+            check(!text.isEqualNode(document.createComment("é")) &&
+              !text.isEqualNode(document.createTextNode("e\\u0301")), "type and exact character data");
+            const create = (ns, name) => document.createElementNS(ns, name);
+            const element = create("urn:a", "p:x");
+            check(element.isEqualNode(create("urn:a", "p:x")) && !element.isEqualNode(create("urn:b", "p:x")) &&
+              !element.isEqualNode(create("urn:a", "q:x")) && !element.isEqualNode(create("urn:a", "p:X")),
+              "namespace, prefix, local name");
             """
         )
     }
@@ -195,6 +252,165 @@ import Testing
             check(script.src === "a b", "new base");
             check(rejects("HierarchyRequestError", () => b.body.append(type)) &&
               rejects("HierarchyRequestError", () => b.append(type)) && a.doctype === type, "doctype placement");
+            """
+        )
+    }
+
+    @Test func innerHTMLReplacesChildrenAfterConversionAndReportsOneMutation() async throws {
+        try await check(
+            "<i>old</i>",
+            """
+            const old = root.firstChild, live = root.children;
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, {childList: true, subtree: true});
+            function replace(value) { "use strict"; root.innerHTML = value; }
+            replace({toString() { return "  &amp;<b>new</b>"; }});
+            const records = observer.takeRecords();
+            check(records.length === 1 && records[0].removedNodes[0] === old &&
+              records[0].addedNodes[1] === live[0] && live[0].tagName === "B" &&
+              root.firstChild.data === "  &" && old.parentNode === null, "replacement");
+            const item = live[0];
+            check(rejects("TypeError", () => replace(Symbol())) &&
+              rejects("RangeError", () => replace("<hr>".repeat(17000))) &&
+              rejects("RangeError", () => replace("x".repeat(1048577))) &&
+              item === live[0] && !observer.takeRecords().length, "atomic failure");
+            replace(null);
+            check(!root.firstChild && !live.length, "null clears the element");
+            """
+        )
+    }
+
+    @Test func outerHTMLReplacesOneChildAndPreservesItsSiblings() async throws {
+        try await check(
+            "before<i>old</i>after",
+            """
+            const left = root.firstChild, right = root.lastChild, old = root.firstElementChild;
+            const observer = new MutationObserver(() => {});
+            observer.observe(root, {childList: true});
+            function replace(element, value) { "use strict"; element.outerHTML = value; }
+            check(rejects("RangeError", () => replace(old, "x".repeat(1048577))) &&
+              left.nextSibling === old && !observer.takeRecords().length, "atomic failure");
+            replace(old, "a<b>b</b>");
+            const records = observer.takeRecords(), record = records[0];
+            check(records.length === 1 && record.previousSibling === left && record.nextSibling === right &&
+              record.removedNodes.length === 1 && record.removedNodes[0] === old &&
+              record.addedNodes.length === 2 && record.addedNodes[0] === left.nextSibling &&
+              record.addedNodes[1] === right.previousSibling && root.innerHTML === "beforea<b>b</b>after",
+              "grouped replacement");
+            replace(old, "ignored");
+            check(old.parentNode === null && old.outerHTML === "<i>old</i>" &&
+              rejects("NoModificationAllowedError", () => replace(document.documentElement, "")), "parents");
+            replace(root.firstElementChild, null);
+            check(root.innerHTML === "beforeaafter", "null removes one child");
+            """
+        )
+    }
+
+    @Test func innerHTMLParsesInTheElementsContext() async throws {
+        try await check(
+            "<table></table><svg></svg><textarea></textarea><style></style>",
+            """
+            const [table, svg, area, style] = root.children;
+            table.innerHTML = "<td>x";
+            check(table.innerHTML === "<tbody><tr><td>x</td></tr></tbody>", "table");
+            const row = table.firstChild.firstChild, fragment = document.createDocumentFragment();
+            row.outerHTML = {toString() { fragment.append(row); return "<em>new</em>"; }};
+            check(fragment.firstChild.tagName === "EM" && !table.firstChild.firstChild, "converted parent");
+            table.firstChild.outerHTML = "<tr><td>y";
+            check(table.innerHTML === "<tbody><tr><td>y</td></tr></tbody>", "table replacement");
+            svg.innerHTML = "<g><path/></g><title><b>x</b></title>";
+            check(svg.firstChild.firstChild.namespaceURI === svg.namespaceURI &&
+              svg.lastChild.firstChild.namespaceURI === root.namespaceURI, "SVG and integration point");
+            area.innerHTML = "&lt;</textarea><b>";
+            style.innerHTML = "&lt;</style><b>";
+            check(area.textContent === "<</textarea><b>" && style.textContent === "&lt;</style><b>", "text");
+            """
+        )
+    }
+
+    @Test func markupGettersReadTheCurrentLightTreeAndTemplateContents() async throws {
+        try await check(
+            "<template><!--<&--><input disabled></template>",
+            #"""
+            const template = root.firstChild, field = template.content.lastChild;
+            root.attachShadow({mode: "open", serializable: true}).append("hidden");
+            template.append("ignored");
+            field.append("ignored");
+            field.setAttribute("title", '"<&>\u00a0');
+            const contents = '<!--<&--><input disabled="" title="&quot;&lt;&amp;&gt;&nbsp;">';
+            check(field.innerHTML === "" && template.innerHTML === contents, "void and template");
+            check(root.innerHTML === "<template>" + contents + "</template>", "light tree");
+            root.replaceChildren('"<\u0301&>\u00a0');
+            check(root.outerHTML === '<section>"&lt;\u0301&amp;&gt;&nbsp;</section>', "text escaping");
+            const get = Object.getOwnPropertyDescriptor(Element.prototype, "outerHTML").get;
+            check(rejects("TypeError", () => get.call(root.firstChild)), "receiver");
+            template.innerHTML = "<b>item</b>";
+            check(template.content.firstChild.ownerDocument === template.content.ownerDocument &&
+              template.firstChild.data === "ignored" && template.innerHTML === "<b>item</b>", "inert target");
+            """#
+        )
+    }
+
+    @Test func createElementNSPreservesQualifiedNamesAndDocumentOwnership() async throws {
+        try await check(
+            "<svg></svg><math></math>",
+            """
+            const owner = document.implementation.createHTMLDocument();
+            const create = Document.prototype.createElementNS;
+            const svg = root.firstChild.namespaceURI, html = root.namespaceURI;
+            const shape = create.call(owner, svg, "s:linearGradient");
+            check(create.length === 2 && shape instanceof SVGElement && shape.ownerDocument === owner &&
+              shape.namespaceURI === svg && shape.prefix === "s" && shape.localName === "linearGradient" &&
+              shape.tagName === "s:linearGradient" && shape.nodeName === shape.tagName, "SVG names");
+            root.append(shape);
+            check(shape.ownerDocument === document && shape === root.lastChild &&
+              root.getElementsByTagName("s:linearGradient")[0] === shape, "adoption");
+            const formula = document.createElementNS(root.children[1].namespaceURI, "mi");
+            check(formula instanceof MathMLElement && formula.prefix === null, "MathML");
+            const div = document.createElementNS(html, "h:div");
+            check(div instanceof HTMLDivElement && div.tagName === "H:DIV" && div.localName === "div" &&
+              div.prefix === "h" && document.createElementNS(html, "DIV") instanceof HTMLUnknownElement,
+              "HTML case");
+            class Item extends HTMLElement {}
+            customElements.define("x-item", Item);
+            for (const ns of [null, undefined, "", "urn:sample"]) {
+              const item = document.createElementNS(ns, "x-item");
+              check(Object.getPrototypeOf(item) === Element.prototype && item.namespaceURI === (ns || null) &&
+                item.tagName === "x-item" && item.prefix === null, "generic element");
+            }
+            const custom = document.createElementNS(html, "h:x-item");
+            check(custom instanceof Item && custom.prefix === "h", "HTML custom element");
+            const frame = document.createElementNS("urn:sample", "iframe");
+            check(!("src" in frame) && !("style" in frame) && !("focus" in frame), "generic bindings");
+            const style = document.createElementNS(null, "style");
+            root.append(style);
+            check(!("sheet" in style) && !document.styleSheets.length, "generic style");
+            const foreign = document.createElementNS("urn:sample", "x:br");
+            style.append("<&");
+            foreign.append(shape, style);
+            check(foreign.outerHTML === "<x:br><linearGradient></linearGradient><style>&lt;&amp;</style></x:br>",
+              "serialized names and foreign text");
+            """
+        )
+    }
+
+    @Test func createElementNSValidatesNamesBeforeNamespaceConstraints() async throws {
+        try await check(
+            "",
+            """
+            const create = Document.prototype.createElementNS;
+            const xml = "http://www.w3.org/XML/1998/namespace", xmlns = "http://www.w3.org/2000/xmlns/";
+            check(rejects("TypeError", () => create.call(root, null, "a")) &&
+              rejects("TypeError", () => document.createElementNS("urn:one")), "receiver and arity");
+            for (const name of ["", ":a", "a:", "bad prefix:x", "a:1", "a:b/c"])
+              check(rejects("InvalidCharacterError", () => document.createElementNS(null, name)), name);
+            for (const [ns, name] of [["", "p:a"], ["urn:one", "xml:a"], [xml, "xmlns"],
+                                      [xml, "xmlns:a"], [xmlns, "p:a"]])
+              check(rejects("NamespaceError", () => document.createElementNS(ns, name)), name);
+            check(document.createElementNS(xml, "xml:a").prefix === "xml" &&
+              document.createElementNS(xmlns, "xmlns").prefix === null &&
+              document.createElementNS(xmlns, "xmlns:a").localName === "a" &&
+              document.createElementNS("urn:one", "1:a:b").localName === "a:b", "valid qualified names");
             """
         )
     }
@@ -468,6 +684,10 @@ import Testing
             root.append(created);
             created.remove();
             check(log[10] === "connected" && log[11] === "disconnected", "insertion and removal");
+            log = [];
+            parsed.outerHTML = "<x-item></x-item>";
+            check(log[0] === "disconnected" && log[1] === root.firstChild && log[2] === "connected",
+              "replacement reactions");
             """
         )
     }
