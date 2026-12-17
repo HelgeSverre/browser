@@ -57,6 +57,9 @@ public struct JSExecutionLimits: Sendable, Equatable {
     /// The largest number of language jobs one host checkpoint may execute.
     public var maximumJobsPerCheckpoint: Int
 
+    /// Array and proxy walks keep an independent ceiling even on larger script stacks.
+    var maximumTraversalDepth: Int { min(maximumCallDepth, 256) }
+
     public init(
         maximumSourceLength: Int = 1_000_000,
         maximumTokens: Int = 100_000,
@@ -522,14 +525,21 @@ public final class JSContext {
         try reject(promise, because: JSError.type(message))
     }
 
+    /// Forward the original script reason to host callbacks in the same realm.
+    package func rejectionValue(for error: any Error) throws -> JSValue {
+        try requireLive()
+        guard let reason = interpreter.catchValue(for: error) else { throw error }
+        if case .object(let object) = reason, object.realm !== interpreter.realm {
+            throw JSError.type("rejection reason belongs to a different context")
+        }
+        return reason
+    }
+
     /// Preserve script exceptions raised by conversions or property access.
     package func reject(_ promise: JSHostPromise, because error: any Error) throws {
         try perform {
             let capability = try requireHostPromise(promise)
-            guard let reason = interpreter.catchValue(for: error) else { throw error }
-            if case .object(let object) = reason, object.realm !== interpreter.realm {
-                throw JSError.type("rejection reason belongs to a different context")
-            }
+            let reason = try rejectionValue(for: error)
             _ = try interpreter.invoke(capability.reject, this: .undefined, [reason])
         }
     }

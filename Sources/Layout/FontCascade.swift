@@ -45,6 +45,7 @@ struct FontCascade {
     }
 
     let primary: CTFont
+    let spaceKerning = SpaceKerning()
     private let faces: [Face]
     private let fallback: CTFont
     private let ascii: CTFont?
@@ -83,5 +84,24 @@ struct FontCascade {
             current = font
         }
         if let current { body(start == text.startIndex ? text : String(text[start...]), current) }
+    }
+}
+
+/// Boxes sharing a resolved cascade reuse untracked pair adjustments. Store two
+/// values per ASCII character and leave other clusters to the text width cache.
+final class SpaceKerning {
+    enum Side: Int { case before, after }
+    private lazy var adjustments = [Double](repeating: .nan, count: 128 * 2)
+
+    func adjustment(_ character: Character, side: Side, width: (String) -> Double) -> Double {
+        let index = character.asciiValue.map { Int($0) * 2 + side.rawValue }
+        if let index {
+            let cached = adjustments[index]
+            if !cached.isNaN { return cached }
+        }
+        let pair = side == .before ? "\(character) " : " \(character)"
+        let value = width(pair) - width(String(character)) - width(" ")
+        if let index { adjustments[index] = value }
+        return value
     }
 }

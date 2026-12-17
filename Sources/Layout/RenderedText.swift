@@ -235,8 +235,8 @@ final class RenderedText {
                     )
                 }
             }
-            if box.clipsContents { clip = clip.intersection(frame.inset(by: box.border)) }
-            let content = box.contentBox(in: frame)
+            if box.clipsContents { clip = clip.intersection(box.overflow.clip(frame.inset(by: box.border))) }
+            let content = box.scrolledContent(in: frame)
             for (index, source) in box.textSources.enumerated() where source.isVisible {
                 if let run = Run(
                     source,

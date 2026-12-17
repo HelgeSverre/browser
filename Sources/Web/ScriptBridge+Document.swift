@@ -189,17 +189,17 @@ extension ScriptBridge {
 
     var documentBaseURL: URLRecord? { baseURL(for: document) }
 
-    func baseURL(for owner: Node?) -> URLRecord? {
-        let fallback: URLRecord?
-        if owner === document {
-            fallback = URLRecord.parse(location.url.absoluteString)
-        } else if case .object(let object) = wrap(owner), case .object(let instance) = implementation[object],
+    func documentMetadata(for owner: Node?) -> (origin: HTTPOrigin?, address: String)? {
+        if owner === document { return (HTTPOrigin(location.url), location.url.absoluteString) }
+        guard case .object(let object) = wrap(owner), case .object(let instance) = implementation[object],
             let state = instance.hostState as? DocumentImplementation
-        {
-            fallback = URLRecord.parse(state.address)
-        } else {
-            return nil
-        }
+        else { return nil }
+        return (state.origin, state.address)
+    }
+
+    func baseURL(for owner: Node?) -> URLRecord? {
+        guard let metadata = documentMetadata(for: owner) else { return nil }
+        let fallback = URLRecord.parse(metadata.address)
         guard
             let href = owner?.descendants.first(where: {
                 $0.namespace == .html && $0.tag == "base" && $0["href"] != nil

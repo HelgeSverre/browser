@@ -2,6 +2,7 @@ import JavaScript
 
 final class StreamReader: JSReferenceHolder {
     var closed: JSHostPromise
+    var piping = false
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(closed)
@@ -57,6 +58,14 @@ extension ScriptStream {
     }
 
     private func deliver(_ request: JSHostPromise, _ value: JSValue? = nil) throws {
+        // The pipe's internal result must not consult a script-defined Object.prototype.then.
+        if reader?.piping == true {
+            let result = try context.frozenRecord([
+                ("done", .boolean(value == nil)), ("value", value ?? .undefined),
+            ])
+            try context.resolve(request, with: .object(result))
+            return
+        }
         let result = try context.makeObject()
         result["value"] = value ?? .undefined
         result["done"] = .boolean(value == nil)

@@ -124,34 +124,136 @@ import Testing
         #expect(result == .value("true"))
     }
 
-    @Test func removedListenerReleasesAnEventWithCyclicDetail() throws {
+    @Test func abortPreservesTheFirstReasonAcrossReentrantDispatch() async {
+        let result = await DedicatedWorkerRuntime().run(
+            """
+            const controller = new AbortController(), signal = controller.signal;
+            const order = [], reason = Symbol();
+            signal.onabort = () => order.push("old");
+            signal.addEventListener("abort", () => order.push("listener"));
+            signal.onabort = function (event) {
+              controller.abort("ignored");
+              if (this === signal && event.currentTarget === signal && signal.reason === reason)
+                order.push("handler");
+            };
+            controller.abort(reason);
+            try { signal.throwIfAborted() } catch (error) { order.push(error === reason); }
+            order.join()
+            """
+        )
+        #expect(result == .value("handler,listener,true"))
+    }
+
+    @Test func abortUsesIntrinsicPrototypesAndChecksReceivers() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const Exception = DOMException, Signal = AbortSignal;
+                  window.DOMException = window.AbortSignal = null;
+                  const controller = new AbortController();
+                  controller.abort();
+                  const signal = controller.signal;
+                  if (signal instanceof Signal && signal instanceof EventTarget &&
+                      signal.reason instanceof Exception && signal.reason.code === Exception.ABORT_ERR)
+                    document.title = [
+                      () => new Signal(),
+                      () => Signal.prototype.throwIfAborted.call(new EventTarget()),
+                      () => controller.abort.call(signal)
+                    ].every(check => {
+                      try { check() } catch (e) { return e instanceof TypeError; }
+                    }) ? "ok" : "invalid";
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func abortAlgorithmsDetachAndRunBeforeListeners() throws {
+        final class Probe: AbortAlgorithm {
+            var log: [String] = []
+            func abort(reason: JSValue) { log.append(reason.description) }
+            func visitReferences(_ graph: inout JSReferenceGraph) {}
+        }
         let context = JSContext()
         let events = EventInterfaces(context: context)
         defer { withExtendedLifetime(events) { context.invalidate() } }
-        weak var delivered: JSObject?
+        let active = Probe()
+        let detached = Probe()
+        context.setHostFunction("record") { _ in
+            active.log.append("event")
+            return .undefined
+        }
+        let value = try context.evaluate(
+            """
+            const controller = new AbortController();
+            controller.signal.onabort = record;
+            controller.signal
+            """
+        )
+        let signal = try ScriptAbortSignal.require(value, in: context)
+        let foreign = JSContext()
+        defer { foreign.invalidate() }
+        #expect(throws: JSError.self) { try ScriptAbortSignal.require(value, in: foreign) }
+        try signal.add(detached)
+        try signal.add(active)
+        signal.remove(detached)
+        context.collectCycles()
+        try context.evaluate("controller.abort(42)")
+        #expect(active.log == ["42", "event"])
+        #expect(detached.log.isEmpty)
+        try signal.add(detached)
+        #expect(detached.log == ["42"])
+    }
+
+    @Test(arguments: [
+        """
+        const target = new EventTarget();
+        (() => {
+          const detail = {};
+          const event = new CustomEvent("note", { detail });
+          detail.event = event;
+          function listener(e) { if (e === event) track(e); }
+          target.addEventListener("note", listener);
+          target.dispatchEvent(event);
+          target.removeEventListener("note", listener);
+        })()
+        """,
+        """
+        (() => {
+          const controller = new AbortController();
+          controller.signal.onabort = () => controller;
+          controller.signal.addEventListener("abort", () => controller.signal);
+          controller.abort(controller);
+          track(controller.signal);
+        })()
+        """,
+        """
+        (() => {
+          const controller = new AbortController();
+          const listener = () => controller.abort();
+          controller.signal.addEventListener("abort", listener, {once: true});
+          track(controller.signal);
+        })()
+        """,
+    ])
+    func discardedEventReferencesReleaseCyclicValues(_ body: String) throws {
+        let context = JSContext()
+        let events = EventInterfaces(context: context)
+        defer { withExtendedLifetime(events) { context.invalidate() } }
+        weak var tracked: JSObject?
         context.setHostFunction("track") { arguments in
-            if case .object(let object) = arguments.first { delivered = object }
+            if case .object(let object) = arguments.first { tracked = object }
             return .undefined
         }
         try autoreleasepool {
-            _ = try context.evaluate(
-                """
-                const target = new EventTarget();
-                (() => {
-                  const detail = {};
-                  const event = new CustomEvent("note", { detail });
-                  detail.event = event;
-                  function listener(e) { if (e === event) track(e); }
-                  target.addEventListener("note", listener);
-                  target.dispatchEvent(event);
-                  target.removeEventListener("note", listener);
-                })()
-                """
-            )
-            #expect(delivered != nil)
+            _ = try context.evaluate(body)
+            #expect(tracked != nil)
         }
         context.collectCycles()
-        #expect(delivered == nil)
+        #expect(tracked == nil)
     }
 
     @Test func customEventRetainsIdentityThroughPropagationAndRedispatch() async throws {
