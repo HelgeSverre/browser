@@ -24,9 +24,69 @@ public struct LayoutViewport: Sendable, Equatable {
 package struct ClientBox {
     package var rects: [CGRect] = []
     package var size: CGSize = .zero
+    package var offsetParent: Node?
+    package var offset: CGPoint = .zero
+}
+
+/// CSSOM View offsets use the first border edge before scrolling and transforms.
+/// Carry the eligible ancestors through the existing client geometry traversal.
+private struct OffsetContext {
+    private typealias Reference = (node: Node, padding: CGPoint)
+    private var positioned: Reference?
+    private var inFlow: Reference?
+    private var fixed: Node?
+    var scroll: CGPoint
+
+    init(scroll: Double) {
+        self.scroll = CGPoint(x: 0, y: scroll)
+    }
+
+    mutating func enter(_ box: Box, origin: CGPoint, client: inout ClientBox) {
+        let isBody = box.node.namespace == .html && box.node.tag == "body"
+        if !isBody {
+            if box.positioning == .fixed {
+                // Fixed boxes start a fresh coordinate space in layout.
+                client.offsetParent = fixed
+                client.offset = origin
+            } else {
+                let reference = box.positioning == .static ? inFlow : positioned
+                client.offsetParent = reference?.node
+                let padding = reference?.padding ?? .zero
+                client.offset = CGPoint(x: origin.x - padding.x, y: origin.y - padding.y)
+            }
+        }
+        let padding = CGPoint(x: origin.x + box.border.left, y: origin.y + box.border.top)
+        let establishesFixed = box.establishesFixedContainingBlock
+        if establishesFixed { fixed = box.node }
+        if box.positioning != .static || establishesFixed {
+            positioned = (box.node, padding)
+            inFlow = positioned
+        } else if isBody {
+            // A static body is reported as the parent but uses the initial containing block.
+            positioned = (box.node, .zero)
+            inFlow = positioned
+        } else if box.node.namespace == .html && ["td", "th", "table"].contains(box.node.tag) {
+            inFlow = (box.node, padding)
+        }
+    }
+}
+
+private struct InlineRects {
+    let origin: CGPoint
+    var rects: [CGRect] = []
 }
 
 extension Box {
+    fileprivate var establishesFixedContainingBlock: Bool {
+        if !isInlineContainer {
+            for name in ["translate", "transform", "rotate", "scale", "perspective"] {
+                if let value = style[name], value != "none" { return true }
+            }
+        }
+        if let filter = style["filter"], filter != "none" { return true }
+        return false
+    }
+
     func positionedFrame(at point: CGPoint, parentSize: @autoclosure () -> CGSize) -> CGRect {
         var local = frame.offsetBy(dx: point.x, dy: point.y)
         if positioning == .relative {
@@ -53,16 +113,26 @@ extension Box {
         let viewportElement =
             node.nodeDocument?.quirksMode == true
             ? root?.children.first { $0.namespace == .html && $0.tag == "body" } : root
-        var lines: [ObjectIdentifier: [CGRect]] = [:]
+        var lines: [ObjectIdentifier: InlineRects] = [:]
         let viewportSpace = PaintSpace(scale: scale)
-        func visit(_ box: Box, at point: CGPoint, in parent: PaintSpace, parentSize: CGSize) {
+        func visit(
+            _ box: Box,
+            at point: CGPoint,
+            in parent: PaintSpace,
+            parentSize: CGSize,
+            offsets: OffsetContext
+        ) {
             guard !box.isGenerated, box.node.tag != "#text" else { return }
             let space = parent.translated(by: box)
             let local = box.positionedFrame(at: point, parentSize: parentSize)
+            var offsets = offsets
+            if box.positioning == .fixed { offsets.scroll = .zero }
+            let layout = local.offsetBy(dx: offsets.scroll.x, dy: offsets.scroll.y)
             if box.node.isElement, box.display != "contents" {
                 let id = ObjectIdentifier(box.node)
-                if box.isInlineContainer, let fragments = lines[id] {
-                    boxes[id] = ClientBox(rects: fragments)
+                let fragments = box.isInlineContainer ? lines[id] : nil
+                if let fragments {
+                    boxes[id] = ClientBox(rects: fragments.rects)
                 } else {
                     boxes[id, default: ClientBox()].rects.append(space.map(local))
                     if !box.isInlineContainer {
@@ -71,13 +141,24 @@ extension Box {
                             box.node === viewportElement ? viewport : local.inset(by: box.border).size
                     }
                 }
+                offsets.enter(
+                    box,
+                    origin: fragments?.origin ?? layout.origin,
+                    client: &boxes[id, default: ClientBox()]
+                )
             }
             let content = box.scrolledContent(in: local)
             let origin = space.map(content).origin
+            offsets.scroll.x += box.scrollOffset.x
+            offsets.scroll.y += box.scrollOffset.y
             for (fragment, target) in box.interactionFragments {
                 let rect = fragment.offsetBy(dx: origin.x, dy: origin.y)
+                let start = CGPoint(
+                    x: fragment.minX + content.minX + offsets.scroll.x,
+                    y: fragment.minY + content.minY + offsets.scroll.y
+                )
                 box.forEachInlineAncestor(of: target) { id in
-                    lines[id, default: []].appendFragment(rect)
+                    lines[id, default: InlineRects(origin: start)].rects.appendFragment(rect)
                 }
             }
             for child in box.children {
@@ -86,11 +167,18 @@ extension Box {
                     child,
                     at: fixed ? .zero : content.origin,
                     in: fixed ? viewportSpace : space,
-                    parentSize: local.size
+                    parentSize: local.size,
+                    offsets: offsets
                 )
             }
         }
-        visit(self, at: CGPoint(x: 0, y: -scroll), in: viewportSpace, parentSize: viewport)
+        visit(
+            self,
+            at: CGPoint(x: 0, y: -scroll),
+            in: viewportSpace,
+            parentSize: viewport,
+            offsets: OffsetContext(scroll: scroll)
+        )
         return boxes
     }
 }

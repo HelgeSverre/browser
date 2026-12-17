@@ -99,7 +99,7 @@ struct NodeInterfaces {
             configure: {
                 bridge.installFormEventHandlers(on: $0)
                 bridge.installDataset(on: $0, namespace: .html)
-                bridge.installDimensions(.offset, on: $0)
+                bridge.installOffsets(on: $0)
             }
         )
         svg = context.installHostInterface("SVGElement", inheriting: element) {
