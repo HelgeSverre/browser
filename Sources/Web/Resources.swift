@@ -3,7 +3,7 @@ import Networking
 
 /// All subresources for a document share one request and byte budget.
 struct Resources: Sendable {
-    let base: URL
+    var base: URL
     let session: BrowserSession
     private let network: DocumentNetwork?
     private var remainingRequests = 96

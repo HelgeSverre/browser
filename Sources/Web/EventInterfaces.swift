@@ -23,7 +23,7 @@ final class EventInterfaces {
     var reportException: (Error) -> Void = { _ in }
     var reportThrownValue: ((JSValue) -> Void)?
 
-    private lazy var eventPrototype = installEvent("Event")
+    private(set) lazy var eventPrototype = installEvent("Event")
     private lazy var messagePrototype = installEvent("MessageEvent")
     private lazy var errorPrototype = installEvent("ErrorEvent")
     private lazy var customPrototype = installEvent("CustomEvent")

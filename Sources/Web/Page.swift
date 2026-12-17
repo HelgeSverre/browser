@@ -11,7 +11,9 @@ import Networking
 /// Page-local resources and DOM. No device state or global browsing history.
 public final class Page {
     public let document: Node
-    public private(set) var url: URL
+    private let location: DocumentLocation
+    public var url: URL { location.url }
+    package var history: NavigationHistory { location.history }
     public let navigationContext: NavigationContext
     private let scriptingEnabled: Bool
     private let interaction: DocumentInteraction
@@ -175,7 +177,7 @@ public final class Page {
         authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
         self.scriptingEnabled = scripting
-        self.url = url
+        location = DocumentLocation(url: url)
         self.navigationContext = navigationContext
         self.inlineFrameContext = inlineFrameContext
         interaction.focus.isRendered = { [weak self] in self?.isRendered($0) == true }
@@ -302,6 +304,35 @@ public final class Page {
         isolation: isolated (any Actor)? = #isolation,
         progress: @escaping ProgressHandler = { _ in }
     ) async throws -> sending Page {
+        try await load(
+            url,
+            source: source,
+            session: session,
+            scripting: scripting,
+            viewport: viewport,
+            downloadFolder: downloadFolder,
+            networkLog: networkLog,
+            history: NavigationHistory(),
+            isolation: isolation,
+            progress: progress
+        )
+    }
+
+    package static func load(
+        _ url: URL,
+        source: NavigationSource = .direct,
+        session: BrowserSession = BrowserSession(),
+        scripting: Bool = true,
+        viewport: LayoutViewport? = nil,
+        downloadFolder: URL? = nil,
+        networkLog: NetworkLog? = nil,
+        history: NavigationHistory,
+        replacing entry: NavigationHistory.Entry? = nil,
+        restoring: Bool = false,
+        isolation: isolated (any Actor)? = #isolation,
+        progress: @escaping ProgressHandler = { _ in }
+    ) async throws -> sending Page {
+        if let entry, !history.contains(entry) { throw CancellationError() }
         var target = url
         var navigationSource = source
         var attempt: NetworkLog.Navigation?
@@ -319,23 +350,22 @@ public final class Page {
                 viewport: viewport,
                 downloadFolder: downloadFolder,
                 progress: progress,
-                navigation: attempt
+                navigation: attempt,
+                history: history,
+                replacing: entry,
+                restoring: restoring
             )
             try Task.checkCancellation()
             switch page.navigation {
-            case .none: break
+            case .none, .traverse: break
             case .reload:
                 target = page.url
                 navigationSource = .scriptReload
                 continue
             case .navigate(let next, _):
-                guard next.fragment != nil, next.hasSameDocumentURL(as: page.url) else {
-                    target = next
-                    navigationSource = .initiatedBy(page.url)
-                    continue
-                }
-                page.url = next
-                page.navigation = nil
+                target = next
+                navigationSource = .initiatedBy(page.url)
+                continue
             }
             await progress(.complete)
             // Commit on the caller's executor after the final suspension, so
@@ -356,7 +386,10 @@ public final class Page {
         viewport: LayoutViewport?,
         downloadFolder: URL?,
         progress: @escaping ProgressHandler,
-        navigation: NetworkLog.Navigation?
+        navigation: NetworkLog.Navigation?,
+        history: NavigationHistory,
+        replacing entry: NavigationHistory.Entry?,
+        restoring: Bool
     ) async throws -> sending Page {
         let timeOrigin = ContinuousClock.now
         let network = DocumentNetwork(navigation: navigation)
@@ -394,6 +427,9 @@ public final class Page {
             scripting: scripting,
             navigationContext: response.navigationContext
         )
+        var provisional = history
+        provisional.commit(response.url, replacing: entry, restoring: restoring)
+        page.location.history = provisional
         await progress(.parsed)
         try await page.prepare(
             session: session,
@@ -575,6 +611,7 @@ public final class Page {
         // policy supplied to each child loader.
         framePolicy = bridge?.policy ?? policy
         try await loadExternalFrames(using: session)
+        resources.base = url
         try await loadAssets(using: &resources)
         try await runTask(using: bridge, session: session) {
             bridge?.readyState = .complete
@@ -583,7 +620,8 @@ public final class Page {
             try bridge?.windowTarget.dispatchEvent(DOMEvent(type: "load"), targetOverride: document)
         }
         startFrameNavigations(using: session)
-        navigation = bridge?.location.takeRequest()
+        navigation = location.takeRequest()
+        location.scrollToFragment = nil
         icon = try await loadIcon(using: &resources, policy: policy)
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
         if permitsScripting && bridge == nil { promptResources = resources }
@@ -602,6 +640,7 @@ public final class Page {
             windowTarget: windowTarget,
             authorSheets: authorSheets,
             url: url,
+            location: location,
             policy: policy,
             now: frameClock,
             timeOrigin: timeOrigin,
@@ -642,6 +681,9 @@ public final class Page {
         package let title: String?
         package let navigation: DocumentNavigation?
         package let link: (href: String, target: String?)?
+        package var sourceEntry: NavigationHistory.Entry?
+        package var history: NavigationHistory?
+        package var scrollToFragment: String?
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
@@ -799,6 +841,8 @@ public final class Page {
         isolation: isolated (any Actor)?
     ) async throws -> TaskUpdate? {
         if let prompt, try consoleBridge(for: prompt.console) == nil { return nil }
+        let sourceEntry = history.current
+        let revision = history.revision
         var outcome = DocumentInteraction.Result()
         var focus: FocusChange?
         if let bridge = scripts {
@@ -840,6 +884,7 @@ public final class Page {
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         let dataAttributesChanged = scripts?.dataAttributesChanged == true
         scripts?.dataAttributesChanged = false
+        defer { location.scrollToFragment = nil }
         return TaskUpdate(
             needsLayout: arrival != nil || scripts?.needsLayout == true,
             dataAttributesChanged: dataAttributesChanged,
@@ -848,8 +893,11 @@ public final class Page {
             canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,
             title: scripts?.titleChanged == true ? title : nil,
-            navigation: scripts?.location.takeRequest(),
-            link: outcome.link
+            navigation: location.takeRequest(),
+            link: outcome.link,
+            sourceEntry: sourceEntry,
+            history: revision == history.revision ? nil : history,
+            scrollToFragment: location.scrollToFragment
         )
     }
 
@@ -880,10 +928,17 @@ public final class Page {
         )
     }
 
-    package func updateFragment(to destination: URL) {
+    package func updateFragment(to destination: URL, replace: Bool = false) {
         guard destination.hasSameDocumentURL(as: url) else { return }
-        url = destination
-        scripts?.location.updateURL(destination)
+        location.updateFragment(destination, replace: replace)
+    }
+
+    package func traverse(to target: NavigationHistory.Entry) -> Bool {
+        guard target.document == history.current?.document, history.contains(target) else { return false }
+        let old = url
+        location.history.commit(target.url, replacing: target, restoring: true)
+        scripts?.history.didTraverse(from: old)
+        return true
     }
 
     private func loadAssets(using resources: inout Resources) async throws {
@@ -972,6 +1027,7 @@ public final class Page {
         resources: inout Resources,
         insertion: ParserInsertion? = nil
     ) async throws {
+        resources.base = url
         if case .module(let credentials) = script.kind {
             try await executeModule(
                 script,

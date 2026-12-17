@@ -69,6 +69,7 @@ actor Content {
     struct Navigation: Sendable {
         let url: URL
         let title: String
+        let history: NavigationHistory
         let icon: CGImage?
         let audio: AudioUpdates
         let console: PageConsole
@@ -76,6 +77,7 @@ actor Content {
         init(_ page: Page) {
             url = page.url
             title = page.title
+            history = page.history
             icon = page.icon
             audio = AudioUpdates(page: page)
             console = page.console
@@ -91,16 +93,31 @@ actor Content {
         to url: URL,
         action: NavigationAction = .direct,
         viewport: LayoutViewport? = nil,
+        history committed: NavigationHistory? = nil,
+        replacing entry: NavigationHistory.Entry? = nil,
         downloadFolder: URL? = nil,
         progress: @escaping Page.ProgressHandler = { _ in }
     ) async throws -> Navigation {
-        if action != .userReload, action != .scriptReload, let page,
+        try Task.checkCancellation()
+        let history = committed ?? page?.history ?? NavigationHistory()
+        let reload = action == .userReload || action == .scriptReload
+        let target = entry ?? (reload ? history.current : nil)
+        let traversing = target != nil && target != history.current
+        if let target, !history.contains(target) { throw CancellationError() }
+        if traversing, let target, let page, history.current == page.history.current,
+            page.traverse(to: target)
+        {
+            textSelection.endDrag()
+            pendingFragment = target.url.fragment
+            return Navigation(page)
+        }
+        if !traversing, !reload, let page, history.current == page.history.current,
             page.url.fragment != nil || url.fragment != nil,
             page.url.hasSameDocumentURL(as: url)
         {
             textSelection.endDrag()
             pendingFragment = url.fragment
-            page.updateFragment(to: url)
+            page.updateFragment(to: url, replace: target != nil)
             return Navigation(page)
         }
         let source: NavigationSource =
@@ -117,6 +134,9 @@ actor Content {
             viewport: viewport,
             downloadFolder: downloadFolder,
             networkLog: networkLog,
+            history: history,
+            replacing: target,
+            restoring: traversing || reload,
             isolation: self,
             progress: progress
         )
@@ -171,8 +191,16 @@ actor Content {
             var update = try await current.evaluateConsole(source, in: console, session: session),
             page === current
         else { return nil }
-        update.needsLayout = update.applyLayout(to: &layout)
+        applyDocumentChanges(to: &update)
         return update
+    }
+
+    private func applyDocumentChanges(to update: inout Page.TaskUpdate) {
+        update.needsLayout = update.applyLayout(to: &layout)
+        if let fragment = update.scrollToFragment {
+            pendingFragment = fragment
+            update.needsLayout = true
+        }
     }
 
     /// One level of the properties of a value the console showed. Nil for a value of a document
@@ -212,7 +240,7 @@ actor Content {
             page === current
         else { return nil }
         try Task.checkCancellation()
-        update.needsLayout = update.applyLayout(to: &layout)
+        applyDocumentChanges(to: &update)
         if let selectionChange {
             textSelection.apply(selectionChange, canceled: update.canceled)
             // The viewport invalidates the rendered frame for style and selection changes.

@@ -98,6 +98,7 @@ final class ScriptBridge {
         [ObjectIdentifier: (source: String, href: String?, originClean: Bool, object: JSObject)] = [:]
 
     let location: DocumentLocation
+    let history: ScriptHistory
     let focus: DocumentFocus
     var viewportWidth: Double
     let computedStyle: (Node) -> [String: String]
@@ -114,6 +115,7 @@ final class ScriptBridge {
         windowTarget: DOMEventTarget = DOMEventTarget(),
         authorSheets: DocumentStyleSheets,
         url: URL,
+        location: DocumentLocation? = nil,
         policy: ScriptPolicy,
         now: @escaping @Sendable () -> ContinuousClock.Instant,
         timeOrigin: ContinuousClock.Instant? = nil,
@@ -134,7 +136,8 @@ final class ScriptBridge {
         self.audio = audio
         self.viewportWidth = viewportWidth
         self.computedStyle = computedStyle
-        location = DocumentLocation(url: url)
+        let location = location ?? DocumentLocation(url: url)
+        self.location = location
         datasetPrototype = context.installHostInterface("DOMStringMap")
         rectangles = RectangleInterfaces(context)
         ruleInterfaces = RuleInterfaces(context)
@@ -142,6 +145,7 @@ final class ScriptBridge {
         webAssembly = WebAssemblyHost(context: context, consumeResponse: ScriptResponse.consumeWebAssembly)
         messages = ScriptMessageQueue()
         events = EventInterfaces(context: context, clock: clock)
+        history = ScriptHistory(location: location, context: context, events: events, now: now)
         performance = PerformanceTimeline(context: context, events: events, clock: clock, isWindow: true)
         events.wrapNode = { [weak self] in self?.wrap($0) ?? .null }
         events.installNativeProperties = { [weak self] in self?.installEventProperties(on: $0, for: $1) }
@@ -172,6 +176,7 @@ final class ScriptBridge {
         window["opener"] = .null
         installWindowNames()
         location.install(document: host, window: window)
+        history.install(in: self)
         host.hostState = document
         installTreeTraversal(on: host)
         installNodeFactory(on: host, for: document)
@@ -234,6 +239,7 @@ final class ScriptBridge {
         if let ready = intersectionObservers.deadline { deadline = min(deadline ?? ready, ready) }
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
+        if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if messages.hasPending || workers?.hasEvents == true {
             let now = timers.now()
             deadline = min(deadline ?? now, now)
@@ -263,6 +269,10 @@ final class ScriptBridge {
         }
         if let ready = intersectionObservers.deadline, ready == nextNonRenderingDeadline {
             intersectionObservers.deliver()
+            return
+        }
+        if let ready = history.nextDeadline, ready == nextNonRenderingDeadline {
+            try history.deliver(in: self)
             return
         }
         if messages.hasPending {

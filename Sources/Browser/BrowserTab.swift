@@ -195,6 +195,15 @@ final class BrowserTab: Hashable {
     }
 
     private func apply(_ update: Page.TaskUpdate) {
+        if let source = update.sourceEntry, source != history.current { return }
+        if let snapshot = update.history {
+            let previous = current
+            history = snapshot
+            if let previous, addressText == Self.addressText(for: previous), let current {
+                addressText = Self.addressText(for: current)
+            }
+            host?.tab(self, changed: .history)
+        }
         guard let current else { return }
         if let title = update.title {
             self.title = title.isEmpty ? current.host ?? current.absoluteString : title
@@ -205,6 +214,9 @@ final class BrowserTab: Hashable {
             navigate(url, action: .initiatedBy(current), replacing: replace ? history.current : nil)
         case .reload:
             navigate(current, action: .scriptReload, replacing: history.current)
+        case .traverse(let target):
+            guard history.contains(target), target.url.isWebAddress else { return }
+            navigate(target.url, action: .initiatedBy(current), replacing: target)
         }
     }
 
@@ -265,7 +277,7 @@ final class BrowserTab: Hashable {
         if let entry = history.current { visit(entry, action: .userReload) }
     }
 
-    /// Return to a history entry. A web entry loads again; its earlier page state is gone.
+    /// Only the host can revisit a native destination. Web traversal keeps the document when possible.
     private func visit(_ entry: NavigationHistory.Entry, action: NavigationAction = .direct) {
         if let page = InternalPage(url: entry.url) {
             show(page, replacing: entry)
@@ -339,18 +351,20 @@ final class BrowserTab: Hashable {
         addressText = url.absoluteString
         let startingAddressInteraction = addressInteraction
         let initialViewport = viewport.initialLayoutViewport
-        loading = Task { [weak self, content = viewport.content] in
+        loading = Task { [weak self, content = viewport.content, history] in
             do {
                 let page = try await content.navigate(
                     to: url,
                     action: action,
                     viewport: initialViewport,
+                    history: history,
+                    replacing: entry,
                     downloadFolder: folder
                 ) { [weak self] stage in
                     await self?.updateProgress(stage)
                 }
                 guard let self, !Task.isCancelled else { return }
-                history.commit(page.url, replacing: entry)
+                self.history = page.history
                 icon = page.icon.map { NSImage(cgImage: $0, size: .zero) }
                 observeAudio(page.audio)
                 showConsole(of: page.console)

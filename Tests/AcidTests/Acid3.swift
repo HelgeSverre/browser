@@ -81,7 +81,12 @@ extension AcidTests {
         var count: Int?
         var outcomes: [Acid3Progress.Outcome] = []
         let listener = page.windowTarget.addEventListener("message") { [weak page] event in
-            guard case .object(let data) = page?.scripts?.wrap(event)["data"] else { return }
+            guard let scripts = page?.scripts,
+                case .object(let data) = try? scripts.context.property(
+                    "data",
+                    of: .object(scripts.wrap(event))
+                )
+            else { return }
             if case .number(let total) = data["num_tests"] {
                 count = Int(exactly: total)
             } else if case .number(let index) = data["test"], let test = Int(exactly: index),
