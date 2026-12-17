@@ -1,3 +1,4 @@
+import ColorSync
 import CoreGraphics
 import CoreText
 import Foundation
@@ -10,6 +11,47 @@ import XCTest
 @testable import Rendering
 
 final class RendererTests: XCTestCase {
+    func testImageToneCurveBeforeReduction() throws {
+        // Keep sRGB primaries and give the three channels a simple ICC gamma of 2.
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let data = try XCTUnwrap(space.copyICCData())
+        let base = try XCTUnwrap(ColorSyncProfileCreate(data, nil)).takeRetainedValue()
+        let profile = try XCTUnwrap(ColorSyncProfileCreateMutableCopy(base)).takeRetainedValue()
+        let curve = Data("curv".utf8) + Data([0, 0, 0, 0, 0, 0, 0, 1, 2, 0])
+        for tag in ["rTRC", "gTRC", "bTRC"] {
+            ColorSyncProfileSetTag(profile, tag as CFString, curve as CFData)
+        }
+        let encoded = try XCTUnwrap(ColorSyncProfileCopyData(profile, nil)).takeRetainedValue()
+        let rgb = try XCTUnwrap(CGColorSpace(iccData: encoded))
+        let row: [UInt8] = [8, 10, 12, 255, 32, 0, 128, 128]
+        let control = try rgbaImage(width: 2, height: 2, pixels: row + row)
+        let image = try XCTUnwrap(control.copy(colorSpace: rgb))
+        var reduced = [BitmapMip.Pixel.zero]
+        let seeded = reduced.withUnsafeMutableBufferPointer {
+            BitmapMip(width: 2, height: 2).seed(from: image, into: $0)
+        }
+        XCTAssertTrue(seeded)
+        XCTAssertEqual(reduced[0], [19, 2, 67, 191])
+        let list = DisplayList(
+            size: CGSize(width: 5, height: 2),
+            commands: [
+                .image(image, CGRect(x: 0, y: 0, width: 2, height: 2)),
+                .image(image, CGRect(x: 2, y: 0, width: 1, height: 1)),
+                .image(control, CGRect(x: 3, y: 0, width: 2, height: 2)),
+            ]
+        )
+        func check(_ output: CGImage) {
+            // Square the straight components, apply the sRGB transfer function and premultiply.
+            XCTAssertEqual(pixel(output, x: 0, y: 0), [3, 5, 7, 255])
+            XCTAssertEqual(pixel(output, x: 1, y: 0), [35, 0, 128, 128])
+            XCTAssertEqual(pixel(output, x: 2, y: 0), [19, 2, 67, 191])
+            XCTAssertEqual(pixel(output, x: 3, y: 0), [8, 10, 12, 255])
+        }
+        check(try SoftwareRenderer.render(list))
+        try requireMetal()
+        check(try MetalRenderer().render(list))
+    }
+
     func testAutomaticReductionSamplesPixelCentersBeforeTheFirstMipLevel() throws {
         let row: [UInt8] = (0..<6).flatMap { [0, UInt8($0 % 2) * 224, 0, 255] }
         let source = try rgbaImage(width: 6, height: 3, pixels: row + row + row)
