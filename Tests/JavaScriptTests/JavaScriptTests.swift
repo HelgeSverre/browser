@@ -718,6 +718,14 @@ struct JavaScriptTests {
         #expect(throws: JSError.type("promise input belongs to a different context")) {
             try other.observePromise(parsed.value) { _ in }
         }
+        let owner = try context.makeObject()
+        #expect(throws: JSError.type("promise observer belongs to a different context")) {
+            try other.observePromise(.undefined, retaining: owner) { _ in }
+        }
+        let failureReason = try JSStoredError(context.rejectionReason(.object(owner)))
+        #expect(throws: JSError.type("rejection reason belongs to a different context")) {
+            try other.reject(other.makePromise(), because: failureReason.error)
+        }
         context.invalidate()
         #expect(throws: JSError.host("context is invalidated")) {
             try context.resolve(parsed, with: .undefined)
