@@ -162,7 +162,7 @@ struct ViewportTests {
         </style>
         <a href="/before">Before</a>
         <section>
-          <iframe srcdoc='<style>body{margin:0}div{height:20px;overflow-y:auto}a{display:block;height:12px}p{height:32px;margin:0}</style><div><a href="/inside" tabindex="1">Inside</a><p></p><a href="/second">Second</a></div>'></iframe>
+          <iframe srcdoc='<style>body{margin:0}div{height:20px;overflow:auto}a{display:block;height:12px}p{height:32px;margin:0}p+a{margin-left:100px;width:72px}</style><div><a href="/inside" tabindex="1">Inside</a><p></p><a href="/second">Second</a></div>'></iframe>
           <i></i>
         </section>
         <a href="/after">After</a>
@@ -200,10 +200,10 @@ struct ViewportTests {
         )
         let wheelPoint = CGPoint(x: childOrigin.x + 28, y: childOrigin.y + 10)
         #expect(first.hit(at: wheelPoint)?.hasWheelTarget == true)
-        viewport.scroll(at: wheelPoint, by: 36)
+        viewport.scroll(at: wheelPoint, by: CGVector(dx: 72, dy: 36))
         try await waitFor { viewport.frameData?.hit(at: wheelPoint)?.focusID == second.id }
         #expect(viewport.frameData?.request.scroll == first.request.scroll)
-        viewport.scroll(at: wheelPoint, by: -36)
+        viewport.scroll(at: wheelPoint, by: CGVector(dx: -72, dy: -36))
         try await waitFor { viewport.frameData?.hit(at: wheelPoint)?.focusID == inside.id }
         try click(viewport, at: childLink.rect)
         await viewport.pageTasks?.value

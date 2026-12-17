@@ -2186,7 +2186,11 @@ import Web
         #expect(try await page.runDueTask(session: BrowserSession(), input: up)?.link?.href == "/inside")
 
         let child = try #require(page.documentViewports(in: first).first)
-        #expect(page.scroll(in: child.documentID, at: inside.nodeID, by: 30, layout: nil))
+        let wheel = CGVector(dx: 10, dy: 30)
+        #expect(
+            page.scroll(in: child.documentID, at: inside.nodeID, by: wheel, layout: nil)
+                == CGVector(dx: 10, dy: 0)
+        )
         let scrolled = page.layout(viewport: viewport)
         #expect(
             page.inputRegions(in: scrolled).contains {

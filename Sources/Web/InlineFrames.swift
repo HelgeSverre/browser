@@ -251,30 +251,31 @@ extension Page {
     package func scroll(
         in documentID: ObjectIdentifier,
         at nodeID: ObjectIdentifier?,
-        by delta: Double,
+        by delta: CGVector,
         layout: LayoutEngine?
-    ) -> Bool {
-        scrollWithinDocument(documentID, at: nodeID, by: delta, layout: layout) ?? false
+    ) -> CGVector {
+        scrollWithinDocument(documentID, at: nodeID, by: delta, layout: layout) ?? delta
     }
 
     private func scrollWithinDocument(
         _ documentID: ObjectIdentifier,
         at nodeID: ObjectIdentifier?,
-        by delta: Double,
+        by delta: CGVector,
         layout: LayoutEngine?
-    ) -> Bool? {
+    ) -> CGVector? {
         if ObjectIdentifier(document) == documentID {
-            guard let nodeID else { return false }
-            return layout?.scroll(at: nodeID, by: delta) == true
+            guard let nodeID else { return delta }
+            return layout?.scroll(at: nodeID, by: delta) ?? delta
         }
         for (id, frame) in inlineFrames {
-            if let handled = frame.page.scrollWithinDocument(
+            if var remaining = frame.page.scrollWithinDocument(
                 documentID,
                 at: nodeID,
                 by: delta,
                 layout: frame.layout
             ) {
-                return handled || frame.scroll(by: delta) || layout?.scroll(at: id, by: delta) == true
+                if remaining.dy != 0, frame.scroll(by: remaining.dy) { remaining.dy = 0 }
+                return layout?.scroll(at: id, by: remaining) ?? remaining
             }
         }
         return nil

@@ -116,7 +116,7 @@ extension Engine {
             let rect = space.map(local)
             let bounds = space.snapped(local)
             let port =
-                box.overflow.scrollable && box.overflowBelow > 0 && !box.isGenerated && !box.isReplaced
+                box.overflow.scrollable && box.overflowExtent != .zero && !box.isGenerated && !box.isReplaced
                 ? ScrollPort(box: box, bounds: rect.inset(by: box.border), parent: enclosingPort)
                 : enclosingPort
             if !box.isGenerated {
@@ -214,7 +214,7 @@ extension Engine {
                 result.embeddedViewports[id] = space.map(content)
                 result.embeddedViewportOrder.append(id)
             }
-            let scrolled = content.offsetBy(dx: 0, dy: -box.scrollOffset)
+            let scrolled = box.scrolledContent(in: local)
             let origin = space.map(scrolled).origin
             let clip = box.clipsContents || box.isReplaced && radii != .zero
             var contentClip = hitClip
