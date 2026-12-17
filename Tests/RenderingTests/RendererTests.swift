@@ -1338,6 +1338,47 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 4, y: 4), [0, 0, 0, 0])
     }
 
+    func testOpaqueRoundedBackgroundMeetsItsSpreadShadowWithoutAGap() throws {
+        let document = HTMLParser.parse(
+            """
+            <div></div><div class=offset></div><div class=faded></div>
+            <div class=border></div><div class=padding></div>
+            """
+        )
+        let css = """
+            body { margin: 0; background: white }
+            div { margin: 8px; width: 16px; height: 12px; border-radius: 5px; box-sizing: border-box;
+                  background: black; box-shadow: 0 0 0 3px black }
+            .offset { background: red; border-radius: 4px; box-shadow: 5px 0 0 3px red }
+            .faded { background: #0009 }
+            .border { background-clip: padding-box; border: 2px solid rgb(255 0 0 / 50%) }
+            .padding { background-clip: content-box; padding: 2px }
+            """
+        for scale in [1, 2] {
+            let list = LayoutEngine.render(
+                document,
+                css: css,
+                viewport: CGSize(width: 36, height: 108),
+                scale: Double(scale)
+            ).displayList
+            func check(_ image: CGImage) {
+                func sample(_ x: Int, _ y: Int) -> [UInt8] { pixel(image, x: x * scale, y: y * scale) }
+                // The shadow covers the entire corner, including the background's antialiased arc.
+                XCTAssertEqual(sample(9, 9), [0, 0, 0, 255])
+                XCTAssertEqual(sample(23, 30), [255, 0, 0, 255])
+                XCTAssertEqual(sample(8, 28), [255, 255, 255, 255])
+                // The page still shows through translucent and clipped backgrounds.
+                XCTAssertEqual(sample(16, 54), [102, 102, 102, 255])
+                XCTAssertEqual(sample(8, 74)[0], 255)
+                XCTAssertEqual(sample(8, 94), [255, 255, 255, 255])
+            }
+            check(try SoftwareRenderer.render(list, scale: Double(scale)))
+            if MTLCreateSystemDefaultDevice() != nil {
+                check(try MetalRenderer().render(list, scale: Double(scale)))
+            }
+        }
+    }
+
     func testShadowsRespectSpreadAndClipToTheOriginalBoxAtEachScale() throws {
         let rect = CGRect(x: 10, y: 10, width: 8, height: 8)
         let list = DisplayList(

@@ -25,7 +25,11 @@ struct ShadowRaster {
         bounds = area.intersection(clip).integral
         guard !bounds.isEmpty else { return nil }
         let (width, height) = try rasterDimensions(size: bounds.size, scale: 1)
-        let cutout = try Self.mask(box, radii: shadow.radii.scaled(by: scale), in: bounds)
+        // An opaque background cuts out the shadow as it paints. Masking it here too
+        // would multiply the remaining coverage twice along the antialiased edge.
+        let cutout =
+            shadow.coveredByOpaqueBackground
+            ? nil : try Self.mask(box, radii: shadow.radii.scaled(by: scale), in: bounds)
         let coverage: [UInt8]
         if blur == 0 {
             coverage = try Self.mask(shape, radii: radii, in: bounds)
@@ -47,7 +51,7 @@ struct ShadowRaster {
         data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
             let output = buffer.bindMemory(to: SIMD4<UInt8>.self)
             for index in coverage.indices {
-                let inside = Int(cutout[index])
+                let inside = Int(cutout?[index] ?? 0)
                 let amount = Int(coverage[index])
                 let opacity = shadow.inset ? inside * (255 - amount) : (255 - inside) * amount
                 output[index] = colors[(opacity + 127) / 255]
