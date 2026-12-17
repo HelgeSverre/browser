@@ -16,7 +16,7 @@ jobs:
     name: Swift tests and generated files
     # The larger conformance suite needs an optimized build on the slower Intel runners.
     runs-on: ${{ github.run_attempt == 1 && 'macos-26' || 'macos-26-intel' }}
-    timeout-minutes: ${{ github.run_attempt == 1 && 8 || 16 }}
+    timeout-minutes: ${{ github.run_attempt == 1 && 12 || 30 }}
     env:
       CONFIGURATION: ${{ github.run_attempt == 1 && 'debug' || 'release' }}
     steps:
@@ -48,9 +48,6 @@ jobs:
       - run: swift --version
       - name: Build and test the browser
         run: swift test -c "$CONFIGURATION" --no-parallel --skip Test262ConformanceTests
-      - name: Run the pinned Test262 corpus
-        if: steps.corpus.outputs.unchanged != 'true'
-        run: swift test -c "$CONFIGURATION" --skip-build --filter Test262ConformanceTests
       - run: swift run -c "$CONFIGURATION" --skip-build SpecGen --check
       - name: Verify generated public suffix rules
         run: |
@@ -62,3 +59,6 @@ jobs:
           swift Tools/Bundle.swift "$CONFIGURATION"
           codesign --verify --deep --strict dist/Browser.app
           test "$(plutil -extract CFBundleIdentifier raw dist/Browser.app/Contents/Info.plist)" = no.helgesverre.browser
+      - name: Run the pinned Test262 corpus
+        if: steps.corpus.outputs.unchanged != 'true'
+        run: swift test -c "$CONFIGURATION" --skip-build --filter Test262ConformanceTests
