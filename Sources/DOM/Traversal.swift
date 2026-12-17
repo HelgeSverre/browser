@@ -226,7 +226,8 @@ extension Node {
         return node
     }
 
-    fileprivate func contains(_ node: Node) -> Bool {
+    /// DOM §4.4. Inclusive ancestry follows ordinary parents and stops at the tree root.
+    package func contains(_ node: Node) -> Bool {
         var current: Node? = node
         while let candidate = current {
             if candidate === self { return true }

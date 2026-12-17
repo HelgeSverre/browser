@@ -27,6 +27,34 @@ import Web
         #expect(page.title == "passed")
     }
 
+    @Test func containmentFollowsOrdinaryParentsAcrossTreeBoundaries() async throws {
+        try await check(
+            "<template><b id=item>text</b></template>",
+            """
+            const contains = Node.prototype.contains, template = root.firstChild;
+            const fragment = template.content, item = fragment.firstChild, text = item.firstChild;
+            check(contains.length === 1 && contains === root.contains && contains.call(text, text) &&
+              !root.contains(null) && !root.contains(undefined), "identity and nullable argument");
+            const fake = Object.create(Node.prototype);
+            check(rejects("TypeError", () => contains.call(fake, null)) &&
+              rejects("TypeError", () => root.contains()) &&
+              rejects("TypeError", () => root.contains(fake)), "conversion");
+            const attr = item.getAttributeNode("id");
+            check(attr.contains(attr) && !item.contains(attr) && !attr.contains(item) &&
+              rejects("TypeError", () => attr.contains(1)), "attribute ownership");
+            check(fragment.contains(text) && !template.contains(text) && !document.contains(text),
+              "template content");
+            root.append(fragment);
+            check(document.contains(text) && root.contains(item) && !fragment.contains(item), "insertion");
+            item.remove();
+            check(!document.contains(item) && item.contains(text) && !text.contains(item), "detached");
+            const shadow = root.attachShadow({mode: "closed"});
+            shadow.append(item);
+            check(shadow.contains(text) && !root.contains(shadow) && !document.contains(text), "shadow tree");
+            """
+        )
+    }
+
     @Test func elementNavigationTracksDirectChildrenAcrossMovesAndRemovals() async throws {
         try await check(
             "start<i id=one><b></b></i>text<!--note--><svg></svg>end",
@@ -187,6 +215,161 @@ import Web
             check(other.appendChild(fragment) === fragment && !children.length && !list.length &&
               fragment.getElementById("key") === null && found[0] === b &&
               other.firstElementChild === a && b.getRootNode() === other, "moving a fragment");
+            """
+        )
+    }
+
+    @Test func scriptElementsHaveRealmPrototypesAndResolveLiveSources() async throws {
+        try await check(
+            "<script type=text/plain src=a.js>one</script><svg><script type=text/plain></script></svg>",
+            """
+            const parsed = root.firstChild, foreign = root.lastChild.firstChild;
+            const Script = HTMLScriptElement, proto = Script.prototype;
+            check(parsed instanceof Script && parsed === document.querySelector("script") &&
+              parsed.ownerDocument === document && parsed.constructor === Script &&
+              Object.getPrototypeOf(proto) === HTMLElement.prototype &&
+              Object.getPrototypeOf(Script) === HTMLElement && !(foreign instanceof Script) &&
+              foreign instanceof SVGElement && foreign.src === undefined, "interfaces");
+            const src = Object.getOwnPropertyDescriptor(proto, "src");
+            check(rejects("TypeError", () => new Script()) && rejects("TypeError", () => Script()) &&
+              rejects("TypeError", () => src.get.call(foreign)) &&
+              rejects("TypeError", () => src.set.call(root, "file")), "receivers");
+            check(Script.supports("classic") && Script.supports("module") && !Script.supports("Module") &&
+              !Script.supports("text/javascript") && rejects("TypeError", () => Script.supports()), "types");
+            window.HTMLScriptElement = null;
+            const dynamic = document.createElement("SCRIPT");
+            check(dynamic instanceof Script && dynamic.src === "" && parsed.src === "https://example.org/a.js" &&
+              parsed.getAttribute("src") === "a.js", "source");
+            const base = document.createElement("base");
+            base.setAttribute("href", "/lib/");
+            document.head.append(base);
+            dynamic.src = {toString() { return "a b.js"; }};
+            check(dynamic.getAttribute("src") === "a b.js" && dynamic.src === "https://example.org/lib/a%20b.js" &&
+              parsed.src === "https://example.org/lib/a.js", "base");
+            """
+        )
+    }
+
+    @Test func scriptElementsReflectMarkupAndDynamicAsyncState() async throws {
+        try await check(
+            "<script type=text/plain defer crossorigin=invalid></script>",
+            """
+            const parsed = root.firstChild, s = document.createElement("script");
+            check(parsed.type === "text/plain" && parsed.defer && !parsed.async &&
+              parsed.crossOrigin === "anonymous" && s.crossOrigin === null && s.async &&
+              !s.hasAttribute("async") && s.fetchPriority === "auto", "initial");
+            s.setAttribute("ASYNC", "false");
+            s.removeAttribute("async");
+            check(!s.async, "async removed");
+            const observer = new MutationObserver(() => {});
+            observer.observe(s, {attributes: true});
+            s.type = "module";
+            s.integrity = "value";
+            s.noModule = true;
+            s.defer = true;
+            s.async = true;
+            check(observer.takeRecords().map(r => r.attributeName).join() === "type,integrity,nomodule,defer,async" &&
+              s.getAttribute("nomodule") === "" && s.type === "module" && s.integrity === "value", "records");
+            s.noModule = s.defer = s.async = false;
+            s.crossOrigin = "USE-CREDENTIALS";
+            s.referrerPolicy = "ORIGIN";
+            s.fetchPriority = "High";
+            check(!s.hasAttribute("defer") && !s.noModule && !s.async && s.crossOrigin === "use-credentials" &&
+              s.getAttribute("crossorigin") === "USE-CREDENTIALS" && s.referrerPolicy === "origin" &&
+              s.fetchPriority === "high", "reflections");
+            s.crossOrigin = null;
+            s.setAttribute("referrerpolicy", "unknown");
+            const tokens = s.blocking;
+            s.blocking = "render render";
+            check(s.crossOrigin === null && !s.hasAttribute("crossorigin") && s.referrerPolicy === "" &&
+              tokens === s.blocking && tokens.length === 1 && tokens.supports("render"), "tokens");
+            tokens.remove("render");
+            check(s.getAttribute("blocking") === "", "token write");
+            """
+        )
+    }
+
+    @Test func scriptElementsReadOnlyDirectTextForScriptSource() async throws {
+        try await check(
+            "<script type=text/plain>one</script>",
+            """
+            const s = root.firstChild, nested = document.createElement("i");
+            nested.textContent = "skip";
+            s.append(nested, "two");
+            check(s.text === "onetwo" && s.textContent === "oneskiptwo", "child text");
+            s.text = {toString() { return "three"; }};
+            check(s.childNodes.length === 1 && s.firstChild.nodeValue === "three", "replace");
+            s.innerText = "a\\r\\nb";
+            check(s.children[0].localName === "br" && s.text === "ab", "break");
+            s.textContent = null;
+            check(!s.firstChild && s.text === "", "clear");
+            """
+        )
+    }
+
+    @Test func customElementUpgradesKeepIdentityAndInitializeFieldsOnce() async throws {
+        try await check(
+            "<x-item data-v=1></x-item>",
+            """
+            const parsed = root.firstChild, loose = document.createElement("x-item");
+            const shadow = root.attachShadow({mode: "closed"});
+            const inside = document.createElement("x-item");
+            shadow.append(inside);
+            let log = [];
+            class Item extends HTMLElement {
+              #value = 7;
+              constructor() { super(); log.push(this); }
+              read() { return this.#value; }
+              static get observedAttributes() { return ["data-v"]; }
+              attributeChangedCallback(name, before, after) { log.push(name, before, after); }
+              disconnectedCallback() { log.push("disconnected"); }
+              connectedCallback() { log.push("connected"); }
+            }
+            check(window.customElements instanceof CustomElementRegistry &&
+              customElements.get("x-item") === undefined, "empty registry");
+            customElements.define("x-item", Item);
+            check(customElements.get("x-item") === Item && customElements.getName(Item) === "x-item" &&
+              parsed === root.firstChild && parsed instanceof Item && parsed instanceof HTMLElement &&
+              parsed.read() === 7 && inside === log[0] && log[1] === "connected" && log[2] === parsed &&
+              log.slice(3).join() === "data-v,,1,connected", "upgrade order");
+            check(!(loose instanceof Item), "detached");
+            customElements.upgrade(loose);
+            customElements.upgrade(loose);
+            check(log.length === 8 && loose.read() === 7 && log[7] === loose, "explicit upgrade");
+            const created = document.createElement("X-Item"), direct = new Item();
+            check(created instanceof Item && created.read() === 7 && created.ownerDocument === document &&
+              created.localName === "x-item" && direct.tagName === "X-ITEM" &&
+              direct.constructor === Item && direct !== created, "construction");
+            root.append(created);
+            created.remove();
+            check(log[10] === "connected" && log[11] === "disconnected", "insertion and removal");
+            """
+        )
+    }
+
+    @Test func customRegistryRejectsInvalidNamesAndDuplicateDefinitions() async throws {
+        try await check(
+            "",
+            """
+            class Item extends HTMLElement {}
+            check(rejects("TypeError", () => new HTMLElement()) &&
+              rejects("TypeError", () => new Item()) &&
+              rejects("TypeError", () => customElements.define("x-test", () => {})) &&
+              rejects("TypeError", () => customElements.get.call({}, "x-test")), "constructors");
+            for (const name of ["item", "Upper-name", "font-face", "1-b", "a- b"])
+              check(rejects("SyntaxError", () => customElements.define(name, Item)), name);
+            class Unrelated {}
+            customElements.define("x-plain", Unrelated);
+            const plain = Reflect.construct(HTMLElement, [], Unrelated);
+            check(plain instanceof Unrelated && plain.nodeName === undefined &&
+              plain.localName === undefined, "prototype selection");
+            class Invalid extends HTMLElement { get connectedCallback() { return 1; } }
+            check(rejects("TypeError", () => customElements.define("x-test", Invalid)), "bad callback");
+            customElements.define("x-test", Item);
+            check(rejects("NotSupportedError", () => customElements.define("x-test", class {})) &&
+              rejects("NotSupportedError", () => customElements.define("x-other", Item)) &&
+              customElements.get("x-test") === Item && customElements.get("x-other") === undefined,
+              "duplicate");
             """
         )
     }

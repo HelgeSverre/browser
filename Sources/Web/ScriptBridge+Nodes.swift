@@ -16,11 +16,11 @@ extension ScriptBridge {
         documentObject.defineHostFunction("createElement") { [weak self] arguments in
             guard let self else { return .undefined }
             guard let value = arguments.first else { throw JSError.type("Missing element name") }
-            guard let node = Node.htmlElement(named: value.description) else {
+            guard let node = Node.htmlElement(named: try context.string(value)) else {
                 throw JSHostException("InvalidCharacterError", "Invalid element name")
             }
             node.inTemplateDocument = document.inTemplateDocument
-            return try wrapNewNode(node)
+            return try customElements.create(node)
         }
         documentObject.defineHostFunction("createTextNode") { [weak self] arguments in
             guard let self else { return .undefined }
@@ -42,14 +42,20 @@ extension ScriptBridge {
         object.defineHostFunction("removeChild") { [weak self, weak node] arguments in
             guard let self, let node else { return .undefined }
             let child = try wrappedNode(from: arguments.first)
+            let reactions = customElements.removalReactions(child)
             guard node.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
             needsLayout = true
+            reactions?()
             return wrap(child)
         }
         guard node.tag != "#document", !node.isDocumentFragment else { return }
         object.defineHostFunction("remove") { [weak self, weak node] _ in
             guard let self, let node else { return .undefined }
-            if let parent = node.parent, parent.remove(node) { needsLayout = true }
+            let reactions = customElements.removalReactions(node)
+            if let parent = node.parent, parent.remove(node) {
+                needsLayout = true
+                reactions?()
+            }
             return .undefined
         }
         guard node.isElement else { return }
@@ -59,8 +65,7 @@ extension ScriptBridge {
     func installNodePrototype(on prototype: JSHostInterface) {
         prototype.getter("parentElement") { [weak self] receiver in
             guard let self else { return .undefined }
-            if AttributeInterfaces.isAttribute(receiver) { return .null }
-            guard let parent = try wrappedNode(from: receiver).parent, parent.isElement else { return .null }
+            guard let parent = try treeNode(from: receiver)?.parent, parent.isElement else { return .null }
             return wrap(parent)
         }
         for (name, length) in [("appendChild", 1), ("insertBefore", 2)] {
@@ -78,15 +83,36 @@ extension ScriptBridge {
                 return wrap(child)
             }
         }
+        prototype.getter("nodeName") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .string(try nodeName(of: wrappedNode(from: receiver)))
+        }
+        prototype.getter("nodeType") { [weak self] receiver in
+            guard let self else { return .undefined }
+            return .number(Double(try wrappedNode(from: receiver).nodeType))
+        }
         prototype.getter("isConnected") { [weak self] receiver in
             guard let self else { return .undefined }
-            if AttributeInterfaces.isAttribute(receiver) { return .boolean(false) }
-            let node = try wrappedNode(from: receiver)
-            return .boolean(node.root(composed: true).tag == "#document")
+            return .boolean(try treeNode(from: receiver)?.root(composed: true).tag == "#document")
+        }
+        prototype.method("contains", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let ancestor = try treeNode(from: receiver)
+            guard let other = arguments.first else { throw JSError.type("Missing node") }
+            switch other {
+            case .null, .undefined: return .boolean(false)
+            default: break
+            }
+            if let descendant = try treeNode(from: other) {
+                return .boolean(ancestor?.contains(descendant) ?? false)
+            }
+            // An attribute is contained only by itself, never by its owner.
+            guard case .object(let a) = receiver, case .object(let b) = other else { return .boolean(false) }
+            return .boolean(a === b)
         }
         prototype.method("getRootNode", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
-            let node = AttributeInterfaces.isAttribute(receiver) ? nil : try wrappedNode(from: receiver)
+            let node = try treeNode(from: receiver)
             // Reading composed can invoke a getter that changes the tree.
             let composed: Bool
             switch arguments.first {
@@ -141,6 +167,7 @@ extension ScriptBridge {
         let changed =
             (replacingAll && !parent.children.isEmpty)
             || children.contains { !$0.isDocumentFragment || !$0.children.isEmpty }
+        let reactions = customElements.insertionReactions(children, into: parent, replacingAll: replacingAll)
         do {
             try parent.insertChildren(children, before: reference, replacingAll: replacingAll)
         } catch {
@@ -151,6 +178,7 @@ extension ScriptBridge {
             }
         }
         if changed { needsLayout = true }
+        reactions?()
     }
 
     func installElementPrototype(on prototype: JSHostInterface) {
@@ -160,6 +188,14 @@ extension ScriptBridge {
         prototype.getter("tagName") { [weak self] receiver in
             guard let self else { return .undefined }
             return .string(nodeName(of: try wrappedElement(from: receiver)))
+        }
+        prototype.getter("namespaceURI") { [weak self] receiver in
+            guard let self else { return .undefined }
+            switch try wrappedElement(from: receiver).namespace {
+            case .html: return .string("http://www.w3.org/1999/xhtml")
+            case .svg: return .string("http://www.w3.org/2000/svg")
+            case .mathML: return .string("http://www.w3.org/1998/Math/MathML")
+            }
         }
         prototype.getter("localName") { [weak self] receiver in
             guard let self else { return .undefined }
@@ -184,13 +220,14 @@ extension ScriptBridge {
             guard node.setAttribute(name, value: value) else {
                 throw JSHostException("InvalidCharacterError", "Invalid attribute name")
             }
-            needsLayout = true
+            attributeDidChange(name, on: node)
             return .undefined
         }
         prototype.method("removeAttribute", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let node = try wrappedElement(from: receiver)
-            if node.removeAttribute(try attributeName(from: arguments)) { needsLayout = true }
+            let name = try attributeName(from: arguments)
+            if node.removeAttribute(name) { attributeDidChange(name, on: node) }
             return .undefined
         }
     }
@@ -204,6 +241,11 @@ extension ScriptBridge {
         let node = try wrappedNode(from: value)
         guard node.isElement else { throw JSError.type("value is not an Element") }
         return node
+    }
+
+    /// Validate a Node receiver or argument. Attr wrappers have no tree node.
+    private func treeNode(from value: JSValue) throws -> Node? {
+        AttributeInterfaces.isAttribute(value) ? nil : try wrappedNode(from: value)
     }
 
     func wrappedNode(from value: JSValue?) throws -> Node {

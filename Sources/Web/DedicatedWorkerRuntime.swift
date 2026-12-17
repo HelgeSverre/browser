@@ -72,6 +72,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private var events: WorkerEvents?
         private var textEncoding: TextEncodingInstaller?
         private var webAssembly: WebAssemblyHost?
+        private let clock = PerformanceClock()
+        private var performance: PerformanceTimeline?
         private let timers = ScriptTimers(now: { .now })
         private let fetches = ScriptFetches()
         private var session: BrowserSession?
@@ -179,6 +181,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             events = nil
             textEncoding = nil
             webAssembly = nil
+            performance = nil
             context?.invalidate()
             context = nil
         }
@@ -192,7 +195,13 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 context: context,
                 consumeResponse: ScriptResponse.consumeWebAssembly
             )
-            let interfaces = EventInterfaces(context: context)
+            let interfaces = EventInterfaces(context: context, clock: clock)
+            performance = PerformanceTimeline(
+                context: context,
+                events: interfaces,
+                clock: clock,
+                isWindow: false
+            )
             let scope = context.installHostInterface(
                 "WorkerGlobalScope",
                 inheriting: interfaces.targetPrototype

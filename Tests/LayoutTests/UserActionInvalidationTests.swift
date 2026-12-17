@@ -116,6 +116,88 @@ struct UserActionInvalidationTests {
         #expect(engine.paint(scroll: 0).frames[ObjectIdentifier(paragraph)]?.height == 8)
     }
 
+    @Test func attributeStylesRecascadeSiblingsAndGeneratedContent() throws {
+        let document = HTMLParser.parse("<main><button>control</button><p>copy</p></main>")
+        let control = try #require(document.descendants.first { $0.tag == "button" })
+        let css = """
+            p::before { content: 'label'; display: block; height: 4px }
+            main:has(> button[data-tone]) p::before { background-color: #040506 }
+            button[data-tone]:hover + p { background-color: #010203 }
+            """
+        let viewport = CGSize(width: 120, height: 80)
+        control.userActionState.insert(.hover)
+        let engine = LayoutEngine(document, css: css, viewport: viewport, images: [:], fonts: [:])
+        let initial = engine.paint(scroll: 0)
+        let label = Color(4 / 255, 5 / 255, 6 / 255, 1)
+        let paragraph = Color(1 / 255, 2 / 255, 3 / 255, 1)
+
+        control.setAttribute("data-tone", value: "")
+        #expect(engine.updateAttributeStyles() == .paint)
+        let updated = engine.paint(scroll: 0)
+        let fresh = LayoutEngine.render(document, css: css, viewport: viewport)
+        #expect(updated.frames == initial.frames)
+        for node in [document] + document.descendants {
+            let id = ObjectIdentifier(node)
+            #expect(updated.frames[id] == fresh.frames[id])
+        }
+        for color in [label, paragraph] {
+            #expect(fillColor(color, in: updated.displayList.commands))
+            #expect(fillColor(color, in: fresh.displayList.commands))
+        }
+
+        control.userActionState.remove(.hover)
+        #expect(engine.updateUserActions(.hover))
+        let left = engine.paint(scroll: 0)
+        #expect(!fillColor(paragraph, in: left.displayList.commands))
+        #expect(fillColor(label, in: left.displayList.commands))
+    }
+
+    @Test(arguments: [
+        "p { display: none } main[data-state] p { display: block }",
+        "main::before { content: attr(data-state) }",
+        "main[data-state] { background-image: url(sample.png) }",
+        "main { font-size: 16px } main[data-state] { font-size: 10vw }",
+    ])
+    func dataAttributesThatChangeBoxesTextResourcesOrResizeBehaviorRequireLayout(css: String) throws {
+        let document = HTMLParser.parse("<main><p>copy</p></main>")
+        let main = try #require(document.descendants.first { $0.tag == "main" })
+        let engine = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 120, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+
+        main.setAttribute("data-state", value: "ready")
+        #expect(engine.updateAttributeStyles() == .rebuild)
+    }
+
+    @Test func attributeLayoutFallbackLeavesPreviouslyPaintedStylesIntact() throws {
+        let document = HTMLParser.parse("<main><i></i><b></b></main>")
+        let main = try #require(document.descendants.first { $0.tag == "main" })
+        let engine = LayoutEngine(
+            document,
+            css: """
+                i, b { display: block; height: 4px }
+                main[data-state] i { background-color: #123456 }
+                main[data-state] b { height: 8px }
+                """,
+            viewport: CGSize(width: 120, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+
+        main.setAttribute("data-state", value: "ready")
+        #expect(engine.updateAttributeStyles() == .rebuild)
+        #expect(
+            !fillColor(
+                Color(18 / 255, 52 / 255, 86 / 255, 1),
+                in: engine.paint(scroll: 0).displayList.commands
+            )
+        )
+    }
+
     private func fillColor(_ expected: Color, in commands: [DrawCommand]) -> Bool {
         for command in commands {
             switch command {

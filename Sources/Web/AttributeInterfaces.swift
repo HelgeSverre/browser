@@ -65,7 +65,7 @@ private final class AttributeView {
                     }
                     if let owner = attr.owner {
                         owner.setAttribute(attr.name, value: text)
-                        bridge.needsLayout = true
+                        bridge.attributeDidChange(attr.name, on: owner)
                     } else {
                         attr.detachedValue = text
                     }
@@ -144,15 +144,15 @@ private final class AttributeMap: DOMMutationObserver {
         element.setAttribute(attr.name, value: attr.value)
         attr.owner = element
         views[attr.name] = object
-        bridge.needsLayout = true
+        bridge.attributeDidChange(attr.name, on: element)
         return previous.map(JSValue.object) ?? .null
     }
 
     func remove(_ name: String, in bridge: ScriptBridge) throws -> JSValue {
-        guard let attr = attribute(name, in: bridge), element?.removeAttribute(name) == true else {
+        guard let element, let attr = attribute(name, in: bridge), element.removeAttribute(name) else {
             throw JSHostException("NotFoundError", "No such attribute")
         }
-        bridge.needsLayout = true
+        bridge.attributeDidChange(name, on: element)
         return .object(attr)
     }
 }
