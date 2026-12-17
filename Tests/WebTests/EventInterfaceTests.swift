@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import JavaScript
 import Networking
@@ -20,7 +21,8 @@ import Testing
             legacy.initMessageEvent("next", true, false, payload);
             msg.data = null;
             failure.message = "changed";
-            blank.data === null && blank.source === null && blank.origin === "" && blank.lastEventId === "" &&
+            typeof InputEvent === "undefined" && typeof MouseEvent === "undefined" &&
+              blank.data === null && blank.source === null && blank.origin === "" && blank.lastEventId === "" &&
               Array.isArray(blank.ports) && Object.isFrozen(blank.ports) && blank.ports === blank.ports &&
               msg instanceof Event && msg.data === payload && msg.lastEventId === "7" && msg.origin === "here" &&
               legacy.type === "next" && legacy.bubbles && legacy.data === payload && legacy.origin === "" &&
@@ -29,6 +31,128 @@ import Testing
             """
         )
         #expect(result == .value("true"))
+    }
+
+    @Test func inputEventsExposeReadOnlyEditingDataAndUIEventDefaults() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const plain = new Event("input"), blank = new InputEvent("input");
+                  const edit = new InputEvent("beforeinput", {
+                    data: 42, inputType: "insertText", isComposing: true, view: window,
+                    bubbles: true, composed: true, cancelable: true, isTrusted: true
+                  });
+                  edit.data = "changed";
+                  if (!(plain instanceof InputEvent) && !("data" in plain) &&
+                      blank instanceof UIEvent && blank instanceof Event &&
+                      blank.data === null && blank.inputType === "" && !blank.isComposing &&
+                      !blank.bubbles && !blank.composed && !blank.cancelable &&
+                      blank.view === null && blank.detail === 0 &&
+                      blank.dataTransfer === null && blank.getTargetRanges().length === 0 &&
+                      edit.data === "42" && edit.inputType === "insertText" && edit.isComposing &&
+                      edit.view === window && edit.bubbles && edit.composed && edit.cancelable &&
+                      !edit.isTrusted && new InputEvent("input", { data: "" }).data === "")
+                    document.title = "ok";
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func formHandlersKeepListenerOrderAndCanCancelOnlyCancelableEvents() async throws {
+        let page = Page(
+            html: """
+                <input><script>
+                  const control = document.querySelector("input");
+                  const log = [];
+                  if (control.oninput === null && document.onchange === null && window.onbeforeinput === null)
+                    log.push("empty");
+                  control.onbeforeinput = () => log.push("old");
+                  control.addEventListener("beforeinput", e => log.push(e.defaultPrevented));
+                  control.onbeforeinput = function (e) {
+                    if (this === control && e.target === this) log.push(e.data);
+                    return false;
+                  };
+                  document.onbeforeinput = e => log.push(e.eventPhase);
+                  window.onbeforeinput = e => log.push(e.isTrusted);
+                  log.push(control.dispatchEvent(new InputEvent("beforeinput", {
+                    bubbles: true, cancelable: true, data: "x"
+                  })));
+                  control.onbeforeinput = null;
+                  control.dispatchEvent(new InputEvent("beforeinput"));
+                  control.oninput = () => false;
+                  log.push(control.dispatchEvent(new Event("input")));
+                  control.onchange = e => log.push(e.type);
+                  control.dispatchEvent(new Event("change"));
+                  document.title = log.join();
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "empty,x,true,3,false,false,false,true,change")
+    }
+
+    @Test func mouseClickConstructorsAndHandlersPreserveUntrustedActivation() async throws {
+        let page = Page(
+            html: """
+                <button></button><script>
+                  const button = document.querySelector("button");
+                  button.onclick = e => e.isTrusted;
+                  const event = new MouseEvent("click", {
+                    bubbles: true, cancelable: true, detail: 2, shiftKey: true, clientX: 2.5
+                  });
+                  if (event instanceof UIEvent && event.button === 0 && event.detail === 2 &&
+                      event.shiftKey && event.clientX === 2.5 &&
+                      !button.dispatchEvent(event) && event.defaultPrevented)
+                    document.title = "ok";
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func nativeFormEventsDistinguishChoicesFromTextEdits() async throws {
+        let page = Page(
+            html: """
+                <select></select><textarea></textarea><script>
+                  const seen = [];
+                  document.onbeforeinput = document.oninput = document.onchange = function (e) {
+                    if (e.isTrusted && e.bubbles && e.composed === (e.type !== "change")) {
+                      if (e.constructor === Event && e.target.localName === "select")
+                        seen.push(e.type);
+                      if (e instanceof InputEvent && e.view === window && e.target.localName === "textarea")
+                        seen.push([e.type, e.inputType, e.data, e.isComposing].join("/"));
+                    }
+                    e.preventDefault();
+                    if (e.defaultPrevented) seen.push("canceled");
+                    document.title = seen.join();
+                  };
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: BrowserSession())
+        let choice = try #require(page.document.descendants.first { $0.tag == "select" })
+        let text = try #require(page.document.descendants.first { $0.tag == "textarea" })
+        try choice.dispatchInputAndChange()
+        let insertion = InputEventDetails(data: "a", inputType: "insertText")
+        #expect(try !text.dispatchBeforeInput(insertion))
+        let composition = InputEventDetails(data: "é", inputType: "insertCompositionText", isComposing: true)
+        #expect(try text.dispatchBeforeInput(composition))
+        try text.dispatchInput(composition)
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title == "input,change,beforeinput/insertText/a/false,canceled,"
+                + "beforeinput/insertCompositionText/é/true,input/insertCompositionText/é/true"
+        )
     }
 
     @Test func nativeEventsKeepTheirPropertiesAndLoseTrustOnlyOnSuccessfulRedispatch() async throws {
@@ -89,18 +213,24 @@ import Testing
                     () => document.dispatchEvent.call({}, new Event("ok")),
                     () => Event.prototype.preventDefault.call({}),
                     () => Object.getOwnPropertyDescriptor(CustomEvent.prototype, "detail").get.call(e),
-                    () => new CustomEvent("bad", 3)
+                    () => new CustomEvent("bad", 3),
+                    () => Object.getOwnPropertyDescriptor(InputEvent.prototype, "data").get.call(e),
+                    () => new InputEvent("bad", { view: {} }),
+                    () => Object.getOwnPropertyDescriptor(HTMLElement.prototype, "oninput").get.call(document)
                   ];
-                  document.title = invalid.map(check => {
-                    try { check() } catch (error) { return error.name }
-                  }).join();
+                  document.title = invalid.every((check, index) => {
+                    try { check() } catch (error) {
+                      return error.name === (index === 0 ? "InvalidStateError" : "TypeError");
+                    }
+                    return false;
+                  }) ? "rejected" : "unexpected";
                 </script>
                 """,
             url: url
         )
         try await page.prepare(session: BrowserSession())
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "InvalidStateError,TypeError,TypeError,TypeError,TypeError,TypeError")
+        #expect(page.title == "rejected")
     }
 
     @Test func workerGlobalReceivesTheOriginalEventAndCanStopFurtherListeners() async {

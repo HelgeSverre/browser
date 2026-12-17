@@ -81,6 +81,7 @@ public final class DOMEvent {
     package fileprivate(set) var path: [DOMEventTarget] = []
     fileprivate var dispatchObjects: [AnyObject] = []
     package var mouse: MouseEventDetails?
+    package var input: InputEventDetails?
     package var keyboard: KeyboardEventDetails?
     package var relatedTarget: DOMEventTarget?
 

@@ -200,6 +200,9 @@ final class ScriptBridge {
         installDocumentFocus(on: host)
         installStyleSheets(on: host)
         window.hostState = windowTarget
+        for type in Self.formEventTypes {
+            eventListeners.installHandler(type, on: window, target: windowTarget)
+        }
         eventListeners.installHandler("load", on: window, target: windowTarget)
         eventListeners.installHandler("resize", on: window, target: windowTarget)
         for (name, axis) in [("innerWidth", \CGSize.width), ("innerHeight", \CGSize.height)] {
