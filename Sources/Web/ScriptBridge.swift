@@ -33,6 +33,7 @@ final class ScriptBridge {
 
     let context = JSContext(limits: .document, redactThrownValues: true)
     let prompt = ConsolePrompt()
+    let imageRequests = DocumentImages()
     lazy var scriptLoader = DocumentScriptLoader(context: context) { [weak self] in
         self?.policy.referrerPolicy ?? .noReferrer
     }
@@ -297,7 +298,9 @@ final class ScriptBridge {
         if let reply = fetches.nextDeadline { deadline = min(deadline ?? reply, reply) }
         if let event = audio.nextDeadline { deadline = min(deadline ?? event, event) }
         if let ready = history.nextDeadline { deadline = min(deadline ?? ready, ready) }
-        if !selectionEvents.isEmpty || messages.hasPending || workers?.hasEvents == true {
+        if !selectionEvents.isEmpty || imageRequests.hasEvents || messages.hasPending
+            || workers?.hasEvents == true
+        {
             let now = timers.now()
             deadline = min(deadline ?? now, now)
         }
@@ -358,6 +361,10 @@ final class ScriptBridge {
             let (target, type) = selectionEvents.removeFirst()
             if type == "selectionchange" { pendingSelectionChanges.remove(ObjectIdentifier(target)) }
             try target.dispatchEvent(DOMEvent(type: type, bubbles: true))
+            return
+        }
+        if imageRequests.hasEvents {
+            try imageRequests.deliver()
             return
         }
         if messages.hasPending {

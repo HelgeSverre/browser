@@ -156,6 +156,8 @@ public final class Page {
     }
     public private(set) var images: [String: DecodedImage] = [:]
     private var responsiveImages: [ResponsiveImage: DecodedImage] = [:]
+    private var decodedImages: [URL: DecodedImage] = [:]
+    private var cropBytes = 0
     public private(set) var icon: CGImage?
     private var documentIcons: DocumentIcons?
     package var iconUpdates: AsyncStream<CGImage?>? { documentIcons?.updates }
@@ -731,7 +733,10 @@ public final class Page {
         if bridge?.location.rejected == true { record(.navigationPolicyRejected) }
         if permitsScripting && bridge == nil { promptResources = resources }
         bridge?.scriptLoader.resources = resources
-        if let bridge { bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now) }
+        if let bridge {
+            updateImages(using: bridge)
+            bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
+        }
         if let loadDeadline, navigation == nil {
             try await waitForLoad(.window, using: session, until: loadDeadline)
         }
@@ -803,6 +808,11 @@ public final class Page {
         let bridge = try installScripts(policy: framePolicy, session: resources.session)
         bridge.readyState = .complete
         bridge.scriptLoader.resources = resources
+        _ = bridge.imageRequests.begin(
+            in: document,
+            elements: document.descendants,
+            viewport: clientGeometry?.viewport
+        )
         promptResources = nil
         return bridge
     }
@@ -1084,6 +1094,8 @@ public final class Page {
                     try bridge.runNextTask(session: session) { node, result in
                         if node.tag == "link" {
                             try finishStyleSheet(node, result: result, using: bridge)
+                        } else if node.tag == "img" {
+                            finishImage(node, result: result, using: bridge)
                         } else {
                             try executeInsertedScript(node, result: result, using: bridge)
                         }
@@ -1175,13 +1187,8 @@ public final class Page {
     private func loadAssets(using resources: inout Resources, viewport: LayoutViewport?) async throws {
         let nodes = document.descendants
         let (cssImages, faces) = styleSheet.referencedResources(in: nodes)
-        var selected: [ResponsiveImage: ResponsiveImage.Candidate] = [:]
-        let elements = nodes.compactMap { node -> String? in
-            guard let image = ResponsiveImage(node) else { return node.imageSource }
-            let candidate = selected[image] ?? image.select(for: viewport)
-            selected[image] = candidate
-            return candidate?.url
-        }
+        let requests = scripts?.imageRequests ?? DocumentImages()
+        let elements = requests.begin(in: document, elements: nodes, viewport: viewport)
         let sources = cssImages.union(elements)
         let requested = sources.union(faces.map(\.source))
         let files = try await resources.fetch(requested) { sources.contains($0) ? .image : .font }
@@ -1191,25 +1198,60 @@ public final class Page {
             guard let file = files[rule.source] else { return nil }
             return LoadedFont(rule: rule, data: file.data)
         }
-        var decoded: [URL: DecodedImage] = [:]
+        images.removeAll()
+        decodedImages.removeAll()
+        cropBytes = 32 * 1024 * 1024
         // Only replaced elements can need the crop level. Charge it once
         // per resolved image, even when it also appears in a background.
         let candidates = Set(elements.compactMap { files[$0]?.url })
-        var cropBytes = 32 * 1024 * 1024
         for source in sources.sorted() {
             try Task.checkCancellation()
             guard let file = files[source] else { continue }
-            if decoded[file.url] == nil, decoded.count < 64 {
-                var available = candidates.contains(file.url) ? cropBytes : 0
-                decoded[file.url] = Self.decode(file.data, cropBytes: &available)
-                if candidates.contains(file.url) { cropBytes = available }
-                try Task.checkCancellation()
-            }
-            images[source] = decoded[file.url]
+            images[source] = decodedImage(file, crop: candidates.contains(file.url))
         }
-        responsiveImages = selected.compactMapValues { candidate in
-            images[candidate.url].map(candidate.adjusted)
+        try Task.checkCancellation()
+        refreshResponsiveImages(requests)
+    }
+
+    private func refreshResponsiveImages(_ requests: DocumentImages) {
+        responsiveImages.removeAll(keepingCapacity: true)
+        requests.forEachSelection { _ = applyImage($0) }
+    }
+
+    private func decodedImage(_ file: Response, crop: Bool) -> DecodedImage? {
+        if let existing = decodedImages[file.url] { return existing }
+        guard decodedImages.count < 64 else { return nil }
+        var available = crop ? cropBytes : 0
+        let image = Self.decode(file.data, cropBytes: &available)
+        if crop { cropBytes = available }
+        decodedImages[file.url] = image
+        return image
+    }
+
+    private func applyImage(_ selection: DocumentImages.Selection) -> Bool {
+        guard let image = images[selection.source] else { return false }
+        if let key = selection.responsive, let candidate = selection.candidate {
+            responsiveImages[key] = candidate.adjusted(image)
         }
+        return true
+    }
+
+    private func updateImages(using bridge: ScriptBridge) {
+        let changed = bridge.imageRequests.update(in: bridge, viewport: clientGeometry?.viewport) {
+            images[$0] != nil
+        }
+        if changed { refreshResponsiveImages(bridge.imageRequests) }
+    }
+
+    private func finishImage(_ node: Node, result: Result<Response, Error>, using bridge: ScriptBridge) {
+        guard scripts === bridge else { return }
+        let image = (try? result.get()).flatMap { decodedImage($0, crop: true) }
+        if image == nil { record(.resourceLoadFailure) }
+        bridge.imageRequests.finish(node) { selection in
+            images[selection.source] = image
+            return applyImage(selection)
+        }
+        bridge.needsLayout = true
     }
 
     private func finishStyleSheet(
@@ -1450,6 +1492,7 @@ public final class Page {
         try Task.checkCancellation()
         guard scripts === bridge else { return }
         bridge.fetches.startPending(session: session, now: bridge.timers.now)
+        if bridge.scriptLoader.resources != nil { updateImages(using: bridge) }
         bridge.scriptLoader.startPending(policy: bridge.policy, now: bridge.timers.now)
         bridge.workers?.startPending(session: session)
     }

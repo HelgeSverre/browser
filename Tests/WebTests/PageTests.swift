@@ -1960,6 +1960,49 @@ import Web
         #expect(result.frames[ObjectIdentifier(image)]?.size == CGSize(width: 6, height: 4))
     }
 
+    @Test(arguments: [false, true])
+    func insertedImagesUseTheCurrentSourceAndShareTheFetch(replaceBeforeDelivery: Bool) async throws {
+        let small = try pngURL(imageContext(width: 4, height: 2))
+        let large = try pngURL(imageContext(width: 12, height: 8))
+        let change = replaceBeforeDelivery ? "second.src = '\(small)';" : ""
+        let session = BrowserSession()
+        let network = NetworkLog()
+        network.isRecording = true
+        let page = Page(
+            html: """
+                <title></title><style>img { display:block }</style>
+                <body><script>
+                  window.onload = () => {
+                    const first = document.createElement("img");
+                    first.src = "\(small)";
+                    first.srcset = "\(large) 2x";
+                    first.onload = () => { document.title += 'A'; \(change) };
+                    const second = document.createElement("img");
+                    second.setAttribute("src", "\(small)");
+                    second.onload = () => { document.title += 'B' };
+                    document.body.append(first, second);
+                    second.src = "\(large)";
+                  };
+                </script>
+                """,
+            url: origin
+        )
+        let viewport = CGSize(width: 80, height: 40)
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: viewport, scale: 2),
+            networkLog: network
+        )
+        try await drainImports(on: page, session: session)
+        let layout = page.layout(viewport: viewport, scale: 2)
+        let sizes = page.document.descendants.filter { $0.tag == "img" }
+            .map { layout.frames[ObjectIdentifier($0)]?.size }
+        let secondSize = replaceBeforeDelivery ? CGSize(width: 4, height: 2) : CGSize(width: 12, height: 8)
+        #expect(sizes == [CGSize(width: 6, height: 4), secondSize])
+        #expect(page.title == "AB")
+        #expect(network.snapshot.filter { $0.kind == .image }.count == (replaceBeforeDelivery ? 2 : 1))
+    }
+
     @Test(arguments: [(3073, 5), (5, 3073), (3073, 1)])
     func replacedElementsAndBackgroundsUseOriginalImageDimensions(width: Int, height: Int) async throws {
         let bitmap = try imageContext(width: width, height: height)
